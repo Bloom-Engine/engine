@@ -45,6 +45,10 @@ const FABRIC_NORMAL: bool = true;
 // its fuzz as the fitted lobe. 2: the sun's specular and fuzz summed over five facets as well.
 // Lamps take the mean normal's lobes at every level: there are many of them.
 const FABRIC_DETAIL: i32 = 2;
+// Whether level 2 goes over to level 1 as the weave gets small in the picture: the cloth is then
+// lit both ways, `fabric_fine` of it at level 2. Compiled for that stretch of distance alone.
+const FABRIC_BLEND: bool = false;
+var<private> fabric_fine: f32 = 1.0;
 // Whether a facet that faces the light more than the cloth does is dimmed (`fabric_facet`).
 const FABRIC_FACET_SHADE: bool = true;
 
@@ -242,7 +246,8 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
     let size = dot(fabric_duv1, fabric_duv1) + dot(fabric_duv2, fabric_duv2);
     if (FABRIC_NORMAL && FABRIC_DETAIL >= 2 && fabric_variance > 1e-5 && abs(det) > 1e-6 * size * size) {
         let tbn = compute_tbn(fabric_dp1, fabric_dp2, fabric_duv1, fabric_duv2, under);
-        albedo = fabric_facets_albedo(tbn * fabric_mean, 1.7320508 * fabric_spread.x * tbn[0], 1.7320508 * fabric_spread.y * tbn[1], v);
+        let over_facets = fabric_facets_albedo(tbn * fabric_mean, 1.7320508 * fabric_spread.x * tbn[0], 1.7320508 * fabric_spread.y * tbn[1], v);
+        albedo = select(over_facets, mix(albedo, over_facets, fabric_fine), FABRIC_BLEND);
     }
     let sheen_max = max(fabric.sheen.r, max(fabric.sheen.g, fabric.sheen.b));
     fabric_kept = 1.0 - fabric_sheen_weight * sheen_max * albedo;
@@ -287,7 +292,9 @@ fn fabric_yarn(n: vec3<f32>) -> vec4<f32> {
         fabric_mean_view = fabric_facet_view[0];
         fabric_plain_fuzz = fabric.sheen.rgb * (fabric_sheen_weight * fabric_mean_view.w / PI);
         fabric_facets = true;
-    } else {
+    }
+    if (!fabric_facets || FABRIC_BLEND) {
+        let fine_fuzz = fabric_plain_fuzz;
         // (Once a pixel holds most of a repeat of the weave, its mean normal is what chance left
         // of the yarns', and the fuzz goes by the cloth's own: what `fabric_far_fuzz` adds is
         // counted from there. At the pixel's mean the fuzz, which is thrown forward, grew where
@@ -295,6 +302,7 @@ fn fabric_yarn(n: vec3<f32>) -> vec4<f32> {
         let held = sqrt(abs(det) * fabric.tile.y * fabric.tile.z) * fabric.tile.x;
         let far = select(0.0, smoothstep(0.2, 0.6, held), FABRIC_DETAIL >= 1);
         fabric_set_mean(normalize(mix(yarn, n, far)), length(fabric_mean));
+        if (FABRIC_BLEND && fabric_facets) { fabric_plain_fuzz = mix(fabric_plain_fuzz, fine_fuzz, fabric_fine); }
     }
     return vec4<f32>(yarn, 0.0);
 }
@@ -398,9 +406,11 @@ fn fabric_far_fuzz(l: vec3<f32>, lobe: f32) -> f32 {
 fn fabric_lobes(l: vec3<f32>, h: vec3<f32>, fresnel: vec3<f32>, whole: f32, specular: vec3<f32>) -> vec3<f32> {
     let mean_normal_specular = specular * fabric_kept;
     if (FABRIC_DETAIL < 1) { return mean_normal_specular + fabric_plain_fuzz; }
-    if (!fabric_facets || whole <= 1e-5) {
-        return mean_normal_specular
+    var coarse = vec3<f32>(0.0);
+    if (FABRIC_BLEND || !fabric_facets || whole <= 1e-5) {
+        coarse = mean_normal_specular
             + fabric.sheen.rgb * (fabric_sheen_weight * fabric_far_fuzz(l, fabric_sheen_lobe(fabric_mean_n, fabric_mean_x, fabric_mean_view, l)));
+        if (!fabric_facets || whole <= 1e-5) { return coarse; }
     }
     let cloth = dot(fabric_under, l);
     var fuzz = 0.0;
@@ -414,7 +424,9 @@ fn fabric_lobes(l: vec3<f32>, h: vec3<f32>, fresnel: vec3<f32>, whole: f32, spec
         fuzz += share * fabric_sheen_lobe(facet, fabric_facet_x[i], view, l);
         mirror += share * d_ggx(clamp(dot(facet, h), 0.0, 1.0), fabric_alpha2) * v_smith_ggx_correlated(n_dot_l, view.x, fabric_alpha2);
     }
-    return (mirror * fabric_kept) * fresnel / whole + fuzz * (fabric_sheen_weight / whole) * fabric.sheen.rgb;
+    let fine = (mirror * fabric_kept) * fresnel / whole + fuzz * (fabric_sheen_weight / whole) * fabric.sheen.rgb;
+    if (FABRIC_BLEND) { return mix(coarse, fine, fabric_fine); }
+    return fine;
 }
 
 // What the yarns under the pixel take of light from all around, as a share of what the cloth's
@@ -460,8 +472,9 @@ fn fabric_sky_roughness() -> f32 {
 fn fabric_sheen_ambient() -> vec3<f32> {
     var albedo = fabric_mean_view.w;
     if (fabric_facets) {
-        albedo = 0.33333334 * fabric_facet_view[0].w
+        let over_facets = 0.33333334 * fabric_facet_view[0].w
             + 0.16666667 * (fabric_facet_view[1].w + fabric_facet_view[2].w + fabric_facet_view[3].w + fabric_facet_view[4].w);
+        albedo = select(over_facets, mix(albedo, over_facets, fabric_fine), FABRIC_BLEND);
     }
     return fabric.sheen.rgb * (fabric_sheen_weight * albedo);
 }

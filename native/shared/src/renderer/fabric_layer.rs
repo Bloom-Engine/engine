@@ -110,6 +110,12 @@ impl MeshFabric {
     pub(super) fn drawn(&self) -> Option<(&gpu::Buffer, &gpu::BindGroup)> {
         self.bound.as_ref().map(|(_, group)| (&self.uv1, group))
     }
+
+    /// One repeat of the weave along u and v, in metres, when the fabric is registered.
+    pub(super) fn repeat(&self, fabrics: &FabricLayer) -> Option<[f32; 2]> {
+        let fabric = fabrics.fabrics.get(&*self.asked.name)?;
+        Some(fabric.repeats.map(|n| fabric.tile_m / n.max(1.0)))
+    }
 }
 
 #[derive(Default)]
@@ -118,8 +124,12 @@ pub(super) struct FabricLayer {
     /// Material name endings whose cells are not moved (`set_fabric_material_shift`).
     unshifted: Vec<String>,
     layout: Option<gpu::BindGroupLayout>,
-    /// By `[a lamp reaches the cloth][prepassed]`.
-    pipelines: Option<[[MeshPipelines; 2]; 2]>,
+    /// Every form a frame can ask for, made when it is first asked for (`Renderer::fabric_pipeline`).
+    pipelines: Option<[std::sync::OnceLock<MeshPipelines>; FORMS]>,
+    /// `set_fabric_level_by_size(false)`.
+    one_level: bool,
+    /// `fine` of the frame's cloth draws, by uniform slot (`Renderer::fabric_draw_fine`).
+    fine: Vec<f32>,
     /// They were made since the last frame, and nothing has started compiling them.
     cold: bool,
     /// `set_fabric_facet_shading(false)`.
@@ -128,29 +138,31 @@ pub(super) struct FabricLayer {
     detail_below: u8,
 }
 
+/// Cloth that a lamp reaches or not, the three ways of `Level2`, after a depth prepass or not.
+const FORMS: usize = 12;
+
+/// How a figure's cloth is lit when the level is 2: by the size of the weave in the picture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Level2 {
+    Whole,
+    /// Between the two: both worked out, and mixed by `fine`.
+    Between,
+    /// The weave is too small for the difference to show: level 1.
+    Given,
+}
+
+/// How much of level 2 a figure keeps whose weave's repeat is `pixels` wide in the picture: all
+/// from three pixels up, none (so level 1) from 1.7 down.
+fn fine_at(pixels: f32) -> f32 {
+    let t = ((pixels - 1.7) / (3.0 - 1.7)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 impl FabricLayer {
-    pub(super) fn pipeline(&self, lamps: bool, prepassed: bool) -> &MeshPipelines {
-        &self.pipelines.as_ref().expect("registered fabric")[lamps as usize][prepassed as usize]
-    }
-
-    /// Once after the pipelines were made: what to compile in the background, so that neither the
-    /// first garment nor the first lamp near one waits for it.
-    pub(super) fn to_warm(&mut self) -> Vec<super::lazy_pipeline::WarmHandle> {
-        if std::mem::take(&mut self.cold) {
-            self.drawn_with()
-        } else {
-            Vec::new()
-        }
-    }
-
-    /// What a frame draws cloth with: the set for lamps and the one without.
-    fn drawn_with(&self) -> Vec<super::lazy_pipeline::WarmHandle> {
-        let prepassed = super::scene_pass::depth_prepass_draws_default();
-        // (cloth is skinned: the full vertex layout alone)
-        let full = super::vertex_formats::VertexLayout::Full96;
-        [false, true]
-            .map(|lamps| self.pipeline(lamps, prepassed).get(full).warm_handle())
-            .into()
+    /// Once after the fabrics' shaders changed: whether to start compiling them in the background,
+    /// so that neither the first garment nor the first lamp near one waits for it.
+    fn take_cold(&mut self) -> bool {
+        std::mem::take(&mut self.cold)
     }
 }
 
@@ -716,7 +728,7 @@ impl Renderer {
         );
         if self.fabric_layer.pipelines.is_none() {
             self.fabric_layer.layout = Some(layout(&self.device));
-            self.fabric_layer.pipelines = Some(self.create_fabric_pipelines());
+            self.fabric_layer.pipelines = Some(Default::default());
             self.fabric_layer.cold = true;
         }
         self.rebind_fabrics();
@@ -730,11 +742,11 @@ impl Renderer {
         if cfg!(target_arch = "wasm32") || self.fabric_layer.pipelines.is_none() {
             return true;
         }
-        let cold = self.fabric_layer.to_warm();
+        let cold = self.fabrics_to_warm();
         if !cold.is_empty() {
             super::lazy_pipeline::prewarm(&mut self.prewarming, cold);
         }
-        self.fabric_layer.drawn_with().iter().all(|p| p.is_built())
+        self.fabrics_drawn_with().iter().all(|p| p.is_built())
     }
 
     /// Whether materials whose name ends with `suffix` have their tile-sized cells moved by
@@ -764,14 +776,25 @@ impl Renderer {
         if self.fabric_layer.facets_unshaded == on {
             self.fabric_layer.facets_unshaded = !on;
             if self.fabric_layer.pipelines.is_some() {
-                self.fabric_layer.pipelines = Some(self.create_fabric_pipelines());
+                self.fabric_layer.pipelines = Some(Default::default());
                 self.fabric_layer.cold = true;
             }
         }
     }
 
+    /// Whether level 2 goes over to level 1 on figures whose weave is small in the picture: from
+    /// three pixels to a repeat of the weave down to 1.7, without a step (on by default). Off, every
+    /// figure is lit at level 2 whatever its distance, for comparison.
+    pub fn set_fabric_level_by_size(&mut self, on: bool) {
+        if self.fabric_layer.one_level == on {
+            self.fabric_layer.one_level = !on;
+            self.fabric_layer.cold = self.fabric_layer.pipelines.is_some();
+        }
+    }
+
     /// How much of the light on the yarns is worked out, for every fabric: 2 (the default)
-    /// sums the sun's light, specular and fuzz over the yarns' normals; 1 sums the sun's light
+    /// sums the sun's light, specular and fuzz over the yarns' normals, on figures near enough for
+    /// it to show (`set_fabric_level_by_size`); 1 sums the sun's light
     /// alone and takes the fuzz of the mean normal; 0 lights the fabric's maps as any surface.
     /// Where a point or spot light reaches the cloth, the two strongest lights at the pixel take
     /// the sun's place in this, and the rest are corrected by what it changed on those. The reduced shadings (mobile and low
@@ -781,7 +804,7 @@ impl Renderer {
         if self.fabric_layer.detail_below != below {
             self.fabric_layer.detail_below = below;
             if self.fabric_layer.pipelines.is_some() {
-                self.fabric_layer.pipelines = Some(self.create_fabric_pipelines());
+                self.fabric_layer.pipelines = Some(Default::default());
                 self.fabric_layer.cold = true;
             }
         }
@@ -941,12 +964,103 @@ impl Renderer {
         Some((uniform, group))
     }
 
-    /// Both sets at once: the first lamp to come near a garment must not wait for a compiler.
-    fn create_fabric_pipelines(&self) -> [[MeshPipelines; 2]; 2] {
-        [false, true].map(|lamps| self.create_fabric_pipelines_for(lamps))
+    /// What to draw cloth with: `lamps` (whether one reaches it, `lamp_reaches`) and `fine`
+    /// (`fabric_draw_fine`) choose the shader.
+    pub(super) fn fabric_pipeline(
+        &self,
+        lamps: bool,
+        fine: f32,
+        prepassed: bool,
+    ) -> &MeshPipelines {
+        let way = match fine {
+            f if f >= 1.0 => Level2::Whole,
+            f if f > 0.0 => Level2::Between,
+            _ => Level2::Given,
+        };
+        let at = way as usize * 4 + lamps as usize * 2 + prepassed as usize;
+        self.fabric_layer
+            .pipelines
+            .as_ref()
+            .expect("registered fabric")[at]
+            .get_or_init(|| self.create_fabric_pipelines(lamps, way, prepassed))
     }
 
-    fn create_fabric_pipelines_for(&self, lamps: bool) -> [MeshPipelines; 2] {
+    /// Whether the level is chosen by the weave's size: level 2, on a shading that has it.
+    fn fabric_level_by_size(&self) -> bool {
+        static FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        self.fabric_layer.detail_below == 0
+            && !self.fabric_layer.one_level
+            && *FULL.get_or_init(|| {
+                !super::low_tier::low_tier() && !mobile_shading::mobile_shading_enabled()
+            })
+    }
+
+    /// How much of level 2 the cloth of a skinned draw keeps, 1 where the size does not choose.
+    /// `lo`, `hi`: the posed figure's box; its nearest point counts. Kept for the pass that draws
+    /// it, and returned for the draw's uniform (`misc.z`).
+    pub(super) fn fabric_draw_fine(
+        &mut self,
+        slot: usize,
+        cloth: Option<[f32; 2]>,
+        bounds: Option<([f32; 3], [f32; 3])>,
+    ) -> f32 {
+        let fine = match (cloth, bounds) {
+            (Some(repeat), Some((lo, hi))) if self.fabric_level_by_size() => {
+                let eye = self.lighting_uniforms.camera_pos;
+                let apart = (0..3)
+                    .map(|a| (lo[a] - eye[a]).max(eye[a] - hi[a]).max(0.0).powi(2))
+                    .sum::<f32>()
+                    .sqrt();
+                // (the picture as it is shown: upscaling brings back detail finer than the pixels
+                // that are drawn)
+                let focal =
+                    0.5 * self.current_proj_matrix[1][1].abs() * self.pipeline_size().1 as f32;
+                fine_at((repeat[0] * repeat[1]).sqrt() * focal / apart.max(1e-3))
+            }
+            _ => 1.0,
+        };
+        let kept = &mut self.fabric_layer.fine;
+        if kept.len() <= slot {
+            kept.resize(slot + 1, 1.0);
+        }
+        kept[slot] = fine;
+        fine
+    }
+
+    pub(super) fn fabric_fine(&self, slot: usize) -> f32 {
+        self.fabric_layer.fine.get(slot).copied().unwrap_or(1.0)
+    }
+
+    /// What a frame can draw cloth with, for the background compile.
+    fn fabrics_drawn_with(&self) -> Vec<super::lazy_pipeline::WarmHandle> {
+        let prepassed = super::scene_pass::depth_prepass_draws_default();
+        // (cloth is skinned: the full vertex layout alone)
+        let full = super::vertex_formats::VertexLayout::Full96;
+        let ways: &[f32] = if self.fabric_level_by_size() {
+            &[1.0, 0.5, 0.0]
+        } else {
+            &[1.0]
+        };
+        ways.iter()
+            .flat_map(|fine| [false, true].map(|lamps| (lamps, *fine)))
+            .map(|(lamps, fine)| {
+                self.fabric_pipeline(lamps, fine, prepassed)
+                    .get(full)
+                    .warm_handle()
+            })
+            .collect()
+    }
+
+    /// Once after the fabrics' shaders changed: what to compile in the background.
+    pub(super) fn fabrics_to_warm(&mut self) -> Vec<super::lazy_pipeline::WarmHandle> {
+        if self.fabric_layer.take_cold() {
+            self.fabrics_drawn_with()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn create_fabric_pipelines(&self, lamps: bool, way: Level2, prepassed: bool) -> MeshPipelines {
         let base = specialized_scene_shader_source_from(
             mobile_shading::scene_shader(SCENE_SHADER),
             self.froxel.is_some(),
@@ -968,17 +1082,18 @@ impl Renderer {
         } else {
             source
         };
-        let source = if self.fabric_layer.detail_below > 0 {
-            replace_once(
+        let level = 2 - self.fabric_layer.detail_below - (way == Level2::Given) as u8;
+        let source = match level {
+            2 => source,
+            _ => replace_once(
                 &source,
                 "const FABRIC_DETAIL: i32 = 2;",
-                &format!(
-                    "const FABRIC_DETAIL: i32 = {};",
-                    2 - self.fabric_layer.detail_below
-                ),
-            )
-        } else {
-            source
+                &format!("const FABRIC_DETAIL: i32 = {level};"),
+            ),
+        };
+        let source = match way {
+            Level2::Between => blended(&source),
+            _ => source,
         };
         let layout = self
             .device
@@ -992,36 +1107,55 @@ impl Renderer {
                 ],
                 immediate_size: 0,
             });
-        [false, true].map(|prepassed| {
-            let code = if prepassed {
-                layered_pbr_scene::strip_prepassed_discard(&source)
-            } else {
-                source.clone()
-            };
-            let shader = self
-                .device
-                .create_shader_module(gpu::ShaderModuleDescriptor {
-                    label: Some("fabric_material_shader"),
-                    source: gpu::ShaderSource::Wgsl(code.into()),
-                });
-            layered_pbr_scene::opaque_material_pipeline(
-                &self.device,
-                &layout,
-                &shader,
-                &shader,
-                Some(gpu::VertexBufferLayout {
-                    array_stride: 8,
-                    step_mode: gpu::VertexStepMode::Vertex,
-                    attributes: &gpu::vertex_attr_array![7 => Float32x2],
-                }),
-                prepassed,
-                // (cloth is seen from both sides: a sleeve's inside, a hem turned up)
-                None,
-                false,
-                "fabric_material",
-            )
-        })
+        let code = if prepassed {
+            layered_pbr_scene::strip_prepassed_discard(&source)
+        } else {
+            source.clone()
+        };
+        let shader = self
+            .device
+            .create_shader_module(gpu::ShaderModuleDescriptor {
+                label: Some("fabric_material_shader"),
+                source: gpu::ShaderSource::Wgsl(code.into()),
+            });
+        layered_pbr_scene::opaque_material_pipeline(
+            &self.device,
+            &layout,
+            &shader,
+            &shader,
+            Some(gpu::VertexBufferLayout {
+                array_stride: 8,
+                step_mode: gpu::VertexStepMode::Vertex,
+                attributes: &gpu::vertex_attr_array![7 => Float32x2],
+            }),
+            prepassed,
+            // (cloth is seen from both sides: a sleeve's inside, a hem turned up)
+            None,
+            false,
+            "fabric_material",
+        )
     }
+}
+
+/// A level 2 `source` that mixes level 1 in, by the draw's `misc.z`: it comes to the fragment as
+/// `sheet`, which is a plant's and no skinned draw sets.
+fn blended(source: &str) -> String {
+    let source = replace_once(
+        source,
+        "const FABRIC_BLEND: bool = false;",
+        "const FABRIC_BLEND: bool = true;",
+    );
+    let source = source.replace("in.sheet", "0.0");
+    let source = replace_once(
+        &source,
+        "        o.tangent = vec4<f32>(safe_scene_tangent(tan4.xyz), in.tangent.w);\n",
+        "        o.tangent = vec4<f32>(safe_scene_tangent(tan4.xyz), in.tangent.w);\n        o.sheet = u.misc.z;\n",
+    );
+    replace_once(
+        &source,
+        "    fabric_begin(in.fabric_uv,",
+        "    fabric_fine = in.sheet;\n    fabric_begin(in.fabric_uv,",
+    )
 }
 
 /// Whether a point or spot light reaches into the box. (A box without bounds: yes.)
@@ -1402,6 +1536,7 @@ mod tests {
                         assert_eq!(fabric.matches("fn shade_pbr_f0_lamp(").count(), 1);
                         for code in [
                             fabric.clone(),
+                            blended_if_whole(&fabric),
                             layered_pbr_scene::strip_prepassed_discard(&fabric),
                         ] {
                             let module = gpu::naga::front::wgsl::parse_str(&code)
@@ -1458,6 +1593,25 @@ mod tests {
             assert!(!fabric.contains("mr_tex_sample.b * material.metal_rough.x"));
             assert!(fabric.contains("let wear = select(0.0, clamp(mr.b, 0.0, 1.0), own_map);"));
         }
+    }
+
+    /// The mixture of the two levels where the shading has both (the reduced ones do not).
+    fn blended_if_whole(fabric: &str) -> String {
+        if fabric.contains("const FABRIC_NORMAL: bool = true;") {
+            blended(fabric)
+        } else {
+            fabric.to_owned()
+        }
+    }
+
+    #[test]
+    fn the_level_goes_over_without_a_step() {
+        assert_eq!((fine_at(3.0), fine_at(50.0)), (1.0, 1.0));
+        assert_eq!((fine_at(1.7), fine_at(0.1)), (0.0, 0.0));
+        let steps: Vec<f32> = (0..=200).map(|i| fine_at(1.5 + i as f32 * 0.01)).collect();
+        assert!(steps
+            .windows(2)
+            .all(|w| w[1] >= w[0] && w[1] - w[0] < 0.013));
     }
 
     #[test]
