@@ -92,6 +92,7 @@ struct Fabric {
     relief: [f32; 2],
     /// `far_fuzz` of the whole tile.
     sheen_far: [[[f32; 4]; 8]; 2],
+    seen: visible::VisibleYarns,
     views: [gpu::TextureView; 3],
 }
 
@@ -178,6 +179,9 @@ struct FabricUniforms {
     sheen_b: [f32; 8],
     sheen_far: [[f32; 4]; 8],
     sheen_far_turn: [[f32; 4]; 8],
+    seen_base: [[[f32; 4]; 8]; 2],
+    seen_fuzz: [[[f32; 4]; 8]; 2],
+    seen_sky: [f32; 8],
 }
 
 fn srgb_to_linear(v: f32) -> f32 {
@@ -284,38 +288,37 @@ fn unit(a: [f32; 3]) -> [f32; 3] {
     a.map(|c| c / length)
 }
 
-/// What the fuzz of a whole tile's yarns has over the fuzz of their mean normal: the sum over
-/// five facets of the tile's normals (the mean and one deviation each way along u and v), each
-/// with its share of the light, less the one lobe the shader takes below its highest level of
-/// detail, both per unit of the light the tile takes. By the view's cosine to the cloth (rows,
-/// at 1 - n.v = 0, 1/7 .. 1) and the light's (at 1/8, 3/8, 5/8, 7/8), averaged over their
-/// directions round the normal: the first table is that average, the second how it turns with
-/// the cosine of the angle between the view and the light round the normal (the fuzz throws
-/// its light forward: a light behind the viewer gets less than the average, one ahead more).
-/// The shader adds it to its one lobe by how much of the tile's
-/// spread of normals a pixel holds, so that cloth at a distance keeps what its yarn sides
-/// reflect. `mean` and `spread` are the last level of `normal_moment_mips`; `fit` is the
-/// fabric's lobe by view angle. The arithmetic is the shader's (fabric_layer.wgsl: fabric_facet, fabric_n_dot_l,
-/// fabric_sheen_lobe), with the dimming of facets on.
-pub fn far_fuzz(mean: [f32; 2], spread: [f32; 2], fit: &[[f32; 3]; 8]) -> [[[f32; 4]; 8]; 2] {
-    use std::f32::consts::{PI, TAU};
-    let table = |entries: [f32; 8], n_dot_v: f32| {
+/// A light's share on a yarn's side, dimmed where the side faces the light more than the cloth
+/// does (the shader's `fabric_facet`).
+pub(super) fn facet_share(cosine: f32, facing: f32, cloth: f32) -> f32 {
+    if cosine <= 0.0 {
+        return 0.0;
+    }
+    let g = (cloth / (cosine * facing).max(1e-6)).clamp(0.0, 1.0);
+    cosine * (g + g * g - g * g * g)
+}
+
+/// A fabric's fuzz lobe as the shader works it out (`fabric_view_of`, `fabric_sheen_lobe`).
+pub(super) struct SheenLobe<'a> {
+    fit: &'a [[f32; 3]; 8],
+}
+
+impl<'a> SheenLobe<'a> {
+    pub(super) fn new(fit: &'a [[f32; 3]; 8]) -> Self {
+        Self { fit }
+    }
+
+    /// (n.v, the lobe's two terms, its reflectance)
+    pub(super) fn view_of(&self, cosine: f32) -> [f32; 4] {
+        let n_dot_v = cosine.max(1e-4);
         let x = (1.0 - n_dot_v).clamp(0.0, 1.0) * 7.0;
         let i = (x as usize).min(6);
-        entries[i] + (entries[i + 1] - entries[i]) * (x - i as f32)
-    };
-    // (n.v, a, b, reflectance) as the shader's fabric_view_of
-    let view_of = |cosine: f32| -> [f32; 4] {
-        let n_dot_v = cosine.max(1e-4);
-        [0, 1, 2, 3].map(|k| {
-            if k == 0 {
-                n_dot_v
-            } else {
-                table(fit.map(|at| at[k - 1]), n_dot_v)
-            }
-        })
-    };
-    let lobe = |n: [f32; 3], view: [f32; 4], v: [f32; 3], l: [f32; 3]| -> f32 {
+        let term =
+            |k: usize| self.fit[i][k] + (self.fit[i + 1][k] - self.fit[i][k]) * (x - i as f32);
+        [n_dot_v, term(0), term(1), term(2)]
+    }
+
+    pub(super) fn at(&self, n: [f32; 3], view: [f32; 4], v: [f32; 3], l: [f32; 3]) -> f32 {
         let n_dot_l = dot3(n, l);
         if n_dot_l <= 0.0 {
             return 0.0;
@@ -338,15 +341,30 @@ pub fn far_fuzz(mean: [f32; 2], spread: [f32; 2], fit: &[[f32; 3]; 8]) -> [[[f32
             n_dot_l,
         ];
         let len2 = dot3(w, w);
-        view[3] * w[2] * view[1] * view[1] / (PI * len2 * len2 * n_dot_l.max(1e-4))
-    };
-    let facet = |cosine: f32, facing: f32, cloth: f32| -> f32 {
-        if cosine <= 0.0 {
-            return 0.0;
-        }
-        let g = (cloth / (cosine * facing).max(1e-6)).clamp(0.0, 1.0);
-        cosine * (g + g * g - g * g * g)
-    };
+        view[3] * w[2] * view[1] * view[1]
+            / (std::f32::consts::PI * len2 * len2 * n_dot_l.max(1e-4))
+    }
+}
+
+/// What the fuzz of a whole tile's yarns has over the fuzz of their mean normal: the sum over
+/// five facets of the tile's normals (the mean and one deviation each way along u and v), each
+/// with its share of the light, less the one lobe the shader takes below its highest level of
+/// detail, both per unit of the light the tile takes. By the view's cosine to the cloth (rows,
+/// at 1 - n.v = 0, 1/7 .. 1) and the light's (at 1/8, 3/8, 5/8, 7/8), averaged over their
+/// directions round the normal: the first table is that average, the second how it turns with
+/// the cosine of the angle between the view and the light round the normal (the fuzz throws
+/// its light forward: a light behind the viewer gets less than the average, one ahead more).
+/// The shader adds it to its one lobe by how much of the tile's
+/// spread of normals a pixel holds, so that cloth at a distance keeps what its yarn sides
+/// reflect. `mean` and `spread` are the last level of `normal_moment_mips`; `fit` is the
+/// fabric's lobe by view angle. The arithmetic is the shader's (fabric_layer.wgsl: fabric_facet, fabric_n_dot_l,
+/// fabric_sheen_lobe), with the dimming of facets on.
+pub fn far_fuzz(mean: [f32; 2], spread: [f32; 2], fit: &[[f32; 3]; 8]) -> [[[f32; 4]; 8]; 2] {
+    use std::f32::consts::TAU;
+    let sheen = SheenLobe::new(fit);
+    let view_of = |cosine: f32| sheen.view_of(cosine);
+    let lobe = |n, view, v, l| sheen.at(n, view, v, l);
+    let facet = facet_share;
     let z = (1.0
         - mean[0] * mean[0]
         - mean[1] * mean[1]
@@ -702,6 +720,25 @@ impl Renderer {
         let sheen_fit = desc
             .sheen_fit
             .unwrap_or_else(|| fuzz_fit(desc.sheen_roughness));
+        let brightness = |t: usize| {
+            [0.2126, 0.7152, 0.0722]
+                .iter()
+                .enumerate()
+                .map(|(c, part)| {
+                    part * srgb_to_linear(maps.colour[t * 4 + c] as f32 / 255.0) * desc.range[c]
+                })
+                .sum::<f32>()
+        };
+        // (the garment's colour is not known here: cloth between wool and linen)
+        let seen = visible::visible_yarns(
+            maps.size as usize,
+            brightness,
+            maps.packed,
+            maps.normal,
+            0.2,
+            0.2126 * desc.sheen[0] + 0.7152 * desc.sheen[1] + 0.0722 * desc.sheen[2],
+            &sheen_fit,
+        );
         self.fabric_layer.fabrics.insert(
             name.to_owned(),
             Fabric {
@@ -723,6 +760,7 @@ impl Renderer {
                     [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0],
                     &sheen_fit,
                 ),
+                seen,
                 views,
             },
         );
@@ -905,6 +943,9 @@ impl Renderer {
                     sheen_b: fabric.sheen_fit.map(|at| at[1]),
                     sheen_far: fabric.sheen_far[0],
                     sheen_far_turn: fabric.sheen_far[1],
+                    seen_base: fabric.seen.base,
+                    seen_fuzz: fabric.seen.fuzz,
+                    seen_sky: fabric.seen.sky,
                 }),
                 usage: gpu::BufferUsages::UNIFORM,
             });
@@ -1237,7 +1278,9 @@ fn with_lamp_copy(source: &str) -> String {
         "    }\n    specular += fabric_plain_fuzz;",
     );
     // (nor what the sun's reflection has besides: each read in the lamps' loop costs per lamp)
-    let lamp = lamp.replace("fabric_masking(alpha2)", "alpha2");
+    let lamp = lamp
+        .replace("fabric_masking(alpha2)", "alpha2")
+        .replace(" * fabric_base_seen", "");
     format!("{}{}\n{}", &source[..end], lamp, &source[end..])
 }
 
@@ -1403,6 +1446,11 @@ pub(super) fn fabric_shader_source(base: &str, lamps: bool) -> String {
             "authored_f0);\n    let d = d_ggx(n_dot_h, alpha2);\n    let vis = v_smith_ggx_correlated(n_dot_l, n_dot_v, fabric_masking(alpha2));",
         );
     }
+    source = replace_once(
+        &source,
+        "    let diffuse = (vec3<f32>(1.0) - f) * diffuse_color / PI;",
+        "    let diffuse = (vec3<f32>(1.0) - f) * diffuse_color / PI * fabric_base_seen;",
+    );
     if !by_flag {
         source = with_lamp_copy(&source);
     }
@@ -1487,6 +1535,8 @@ pub(super) fn fabric_shader_source(base: &str, lamps: bool) -> String {
 mod files;
 #[path = "fabric_fuzz_fit.rs"]
 mod fuzz_fit;
+#[path = "fabric_visible.rs"]
+mod visible;
 pub use files::FabricFiles;
 pub use fuzz_fit::fuzz_fit;
 
