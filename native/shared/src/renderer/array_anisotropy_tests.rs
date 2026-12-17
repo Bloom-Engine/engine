@@ -273,20 +273,38 @@ fn costly_arrays(eng: &mut EngineState) -> (u32, u32) {
     (made.next().unwrap(), made.next().unwrap())
 }
 
-/// The scene pass's mean GPU time over a block of frames, in milliseconds.
-fn block(eng: &mut EngineState, material: u32, frames: usize) -> f64 {
+/// Mean times of a block of frames, in milliseconds.
+#[derive(Clone, Copy)]
+struct Times {
+    /// The GPU's busy time of the whole frame. Not one pass: passes overlap on a tile-based GPU, and
+    /// the profiler shares that time out between them.
+    gpu: f64,
+    /// On the clock, with the wait for the GPU that the profiler adds: a witness for the GPU time.
+    wall: f64,
+}
+
+fn block(eng: &mut EngineState, material: u32, frames: usize) -> Times {
     eng.profiler.set_enabled(false);
     eng.profiler.set_enabled(true);
+    let start = std::time::Instant::now();
     for _ in 0..frames {
         frame(eng, material);
     }
-    let rows = eng.profiler.snapshot();
-    rows.iter()
-        .find_map(|(label, _, gpu)| (*label == "main_hdr_pass").then_some((*gpu)?))
-        .expect("the scene pass's GPU time")
-        / 1000.0
+    Times {
+        gpu: eng.profiler.avg_frame_gpu_us() / 1000.0,
+        wall: start.elapsed().as_secs_f64() * 1000.0 / frames as f64,
+    }
 }
 
+/// The value a share of the way up the sorted ones.
+fn at(values: &[f64], share: f64) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted[((sorted.len() - 1) as f64 * share).round() as usize]
+}
+
+/// The cost of six samples a pixel (three layers, albedo and normal) at each anisotropy: the ground
+/// with the samples taken once and REPEAT times, whose difference has nothing else in it.
 #[test]
 #[ignore = "a measurement: ANISOTROPY_ROUNDS, _FRAMES, _SIZE, _REPEAT"]
 fn what_it_costs() {
@@ -295,9 +313,10 @@ fn what_it_costs() {
         std::env::var(name).map_or(or, |v| v.parse().expect("a whole number"))
     };
     let rounds = number("ANISOTROPY_ROUNDS", 12).max(1);
-    let frames = number("ANISOTROPY_FRAMES", 40);
+    // (the profiler keeps the last 120)
+    let frames = number("ANISOTROPY_FRAMES", 20).clamp(1, 120);
     let size = number("ANISOTROPY_SIZE", 2048) as u32;
-    let repeat = number("ANISOTROPY_REPEAT", 16).max(1);
+    let repeat = number("ANISOTROPY_REPEAT", 32).max(2);
     let features = gpu::Features::TIMESTAMP_QUERY
         | gpu::Features::TEXTURE_COMPRESSION_BC
         | gpu::Features::TEXTURE_COMPRESSION_ASTC;
@@ -311,42 +330,82 @@ fn what_it_costs() {
         return;
     };
     let (albedo, normal) = costly_arrays(&mut eng);
-    let material = self::material(&mut eng, albedo, normal, repeat);
-    for samples in SAMPLES {
-        eng.renderer.set_texture_array_anisotropy(samples);
-        block(&mut eng, material, frames);
+    let materials = [1, repeat].map(|repeat| material(&mut eng, albedo, normal, repeat));
+    // Is the ground there, with each material, and does the setting reach it?
+    for (material, times) in materials.into_iter().zip([1, repeat]) {
+        let details = SAMPLES.map(|samples| {
+            eng.renderer.set_texture_array_anisotropy(samples);
+            let (width, height, pixels) = picture(&mut eng, material);
+            detail(width, &pixels, height / 8..height / 3)
+        });
+        println!("anisotropy: samples taken {times} times: detail {details:.2?}");
+        assert!(details[3] > 0.0, "the ground is not in the picture");
     }
-    // Each round has every setting once and starts one further on, so a busy machine weighs on all.
-    let mut times = SAMPLES.map(|_| Vec::with_capacity(rounds));
-    for round in 0..rounds {
-        for step in 0..SAMPLES.len() {
-            let which = (step + round) % SAMPLES.len();
-            eng.renderer.set_texture_array_anisotropy(SAMPLES[which]);
-            times[which].push(block(&mut eng, material, frames));
+    // Each round has every case once and starts one further on, so a busy machine weighs on all.
+    let cases = SAMPLES.len() * materials.len();
+    let mut runs: Vec<Vec<Times>> = vec![Vec::with_capacity(rounds); cases];
+    for round in 0..=rounds {
+        for step in 0..cases {
+            let which = (step + round) % cases;
+            eng.renderer
+                .set_texture_array_anisotropy(SAMPLES[which / materials.len()]);
+            let times = block(&mut eng, materials[which % materials.len()], frames);
+            // The first round warms up.
+            if round > 0 {
+                runs[which].push(times);
+            }
         }
     }
-    // The value a share of the way up the sorted ones.
-    let at = |values: &[f64], share: f64| {
-        let mut sorted = values.to_vec();
-        sorted.sort_by(f64::total_cmp);
-        sorted[((sorted.len() - 1) as f64 * share).round() as usize]
-    };
     println!(
-        "anisotropy: ground over {size} x {size} pixels, six samples each, {repeat} times; \
-         {rounds} rounds of {frames} frames; the scene pass"
+        "anisotropy: ground over {size} x {size} pixels, six samples each; {rounds} rounds of \
+         {frames} frames; milliseconds of the whole frame"
     );
-    for (samples, values) in SAMPLES.iter().zip(&times) {
-        // Against the same round's time at 1: the machine's load is in both.
-        let over: Vec<f64> = values.iter().zip(&times[0]).map(|(a, b)| a - b).collect();
+    let gpu = |times: &Times| times.gpu;
+    let wall = |times: &Times| times.wall;
+    let of = |case: usize, get: &dyn Fn(&Times) -> f64| -> Vec<f64> {
+        runs[case].iter().map(get).collect()
+    };
+    for (index, samples) in SAMPLES.iter().enumerate() {
+        let (once, often) = (index * 2, index * 2 + 1);
         println!(
-            "anisotropy: {samples:>2}: median {:.3} ms, fastest {:.3} ms; over 1: {:+.3} ms, half \
-             of the rounds {:+.3} to {:+.3}; for six samples once: {:+.4} ms",
-            at(values, 0.5),
-            at(values, 0.0),
+            "anisotropy: {samples:>2}: GPU {:.3} with the samples once, {:.3} with them {repeat} \
+             times; on the clock {:.3} and {:.3}",
+            at(&of(once, &gpu), 0.5),
+            at(&of(often, &gpu), 0.5),
+            at(&of(once, &wall), 0.5),
+            at(&of(often, &wall), 0.5),
+        );
+    }
+    // The samples' own time, or nothing this prints is worth reading.
+    let (once, often) = (at(&of(0, &gpu), 0.5), at(&of(1, &gpu), 0.5));
+    if often < 2.0 * once {
+        println!(
+            "anisotropy: NOT VALID: {repeat} times the samples took {often:.3} ms and not \
+             {once:.3}, which is no growth. The rows of a frame with them {repeat} times:"
+        );
+        eng.renderer.set_texture_array_anisotropy(1);
+        block(&mut eng, materials[1], frames);
+        for (label, cpu, gpu) in eng.profiler.snapshot() {
+            println!("anisotropy:   {label}: CPU {cpu:.0} us, GPU {gpu:.0?} us");
+        }
+        return;
+    }
+    let costs: Vec<Vec<f64>> = (0..SAMPLES.len())
+        .map(|index| {
+            let (once, often) = (of(index * 2, &gpu), of(index * 2 + 1, &gpu));
+            let pairs = often.iter().zip(&once);
+            pairs.map(|(a, b)| (a - b) / (repeat - 1) as f64).collect()
+        })
+        .collect();
+    for (samples, cost) in SAMPLES.iter().zip(&costs) {
+        let over: Vec<f64> = cost.iter().zip(&costs[0]).map(|(a, b)| a - b).collect();
+        println!(
+            "anisotropy: {samples:>2}: the six samples cost {:.3} ms, {:+.3} over 1, half of the \
+             rounds {:+.3} to {:+.3}",
+            at(cost, 0.5),
             at(&over, 0.5),
             at(&over, 0.25),
             at(&over, 0.75),
-            at(&over, 0.5) / repeat as f64
         );
     }
 }
