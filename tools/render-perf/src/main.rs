@@ -478,6 +478,7 @@ fn setup_material_draws(engine: &mut EngineState) -> Result<u32, String> {
         double_sided: true,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     };
     if !engine

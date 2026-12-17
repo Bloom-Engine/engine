@@ -1,6 +1,7 @@
 use super::*;
 use crate::models::{
-    MaterialAlphaMode, MaterialLayeredPbr, MaterialThicknessSource, MaterialTransmission,
+    MaterialAlphaMode, MaterialLayeredPbr, MaterialTextureParams, MaterialThicknessSource,
+    MaterialTransmission,
 };
 
 fn minimal_triangle_glb(material: &str) -> Vec<u8> {
@@ -605,6 +606,52 @@ fn transmission_volume_ior_and_texture_transforms_are_preserved() {
         cpu_only.texture.unwrap().runtime_texture_idx,
         None,
         "CPU-only loading must preserve the source binding without inventing a GPU handle"
+    );
+}
+
+#[test]
+fn standard_slot_transforms_normal_scale_and_occlusion_strength_are_read() {
+    let json = br#"{
+        "asset":{"version":"2.0"},
+        "extensionsUsed":["KHR_texture_transform"],
+        "images":[{"uri":"a.png"}],
+        "textures":[{"source":0}],
+        "materials":[{
+            "pbrMetallicRoughness":{
+                "baseColorTexture":{"index":0,"extensions":{"KHR_texture_transform":{
+                    "offset":[0.5,0.25],"scale":[2.0,3.0]
+                }}}
+            },
+            "normalTexture":{"index":0,"scale":0.6,"extensions":{"KHR_texture_transform":{
+                "scale":[4.0,4.0]
+            }}},
+            "occlusionTexture":{"index":0,"strength":0.3,"extensions":{"KHR_texture_transform":{
+                "rotation":1.5707964,"offset":[0.1,0.2],"scale":[2.0,5.0]
+            }}},
+            "emissiveTexture":{"index":0}
+        }]
+    }"#;
+    let document = gltf::Gltf::from_slice(json).expect("a valid material");
+    let params = standard_texture_params(&document.materials().next().unwrap());
+    let rows = |slot: usize| (params.transforms[slot].row_0, params.transforms[slot].row_1);
+    assert_eq!(rows(0), ([2.0, 0.0, 0.5, 0.0], [0.0, 3.0, 0.25, 0.0]));
+    assert_eq!(rows(1), ([4.0, 0.0, 0.0, 0.0], [0.0, 4.0, 0.0, 0.0]));
+    // Metallic-roughness and emissive author none.
+    assert_eq!(rows(2), ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]));
+    assert_eq!(rows(3), rows(2));
+    // A quarter turn: u' = 5 v + 0.1, v' = -2 u + 0.2 (KHR_texture_transform's rotation).
+    let (a, b) = rows(4);
+    let near = |x: [f32; 4], y: [f32; 4]| x.iter().zip(y).all(|(x, y)| (x - y).abs() < 1e-5);
+    assert!(
+        near(a, [0.0, 5.0, 0.1, 0.0]) && near(b, [-2.0, 0.0, 0.2, 0.0]),
+        "{a:?} {b:?}"
+    );
+    assert_eq!(params.normal_scale, 0.6);
+    assert_eq!(params.occlusion_strength, 0.3);
+    let plain = gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"},"materials":[{}]}"#).unwrap();
+    assert_eq!(
+        standard_texture_params(&plain.materials().next().unwrap()),
+        MaterialTextureParams::default()
     );
 }
 

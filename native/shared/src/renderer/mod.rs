@@ -14381,10 +14381,9 @@ impl Renderer {
                     mesh.specular_glossiness_factor,
                     shader_alpha,
                     mesh.alpha_coverage_mips,
-                    [crate::models::MaterialTextureAffineTransform::default();
-                        crate::models::StandardMaterialTextureSlot::COUNT],
-                    [1.0, 1.0],
-                    1.0,
+                    mesh.texture_params.transforms,
+                    [mesh.texture_params.normal_scale; 2],
+                    mesh.texture_params.occlusion_strength,
                 );
                 let material_bg = self.create_scene_material_bg(
                     base_color_idx,

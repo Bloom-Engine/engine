@@ -1210,6 +1210,7 @@ mod remap_tests {
             double_sided: false,
             transmission,
             layered_pbr: layered,
+            texture_params: Default::default(),
             morph: None,
         };
         let mut model = ModelData {

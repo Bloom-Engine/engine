@@ -202,6 +202,24 @@ impl SceneGraph {
         }
     }
 
+    /// A loaded model's standard-slot transforms, normal scale and occlusion strength.
+    pub fn set_material_texture_params(
+        &mut self,
+        handle: f64,
+        params: crate::models::MaterialTextureParams,
+    ) {
+        for (slot, transform) in params.transforms.into_iter().enumerate() {
+            if let Some(slot) = StandardMaterialTextureSlot::from_u32(slot as u32) {
+                self.set_material_texture_transform(handle, slot, transform);
+            }
+        }
+        self.set_material_texture_strengths(
+            handle,
+            [params.normal_scale; 2],
+            params.occlusion_strength,
+        );
+    }
+
     pub fn set_material_texture_strengths(
         &mut self,
         handle: f64,

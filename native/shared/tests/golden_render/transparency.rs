@@ -71,6 +71,7 @@ fn layered_pbr_runs_on_opaque_sorted_reactive_and_weighted_paths() {
             double_sided: false,
             transmission: Default::default(),
             layered_pbr: layered,
+            texture_params: Default::default(),
             morph: None,
         }]
     ));
@@ -171,6 +172,7 @@ fn layered_pbr_runs_on_opaque_sorted_reactive_and_weighted_paths() {
             double_sided: false,
             transmission,
             layered_pbr: layered,
+            texture_params: Default::default(),
             morph: None,
         }]
     ));
@@ -257,6 +259,7 @@ fn layered_pbr_runs_on_opaque_sorted_reactive_and_weighted_paths() {
             double_sided: false,
             transmission,
             layered_pbr: layered_uv1,
+            texture_params: Default::default(),
             morph: None,
         }]
     ));
@@ -485,6 +488,7 @@ fn weighted_transparency_is_order_independent_for_intersecting_imported_blend() 
             double_sided: false,
             transmission: Default::default(),
             layered_pbr: Default::default(),
+            texture_params: Default::default(),
             morph: None,
         };
         const RED_HANDLE: u64 = 0x0170_0001;
