@@ -34,7 +34,9 @@ pub(super) fn load(path: &Path) -> Option<Option<ModelAnimation>> {
         Ok(()) => return None,
         Err(_) => (0, 0),
     };
-    let gltf = super::parse::parse_gltf(&json)?;
+    let label = path.display().to_string();
+    let gltf = super::parse::parse_gltf(&json, Some(&label))?;
+    super::report::report(&gltf, Some(&label));
     // one buffer, the GLB's own binary chunk
     let mut buffers = gltf.buffers();
     match (buffers.next(), buffers.next()) {

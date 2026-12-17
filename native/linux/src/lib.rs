@@ -626,6 +626,8 @@ pub extern "C" fn bloom_init_window(
 
         let (phys_w, phys_h) = x11_impl::create_window(width, height, title, headless);
 
+        // Before the instance: its warnings say why there is no adapter.
+        bloom_shared::logging::install();
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: backends(),
             ..bloom_shared::gpu_env::descriptor()

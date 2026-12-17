@@ -45,6 +45,7 @@ pub mod handles;
 pub mod hid_pads;
 pub mod input;
 pub mod locale;
+pub mod logging;
 pub mod minimum;
 #[cfg(feature = "models3d")]
 pub mod models_cooked_scene;

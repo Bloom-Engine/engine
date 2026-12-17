@@ -17,12 +17,7 @@ use layered_pbr_import::{
 };
 #[path = "models_gltf_material.rs"]
 mod material_import;
-#[cfg(test)]
-use material_import::unsupported_material_extension_diagnostics;
-use material_import::{
-    apply_transmission_hack, emit_unsupported_material_extension_diagnostics,
-    transmission_from_material,
-};
+use material_import::{apply_transmission_hack, transmission_from_material};
 #[path = "models_gltf_anim_file.rs"]
 mod anim_file;
 #[path = "models_gltf_animation.rs"]
@@ -34,6 +29,8 @@ mod bake;
 mod morph;
 #[path = "models_gltf_parse.rs"]
 mod parse;
+#[path = "models_gltf_report.rs"]
+mod report;
 pub use bake::require_source_geometry_hash;
 #[path = "models_gltf_texture_io.rs"]
 mod texture_io;
@@ -188,7 +185,12 @@ fn take_buffers<'a>(
 }
 
 pub fn load_gltf_animation(data: &[u8]) -> Option<ModelAnimation> {
-    let (mut gltf, glb_bin) = parse::parse_borrowed(data)?;
+    animation_of(data, None)
+}
+
+fn animation_of(data: &[u8], source_label: Option<&str>) -> Option<ModelAnimation> {
+    let (mut gltf, glb_bin) = parse::parse_borrowed(data, source_label)?;
+    report::report(&gltf, source_label);
     let buffer_data = take_buffers(&mut gltf, glb_bin, None, false)?;
     animation_from(&gltf, &buffer_data)
 }
@@ -200,7 +202,8 @@ pub fn load_gltf_animation_file(path: &std::path::Path) -> Option<ModelAnimation
     if let Some(anim) = anim_file::load(path) {
         return anim;
     }
-    load_gltf_animation(&std::fs::read(path).ok()?)
+    let label = path.display().to_string();
+    animation_of(&std::fs::read(path).ok()?, Some(&label))
 }
 
 pub(super) fn load_gltf_with_textures(
@@ -222,8 +225,8 @@ fn import_gltf_with_textures(
     base_dir: Option<&std::path::Path>,
     source_label: Option<&str>,
 ) -> Option<ModelData> {
-    let (mut gltf, glb_bin) = parse::parse_borrowed(data)?;
-    emit_unsupported_material_extension_diagnostics(&gltf, source_label.unwrap_or("<memory glTF>"));
+    let (mut gltf, glb_bin) = parse::parse_borrowed(data, source_label)?;
+    report::report(&gltf, source_label);
 
     // Get buffer data
     let buffer_data = take_buffers(&mut gltf, glb_bin, base_dir, false)?;
@@ -550,7 +553,7 @@ fn import_gltf_with_textures(
                     match transmission_from_material(&mat, Some(texture_indices.as_slice())) {
                         Ok(value) => value,
                         Err(error) => {
-                            log::error!("{error}");
+                            report::refused(source_label, &error);
                             return None;
                         }
                     };
@@ -561,7 +564,7 @@ fn import_gltf_with_textures(
                 ) {
                     Ok(value) => value,
                     Err(error) => {
-                        log::error!("{error}");
+                        report::refused(source_label, &error);
                         return None;
                     }
                 };
@@ -787,7 +790,7 @@ pub(crate) fn decode_image_rgba(bytes: &[u8], name: &str) -> Option<(Vec<u8>, u3
 }
 
 pub fn load_gltf_staged(data: &[u8]) -> Option<crate::staging::StagedModel> {
-    load_gltf_staged_impl(data, None, "<staged glTF>", None)
+    load_gltf_staged_impl(data, None, None, None)
 }
 
 /// As [`load_gltf_staged_from_source_path`], but the images that live in a
@@ -805,7 +808,7 @@ pub fn load_gltf_staged_referenced(
     load_gltf_staged_impl(
         data,
         Some(base_dir),
-        &source_path.display().to_string(),
+        Some(&source_path.display().to_string()),
         Some(source_path),
     )
 }
@@ -822,7 +825,7 @@ pub fn load_gltf_staged_from_source_path(
     load_gltf_staged_impl(
         data,
         Some(base_dir),
-        &source_path.display().to_string(),
+        Some(&source_path.display().to_string()),
         None,
     )
 }
@@ -830,13 +833,13 @@ pub fn load_gltf_staged_from_source_path(
 fn load_gltf_staged_impl(
     data: &[u8],
     base_dir: Option<&std::path::Path>,
-    source_label: &str,
+    source_label: Option<&str>,
     reference_images_of: Option<&std::path::Path>,
 ) -> Option<crate::staging::StagedModel> {
     use crate::staging::{StagedModel, StagedTexture};
 
-    let (mut gltf, glb_bin) = parse::parse_borrowed(data)?;
-    emit_unsupported_material_extension_diagnostics(&gltf, source_label);
+    let (mut gltf, glb_bin) = parse::parse_borrowed(data, source_label)?;
+    report::report(&gltf, source_label);
 
     let buffer_data = take_buffers(&mut gltf, glb_bin, base_dir, true)?;
     let source_geometry_sha256 = complete_geometry_source_hash(data, &gltf, &buffer_data);
@@ -1073,7 +1076,7 @@ fn load_gltf_staged_impl(
                 match transmission_from_material(&mat, Some(texture_indices.as_slice())) {
                     Ok(value) => value,
                     Err(error) => {
-                        log::error!("{error}");
+                        report::refused(source_label, &error);
                         return None;
                     }
                 };
@@ -1081,7 +1084,7 @@ fn load_gltf_staged_impl(
                 match layered_pbr_from_material(&gltf, &mat, Some(texture_indices.as_slice())) {
                     Ok(value) => value,
                     Err(error) => {
-                        log::error!("{error}");
+                        report::refused(source_label, &error);
                         return None;
                     }
                 };
@@ -1342,8 +1345,8 @@ fn stage_image_variants(
 }
 
 pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
-    let (mut gltf, glb_bin) = parse::parse_borrowed(data)?;
-    emit_unsupported_material_extension_diagnostics(&gltf, "<memory glTF>");
+    let (mut gltf, glb_bin) = parse::parse_borrowed(data, None)?;
+    report::report(&gltf, None);
 
     // Get buffer data (for .glb, embedded; for .gltf, inline base64)
     let buffer_data = take_buffers(&mut gltf, glb_bin, None, false)?;
@@ -1388,14 +1391,14 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
             let transmission = match transmission_from_material(&mat, None) {
                 Ok(value) => value,
                 Err(error) => {
-                    log::error!("{error}");
+                    report::refused(None, &error);
                     return None;
                 }
             };
             let layered_pbr = match layered_pbr_from_material(&gltf, &mat, None) {
                 Ok(value) => value,
                 Err(error) => {
-                    log::error!("{error}");
+                    report::refused(None, &error);
                     return None;
                 }
             };
