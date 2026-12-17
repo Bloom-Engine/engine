@@ -75,6 +75,45 @@ macro_rules! __bloom_ffi_models {
             0.0
         }
 
+        // bloom_raise_model_textures  [models3d]: a model's streamed textures ahead of a cut
+        // (renderer/texture_raise.rs). 1 when the model is known.
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_raise_model_textures(handle: f64, max_dim: f64) -> f64 {
+            $crate::ffi::guard("bloom_raise_model_textures", move || {
+                let eng = engine();
+                let Some(model) = eng.models.get(handle) else {
+                    return 0.0;
+                };
+                let slots = $crate::renderer::texture_raise::streamed_slots_of(model);
+                let dim = max_dim.max(0.0).min(65536.0) as u32;
+                eng.renderer.raise_model_textures(handle.to_bits(), slots, dim);
+                1.0
+            })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_raise_model_textures(_handle: f64, _max_dim: f64) -> f64 {
+            $crate::ffi::feature_off_warn_once("bloom_raise_model_textures", "models3d");
+            0.0
+        }
+
+        // bloom_model_textures_ready  [models3d]
+        #[no_mangle]
+        pub extern "C" fn bloom_model_textures_ready(handle: f64) -> f64 {
+            $crate::ffi::guard("bloom_model_textures_ready", move || {
+                engine().renderer.model_textures_ready(handle.to_bits()) as u8 as f64
+            })
+        }
+
+        // bloom_release_model_textures  [models3d]
+        #[no_mangle]
+        pub extern "C" fn bloom_release_model_textures(handle: f64) {
+            $crate::ffi::guard("bloom_release_model_textures", move || {
+                engine().renderer.release_model_textures(handle.to_bits());
+            })
+        }
+
         // bloom_load_model_async  [models3d]: a handle at once; the model is read on threads
         // and made over frames (crate::models_async).
         #[cfg(feature = "models3d")]
@@ -337,6 +376,7 @@ macro_rules! __bloom_ffi_models {
                 // reusing future model would render the stale geometry.
                 eng.renderer.detach_model_virtual_geometry(handle.to_bits());
                 eng.renderer.evict_model_cache(handle.to_bits());
+                eng.renderer.release_model_textures(handle.to_bits());
                 // The model's own textures go with it. They are most of a
                 // model's memory, and unloading used to keep every one of
                 // them. A scene node still showing one renders white, as

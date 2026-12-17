@@ -764,3 +764,78 @@ fn a_primitive_placed_many_times_stays_one() {
     assert_eq!(model.meshes[0].texture_idx, Some(80), "mapped once");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `raiseModelTextures`: in place without anything drawn, held, let go again, and within the budget.
+#[test]
+fn a_models_textures_come_in_when_asked_for_and_stay_until_released() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let bc = gpu::Features::TEXTURE_COMPRESSION_BC;
+    if !eng.renderer.device_features().contains(bc) {
+        eprintln!("skipped: without BC7 the textures do not stream");
+        return;
+    }
+    let dir = scratch("raise");
+    let images = [1u8, 2].map(|seed| (Ok(bc7(1024, seed)), "image/ktx2", ""));
+    let materials = [0, 1]
+        .map(|i| format!(r#"{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":{i}}}}}}}"#));
+    let materials = materials.each_ref().map(String::as_str);
+    let path = write_model(&dir, "faces.glb", &images, &materials);
+    eng.renderer.set_texture_streaming(256.0);
+    let handle = load_sync(&mut eng, &path);
+    let bits = handle.to_bits();
+    let slots = crate::renderer::texture_raise::streamed_slots_of(eng.models.get(handle).unwrap());
+    assert_eq!(slots.len(), 2);
+
+    /// Ticks until the raise is in place.
+    fn ready(eng: &mut EngineState, bits: u64) {
+        let started = std::time::Instant::now();
+        while !eng.renderer.model_textures_ready(bits) {
+            assert!(started.elapsed().as_secs() < 30, "the raise ends");
+            eng.renderer.texture_streaming_tick();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    let ticks = |eng: &mut EngineState, count: u32| {
+        for _ in 0..count {
+            eng.renderer.texture_streaming_tick();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+
+    let (small, whole) = eng.renderer.texture_streaming_bytes();
+    assert!(small * 4 < whole, "{small} of {whole} at the start");
+    assert!(eng.renderer.model_textures_ready(bits), "nothing asked for");
+
+    eng.renderer.raise_model_textures(bits, slots.clone(), 0);
+    assert!(!eng.renderer.model_textures_ready(bits));
+    ready(&mut eng, bits);
+    assert_eq!(eng.renderer.texture_streaming_bytes(), (whole, whole));
+
+    // Room for one and a half: held, they stay though nothing shows them.
+    let megabytes = |bytes: u64| bytes as f32 / (1024.0 * 1024.0);
+    let little = megabytes(whole / 2 + small);
+    eng.renderer.set_texture_streaming(little);
+    ticks(&mut eng, 60);
+    assert_eq!(eng.renderer.texture_streaming_bytes().0, whole);
+    // Released, they go.
+    eng.renderer.release_model_textures(bits);
+    ticks(&mut eng, 60);
+    let after = eng.renderer.texture_streaming_bytes().0;
+    assert!(
+        after <= whole / 2 + small,
+        "{after} of {whole} after the release"
+    );
+
+    // Asked for again with that budget: done, with what fits.
+    eng.renderer.raise_model_textures(bits, slots, 0);
+    ready(&mut eng, bits);
+    let fitted = eng.renderer.texture_streaming_bytes().0;
+    assert!(
+        fitted > small && fitted <= whole / 2 + small,
+        "{fitted} of {whole}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
