@@ -188,7 +188,8 @@ fn classify(root: &Value) -> Roles {
 /// Encode one RGBA8 level with ARM's reference encoder. Blocks are tuned for
 /// the 8-bit decode the runtime's UNORM formats use, and the error is weighed
 /// in the stored (display-encoded) space for every role. `profile` is what the blocks are sampled as:
-/// `Ldr` through a UNORM format, `LdrSrgb` through an sRGB one.
+/// `Ldr` through a UNORM format, `LdrSrgb` through an sRGB one. With `two_channels` the input is
+/// `(x, x, x, y)`, and the angle of the normal they stand for is weighed.
 pub(crate) fn encode_level(
     rgba: &[u8],
     width: u32,
@@ -196,16 +197,21 @@ pub(crate) fn encode_level(
     block: (u8, u8),
     preset: ctt_astcenc::Preset,
     profile: ctt_astcenc::Profile,
+    two_channels: bool,
 ) -> Result<Vec<u8>, String> {
     use ctt_astcenc::bindings::{astcenc_image, astcenc_type_ASTCENC_TYPE_U8};
     let failed = |error: ctt_astcenc::Error| format!("ASTC encoder: {error:?}");
+    let mut flags = ctt_astcenc::Flags::USE_DECODE_UNORM8;
+    if two_channels {
+        flags |= ctt_astcenc::Flags::MAP_NORMAL;
+    }
     let config = ctt_astcenc::config_init(
         profile,
         u32::from(block.0),
         u32::from(block.1),
         1,
         preset,
-        ctt_astcenc::Flags::USE_DECODE_UNORM8,
+        flags,
     )
     .map_err(failed)?;
     let mut context = ctt_astcenc::Context::new_parallel(&config).map_err(failed)?;
@@ -279,6 +285,7 @@ fn encode_image(
             block,
             preset,
             ctt_astcenc::Profile::Ldr,
+            false,
         )?);
     }
     let compressed = CompressedImage {

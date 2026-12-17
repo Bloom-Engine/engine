@@ -65,6 +65,10 @@ const ENTRIES: &[(&str, &str)] = &[
         "material_indirection.wgsl",
         include_str!("../../../shared/shaders/material_indirection.wgsl"),
     ),
+    (
+        "common/normal_xy.wgsl",
+        include_str!("../../../shared/shaders/common/normal_xy.wgsl"),
+    ),
 ];
 
 /// The single shared source resolver for built-in shaders. Phase 1

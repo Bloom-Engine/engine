@@ -79,7 +79,7 @@ fn block(format: BlockFormat, color: [u8; 4]) -> Vec<u8> {
             bits.to_le_bytes().to_vec()
         }
         // A void extent: one colour, 16 bits a channel.
-        BlockFormat::Astc { .. } => {
+        _ => {
             let head = [0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
             let colour = color.into_iter().flat_map(|value| [value, value]);
             head.into_iter().chain(colour).collect()

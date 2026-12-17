@@ -17,7 +17,7 @@
 //!   bloom-cook texture-store <logical-id> <in> <store> [profile] [texture flags]
 //!   bloom-cook texture-benchmark <in> [texture flags] [--iterations N]
 //!   bloom-cook glb-compress <in.glb> <out.glb> [--astc WxH] [--normal-astc WxH|keep] [--mask-astc WxH] [--quality Q]
-//!   bloom-cook texture-array <out> <layer>... [--linear|--normal] [--family bc,astc] [--quality Q]
+//!   bloom-cook texture-array <out> <layer>... [--linear|--normal|--normal-xy] [--family bc,astc] [--quality Q]
 //!   bloom-cook geometry <in.(glb|gltf)> <out.bgeo> [geometry limits]
 //!   bloom-cook geometry-inspect <in.bgeo>
 //!   bloom-cook geometry-store <logical-id> <in.(glb|gltf)> <store> [profile] [limits]
@@ -330,7 +330,7 @@ fn main() -> ExitCode {
                  [--alpha-coverage N] [--iterations N]"
             );
             eprintln!(
-                "       bloom-cook texture-array <out> <layer>... [--linear|--normal] \
+                "       bloom-cook texture-array <out> <layer>... [--linear|--normal|--normal-xy] \
                  [--family bc,astc] [--quality fast|medium|thorough|exhaustive]\n\
                  \x20        writes <out>.bc.ktx2 and <out>.astc.ktx2; a web package must ship both, \
                  since the browser's device decides which is used"
