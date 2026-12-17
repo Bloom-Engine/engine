@@ -475,6 +475,30 @@ fn static_work(ready: bool, has_new: bool, gone_in_view: bool, rebuild_due: bool
 
 type Bounds = ([f32; 3], [f32; 3]);
 
+/// What one face of a lit cube wants this frame (`draw_faces`).
+#[derive(Default)]
+struct FacePlan {
+    slot: usize,
+    face: usize,
+    waiting_since: u64,
+    gone_in_view: bool,
+    static_entries: Vec<usize>,
+    new_entries: Vec<usize>,
+    dynamic_entries: Vec<usize>,
+}
+
+/// Squared distance from `position` to a caster's box.
+fn box_distance_sq(entry: &ShadowDrawEntry, position: [f32; 3]) -> f32 {
+    let mut distance_sq = 0.0f32;
+    for axis in 0..3 {
+        let outside = (entry.wmin[axis] - position[axis])
+            .max(position[axis] - entry.wmax[axis])
+            .max(0.0);
+        distance_sq += outside * outside;
+    }
+    distance_sq
+}
+
 struct Slot {
     position: [f32; 3],
     range: f32,
@@ -488,6 +512,9 @@ struct Slot {
     /// Movers were drawn into the live layer last time it was touched, so it
     /// must be refreshed from the cache even if none are left.
     live_stale: [bool; FACES],
+    /// The frame since which the face has wanted work it has not had
+    /// (its place in the queue of `draw_faces`).
+    waiting_since: [Option<u64>; FACES],
     last_selected_frame: u64,
     /// The light's reach touches the camera's view this frame.
     in_view: bool,
@@ -619,6 +646,8 @@ pub(crate) struct LocalLightShadows {
     slots: [Option<Slot>; MAX_LIGHTS],
     frame: u64,
     next_rebuild_frame: u64,
+    /// `draw_faces`' plans, kept between frames for their lists.
+    face_plans: Vec<FacePlan>,
     uploaded: Option<Box<SamplingParams>>,
     stats: FrameStats,
     log: bool,
@@ -676,6 +705,7 @@ impl LocalLightShadows {
             slots: std::array::from_fn(|_| None),
             frame: 0,
             next_rebuild_frame: 0,
+            face_plans: Vec::new(),
             uploaded: None,
             stats: FrameStats::default(),
             // 1 = a line of counts whenever they change; 2 = also the moving
@@ -839,6 +869,7 @@ impl LocalLightShadows {
                 static_ready: [false; FACES],
                 drawn: std::array::from_fn(|_| std::collections::HashMap::new()),
                 live_stale: [false; FACES],
+                waiting_since: [None; FACES],
                 last_selected_frame: frame,
                 in_view,
                 light_index: request.light_index,
@@ -941,10 +972,7 @@ impl LocalLightShadows {
         let mut added_draws = 0usize;
         let mut next_rebuild_frame = self.next_rebuild_frame;
         let mut near: Vec<usize> = Vec::new();
-        let mut static_entries: Vec<usize> = Vec::new();
-        let mut new_entries: Vec<usize> = Vec::new();
         let mut current: std::collections::HashSet<u64> = std::collections::HashSet::new();
-        let mut dynamic_entries: Vec<usize> = Vec::new();
         let mut uniform_data: Vec<u8> = Vec::new();
 
         // Draw `entries` into one face. False (nothing recorded) when the
@@ -1039,6 +1067,16 @@ impl LocalLightShadows {
             true
         };
 
+        // First what every face of every lit cube wants this frame; then the
+        // work, the face that has waited longest first. The budgets below
+        // (static faces, added draws, rebuild clock, uniform slots) used to
+        // go in slot order, so the first faces could take every turn and a
+        // later one wait for ever; which slot a light got depended on the
+        // order things loaded, so the same scene could come up with one
+        // look or another from run to run. Oldest first is a queue: a face
+        // that wants work waits behind at most every other face once.
+        let mut plans = std::mem::take(&mut self.face_plans);
+        let mut used = 0usize;
         for (slot_index, slot) in self.slots.iter_mut().enumerate() {
             let Some(slot) = slot.as_mut() else { continue };
             if slot.last_selected_frame != frame {
@@ -1061,20 +1099,12 @@ impl LocalLightShadows {
                         if entry.wmin[0] > entry.wmax[0] {
                             return Some(index);
                         }
-                        // Squared distance from the light to the caster's box.
-                        let mut distance_sq = 0.0f32;
-                        for axis in 0..3 {
-                            let outside = (entry.wmin[axis] - slot.position[axis])
-                                .max(slot.position[axis] - entry.wmax[axis])
-                                .max(0.0);
-                            distance_sq += outside * outside;
-                        }
                         let reach = if entry.dynamic {
                             slot.range * MOVER_REACH
                         } else {
                             slot.range
                         };
-                        (distance_sq <= reach * reach).then_some(index)
+                        (box_distance_sq(entry, slot.position) <= reach * reach).then_some(index)
                     }),
             );
             if self.log_casters && frame % 240 == 0 {
@@ -1082,13 +1112,7 @@ impl LocalLightShadows {
                 // metre of the light itself (a fixture that swallows it).
                 for &index in &near {
                     let entry = &inputs.nodes[index];
-                    let mut distance_sq = 0.0f32;
-                    for axis in 0..3 {
-                        let outside = (entry.wmin[axis] - slot.position[axis])
-                            .max(slot.position[axis] - entry.wmax[axis])
-                            .max(0.0);
-                        distance_sq += outside * outside;
-                    }
+                    let distance_sq = box_distance_sq(entry, slot.position);
                     if entry.dynamic || distance_sq < 1.0 {
                         eprintln!(
                             "bloom: local light at {:?}: caster {:.2} m away, min {:?} max {:?}, {} indices, moving {}, skinned {}",
@@ -1104,12 +1128,17 @@ impl LocalLightShadows {
                 }
             }
             for face in 0..FACES {
-                let layer = slot_index * FACES + face;
-                let planes = &slot.face_planes[face];
-                static_entries.clear();
-                new_entries.clear();
-                dynamic_entries.clear();
+                if used == plans.len() {
+                    plans.push(FacePlan::default());
+                }
+                let plan = &mut plans[used];
+                plan.slot = slot_index;
+                plan.face = face;
+                plan.static_entries.clear();
+                plan.new_entries.clear();
+                plan.dynamic_entries.clear();
                 current.clear();
+                let planes = &slot.face_planes[face];
                 for &index in &near {
                     let entry = &inputs.nodes[index];
                     if entry.wmin[0] <= entry.wmax[0]
@@ -1118,18 +1147,18 @@ impl LocalLightShadows {
                         continue;
                     }
                     if entry.dynamic {
-                        dynamic_entries.push(index);
+                        plan.dynamic_entries.push(index);
                     } else {
-                        static_entries.push(index);
+                        plan.static_entries.push(index);
                         current.insert(entry.sig);
                         if !slot.drawn[face].contains_key(&entry.sig) {
-                            new_entries.push(index);
+                            plan.new_entries.push(index);
                         }
                     }
                 }
                 // A drawn caster that is no longer submitted although its
                 // place is on screen has really gone (see `static_work`).
-                let gone_in_view = slot.drawn[face].len() + new_entries.len() > current.len()
+                plan.gone_in_view = slot.drawn[face].len() + plan.new_entries.len() > current.len()
                     && slot.drawn[face].iter().any(|(signature, bounds)| {
                         !current.contains(signature)
                             && bounds.0[0] <= bounds.1[0]
@@ -1139,130 +1168,165 @@ impl LocalLightShadows {
                                 bounds.1,
                             )
                     });
-                let mut refreshed = false;
-                match static_work(
+                let wants_static = static_work(
                     slot.static_ready[face],
-                    !new_entries.is_empty(),
-                    gone_in_view,
-                    frame >= next_rebuild_frame,
-                ) {
-                    StaticWork::Build
-                        if (build_budget > 0 || slot.moving)
-                            && draw(
-                                encoder,
-                                profiler,
-                                &gpu.maps.cache_face_views[layer],
-                                true,
-                                slot.face_vps[face],
-                                &static_entries,
-                                &mut self.stats,
-                            ) =>
-                    {
-                        build_budget = build_budget.saturating_sub(1);
-                        if slot.static_ready[face] {
-                            next_rebuild_frame = frame + REBUILD_INTERVAL;
-                        }
-                        slot.static_ready[face] = true;
-                        slot.drawn[face].clear();
-                        for &index in &static_entries {
-                            let entry = &inputs.nodes[index];
-                            slot.drawn[face].insert(entry.sig, (entry.wmin, entry.wmax));
-                        }
-                        self.stats.static_faces += 1;
-                        refreshed = true;
+                    !plan.new_entries.is_empty(),
+                    plan.gone_in_view,
+                    true,
+                ) != StaticWork::Nothing;
+                let wants_live =
+                    slot.in_view && (slot.live_stale[face] || !plan.dynamic_entries.is_empty());
+                if wants_static || wants_live {
+                    plan.waiting_since = *slot.waiting_since[face].get_or_insert(frame);
+                    used += 1;
+                } else {
+                    slot.waiting_since[face] = None;
+                }
+            }
+        }
+        plans[..used].sort_by_key(|plan| (plan.waiting_since, plan.slot, plan.face));
+
+        for plan in &plans[..used] {
+            let (slot_index, face) = (plan.slot, plan.face);
+            let slot = self.slots[slot_index].as_mut().expect("planned this frame");
+            let layer = slot_index * FACES + face;
+            let mut refreshed = false;
+            let wanted = static_work(
+                slot.static_ready[face],
+                !plan.new_entries.is_empty(),
+                plan.gone_in_view,
+                true,
+            );
+            let work = static_work(
+                slot.static_ready[face],
+                !plan.new_entries.is_empty(),
+                plan.gone_in_view,
+                frame >= next_rebuild_frame,
+            );
+            match work {
+                StaticWork::Build
+                    if (build_budget > 0 || slot.moving)
+                        && draw(
+                            encoder,
+                            profiler,
+                            &gpu.maps.cache_face_views[layer],
+                            true,
+                            slot.face_vps[face],
+                            &plan.static_entries,
+                            &mut self.stats,
+                        ) =>
+                {
+                    build_budget = build_budget.saturating_sub(1);
+                    if slot.static_ready[face] {
+                        next_rebuild_frame = frame + REBUILD_INTERVAL;
                     }
-                    StaticWork::Add
-                        if added_draws < STATIC_ADDED_DRAWS_PER_FRAME
-                            && draw(
-                                encoder,
-                                profiler,
-                                &gpu.maps.cache_face_views[layer],
-                                false,
-                                slot.face_vps[face],
-                                &new_entries,
-                                &mut self.stats,
-                            ) =>
-                    {
-                        added_draws += new_entries.len();
-                        for &index in &new_entries {
-                            let entry = &inputs.nodes[index];
-                            slot.drawn[face].insert(entry.sig, (entry.wmin, entry.wmax));
-                        }
-                        self.stats.added_faces += 1;
-                        refreshed = true;
+                    slot.static_ready[face] = true;
+                    slot.drawn[face].clear();
+                    for &index in &plan.static_entries {
+                        let entry = &inputs.nodes[index];
+                        slot.drawn[face].insert(entry.sig, (entry.wmin, entry.wmax));
                     }
-                    _ => {}
+                    self.stats.static_faces += 1;
+                    refreshed = true;
                 }
-                if !slot.static_ready[face] {
-                    continue;
+                StaticWork::Add
+                    if added_draws < STATIC_ADDED_DRAWS_PER_FRAME
+                        && draw(
+                            encoder,
+                            profiler,
+                            &gpu.maps.cache_face_views[layer],
+                            false,
+                            slot.face_vps[face],
+                            &plan.new_entries,
+                            &mut self.stats,
+                        ) =>
+                {
+                    added_draws += plan.new_entries.len();
+                    for &index in &plan.new_entries {
+                        let entry = &inputs.nodes[index];
+                        slot.drawn[face].insert(entry.sig, (entry.wmin, entry.wmax));
+                    }
+                    self.stats.added_faces += 1;
+                    refreshed = true;
                 }
-                if !slot.in_view {
-                    // Nothing this light reaches is on screen: keep its
-                    // cache warm (above) and leave the movers for its return.
-                    slot.live_stale[face] = true;
-                    continue;
-                }
-                if !(refreshed || slot.live_stale[face] || !dynamic_entries.is_empty()) {
-                    continue;
-                }
+                _ => {}
+            }
+            // Static work wanted and not done (the budget, the uniform slots
+            // or the rebuild clock): the face keeps its place in the queue.
+            let mut served = wanted == StaticWork::Nothing || refreshed;
+            let dynamic_entries = &plan.dynamic_entries;
+            if !slot.static_ready[face] {
+                slot.waiting_since[face] = Some(plan.waiting_since);
+                continue;
+            }
+            if !slot.in_view {
+                // Nothing this light reaches is on screen: keep its
+                // cache warm (above) and leave the movers for its return.
+                slot.live_stale[face] = true;
+            } else if refreshed || slot.live_stale[face] || !dynamic_entries.is_empty() {
                 // Rigid movers alone (a spinning pickup) are redrawn every
                 // other frame; a face with a skinned character in it, every
                 // frame. Faces alternate so the work is spread evenly.
-                if !refreshed
+                let skip_alternate = !refreshed
                     && !dynamic_entries.is_empty()
                     && (frame + layer as u64) % 2 == 1
                     && !dynamic_entries
                         .iter()
-                        .any(|&index| inputs.nodes[index].skinned)
-                {
-                    continue;
-                }
-                if draw_cursor.get() + dynamic_entries.len() > DRAW_SLOTS {
-                    // Out of slots: the live layer keeps last frame's movers.
-                    continue;
-                }
-                encoder.copy_texture_to_texture(
-                    gpu::TexelCopyTextureInfo {
-                        texture: &gpu.maps.cache,
-                        mip_level: 0,
-                        origin: gpu::Origin3d {
-                            x: 0,
-                            y: 0,
-                            z: layer as u32,
+                        .any(|&index| inputs.nodes[index].skinned);
+                if skip_alternate {
+                    // Its alternate frame: served as planned.
+                } else if draw_cursor.get() + dynamic_entries.len() > DRAW_SLOTS {
+                    // Out of slots: the live layer keeps last frame's movers,
+                    // and the face goes early next frame.
+                    served = false;
+                } else {
+                    encoder.copy_texture_to_texture(
+                        gpu::TexelCopyTextureInfo {
+                            texture: &gpu.maps.cache,
+                            mip_level: 0,
+                            origin: gpu::Origin3d {
+                                x: 0,
+                                y: 0,
+                                z: layer as u32,
+                            },
+                            aspect: gpu::TextureAspect::All,
                         },
-                        aspect: gpu::TextureAspect::All,
-                    },
-                    gpu::TexelCopyTextureInfo {
-                        texture: &gpu.maps.live,
-                        mip_level: 0,
-                        origin: gpu::Origin3d {
-                            x: 0,
-                            y: 0,
-                            z: layer as u32,
+                        gpu::TexelCopyTextureInfo {
+                            texture: &gpu.maps.live,
+                            mip_level: 0,
+                            origin: gpu::Origin3d {
+                                x: 0,
+                                y: 0,
+                                z: layer as u32,
+                            },
+                            aspect: gpu::TextureAspect::All,
                         },
-                        aspect: gpu::TextureAspect::All,
-                    },
-                    gpu::Extent3d {
-                        width: gpu.maps.resolution,
-                        height: gpu.maps.resolution,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                slot.live_stale[face] = !dynamic_entries.is_empty();
-                if !dynamic_entries.is_empty() {
-                    draw(
-                        encoder,
-                        profiler,
-                        &gpu.maps.live_face_views[layer],
-                        false,
-                        slot.face_vps[face],
-                        &dynamic_entries,
-                        &mut self.stats,
+                        gpu::Extent3d {
+                            width: gpu.maps.resolution,
+                            height: gpu.maps.resolution,
+                            depth_or_array_layers: 1,
+                        },
                     );
-                    self.stats.dynamic_faces += 1;
+                    slot.live_stale[face] = !dynamic_entries.is_empty();
+                    if !dynamic_entries.is_empty() {
+                        draw(
+                            encoder,
+                            profiler,
+                            &gpu.maps.live_face_views[layer],
+                            false,
+                            slot.face_vps[face],
+                            dynamic_entries,
+                            &mut self.stats,
+                        );
+                        self.stats.dynamic_faces += 1;
+                    }
                 }
             }
-            if slot.static_ready.iter().all(|ready| *ready) {
+            slot.waiting_since[face] = (!served).then_some(plan.waiting_since);
+        }
+        self.face_plans = plans;
+        for slot in self.slots.iter_mut().flatten() {
+            if slot.last_selected_frame == frame && slot.static_ready.iter().all(|ready| *ready) {
                 slot.strength = (slot.strength + 1.0 / FADE_FRAMES).min(1.0);
             }
         }

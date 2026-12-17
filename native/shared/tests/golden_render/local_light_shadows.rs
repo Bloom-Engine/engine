@@ -301,3 +301,116 @@ fn a_skinned_caster_past_the_first_joint_page_shadows_from_a_local_light() {
         );
     }
 }
+
+/// Two shadowed lamps share the turns to redraw a cube face. Near lamp A a
+/// box comes and goes (gone whenever the rebuild clock comes round, so A's
+/// face asks for a redraw on every turn); near lamp B a
+/// box is taken away once. When the turns went in slot order, A's face took
+/// every one and B kept the shadow of the box that was gone, for ever. B must
+/// come out as a cube drawn afresh from the final scene draws it.
+#[test]
+fn a_face_waiting_for_its_redraw_gets_its_turn() {
+    let Some((mut eng, _)) = try_engine_rt().expect("a high-tier GPU device") else {
+        eprintln!("skip: no high-tier GPU device");
+        return;
+    };
+    eng.renderer.set_shadows_enabled(true);
+    if !eng.renderer.set_local_light_shadows(2, 256) {
+        eprintln!("skip: this device does not carry local-light shadows");
+        return;
+    }
+    if !eng.renderer.local_light_shadows_on_scene_models() {
+        eprintln!("skip: the scene shader does not sample local-light shadows here");
+        return;
+    }
+    let mut add = |color: [f32; 4], transform: [[f32; 4]; 4]| {
+        let (vertices, indices) = cube_verts(0.5, color);
+        let node = eng.scene.create_node();
+        eng.scene.update_geometry(node, vertices, indices);
+        eng.scene.set_transform(node, transform);
+        node
+    };
+    add(
+        [0.5, 0.5, 0.5, 1.0],
+        placed(20.0, 0.2, 20.0, 0.0, -0.1, 0.0),
+    );
+    // A is nearer the camera, so it is ranked (and placed) first.
+    let blinking = add([0.6, 0.6, 0.6, 1.0], placed(1.0, 1.0, 1.0, -2.5, 0.5, 2.0));
+    let taken = add([0.6, 0.6, 0.6, 1.0], placed(1.0, 1.0, 1.0, 4.0, 0.5, 0.0));
+
+    let mut frame = 0u32;
+    let mut shoot = |eng: &mut EngineState, frames: u32, blink: bool| {
+        let mut shot = 0u32;
+        render(eng, frames, |eng| {
+            frame += 1;
+            shot += 1;
+            // Three frames there, three gone: a caster is only taken for a
+            // mover on the frame it appears, so from its second frame it is
+            // in the face's drawing, and gone it asks for a redraw. Six
+            // frames divide the rebuild clock's 30, so it is gone each time
+            // the clock comes round. It stays for the last frames of every
+            // shot, so the pictures agree about it.
+            eng.scene.set_visible(
+                blinking,
+                !blink || shot + 3 > frames || (frame / 3) % 2 == 0,
+            );
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 40.0, 255.0);
+            r.begin_mode_3d(0.0, 8.0, 9.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 60.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.02);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+            r.add_point_light_with_shadow(-4.0, 2.5, 2.0, 5.0, 1.0, 1.0, 1.0, 12.0);
+            r.add_point_light_with_shadow(4.0, 2.5, -2.0, 5.0, 1.0, 1.0, 1.0, 12.0);
+        })
+        .2
+    };
+
+    let before = shoot(&mut eng, 90, true);
+    eng.scene.set_visible(taken, false);
+    // Four turns of the rebuild clock and a half: B's face must have had one.
+    let after = shoot(&mut eng, 140, true);
+    // The reference: maps made anew (another size and back), every face
+    // drawn from the final scene.
+    assert!(eng.renderer.set_local_light_shadows(2, 512));
+    assert!(eng.renderer.set_local_light_shadows(2, 256));
+    let reference = shoot(&mut eng, 40, false);
+
+    // Where taking the box away changed the picture: the box and its shadow.
+    let changed: Vec<bool> = before
+        .chunks_exact(4)
+        .zip(reference.chunks_exact(4))
+        .map(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 24))
+        .collect();
+    let pixels = changed.iter().filter(|c| **c).count();
+    let (mut off, mut stale) = (0.0f64, 0usize);
+    for (index, selected) in changed.iter().enumerate() {
+        if !selected {
+            continue;
+        }
+        let at = index * 4;
+        let to_reference: u32 = (0..3)
+            .map(|c| u32::from(after[at + c].abs_diff(reference[at + c])))
+            .sum();
+        let to_before: u32 = (0..3)
+            .map(|c| u32::from(after[at + c].abs_diff(before[at + c])))
+            .sum();
+        off += f64::from(to_reference) / 3.0;
+        if to_before < to_reference {
+            stale += 1;
+        }
+    }
+    let off = off / pixels.max(1) as f64;
+    eprintln!(
+        "face turns: {pixels} pixels changed with the box; after the wait they are {off:.1} \
+         of 255 from a fresh drawing, {stale} still nearer the old one"
+    );
+    assert!(
+        pixels > 200,
+        "taking the box away changed only {pixels} pixels"
+    );
+    assert!(
+        off < 3.0 && stale * 20 < pixels,
+        "lamp B kept the shadow of a box that is gone: {off:.1} of 255 from a fresh drawing, \
+         {stale} of {pixels} pixels nearer the old picture"
+    );
+}
