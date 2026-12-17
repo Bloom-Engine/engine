@@ -53,7 +53,7 @@ fn vertex_is_skinned(vertex: &Vertex3D) -> bool {
 }
 
 fn mesh_is_skinned(mesh: &MeshData) -> bool {
-    (0..mesh.vertices.len()).any(|i| mesh.vertices.weight(i).iter().sum::<f32>() > 0.01)
+    mesh.vertices.any_skin()
 }
 
 pub(super) fn shared_or_owned_instance(
@@ -193,6 +193,22 @@ pub(super) fn share_scene_mesh_instances(
     )
 }
 
+/// The box `minimum` to `maximum`, grown by a mesh's vertices as they are placed.
+pub(super) fn grow_bounds(
+    minimum: &mut [f32; 3],
+    maximum: &mut [f32; 3],
+    mesh: &MeshData,
+    transform: &[[f32; 4]; 4],
+) {
+    for vertex in mesh.vertices.positions() {
+        let position = mat4_transform_point(transform, vertex);
+        for axis in 0..3 {
+            minimum[axis] = minimum[axis].min(position[axis]);
+            maximum[axis] = maximum[axis].max(position[axis]);
+        }
+    }
+}
+
 pub(super) fn model_bounds(
     meshes: &[Arc<MeshData>],
     transforms: &[[[f32; 4]; 4]],
@@ -204,13 +220,7 @@ pub(super) fn model_bounds(
             .get(index)
             .copied()
             .unwrap_or(crate::renderer::IDENTITY_MAT4);
-        for vertex in mesh.vertices.positions() {
-            let position = mat4_transform_point(&transform, vertex);
-            for axis in 0..3 {
-                minimum[axis] = minimum[axis].min(position[axis]);
-                maximum[axis] = maximum[axis].max(position[axis]);
-            }
-        }
+        grow_bounds(&mut minimum, &mut maximum, mesh, &transform);
     }
     if meshes.is_empty() {
         ([0.0; 3], [0.0; 3])

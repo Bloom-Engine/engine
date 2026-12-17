@@ -609,7 +609,7 @@ macro_rules! __bloom_ffi_scene {
         pub extern "C" fn bloom_scene_node_index_count(handle: f64) -> f64 {
             $crate::ffi::guard("bloom_scene_node_index_count", move || {
                 match engine().scene.nodes.get(handle) {
-                    Some(node) => node.indices().len() as f64,
+                    Some(node) => node.index_count() as f64,
                     None => -1.0,
                 }
             })
@@ -813,7 +813,8 @@ macro_rules! __bloom_ffi_scene {
         ) {
             $crate::ffi::guard("bloom_scene_subtract_box", move || {
                 let eng = engine();
-                if let Some(node) = eng.scene.nodes.get(handle) {
+                let node = eng.scene.nodes.get(handle);
+                if let Some(node) = node.filter(|node| node.readable("cutting a box out")) {
                     let current = $crate::geometry::GeometryData {
                         vertices: node.vertices().into_owned(),
                         indices: node.indices().to_vec(),

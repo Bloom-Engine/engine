@@ -84,7 +84,7 @@ pub fn raycast_scene(scene: &SceneGraph, origin: &[f32; 3], direction: &[f32; 3]
     let mut best_dist = f32::MAX;
 
     for (handle, node) in scene.nodes.iter() {
-        if !node.visible || node.indices().is_empty() {
+        if !node.visible || node.index_count() == 0 || !node.readable("picking") {
             continue;
         }
 
@@ -163,7 +163,7 @@ pub fn raycast_scene_all(
     let mut results: Vec<PickResult> = Vec::new();
 
     for (handle, node) in scene.nodes.iter() {
-        if !node.visible || node.indices().is_empty() {
+        if !node.visible || node.index_count() == 0 || !node.readable("picking") {
             continue;
         }
 

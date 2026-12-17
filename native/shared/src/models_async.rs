@@ -873,12 +873,18 @@ impl AsyncModels {
                 spent += cost;
                 made_any |= cost > 0;
             }
-            self.finish(bits, models, scene);
+            self.finish(bits, models, renderer, scene);
         }
         renderer.shared_import_end(true);
     }
 
-    fn finish(&mut self, bits: u64, models: &mut ModelManager, scene: &mut SceneGraph) {
+    fn finish(
+        &mut self,
+        bits: u64,
+        models: &mut ModelManager,
+        renderer: &Renderer,
+        scene: &mut SceneGraph,
+    ) {
         let Some(pending) = self.pending.remove(&bits) else {
             return;
         };
@@ -888,6 +894,7 @@ impl AsyncModels {
         };
         let mut model = *model;
         remap_textures(&mut model, &slots);
+        model.release_cpu_geometry(renderer);
         models.remember_source(&pending.path, pending.source, &model);
         let handle = f64::from_bits(bits);
         if models.models.fill(handle, model) {

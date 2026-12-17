@@ -378,7 +378,7 @@ impl Renderer {
                     || !node.cast_shadow
                     || node.material.alpha_mode == MaterialAlphaMode::Blend
                     || (self.imported_refraction_enabled && node.material.transmission.is_active())
-                    || node.indices().is_empty()
+                    || node.index_count() == 0
                 {
                     continue;
                 }
@@ -774,7 +774,7 @@ impl Renderer {
                     if !node.visible
                         || node.gi_only
                         || !node.receive_shadow
-                        || node.indices().is_empty()
+                        || node.index_count() == 0
                         || node.gpu_vb.is_none()
                         || node.gpu_ib.is_none()
                     {

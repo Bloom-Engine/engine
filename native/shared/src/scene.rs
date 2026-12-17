@@ -812,7 +812,7 @@ impl SceneGraph {
     /// have been through since its geometry and material last changed.
     pub fn node_gpu_ready(&self, handle: f64) -> bool {
         self.nodes.get(handle).is_none_or(|node| {
-            node.indices().is_empty()
+            node.index_count() == 0
                 || (node.gpu_vb.is_some()
                     && node.gpu_ib.is_some()
                     && !node.geo_dirty
@@ -822,9 +822,9 @@ impl SceneGraph {
 
     /// Bytes of vertex and index data the node uploads when first prepared.
     pub fn node_upload_bytes(&self, handle: f64) -> usize {
-        self.nodes.get(handle).map_or(0, |node| {
-            node.vertex_count() * 96 + node.indices().len() * 4
-        })
+        self.nodes
+            .get(handle)
+            .map_or(0, |node| node.vertex_count() * 96 + node.index_count() * 4)
     }
 
     /// A node that starts hidden. Unlike `create_node` followed by
@@ -1171,7 +1171,8 @@ impl SceneGraph {
             next_node += 1;
             if !node.visible
                 || node.vertex_count() == 0
-                || node.indices().is_empty()
+                || node.index_count() == 0
+                || !node.readable("the software light field")
                 || (exclude_physical_transmission && node.material.has_gi_transmission())
             {
                 continue;
@@ -1381,18 +1382,7 @@ impl SceneGraph {
         let Some(node) = self.nodes.get_mut(handle) else {
             return;
         };
-        let mut bmin = [f32::MAX; 3];
-        let mut bmax = [f32::MIN; 3];
-        for position in mesh.vertices.positions() {
-            for axis in 0..3 {
-                bmin[axis] = bmin[axis].min(position[axis]);
-                bmax[axis] = bmax[axis].max(position[axis]);
-            }
-        }
-        if mesh.vertices.is_empty() {
-            bmin = [0.0; 3];
-            bmax = [0.0; 3];
-        }
+        let (bmin, bmax) = mesh.vertices.bounds();
         let had_secondary = node.secondary_tex_coords().is_some();
         let has_secondary = mesh.secondary_tex_coords.is_some();
         if had_secondary != has_secondary {
@@ -1606,7 +1596,7 @@ impl SceneGraph {
                 node.visible
                     && !node.gi_only
                     && node.render_layer == 0
-                    && !node.indices().is_empty()
+                    && node.index_count() != 0
                     && node.material.alpha_cutoff <= 0.0
                     && node.material.alpha_mode != MaterialAlphaMode::Blend
                     && !(imported_refraction_enabled && node.material.transmission.is_active())
@@ -1653,7 +1643,7 @@ impl SceneGraph {
                     lod.gpu_geometry = None;
                 }
             }
-            if node.indices().is_empty() {
+            if node.index_count() == 0 {
                 if let Some(old_key) = node.gpu_geometry_key.take() {
                     release_scene_geometry(shared_gpu_geometry, retired_gpu_geometry, old_key);
                 }
@@ -1662,7 +1652,7 @@ impl SceneGraph {
             if residency::hidden_and_due(node, hidden_residency) {
                 residency::release(node, shared_gpu_resources);
             }
-            if !(node.visible || node.warm) || node.indices().is_empty() {
+            if !(node.visible || node.warm) || node.index_count() == 0 {
                 continue;
             }
             if !reshow.admit_upload(node, device, queue) {
@@ -1804,7 +1794,7 @@ impl SceneGraph {
                         lod.gpu_vb = Some(vertex);
                         lod.gpu_vb_layout = layout;
                         lod.gpu_ib = Some(index);
-                        lod.gpu_index_count = mesh.indices.len() as u32;
+                        lod.gpu_index_count = mesh.index_count() as u32;
                     } else {
                         let layout = VertexLayout::for_vertices(&lod.vertices);
                         lod.gpu_vb_layout = layout;
@@ -1845,6 +1835,7 @@ impl SceneGraph {
                     && lod.gpu_geometry.is_none()
                     && !lod.gpu_geometry_refused
                 {
+                    // (geometry on the GPU alone stays in its own buffers: no indices here)
                     let (vertex_count, indices) = match lod.shared.as_ref() {
                         Some(mesh) => (mesh.vertices.len(), &mesh.indices[..]),
                         None => (lod.vertices.len(), &lod.indices[..]),
@@ -1892,7 +1883,7 @@ impl SceneGraph {
             let mut node_key: Option<SceneGeometryKey> = None;
             if geometry_changed || node.gpu_vb.is_none() {
                 let resource_key =
-                    (node.vertex_count() != 0 && !node.indices().is_empty()).then(|| {
+                    (node.vertex_count() != 0 && node.index_count() != 0).then(|| {
                         *node_key.get_or_insert_with(|| node_geometry_key(node, shared_mesh_cache))
                     });
                 if node.gpu_resource_key != resource_key {
@@ -1956,7 +1947,11 @@ impl SceneGraph {
                 } else {
                     gpu::BufferUsages::INDEX | gpu::BufferUsages::STORAGE
                 };
-                if !reused_resources && resource_key.is_some() {
+                if let Some(geometry) = node.gpu_only().filter(|_| !reused_resources).cloned() {
+                    node.gpu_vb_layout = geometry.layout;
+                    node.gpu_vb = Some(geometry.vertex.clone());
+                    node.gpu_ib = Some(geometry.index.clone());
+                } else if !reused_resources && resource_key.is_some() {
                     let build_started = crate::Instant::now();
                     let layout = node.vertex_layout();
                     node.gpu_vb_layout = layout;
@@ -1982,11 +1977,11 @@ impl SceneGraph {
                     use std::sync::atomic::Ordering::Relaxed;
                     PREPARE_DETAIL[0].fetch_add(1, Relaxed);
                     PREPARE_DETAIL[1]
-                        .fetch_add((vertex_bytes + node.indices().len() * 4) as u64, Relaxed);
+                        .fetch_add((vertex_bytes + node.index_count() * 4) as u64, Relaxed);
                     PREPARE_DETAIL[2]
                         .fetch_add(build_started.elapsed().as_micros() as u64, Relaxed);
                 }
-                node.gpu_index_count = node.indices().len() as u32;
+                node.gpu_index_count = node.index_count() as u32;
                 node.gpu_vertex_count = node.vertex_count() as u32;
                 node.geo_dirty = false;
                 residency::note_reupload(node, reused_resources);
@@ -1999,7 +1994,7 @@ impl SceneGraph {
                 // BLAS / TLAS is built. BLAS + per-mesh SDF bake
                 // remain hw-rt-gated because only the HW trace reads
                 // those (and the per-mesh SDFs are currently dormant).
-                if !node.indices().is_empty() {
+                if node.index_count() != 0 {
                     let n_sum = node.normal_sum();
                     let world_transform = node.world_transform();
                     let t = &world_transform;
@@ -2179,7 +2174,7 @@ impl SceneGraph {
             // Main/depth GPU submission uses one deduplicated arena slice.
             // The legacy buffers above deliberately stay alive for secondary
             // passes, which makes this an additive and reversible fast path.
-            if geometry_changed && (node.vertex_count() == 0 || node.indices().is_empty()) {
+            if geometry_changed && (node.vertex_count() == 0 || node.index_count() == 0) {
                 if let Some(old_key) = node.gpu_geometry_key.take() {
                     release_scene_geometry(shared_gpu_geometry, retired_gpu_geometry, old_key);
                 }
@@ -2191,8 +2186,9 @@ impl SceneGraph {
             if gpu_driven.enabled()
                 && gpu_driven_scene_active
                 && (geometry_changed || (node.gpu_geometry.is_none() && !node.gpu_geometry_refused))
+                && node.gpu_only().is_none()
                 && node.vertex_count() != 0
-                && !node.indices().is_empty()
+                && node.index_count() != 0
             {
                 let key =
                     *node_key.get_or_insert_with(|| node_geometry_key(node, shared_mesh_cache));
@@ -2340,7 +2336,7 @@ impl SceneGraph {
         // the memcpy into scratch.
         let mut max_byte_offset: usize = 0;
         for (_handle, node) in self.nodes.iter_mut() {
-            if !(node.visible || node.warm) || node.indices().is_empty() {
+            if !(node.visible || node.warm) || node.index_count() == 0 {
                 continue;
             }
             if !node.visible && node.gpu_uniform_bg.is_some() {
@@ -2450,7 +2446,7 @@ impl SceneGraph {
             if !replaced.is_empty() && node.material.shows_any_texture(&replaced) {
                 node.mat_dirty = true;
             }
-            if !(node.visible || node.warm) || node.indices().is_empty() {
+            if !(node.visible || node.warm) || node.index_count() == 0 {
                 continue;
             }
             let material_changed = node.mat_dirty;
@@ -2840,7 +2836,7 @@ impl SceneGraph {
             if !node.visible
                 || node.render_layer != render_layer
                 || node.gi_only
-                || node.indices().is_empty()
+                || node.index_count() == 0
                 // Retained culling is prepared from the world depth/Hi-Z
                 // history. Camera-space overlays use an independent depth
                 // attachment and must not inherit those world-only results.

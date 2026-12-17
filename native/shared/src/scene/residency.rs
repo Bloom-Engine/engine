@@ -130,7 +130,11 @@ pub(super) fn hidden_and_due(node: &mut SceneNode, limit: u32) -> bool {
     due(node.hidden_frames, limit)
 }
 
+/// (0 for a model mesh that is on the GPU alone: the model holds its buffers, not the node)
 fn geometry_bytes(node: &SceneNode) -> u64 {
+    if node.gpu_only().is_some() {
+        return 0;
+    }
     u64::from(node.gpu_vertex_count) * node.gpu_vb_layout.stride()
         + u64::from(node.gpu_index_count) * 4
 }
@@ -202,7 +206,7 @@ impl Reshow {
         device: &gpu::Device,
         queue: &gpu::Queue,
     ) -> bool {
-        let uploads = node.gpu_vb.is_none() || node.geo_dirty;
+        let uploads = (node.gpu_vb.is_none() || node.geo_dirty) && node.gpu_only().is_none();
         if uploads && node.visible {
             crate::upload_gate::relieve(device, queue);
         }
@@ -221,7 +225,7 @@ impl Reshow {
         if node.visible || !node.reshown || node.gpu_vb.is_some() {
             return true;
         }
-        let t = (node.indices().len() / 3) as u64;
+        let t = (node.index_count() / 3) as u64;
         if self.uploaded > 0 && self.uploaded + t > self.budget {
             self.warm_pending += 1;
             return false;
