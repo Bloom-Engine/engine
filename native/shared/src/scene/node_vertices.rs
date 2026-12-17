@@ -58,7 +58,7 @@ impl SceneNode {
     }
 
     /// Whether the vertices and indices can be read. If not, says once that `what` goes without.
-    pub fn readable(&self, what: &str) -> bool {
+    pub fn readable(&self, what: &'static str) -> bool {
         let gone = self.gpu_only().is_some();
         if gone {
             crate::models::warn_gone(what);
