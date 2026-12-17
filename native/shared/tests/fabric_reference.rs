@@ -404,6 +404,10 @@ fn render_the_reference_cases() {
         eng.renderer
             .set_fabric_detail(level.parse().expect("FABRIC_REF_DETAIL=0..2"));
     }
+    // (FABRIC_REF_ONE_LEVEL=1: level 2 at every distance, where it would go over to level 1)
+    if std::env::var("FABRIC_REF_ONE_LEVEL").is_ok_and(|o| o == "1") {
+        eng.renderer.set_fabric_level_by_size(false);
+    }
     if std::env::var("FABRIC_REF_FACET_SHADE").is_ok_and(|s| s == "0") {
         eng.renderer.set_fabric_facet_shading(false);
     }

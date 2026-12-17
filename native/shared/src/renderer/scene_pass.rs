@@ -719,11 +719,12 @@ impl Renderer {
                                         wmin,
                                         wmax,
                                     );
+                                let fine = self.fabric_fine(cmd.uniform_slot);
                                 let key = (
                                     layered_material.is_some(),
                                     layered_uv1,
                                     mesh.skin_mask.is_some(),
-                                    (fabric.is_some(), lamps),
+                                    (fabric.is_some(), lamps, fine > 0.0, fine >= 1.0),
                                     tiled,
                                     draw.layout,
                                 );
@@ -740,8 +741,7 @@ impl Renderer {
                                         ));
                                     } else if fabric.is_some() {
                                         pass.set_pipeline(
-                                            self.fabric_layer
-                                                .pipeline(lamps, cached_prepassed)
+                                            self.fabric_pipeline(lamps, fine, cached_prepassed)
                                                 .get(draw.layout),
                                         );
                                     } else if mesh.skin_mask.is_some() {
