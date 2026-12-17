@@ -62,8 +62,8 @@ export { setSceneCovered, isSceneReady, setCoverWarmupFrames, setCoverBudgets } 
 export { setSkyRebakeThreshold, setShadowLightHold } from './core/light_thresholds';
 // Skinned meshes in the ray scene (core/ray_skin.ts).
 export { setRaySkinCut } from './core/ray_skin';
-// How fast new meshes join the ray scene (core/ray_scene.ts).
-export { setBlasBuildTriangleBudget, getBlasPending } from './core/ray_scene';
+// Whether the ray scene is kept, and how fast new meshes join it (core/ray_scene.ts).
+export { setRayScene, setBlasBuildTriangleBudget, getBlasPending } from './core/ray_scene';
 // The platform upscaler, MetalFX on Apple (core/upscaler.ts).
 export { setPlatformUpscaler } from './core/upscaler';
 

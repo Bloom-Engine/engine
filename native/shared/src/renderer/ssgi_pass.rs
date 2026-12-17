@@ -64,7 +64,7 @@ impl Renderer {
     pub(super) fn traced_gi_flag(&self) -> f32 {
         let traced = self.traced_gi
             && self.ssgi_enabled
-            && self.hw_rt_enabled
+            && self.ray_scene_wanted()
             && (self.pt_pipeline.is_some() || self.probe_trace_hw_pipeline.is_some());
         if traced {
             1.0

@@ -298,7 +298,7 @@ impl Renderer {
     /// layer is drawn. Scene preparation has run (`EngineState::end_frame`).
     pub(crate) fn covered_frame(&mut self, scene: &mut crate::scene::SceneGraph) {
         self.texture_streaming_observe_scene(scene);
-        if self.hw_rt_enabled {
+        if self.ray_scene_wanted() {
             let mut encoder = self
                 .device
                 .create_command_encoder(&gpu::CommandEncoderDescriptor {

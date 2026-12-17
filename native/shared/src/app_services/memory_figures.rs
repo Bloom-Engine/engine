@@ -67,6 +67,9 @@ pub fn log_line() -> String {
         kind("vertices", Kind::VertexBuffer),
         kind("indices", Kind::IndexBuffer),
         kind("staging", Kind::Staging),
+        // the ray scene, kept while SSGI is off once it was built (renderer/ray_scene_switch.rs)
+        kind("blas", Kind::Blas),
+        kind("tlas", Kind::Tlas),
     ]
     .concat()
 }

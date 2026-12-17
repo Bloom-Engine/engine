@@ -141,6 +141,12 @@ pub fn bloom_set_bounce_terms(ground: f64, wall: f64) -> f64 {
     engine().renderer.set_bounce_terms(ground, wall);
     1.0
 }
+/// No ray queries in a browser: there is no ray scene to keep.
+#[wasm_bindgen]
+pub fn bloom_set_ray_scene(_on: f64) -> f64 {
+    0.0
+}
+
 #[wasm_bindgen]
 pub fn bloom_set_traced_gi(on: f64) -> f64 {
     engine().renderer.set_traced_gi(on != 0.0);
