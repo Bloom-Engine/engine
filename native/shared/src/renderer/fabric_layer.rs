@@ -1018,8 +1018,10 @@ fn with_lamp_copy(source: &str) -> String {
     let lamp = replace_once(
         &lamp,
         "    } else if (strand_strength < 0.0) {\n        specular += -strand_strength * sqrt(diffuse_color) * pow(1.0-n_dot_v, 2.0) * 0.32;\n    }",
-        "    }\n    specular = specular * fabric_kept + fabric_plain_fuzz;",
+        "    }\n    specular += fabric_plain_fuzz;",
     );
+    // (nor what the sun's reflection has besides: each read in the lamps' loop costs per lamp)
+    let lamp = lamp.replace("fabric_masking(alpha2)", "alpha2");
     format!("{}{}\n{}", &source[..end], lamp, &source[end..])
 }
 
@@ -1106,7 +1108,7 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
     #[cfg(not(test))]
     let by_flag = false;
     if with_mr {
-        // (before the copy: the lamps' reflection is masked the same way)
+        // (the sun's: the lamps' copy takes it out again)
         source = replace_once(
             &source,
             "authored_f0);\n    let d = d_ggx(n_dot_h, alpha2);\n    let vis = v_smith_ggx_correlated(n_dot_l, n_dot_v, alpha2);",

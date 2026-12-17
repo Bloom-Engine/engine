@@ -325,12 +325,14 @@ fn fabric_n_dot_l(n: vec3<f32>, l: vec3<f32>) -> f32 {
 }
 
 // The garment's roughness with the fabric's variation about its own mean, and the normal map's
-// lost spread.
+// lost spread: half of it, as the spread is the sum of two directions' and a lobe is as wide in
+// each. (One such lobe against the sum over the texels, six real fabrics under 18 lights and
+// views each: 11 % off with half of it, 15 % with all, 24 % with none.)
 fn fabric_roughness(roughness: f32) -> f32 {
     let r = clamp(roughness * fabric_roughness_scale, 0.045, 1.0);
     let alpha = r * r;
     fabric_alpha2 = alpha * alpha;
-    return sqrt(sqrt(clamp(alpha * alpha + fabric_variance, 0.0, 1.0)));
+    return sqrt(sqrt(clamp(alpha * alpha + 0.5 * fabric_variance, 0.0, 1.0)));
 }
 
 // The roughness that masks the reflection: the yarns' own. (Their spread turns facets about and
