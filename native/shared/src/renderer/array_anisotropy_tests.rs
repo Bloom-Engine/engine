@@ -17,9 +17,11 @@ use crate::renderer::Renderer;
 const GROUND: u64 = 0x7AA5_5101;
 const LAYERS: u32 = 4;
 
-/// Three layers blended over the ground, albedo and normal of each: six samples a pixel.
+/// Three layers blended over the ground, albedo and normal of each: six samples a pixel, taken REPEAT
+/// times at places of their own (the measurement's way above the noise; the pictures take them once).
 const SHADER: &str = r#"
 #include "material_abi.wgsl"
+const REPEAT: i32 = 1;
 struct VsOut {
   @builtin(position) clip: vec4<f32>,
   @location(0) world: vec3<f32>,
@@ -39,10 +41,12 @@ fn fs_main(in: VsOut) -> OpaqueOut {
   let count = i32(textureNumLayers(albedo_array));
   var color = vec3<f32>(0.0);
   var slope = vec2<f32>(0.0);
-  for (var i = 0; i < 3; i = i + 1) {
-    let layer = i % count;
-    color += share[i] * textureSample(albedo_array, albedo_array_samp, uv, layer).rgb;
-    slope += share[i] * (textureSample(normal_array, albedo_array_samp, uv, layer).rg * 2.0 - 1.0);
+  for (var i = 0; i < 3 * REPEAT; i = i + 1) {
+    let layer = (i % 3) % count;
+    let at = uv + f32(i / 3) * vec2<f32>(0.37, 0.61);
+    let weight = share[i % 3] / f32(REPEAT);
+    color += weight * textureSample(albedo_array, albedo_array_samp, at, layer).rgb;
+    slope += weight * (textureSample(normal_array, albedo_array_samp, at, layer).rg * 2.0 - 1.0);
   }
   let n = normalize(vec3<f32>(slope.x, 1.0, slope.y));
   let light = 0.3 + 0.9 * max(dot(n, normalize(vec3<f32>(0.5, 0.5, 0.3))), 0.0);
@@ -87,11 +91,11 @@ fn engine(width: u32, height: u32, wanted: gpu::Features) -> Option<EngineState>
     Some(eng)
 }
 
-fn material(eng: &mut EngineState, albedo: u32, normal: u32) -> u32 {
+fn material(eng: &mut EngineState, albedo: u32, normal: u32, repeat: usize) -> u32 {
     assert!(albedo != 0 && normal != 0, "the arrays were made");
     let material = eng
         .renderer
-        .compile_material(SHADER)
+        .compile_material(&SHADER.replace("REPEAT: i32 = 1;", &format!("REPEAT: i32 = {repeat};")))
         .expect("the ground's material compiles");
     eng.renderer.set_material_texture_array(material, 0, albedo);
     eng.renderer.set_material_texture_array(material, 1, normal);
@@ -201,7 +205,7 @@ fn distant_ground_is_sharper_with_more_samples() {
     };
     let albedo = plain_array(&mut eng, 128, true, lines);
     let normal = plain_array(&mut eng, 4, false, flat);
-    let material = self::material(&mut eng, albedo, normal);
+    let material = self::material(&mut eng, albedo, normal, 1);
     let mut at = |samples: u32| {
         eng.renderer.set_texture_array_anisotropy(samples);
         let (width, height, pixels) = picture(&mut eng, material);
@@ -284,7 +288,7 @@ fn block(eng: &mut EngineState, material: u32, frames: usize) -> f64 {
 }
 
 #[test]
-#[ignore = "a measurement: ANISOTROPY_ROUNDS, ANISOTROPY_FRAMES, ANISOTROPY_SIZE"]
+#[ignore = "a measurement: ANISOTROPY_ROUNDS, _FRAMES, _SIZE, _REPEAT"]
 fn what_it_costs() {
     const SAMPLES: [u32; 4] = [1, 4, 8, 16];
     let number = |name: &str, or: usize| {
@@ -293,6 +297,7 @@ fn what_it_costs() {
     let rounds = number("ANISOTROPY_ROUNDS", 12).max(1);
     let frames = number("ANISOTROPY_FRAMES", 40);
     let size = number("ANISOTROPY_SIZE", 2048) as u32;
+    let repeat = number("ANISOTROPY_REPEAT", 16).max(1);
     let features = gpu::Features::TIMESTAMP_QUERY
         | gpu::Features::TEXTURE_COMPRESSION_BC
         | gpu::Features::TEXTURE_COMPRESSION_ASTC;
@@ -306,7 +311,7 @@ fn what_it_costs() {
         return;
     };
     let (albedo, normal) = costly_arrays(&mut eng);
-    let material = self::material(&mut eng, albedo, normal);
+    let material = self::material(&mut eng, albedo, normal, repeat);
     for samples in SAMPLES {
         eng.renderer.set_texture_array_anisotropy(samples);
         block(&mut eng, material, frames);
@@ -320,25 +325,28 @@ fn what_it_costs() {
             times[which].push(block(&mut eng, material, frames));
         }
     }
-    let median = |values: &[f64]| {
+    // The value a share of the way up the sorted ones.
+    let at = |values: &[f64], share: f64| {
         let mut sorted = values.to_vec();
         sorted.sort_by(f64::total_cmp);
-        (sorted[(sorted.len() - 1) / 2] + sorted[sorted.len() / 2]) / 2.0
+        sorted[((sorted.len() - 1) as f64 * share).round() as usize]
     };
     println!(
-        "anisotropy: ground over {size} x {size} pixels, six samples each; {rounds} rounds of \
-         {frames} frames; median of the scene pass"
+        "anisotropy: ground over {size} x {size} pixels, six samples each, {repeat} times; \
+         {rounds} rounds of {frames} frames; the scene pass"
     );
     for (samples, values) in SAMPLES.iter().zip(&times) {
         // Against the same round's time at 1: the machine's load is in both.
         let over: Vec<f64> = values.iter().zip(&times[0]).map(|(a, b)| a - b).collect();
-        let (low, high) = over.iter().fold((f64::MAX, f64::MIN), |(low, high), v| {
-            (low.min(*v), high.max(*v))
-        });
         println!(
-            "anisotropy: {samples:>2}: {:.3} ms, {:+.3} ms over 1 ({low:+.3} to {high:+.3})",
-            median(values),
-            median(&over)
+            "anisotropy: {samples:>2}: median {:.3} ms, fastest {:.3} ms; over 1: {:+.3} ms, half \
+             of the rounds {:+.3} to {:+.3}; for six samples once: {:+.4} ms",
+            at(values, 0.5),
+            at(values, 0.0),
+            at(&over, 0.5),
+            at(&over, 0.25),
+            at(&over, 0.75),
+            at(&over, 0.5) / repeat as f64
         );
     }
 }
@@ -346,7 +354,10 @@ fn what_it_costs() {
 #[test]
 #[ignore = "draws pictures into the folder ANISOTROPY_PICTURES"]
 fn pictures() {
-    let folder = std::env::var("ANISOTROPY_PICTURES").expect("ANISOTROPY_PICTURES, a folder");
+    let Ok(folder) = std::env::var("ANISOTROPY_PICTURES") else {
+        println!("ANISOTROPY_PICTURES names no folder: nothing drawn");
+        return;
+    };
     let features = gpu::Features::TEXTURE_COMPRESSION_BC | gpu::Features::TEXTURE_COMPRESSION_ASTC;
     let mut eng = engine(1920, 1080, features).expect("a device");
     let mut array = |variable: &str, made_up: fn(u32, u32, u32) -> [u8; 4], srgb: bool| {
@@ -360,7 +371,7 @@ fn pictures() {
     };
     let albedo = array("ANISOTROPY_ALBEDO", stones, true);
     let normal = array("ANISOTROPY_NORMAL", flat, false);
-    let material = self::material(&mut eng, albedo, normal);
+    let material = self::material(&mut eng, albedo, normal, 1);
     for samples in [1, 8] {
         eng.renderer.set_texture_array_anisotropy(samples);
         let (width, height, pixels) = picture(&mut eng, material);
