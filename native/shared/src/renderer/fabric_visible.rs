@@ -14,16 +14,16 @@
 use super::{facet_share, SheenLobe};
 use std::f32::consts::TAU;
 
-/// Factors by the view's cosine to the cloth (rows, at 1 - n.v = 0, 1/7 .. 1) and, for a light,
-/// the light's (at 1/8, 3/8, 5/8, 7/8), averaged over their directions round the normal; the second
-/// table of each pair is how the factor turns with the cosine of the angle between the two round
-/// the normal.
+/// Factors by the view's cosine to the cloth (rows, at 1 - n.v = 0, 1/7 .. 1). Those on a light
+/// are `a + b n.l + (c + d n.l) t`, t the cosine of the angle between the view and the light round
+/// the cloth's normal: worked out at four cosines of the light, and the line through them by how
+/// much light each brings.
 #[derive(Clone, Copy, Debug)]
 pub struct VisibleYarns {
     /// On the diffuse light of a light.
-    pub base: [[[f32; 4]; 8]; 2],
+    pub base: [[f32; 4]; 8],
     /// On its fuzz.
-    pub fuzz: [[[f32; 4]; 8]; 2],
+    pub fuzz: [[f32; 4]; 8],
     /// On the fuzz under light from all around, and on what the fuzz takes from the base.
     pub sky: [f32; 8],
 }
@@ -31,10 +31,25 @@ pub struct VisibleYarns {
 impl VisibleYarns {
     /// A fabric without relief.
     pub const FLAT: Self = Self {
-        base: [[[1.0; 4]; 8], [[0.0; 4]; 8]],
-        fuzz: [[[1.0; 4]; 8], [[0.0; 4]; 8]],
+        base: [[1.0, 0.0, 0.0, 0.0]; 8],
+        fuzz: [[1.0, 0.0, 0.0, 0.0]; 8],
         sky: [1.0; 8],
     };
+}
+
+/// The line `a + b x` through `values` at `at`, each weighted.
+fn line(at: [f32; 4], values: [f64; 4], weights: [f64; 4]) -> [f32; 2] {
+    let total: f64 = weights.iter().sum();
+    if total <= 1e-12 {
+        return [0.0, 0.0];
+    }
+    let mean = |of: &dyn Fn(usize) -> f64| (0..4).map(|j| weights[j] * of(j)).sum::<f64>() / total;
+    let x = mean(&|j| at[j] as f64);
+    let y = mean(&|j| values[j]);
+    let xx = mean(&|j| (at[j] as f64 - x).powi(2));
+    let xy = mean(&|j| (at[j] as f64 - x) * (values[j] - y));
+    let slope = if xx > 1e-9 { xy / xx } else { 0.0 };
+    [(y - slope * x) as f32, slope as f32]
 }
 
 /// The directions round the normal.
@@ -279,14 +294,26 @@ pub fn visible_yarns(
                 }
             }
         }
-        for (j, sums) in sums.iter().enumerate() {
-            for (c, table) in [&mut out.base, &mut out.fuzz].into_iter().enumerate() {
-                if sums[2][c] > 1e-9 {
-                    table[0][i][j] = ((sums[0][c] / sums[2][c]) as f32).clamp(0.0, 4.0);
-                    // (the first harmonic's weight is twice its mean product)
-                    table[1][i][j] = ((2.0 * sums[1][c] / sums[2][c]) as f32).clamp(-4.0, 4.0);
-                }
+        let at = [0, 1, 2, 3].map(|j| j as f32 / 4.0 + 0.125);
+        for (c, table) in [&mut out.base, &mut out.fuzz].into_iter().enumerate() {
+            let smooth = [0, 1, 2, 3].map(|j: usize| sums[j][2][c]);
+            let factor = |of: usize, limit: [f64; 2]| {
+                [0, 1, 2, 3].map(|j: usize| {
+                    if smooth[j] > 1e-9 {
+                        (sums[j][of][c] / smooth[j]).clamp(limit[0], limit[1])
+                    } else {
+                        0.0
+                    }
+                })
+            };
+            if smooth.iter().all(|s| *s <= 1e-9) {
+                continue;
             }
+            let [a, b] = line(at, factor(0, [0.0, 4.0]), smooth);
+            // (the first harmonic's weight is twice its mean product)
+            let turned = factor(1, [-2.0, 2.0]).map(|v| v * 2.0);
+            let [c, d] = line(at, turned, smooth);
+            table[i] = [a, b, c, d];
         }
         if sky[1] > 1e-9 {
             out.sky[i] = ((sky[0] / sky[1]) as f32).clamp(0.0, 2.0);

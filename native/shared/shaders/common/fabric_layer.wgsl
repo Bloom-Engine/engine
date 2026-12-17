@@ -30,12 +30,11 @@ struct FabricUniforms {
     sheen_far: array<vec4<f32>, 8>,
     // and how that turns with the cosine of the angle between view and light round the normal
     sheen_far_turn: array<vec4<f32>, 8>,
-    // What raised yarns seen at an angle make of the smooth cloth's light (fabric_visible.rs), as
-    // factors with the same rows, columns and turns: on a light's diffuse part and on its fuzz,
+    // What raised yarns seen at an angle make of the smooth cloth's light (fabric_visible.rs): the
+    // factors on a light's diffuse part and on its fuzz, at the tables' eight angles, each
+    // x + y n.l + (z + w n.l) times the cosine of the angle between view and light round the normal,
     seen_base: array<vec4<f32>, 8>,
-    seen_base_turn: array<vec4<f32>, 8>,
     seen_fuzz: array<vec4<f32>, 8>,
-    seen_fuzz_turn: array<vec4<f32>, 8>,
     // and on the fuzz under light from all around, at the tables' eight angles.
     seen_sky_lo: vec4<f32>,
     seen_sky_hi: vec4<f32>,
@@ -73,6 +72,8 @@ var<private> fabric_hollows: f32;
 // on its diffuse part (`fabric_seen`).
 var<private> fabric_raised: f32 = 1.0;
 var<private> fabric_base_seen: f32 = 1.0;
+// The factor on the fuzz under light from all around, at the pixel.
+var<private> fabric_sky_seen: f32 = 1.0;
 var<private> fabric_roughness_scale: f32;
 var<private> fabric_variance: f32;
 var<private> fabric_thread: f32;
@@ -263,7 +264,8 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
         let over_facets = fabric_facets_albedo(tbn * fabric_mean, 1.7320508 * fabric_spread.x * tbn[0], 1.7320508 * fabric_spread.y * tbn[1], v);
         albedo = select(over_facets, mix(albedo, over_facets, fabric_fine), FABRIC_BLEND);
     }
-    albedo *= fabric_seen_sky(under);
+    fabric_sky_seen = fabric_seen_sky(under);
+    albedo *= fabric_sky_seen;
     let sheen_max = max(fabric.sheen.r, max(fabric.sheen.g, fabric.sheen.b));
     fabric_kept = 1.0 - fabric_sheen_weight * sheen_max * albedo;
     fabric_colour *= fabric_kept;
@@ -392,6 +394,7 @@ struct FabricAt {
     between_rows: f32,
     by_light: vec4<f32>,
     turn: f32,
+    n_dot_l: f32,
 };
 fn fabric_at(l: vec3<f32>) -> FabricAt {
     let x = clamp(1.0 - dot(fabric_under, fabric_view), 0.0, 1.0) * 7.0;
@@ -408,7 +411,7 @@ fn fabric_at(l: vec3<f32>) -> FabricAt {
     // its cosine 7/8, the turn goes to none there, where its sign changes)
     let turn = dot(on_cloth_v, on_cloth_l) * inverseSqrt(max(dot(on_cloth_v, on_cloth_v), 1e-8))
         * min(inverseSqrt(max(dot(on_cloth_l, on_cloth_l), 1e-8)), 2.0655911);
-    return FabricAt(row, x - f32(row), by_light, turn);
+    return FabricAt(row, x - f32(row), by_light, turn, n_dot_l);
 }
 
 // The fuzz lobe below the highest level: `lobe`, the mean normal's, and what the yarn sides add
@@ -425,11 +428,11 @@ fn fabric_far_fuzz(at: FabricAt, lobe: f32) -> f32 {
 // The factors of one light on the diffuse part (x) and the fuzz (y): what is seen of raised yarns at
 // this angle, and how it is lit, beside the smooth cloth's whole.
 fn fabric_seen(at: FabricAt) -> vec2<f32> {
-    let base = mix(fabric.seen_base[at.row], fabric.seen_base[at.row + 1u], at.between_rows)
-        + at.turn * mix(fabric.seen_base_turn[at.row], fabric.seen_base_turn[at.row + 1u], at.between_rows);
-    let fuzz = mix(fabric.seen_fuzz[at.row], fabric.seen_fuzz[at.row + 1u], at.between_rows)
-        + at.turn * mix(fabric.seen_fuzz_turn[at.row], fabric.seen_fuzz_turn[at.row + 1u], at.between_rows);
-    return mix(vec2<f32>(1.0), max(vec2<f32>(dot(base, at.by_light), dot(fuzz, at.by_light)), vec2<f32>(0.0)), fabric_raised);
+    let by = vec4<f32>(1.0, at.n_dot_l, at.turn, at.turn * at.n_dot_l);
+    let seen = vec2<f32>(
+        dot(mix(fabric.seen_base[at.row], fabric.seen_base[at.row + 1u], at.between_rows), by),
+        dot(mix(fabric.seen_fuzz[at.row], fabric.seen_fuzz[at.row + 1u], at.between_rows), by));
+    return mix(vec2<f32>(1.0), max(seen, vec2<f32>(0.0)), fabric_raised);
 }
 fn fabric_seen_sky(n: vec3<f32>) -> f32 {
     if (FABRIC_DETAIL < 1) { return 1.0; }
@@ -522,7 +525,7 @@ fn fabric_sheen_ambient() -> vec3<f32> {
             + 0.16666667 * (fabric_facet_view[1].w + fabric_facet_view[2].w + fabric_facet_view[3].w + fabric_facet_view[4].w);
         albedo = select(over_facets, mix(albedo, over_facets, fabric_fine), FABRIC_BLEND);
     }
-    return fabric.sheen.rgb * (fabric_sheen_weight * albedo * fabric_seen_sky(fabric_under));
+    return fabric.sheen.rgb * (fabric_sheen_weight * albedo * fabric_sky_seen);
 }
 
 // The two strongest lights at the pixel, after their shadows: the direction to each times its

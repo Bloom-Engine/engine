@@ -179,8 +179,8 @@ struct FabricUniforms {
     sheen_b: [f32; 8],
     sheen_far: [[f32; 4]; 8],
     sheen_far_turn: [[f32; 4]; 8],
-    seen_base: [[[f32; 4]; 8]; 2],
-    seen_fuzz: [[[f32; 4]; 8]; 2],
+    seen_base: [[f32; 4]; 8],
+    seen_fuzz: [[f32; 4]; 8],
     seen_sky: [f32; 8],
 }
 
