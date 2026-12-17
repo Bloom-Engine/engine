@@ -91,6 +91,7 @@ fn reflected(eng: &mut EngineState, white: f32, roughness: f32, metallic: f32) -
         double_sided: false,
         transmission: Default::default(),
         layered_pbr: Default::default(),
+        texture_params: Default::default(),
         morph: None,
     };
     static HANDLES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
