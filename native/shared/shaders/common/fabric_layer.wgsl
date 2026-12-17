@@ -201,12 +201,15 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
     if (FABRIC_NORMAL) {
         // xy: the mean normal's, as the mip averaged them; zw: the spread about it
         // Read twice. The level of the pixel's footprint has the yarns' whole spread under the
-        // pixel; the level above it has a mean that differs from pixel to pixel, as the yarns
-        // do. Shading goes by the sharper mean, with the spread about it that keeps the
+        // pixel; half a level above it the mean still differs from pixel to pixel, as the yarns
+        // do. (A whole level above, the weave stood out by up to two thirds too much under a low
+        // sun where a pixel is as wide as a yarn, and flickered twice as much; at the
+        // footprint's own level it is a quarter too faint where a pixel holds half a repeat.)
+        // Shading goes by the sharper mean, with the spread about it that keeps the
         // footprint's second moment: so the light is right on average and the cloth's grain
         // is not blended away before it is shaded, which at a low sun is half its contrast.
         let wide = textureSampleGrad(fabric_normal_tex, fabric_samp, at, gx, gy);
-        let nm = textureSampleGrad(fabric_normal_tex, fabric_samp, at, gx * 0.5, gy * 0.5);
+        let nm = textureSampleGrad(fabric_normal_tex, fabric_samp, at, gx * 0.70710678, gy * 0.70710678);
         let wide_mean = wide.xy * 2.0 - 1.0;
         let sharp_mean = nm.xy * 2.0 - 1.0;
         let second = wide_mean * wide_mean + wide.zw * wide.zw;
@@ -290,7 +293,7 @@ fn fabric_yarn(n: vec3<f32>) -> vec4<f32> {
         // counted from there. At the pixel's mean the fuzz, which is thrown forward, grew where
         // the yarns turn from a low sun, and took a third of the cloth's contrast at 4 m.)
         let held = sqrt(abs(det) * fabric.tile.y * fabric.tile.z) * fabric.tile.x;
-        let far = select(0.0, smoothstep(0.4, 0.8, held), FABRIC_DETAIL >= 1);
+        let far = select(0.0, smoothstep(0.2, 0.6, held), FABRIC_DETAIL >= 1);
         fabric_set_mean(normalize(mix(yarn, n, far)), length(fabric_mean));
     }
     return vec4<f32>(yarn, 0.0);
