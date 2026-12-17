@@ -1271,8 +1271,9 @@ pub(super) struct InstanceGiDataCpu {
     /// Flat albedo (per-mesh, pre-baked from material base-color).
     /// Used as a fallback when `card_slot.w < 0` (no card captured).
     pub(super) albedo: [f32; 3],
-    /// Scalar emissive luminance — multiplied by `albedo` at the hit.
-    pub(super) emissive_luma: f32,
+    /// The emission's red, linear; green and blue are `card_slot.yz`. Added at a hit as it is, not
+    /// multiplied by `albedo` (instance_emission.rs).
+    pub(super) emissive_r: f32,
     /// Flat world-space mesh normal. Rough — averaged over vertex
     /// normals at BLAS build time. Used when the card atlas is
     /// unavailable; ticket 013's textured path still drives lighting
@@ -1282,8 +1283,8 @@ pub(super) struct InstanceGiDataCpu {
     /// on the triangle back face must be skipped; one keeps both faces.
     pub(super) double_sided: f32,
     /// Ticket 013 — card slot for textured hit shading.
-    /// `card_slot.xy` = atlas slot coord (0..CARD_SLOTS_PER_ROW).
-    /// `card_slot.z` = dominant axis (0=X, 1=Y, 2=Z).
+    /// `card_slot.x` = the first of the mesh's six slots.
+    /// `card_slot.yz` = the emission's green and blue (`emissive_r`).
     /// `card_slot.w` = 0 for no card (fall back to the flat `albedo`); for a card, what its
     /// emission texture is multiplied by, at least 1 (card_capture_pass.rs). Test it with > 0.5.
     pub(super) card_slot: [f32; 4],

@@ -73,7 +73,7 @@ struct PtParams {
 // Layout mirror of the Lumen instance data (ssgi.rs) — same buffer.
 struct InstanceGiData {
     albedo: vec3<f32>,
-    emissive_luma: f32,
+    emissive_r: f32,
     normal_ws: vec3<f32>,
     double_sided: f32,
     card_slot: vec4<f32>,
@@ -82,7 +82,8 @@ struct InstanceGiData {
     world_aabb_min: vec4<f32>,
     world_aabb_max: vec4<f32>,
     // PT-2: x = vertex_base, y = index_base, z = index_count (0 = no
-    // geometry window -> PT-1 fallback), w = albedo texture index.
+    // geometry window -> PT-1 fallback), w = albedo texture index, and
+    // in its high half the emission texture's (0 = none).
     geo: vec4<u32>,
     // PT-2: x = roughness, y = metalness.
     mat_params: vec4<f32>,
@@ -286,6 +287,12 @@ fn fetch_hit_attrs(geo: vec4<u32>, prim: u32, bary: vec2<f32>) -> HitAttrs {
     a.uv = w * vert_uv(s0) + bary.x * vert_uv(s1) + bary.y * vert_uv(s2);
     a.color = w * vert_color(s0) + bary.x * vert_color(s1) + bary.y * vert_color(s2);
     return a;
+}
+
+// The texture table gives the stored sRGB values.
+fn pt_glow_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let high = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(high, c / 12.92, c <= vec3<f32>(0.04045));
 }
 
 // Object-space normal -> world space: with M = object_to_world the
@@ -1234,7 +1241,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 if (debug == 6.0) {
                     col = normal_to_world(attrs.normal_os, h.world_to_object) * 0.5 + vec3<f32>(0.5);
                 } else if (PT_HAS_TEXTURES) {
-                    col = hinst.albedo * pt_tex_sample(hinst.geo.w, attrs.uv);
+                    col = hinst.albedo * pt_tex_sample(hinst.geo.w & 0xffffu, attrs.uv);
                 } else {
                     col = vec3<f32>(1.0, 1.0, 0.0);  // yellow: no tex arrays
                 }
@@ -1338,13 +1345,18 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // fallback otherwise.
         var n_hit: vec3<f32>;
         var alb_hit: vec3<f32>;
+        var glow = vec3<f32>(inst.emissive_r, inst.card_slot.y, inst.card_slot.z);
         if (inst.geo.z > 0u) {
             let attrs = fetch_hit_attrs(inst.geo, hit.primitive_index, hit.barycentrics);
             n_hit = normal_to_world(attrs.normal_os, hit.world_to_object);
             if (PT_HAS_TEXTURES) {
-                alb_hit = inst.albedo * pt_tex_sample(inst.geo.w, attrs.uv);
+                alb_hit = inst.albedo * pt_tex_sample(inst.geo.w & 0xffffu, attrs.uv);
             } else {
                 alb_hit = albedo_at_hit(inst, hit_os, dir);
+            }
+            let glow_picture = inst.geo.w >> 16u;
+            if (PT_HAS_TEXTURES && glow_picture != 0u) {
+                glow *= pt_glow_to_linear(pt_tex_sample(glow_picture, attrs.uv));
             }
             // The traced diffuse takes the vertex colour too, as the raster's base colour does.
             if (gi_mode) {
@@ -1361,9 +1373,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         // outward, matching the OPAQUE two-sided raster convention.
         if (dot(n_hit, dir) > 0.0) { n_hit = -n_hit; }
 
-        // Emissive surfaces radiate; matches the Lumen fallback semantics
-        // (albedo * emissive_luma).
-        radiance += throughput * inst.albedo * inst.emissive_luma;
+        // Emissive surfaces radiate in the colour of their emission, whatever
+        // their base colour.
+        radiance += throughput * glow;
 
         let hit_p = hit_ws + n_hit * 0.02;
         // view at a bounce vertex = back along the incoming ray.

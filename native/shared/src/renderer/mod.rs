@@ -64,6 +64,7 @@ pub fn build_cooked_color_mip_chain(
 }
 mod capability_api;
 mod card_capture_pass;
+mod instance_emission;
 use card_capture_pass::CardCaptureDraw;
 mod color_grade;
 mod cull_frame_stats;
@@ -619,6 +620,8 @@ pub struct Renderer {
     texture_bind_groups: Vec<gpu::BindGroup>,
     textures: Vec<gpu::Texture>,
     texture_sizes: Vec<(u32, u32)>,
+    /// The mean colour of a picture, linear (instance_emission.rs).
+    texture_means: std::collections::HashMap<u32, [f32; 3]>,
     /// Upload bytes an import has staged since it last waited for the GPU (`flush_import_uploads`).
     import_staged: u64,
     /// Stable IDs parallel to `textures`; index zero is the white fallback.
@@ -8089,6 +8092,7 @@ impl Renderer {
             texture_bind_groups,
             textures,
             texture_sizes,
+            texture_means: Default::default(),
             import_staged: 0,
             global_texture_ids: vec![material_indirection::TextureId::FALLBACK],
             mask_coverage_texture_count: 0,
@@ -10137,12 +10141,17 @@ impl Renderer {
                     uses_uv1,
                 );
             }
+            let (glow, glow_picture) = self.instance_emission(
+                e,
+                n.material.emissive_texture_idx,
+                runtime_texture_count != 0 && index_count != 0,
+            );
             instance_data.push(InstanceGiDataCpu {
                 albedo: n.flat_albedo,
-                emissive_luma: (e[0] + e[1] + e[2]) * (1.0 / 3.0),
+                emissive_r: glow[0],
                 normal_ws: n.flat_normal_ws,
                 double_sided: if n.material.double_sided { 1.0 } else { 0.0 },
-                card_slot: [first_slot, 0.0, 0.0, has_card],
+                card_slot: [first_slot, glow[1], glow[2], has_card],
                 card_aabb_min: [
                     n.bounds_min[0],
                     n.bounds_min[1],
@@ -10161,13 +10170,7 @@ impl Renderer {
                     vertex_base,
                     index_base,
                     index_count,
-                    // Indices beyond the kernel's fixed array clamp to
-                    // white — same render as an unloaded texture.
-                    if (n.material.texture_idx as usize) < PT_MAX_TEXTURES {
-                        n.material.texture_idx
-                    } else {
-                        0
-                    },
+                    instance_emission::packed_pictures(n.material.texture_idx, glow_picture),
                 ],
                 mat_params: [
                     n.material.roughness,
@@ -10314,7 +10317,7 @@ impl Renderer {
             }
             instance_data.push(InstanceGiDataCpu {
                 albedo: [1.0, 1.0, 1.0],
-                emissive_luma: 0.0,
+                emissive_r: 0.0,
                 normal_ws: [0.0, 1.0, 0.0],
                 double_sided: if mesh.double_sided { 1.0 } else { 0.0 },
                 card_slot: [0.0, 0.0, 0.0, 0.0],

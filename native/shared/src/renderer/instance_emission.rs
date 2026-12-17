@@ -1,0 +1,158 @@
+//! What a surface's glow gives a ray that has only the instance's record to go by: the hits without a
+//! mesh card, and every hit of the path tracer's kernel (traced room light, path tracing).
+
+use super::texture_store::RgbaMipChain;
+use super::types::PT_MAX_TEXTURES;
+use super::Renderer;
+
+/// The most texels read for a picture's mean.
+const MEAN_TEXELS: usize = 4096;
+
+/// The mean colour of an sRGB picture in linear light.
+fn linear_mean(rgba: &[u8]) -> Option<[f32; 3]> {
+    let texels = rgba.len() / 4;
+    let step = texels.div_ceil(MEAN_TEXELS).max(1);
+    let (mut sum, mut count) = ([0.0f32; 3], 0.0f32);
+    for texel in rgba.chunks_exact(4).step_by(step) {
+        for (sum, value) in sum.iter_mut().zip(texel) {
+            let value = f32::from(*value) / 255.0;
+            *sum += if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            };
+        }
+        count += 1.0;
+    }
+    (count > 0.0).then(|| sum.map(|sum| sum / count))
+}
+
+/// The first level of at most 64 texels a side, or the last: its number and size.
+fn mean_level(width: u32, height: u32, levels: usize) -> (usize, u32, u32) {
+    let size = |level: usize| ((width >> level).max(1), (height >> level).max(1));
+    let level = (0..levels)
+        .find(|&level| size(level).0.max(size(level).1) <= 64)
+        .unwrap_or(levels.saturating_sub(1));
+    (level, size(level).0, size(level).1)
+}
+
+pub(super) fn chain_mean(chain: &RgbaMipChain) -> Option<[f32; 3]> {
+    let (level, width, height) = mean_level(chain.width, chain.height, chain.offsets.len());
+    let start = *chain.offsets.get(level)?;
+    linear_mean(
+        chain
+            .data
+            .get(start..start + (width * height * 4) as usize)?,
+    )
+}
+
+/// `None` without the decoders (`image-extras`), or when the levels are not there.
+pub(super) fn compressed_mean(
+    image: &crate::compressed_texture::CompressedImage,
+) -> Option<[f32; 3]> {
+    #[cfg(feature = "image-extras")]
+    {
+        let (level, width, height) = mean_level(image.width, image.height, image.levels.len());
+        let blocks = image
+            .levels
+            .get(level)
+            .filter(|blocks| !blocks.is_empty())?;
+        let small = crate::compressed_texture::CompressedImage {
+            format: image.format,
+            width,
+            height,
+            srgb: image.srgb,
+            levels: vec![blocks.clone()],
+        };
+        linear_mean(&small.decode_rgba8()?)
+    }
+    #[cfg(not(feature = "image-extras"))]
+    {
+        let _ = image;
+        None
+    }
+}
+
+/// The instance's `geo.w`: the base colour picture in the low half, the emission picture in the high
+/// half, 0 for none. A picture past the kernel's table counts as none (white).
+pub(super) fn packed_pictures(base: u32, emission: u32) -> u32 {
+    let known = |picture: u32| {
+        if (picture as usize) < PT_MAX_TEXTURES {
+            picture
+        } else {
+            0
+        }
+    };
+    known(base) | known(emission) << 16
+}
+
+impl Renderer {
+    pub(super) fn note_texture_mean(&mut self, picture: u32, mean: Option<[f32; 3]>) {
+        if let Some(mean) = mean {
+            self.texture_means.insert(picture, mean);
+        }
+    }
+
+    /// An instance's emission (linear, not limited) and the emission picture the kernel multiplies it
+    /// by at a hit. Where the kernel cannot read the picture (`readable` false: no geometry to take
+    /// the texture coordinates from, or no texture table) the colour holds the picture's mean, and the
+    /// picture is 0.
+    pub(super) fn instance_emission(
+        &self,
+        factor: [f32; 3],
+        picture: u32,
+        readable: bool,
+    ) -> ([f32; 3], u32) {
+        if picture == 0 || (readable && (picture as usize) < PT_MAX_TEXTURES) {
+            return (factor, picture);
+        }
+        let mean = self
+            .texture_means
+            .get(&picture)
+            .copied()
+            .unwrap_or([1.0; 3]);
+        (std::array::from_fn(|i| factor[i] * mean[i]), 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mean_is_taken_in_linear_light() {
+        let half = linear_mean(&[0, 0, 0, 255, 255, 188, 0, 255]).unwrap();
+        assert!((half[0] - 0.5).abs() < 1e-6, "{half:?}");
+        // 188 is the sRGB code of about one half
+        assert!((half[1] - 0.25).abs() < 0.005, "{half:?}");
+        assert_eq!(half[2], 0.0);
+        assert!(linear_mean(&[]).is_none());
+    }
+
+    #[test]
+    fn the_mean_reads_a_small_level() {
+        assert_eq!(mean_level(1024, 256, 11), (4, 64, 16));
+        assert_eq!(mean_level(1024, 1024, 1), (0, 1024, 1024));
+        assert_eq!(mean_level(8, 8, 4), (0, 8, 8));
+        let white = super::super::texture_store::build_rgba_mip_chain(
+            128,
+            128,
+            &[255; 128 * 128 * 4],
+            false,
+            true,
+            None,
+        );
+        let mean = chain_mean(&white).unwrap();
+        assert!(
+            mean.iter().all(|value| (value - 1.0).abs() < 1e-4),
+            "{mean:?}"
+        );
+    }
+
+    #[test]
+    fn two_pictures_share_a_number() {
+        assert_eq!(packed_pictures(3, 5), 5 << 16 | 3);
+        assert_eq!(packed_pictures(PT_MAX_TEXTURES as u32, 5), 5 << 16);
+        assert_eq!(packed_pictures(3, PT_MAX_TEXTURES as u32), 3);
+    }
+}

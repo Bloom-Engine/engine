@@ -530,7 +530,7 @@ fn cs_main(
 ///   - sun direct: NdotL × sun_color × cascaded-shadow visibility;
 ///     uncovered Mesh-Card hits must not invent camera-moving sunlight;
 ///   - sky: max(dot(N, up), 0) × sky_color for the upward hemisphere;
-///   - emissive: per-instance scalar × albedo;
+///   - emissive: per-instance flat colour;
 ///   - distance falloff and firefly clamp match the SW path so the
 ///     two trace variants are visually interchangeable where they
 ///     both see on-screen geometry.
@@ -562,7 +562,7 @@ struct TraceParams {
 
 struct InstanceGiData {
     albedo: vec3<f32>,
-    emissive_luma: f32,
+    emissive_r: f32,
     normal_ws: vec3<f32>,
     double_sided: f32,
     // Ticket 013 V2: x = first_slot_index (first of 6 consecutive
@@ -881,7 +881,7 @@ fn hw_gi_shade_hit(
     let sky = u.sky_color.xyz * ndotup;
     return hw_gi_cap(
         inst.albedo * sky * falloff
-        + inst.albedo * inst.emissive_luma
+        + vec3<f32>(inst.emissive_r, inst.card_slot.y, inst.card_slot.z)
     );
 }
 
@@ -1131,7 +1131,7 @@ struct TraceParams {
 
 struct SdfInstanceGiData {
     albedo: vec3<f32>,
-    emissive_luma: f32,
+    emissive_r: f32,
     normal_ws: vec3<f32>,
     double_sided: f32,
     card_slot: vec4<f32>,
@@ -1543,7 +1543,7 @@ fn cs_main(
             let tn = transparent_t / max_t;
             let falloff = max(1.0 - tn * tn, 0.0);
             var front = glass.albedo * (direct + sky) * falloff
-                      + glass.albedo * glass.emissive_luma;
+                      + vec3<f32>(glass.emissive_r, glass.card_slot.y, glass.card_slot.z);
             let front_luma = dot(front, vec3<f32>(0.2126, 0.7152, 0.0722));
             let cap = u.params.w;
             if (front_luma > cap) { front = front * (cap / front_luma); }

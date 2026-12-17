@@ -653,3 +653,143 @@ fn traced_room_light_follows_the_strength_of_a_lamp() {
         "the room does not follow the lamp: {light:?}, ratio {ratio:.3}"
     );
 }
+
+/// The radiance that a `half`-sized square lamp (half a side) of radiance 1, facing down at `height`,
+/// gives a white diffuse floor at `x`, `z` from below its centre: the form factor of a parallel
+/// rectangle, summed over its four corners.
+fn square_lamp_form_factor(half: f64, height: f64, x: f64, z: f64) -> f64 {
+    let corner = |a: f64, b: f64| {
+        let (a, b) = (a / height, b / height);
+        let (ra, rb) = ((1.0 + a * a).sqrt(), (1.0 + b * b).sqrt());
+        (a / ra * (b / ra).atan() + b / rb * (a / rb).atan()) / std::f64::consts::TAU
+    };
+    let mut sum = 0.0;
+    for a in [half - x, half + x] {
+        for b in [half - z, half + z] {
+            sum += corner(a, b);
+        }
+    }
+    sum
+}
+
+/// Issue #655: a surface lights in the colour of its emission, whatever its base colour. A square lamp
+/// over a dark floor, nothing else: the floor below its centre must look as a floor does that itself
+/// glows with the radiance of the closed form, drawn through the same display curve.
+///
+/// With traced room light on: the path tracer's kernel took the base colour times the mean emission.
+/// (The path tracer has the same line and is no judge of it.) First writes a closed room with a small
+/// black lamp that glows like a flame, for the eye: `room-traced.png`, or `room-probes.png` below.
+#[test]
+fn traced_room_light_has_the_colour_of_the_glow() {
+    glow_against_the_closed_form("traced_room_light_has_the_colour_of_the_glow", true);
+}
+
+/// The same through the probes, which read the mesh cards.
+#[test]
+#[ignore = "the probes lose light near the camera: issue 662"]
+fn probe_room_light_has_the_colour_of_the_glow() {
+    glow_against_the_closed_form("probe_room_light_has_the_colour_of_the_glow", false);
+}
+
+fn glow_against_the_closed_form(name: &str, traced: bool) {
+    let _guard = lock_rt_goldens();
+    let dir = golden_artifact_dir(name);
+    files::create_dir_all(&dir).expect("create the picture directory");
+    let dark_frame = |eng: &mut EngineState, shot: Shot, exposure: f32| {
+        eng.renderer.set_manual_exposure(exposure);
+        render(eng, 96, move |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            let (e, a) = (shot.eye, shot.at);
+            r.begin_mode_3d(e[0], e[1], e[2], a[0], a[1], a[2], 0.0, 1.0, 0.0, 60.0, 0.0);
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+            r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+        })
+    };
+    let dark_engine = || {
+        let mut eng = room_engine(name)?;
+        eng.renderer.set_traced_gi(traced);
+        eng.renderer.set_env_intensity(0.0);
+        Some(eng)
+    };
+    {
+        let file = if traced {
+            "room-traced.png"
+        } else {
+            "room-probes.png"
+        };
+        let Some(mut eng) = dark_engine() else {
+            return;
+        };
+        add_plaza(&mut eng);
+        add_room(&mut eng, 0.0, true, true);
+        let lamp = add_box(&mut eng, [-1.5, 0.9, 0.9], [-1.1, 1.3, 1.3], 0.02);
+        eng.scene.set_material_emissive_factor(lamp, 8.0, 3.2, 0.8);
+        let (w, h, picture) = dark_frame(&mut eng, INSIDE, 2.0);
+        files::save_buffer(dir.join(file), &picture, w, h, image::ColorType::Rgba8)
+            .expect("write the picture");
+    }
+    eprintln!("glow: pictures of a room in {}", dir.display());
+
+    let (half, height, floor) = (0.6f32, 1.5f32, 0.8f32);
+    // The floor below the lamp's centre, with the lamp above the picture.
+    let shot = Shot {
+        eye: [1.2, 1.0, 1.2],
+        at: [0.0, 0.0, 0.0],
+    };
+    let centre = |(w, h, rgba): (u32, u32, Vec<u8>)| {
+        let (mut sum, mut n) = ([0.0f64; 3], 0.0);
+        for y in h / 2 - h / 32..h / 2 + h / 32 {
+            for x in w / 2 - w / 32..w / 2 + w / 32 {
+                let i = ((y * w + x) * 4) as usize;
+                for c in 0..3 {
+                    sum[c] += f64::from(rgba[i + c]) / 255.0;
+                }
+                n += 1.0;
+            }
+        }
+        sum.map(|sum| sum / n)
+    };
+    // (the boxes are grown by SEAM on every side)
+    let seam = SEAM as f64;
+    let factor =
+        square_lamp_form_factor(half as f64 + seam, height as f64 - 2.0 * seam, 0.0, 0.0) as f32;
+    let mut failures = Vec::new();
+    for (lamp, base, glow) in [
+        ("black, orange glow", 0.0f32, [2.0f32, 0.8, 0.2]),
+        ("white, orange glow", 0.8, [2.0, 0.8, 0.2]),
+        ("black, white glow", 0.0, [2.0, 2.0, 2.0]),
+    ] {
+        let Some(mut eng) = dark_engine() else {
+            return;
+        };
+        add_box(&mut eng, [-6.0, -0.5, -6.0], [6.0, 0.0, 6.0], floor);
+        let node = add_box(
+            &mut eng,
+            [-half, height, -half],
+            [half, height + 0.1, half],
+            base,
+        );
+        eng.scene
+            .set_material_emissive_factor(node, glow[0], glow[1], glow[2]);
+        let lit = centre(dark_frame(&mut eng, shot, 2.0));
+
+        let Some(mut eng) = dark_engine() else {
+            return;
+        };
+        let node = add_box(&mut eng, [-6.0, -0.5, -6.0], [6.0, 0.0, 6.0], 0.0);
+        let [r, g, b] = glow.map(|glow| glow * floor * factor);
+        eng.scene.set_material_emissive_factor(node, r, g, b);
+        let expected = centre(dark_frame(&mut eng, shot, 2.0));
+
+        eprintln!("glow: traced {traced}, {lamp}: {lit:.3?}, closed form {expected:.3?}");
+        // Display values. The probes are coarser, and fade a hit with its distance.
+        let allowed = if traced { 0.05 } else { 0.10 };
+        if (0..3).any(|c| (lit[c] - expected[c]).abs() > allowed) {
+            failures.push(format!(
+                "traced {traced}, {lamp}: {lit:.3?}, not {expected:.3?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
