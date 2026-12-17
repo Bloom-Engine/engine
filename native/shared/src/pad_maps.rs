@@ -78,6 +78,23 @@ pub fn apple_remote_frame(surface: (f32, f32), click: f32, play_pause: f32) -> P
     f
 }
 
+/// The Bloom key of a UIKit press (`UIPressType`), on tvOS and visionOS: the
+/// remote's buttons and, at 2000 + HID usage, a keyboard's. Play/pause has
+/// none: it is the pad's START, and as Escape too it would open a game's pause
+/// menu whatever the game uses START for.
+pub fn uikit_press_key(press_type: i64) -> Option<usize> {
+    match press_type {
+        0 | 2082 => Some(256), // up
+        1 | 2081 => Some(257), // down
+        2 | 2080 => Some(258), // left
+        3 | 2079 => Some(259), // right
+        4 | 2040 => Some(265), // select, Enter
+        5 | 2041 => Some(27),  // Menu, Escape
+        2044 => Some(32),      // Space
+        _ => None,
+    }
+}
+
 /// One connected controller, as `ApplePadNumbers` tells them apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApplePad {
@@ -89,6 +106,10 @@ pub struct ApplePad {
 /// Pad numbers on Apple platforms. A pad takes the lowest free number and
 /// keeps it until it disconnects, with one exception, for tvOS: a remote
 /// gives pad 0 up to a full pad, and takes it back when no full pad is left.
+///
+/// The number of a pad that disconnected stays empty for that one poll, and
+/// whoever is next in line for it waits. Otherwise the number would never read
+/// as unavailable and the game would not hear that the pad was lost.
 pub struct ApplePadNumbers {
     pub owners: [Option<ApplePad>; MAX_GAMEPADS],
 }
@@ -101,10 +122,13 @@ impl ApplePadNumbers {
     }
 
     /// `connected`: every controller the platform reads, in the system's order.
+    /// Call once per poll.
     pub fn update(&mut self, connected: &[ApplePad]) {
-        for o in self.owners.iter_mut() {
+        let mut lost = [false; MAX_GAMEPADS];
+        for (o, lost) in self.owners.iter_mut().zip(lost.iter_mut()) {
             if o.is_some_and(|pad| !connected.contains(&pad)) {
                 *o = None;
+                *lost = true;
             }
         }
         for &pad in connected.iter().filter(|p| p.extended) {
@@ -114,12 +138,15 @@ impl ApplePadNumbers {
             let is_remote = |o: &Option<ApplePad>| o.is_some_and(|p| !p.extended);
             let free = self.owners.iter().position(|o| o.is_none());
             if is_remote(&self.owners[0]) {
+                // The remote is still there, so this is not a lost pad.
                 let remote = self.owners[0].replace(pad);
-                if let Some(i) = free {
+                if let Some(i) = free.filter(|i| !lost[*i]) {
                     self.owners[i] = remote;
                 }
             } else if let Some(i) = free.or_else(|| self.owners.iter().position(is_remote)) {
-                self.owners[i] = Some(pad);
+                if !lost[i] {
+                    self.owners[i] = Some(pad);
+                }
             }
         }
         for &pad in connected.iter().filter(|p| !p.extended) {
@@ -127,12 +154,39 @@ impl ApplePadNumbers {
                 continue;
             }
             if let Some(i) = self.owners.iter().position(|o| o.is_none()) {
-                self.owners[i] = Some(pad);
+                if !lost[i] {
+                    self.owners[i] = Some(pad);
+                }
             }
         }
-        if self.owners[0].is_none() && !connected.iter().any(|p| p.extended) {
+        if self.owners[0].is_none() && !lost[0] && !connected.iter().any(|p| p.extended) {
             if let Some(i) = self.owners.iter().position(|o| o.is_some()) {
                 self.owners.swap(0, i);
+            }
+        }
+    }
+
+    /// One poll: numbers the connected pads and hands each one's frame to
+    /// `input`. `read(number, pad, new)` reads a pad; `new`: the number has
+    /// just become this pad's.
+    pub fn report(
+        &mut self,
+        input: &mut InputState,
+        connected: &[ApplePad],
+        mut read: impl FnMut(usize, ApplePad, bool) -> PadFrame,
+    ) {
+        let before = self.owners;
+        self.update(connected);
+        for (number, owner) in self.owners.iter().enumerate() {
+            let changed = *owner != before[number];
+            if changed {
+                // Only when a number changes hands, never every frame: this
+                // also drops the rumble request, and an iPhone without a pad
+                // plays pad 0's as taps of its own.
+                input.set_pad(number, None);
+            }
+            if let Some(pad) = *owner {
+                input.set_pad(number, Some(&read(number, pad, changed)));
             }
         }
     }

@@ -202,6 +202,19 @@ fn apple_remote_is_a_kind_of_its_own() {
     assert_eq!(held(&f), [BUTTON_START]);
 }
 
+#[test]
+fn play_pause_is_start_and_no_key() {
+    const PLAY_PAUSE: i64 = 6;
+    const MENU: i64 = 5;
+    assert_eq!(uikit_press_key(PLAY_PAUSE), None);
+    assert_eq!(uikit_press_key(MENU), Some(27));
+    assert_eq!(uikit_press_key(2041), Some(27));
+    let arrows_and_select = [0, 1, 2, 3, 4].map(uikit_press_key);
+    assert_eq!(arrows_and_select, [256, 257, 258, 259, 265].map(Some));
+    let keyboard = [2082, 2081, 2080, 2079, 2040, 2044].map(uikit_press_key);
+    assert_eq!(keyboard, [256, 257, 258, 259, 265, 32].map(Some));
+}
+
 fn pad(id: usize) -> ApplePad {
     ApplePad { id, extended: true }
 }
@@ -233,6 +246,9 @@ fn a_remote_is_pad_zero_only_while_there_is_no_full_pad() {
     assert_eq!(n.owners, [Some(remote(9)), None, None, None]);
     n.update(&[remote(9), pad(1)]);
     assert_eq!(n.owners, [Some(pad(1)), Some(remote(9)), None, None]);
+    // The lost pad's number is empty for one poll, then the remote's.
+    n.update(&[remote(9)]);
+    assert_eq!(n.owners, [None, Some(remote(9)), None, None]);
     n.update(&[remote(9)]);
     assert_eq!(n.owners, [Some(remote(9)), None, None, None]);
     // Full pads come first even when the system lists the remote first.
@@ -248,6 +264,73 @@ fn a_remote_is_pad_zero_only_while_there_is_no_full_pad() {
         n.owners,
         [Some(pad(1)), Some(pad(2)), Some(pad(4)), Some(pad(3))]
     );
+}
+
+#[test]
+fn a_lost_pads_number_is_empty_for_one_poll() {
+    let mut n = ApplePadNumbers::new();
+    n.update(&[pad(1)]);
+    // Another pad arrives in the very poll that loses the first: it waits for
+    // number 0 rather than settling on 1.
+    n.update(&[pad(2)]);
+    assert_eq!(n.owners, [None; 4]);
+    n.update(&[pad(2)]);
+    assert_eq!(n.owners, [Some(pad(2)), None, None, None]);
+    // Pad 0 stays, pad 1 is replaced.
+    n.update(&[pad(2), pad(3)]);
+    n.update(&[pad(2), pad(4)]);
+    assert_eq!(n.owners, [Some(pad(2)), None, None, None]);
+    n.update(&[pad(2), pad(4)]);
+    assert_eq!(n.owners, [Some(pad(2)), Some(pad(4)), None, None]);
+}
+
+/// One frame with these controllers connected, each holding `buttons`.
+fn apple_frame(n: &mut ApplePadNumbers, inp: &mut InputState, on: &[ApplePad], buttons: u16) {
+    inp.end_frame();
+    n.report(inp, on, |_, pad, _| PadFrame {
+        kind: if pad.extended {
+            PS
+        } else {
+            GAMEPAD_KIND_REMOTE
+        },
+        axes: [0.0; 6],
+        buttons,
+    });
+    inp.begin_frame();
+}
+
+#[test]
+fn losing_the_pad_is_reported_before_the_remote_takes_over() {
+    let (mut n, mut inp) = (ApplePadNumbers::new(), InputState::new());
+    let held = 1 << BUTTON_SOUTH;
+    apple_frame(&mut n, &mut inp, &[pad(1), remote(9)], held);
+    apple_frame(&mut n, &mut inp, &[pad(1), remote(9)], held);
+    assert!(inp.gamepad_button_down_at(0, BUTTON_SOUTH));
+
+    apple_frame(&mut n, &mut inp, &[remote(9)], 0);
+    assert!(inp.gamepad_disconnected_at(0));
+    assert!(inp.gamepad_button_released_at(0, BUTTON_SOUTH));
+    assert!(!inp.gamepad_connected_at(0));
+    assert!(!inp.is_gamepad_available_at(0));
+
+    apple_frame(&mut n, &mut inp, &[remote(9)], 0);
+    assert!(inp.gamepad_connected_at(0));
+    assert!(!inp.gamepad_disconnected_at(0));
+    assert_eq!(inp.gamepad_kind_at(0), GAMEPAD_KIND_REMOTE);
+}
+
+#[test]
+fn a_pad_taking_over_from_the_remote_loses_nothing() {
+    let (mut n, mut inp) = (ApplePadNumbers::new(), InputState::new());
+    apple_frame(&mut n, &mut inp, &[remote(9)], 0);
+    apple_frame(&mut n, &mut inp, &[remote(9)], 0);
+    apple_frame(&mut n, &mut inp, &[remote(9), pad(1)], 0);
+    for p in 0..MAX_GAMEPADS {
+        assert!(!inp.gamepad_disconnected_at(p));
+    }
+    assert!(inp.is_gamepad_available_at(0));
+    assert_eq!(inp.gamepad_kind_at(0), PS);
+    assert_eq!(inp.gamepad_kind_at(1), GAMEPAD_KIND_REMOTE);
 }
 
 // --- Windows -------------------------------------------------------------------
