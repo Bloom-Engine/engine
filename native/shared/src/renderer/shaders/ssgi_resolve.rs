@@ -43,6 +43,38 @@ fn fallback_probe(probe: ProbeHeader) -> vec3<f32> {
     return probe.previous_diffuse.rgb * max(probe.previous_diffuse.w, 0.0);
 }
 
+// For a pixel that none of its four probes fits, at a seam or an outline: of
+// the nine probes around it, the one that faces a similar way and lies
+// nearest to the pixel's plane. Without one it stays black (issue 662).
+fn nearest_fitting_probe(
+    grid_position: vec2<f32>,
+    world_pos: vec3<f32>,
+    normal: vec3<f32>,
+    plane_limit: f32,
+) -> vec3<f32> {
+    let grid = vec2<i32>(u.size.zw);
+    let middle = vec2<i32>(round(grid_position));
+    var best = 1.0e30;
+    var light = vec3<f32>(0.0);
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            let at = middle + vec2<i32>(dx, dy);
+            if (any(at < vec2<i32>(0)) || any(at >= grid)) { continue; }
+            let probe = probes[u32(at.y * grid.x + at.x)];
+            if (probe.world_pos.w < 0.5 || dot(probe.normal.xyz, normal) < 0.5) { continue; }
+            let delta = probe.world_pos.xyz - world_pos;
+            let plane_error = abs(dot(delta, normal));
+            if (plane_error > plane_limit) { continue; }
+            let score = plane_error + 0.1 * length(delta);
+            if (score < best) {
+                best = score;
+                light = sample_probe(at);
+            }
+        }
+    }
+    return light;
+}
+
 // Interpolating cubic Hermite coordinate. It reaches both endpoints with a
 // zero derivative, so replacing the left probe at a cell boundary does not
 // reveal the otherwise screen-fixed slope seam of ordinary bilinear weights.
@@ -235,6 +267,13 @@ fn resolve_pixel(uv: vec2<f32>) -> vec4<f32> {
         // energy. Geometry compatibility controls admission; valid indirect
         // light retains the same energy scale as the strict kernel.
         accum = (fallback_radiance / fallback_weight) * u.params.y;
+    } else {
+        accum = nearest_fitting_probe(
+            vec2<f32>(fx, fy),
+            P_ws,
+            N_ws,
+            fallback_plane_limit,
+        ) * u.params.y;
     }
     // Probe history is world-reprojected, but the 2x2 reconstruction lattice
     // above is deliberately screen tiled. Static output is smooth; during a

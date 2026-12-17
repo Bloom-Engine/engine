@@ -323,6 +323,16 @@ mod ray_query_variant_tests {
         assert!(!SSGI_PROBE_RESOLVE_WGSL.contains("textureSampleLevel(radiance_tex"));
         assert!(SSGI_PROBE_RESOLVE_WGSL.contains("fallback_count >= 2u"));
         assert!(SSGI_PROBE_RESOLVE_WGSL.contains("fallback_weight >= 0.25"));
+        // A pixel that none of its four probes fits looks further (issue 662).
+        assert_eq!(
+            SSGI_PROBE_RESOLVE_WGSL
+                .matches("nearest_fitting_probe(")
+                .count(),
+            2
+        );
+        let resolve = format!("{PROBE_HELPERS_WGSL}{SSGI_PROBE_RESOLVE_WGSL}");
+        gpu::naga::front::wgsl::parse_str(&resolve)
+            .unwrap_or_else(|error| panic!("probe resolve WGSL failed: {error:?}"));
         assert!(
             SSGI_PROBE_RESOLVE_WGSL.contains("var fallback_corner_weight = max(w_corner, 0.125)")
         );
