@@ -232,6 +232,35 @@ fn wsrc_real_octel(padded: vec2<i32>) -> vec2<u32> {
     return vec2<u32>(real);
 }
 
+// Which of a mesh's six cards shows the surface that a ray hit: of the box
+// sides that face the ray, the one nearest to the hit, as a share of the box.
+// The ray's main direction is no guide: a flat ray onto a sunlit floor would
+// read the floor's unlit edge (issue 662). Sides are 0 to 5 for +X, -X, +Y,
+// -Y, +Z, -Z. All in object space.
+fn card_axis_at_hit(
+    hit_os: vec3<f32>,
+    dir_os: vec3<f32>,
+    box_min: vec3<f32>,
+    box_max: vec3<f32>,
+) -> u32 {
+    let size = box_max - box_min;
+    // A flat mesh has no thickness to take a share of.
+    let least = max(max(size.x, max(size.y, size.z)) * 0.01, 1e-4);
+    let side = select(box_min, box_max, dir_os < vec3<f32>(0.0));
+    let away = select(
+        abs(hit_os - side) / max(size, vec3<f32>(least)),
+        vec3<f32>(1e9),
+        abs(dir_os) < vec3<f32>(1e-5),
+    );
+    if (away.y <= away.x && away.y <= away.z) {
+        return select(2u, 3u, dir_os.y > 0.0);
+    }
+    if (away.z <= away.x) {
+        return select(4u, 5u, dir_os.z > 0.0);
+    }
+    return select(0u, 1u, dir_os.x > 0.0);
+}
+
 fn view_pos_from_linear(uv: vec2<f32>, linear_z: f32,
                         p00: f32, p11: f32, p20: f32, p21: f32) -> vec3<f32> {
     let ndc_x = uv.x * 2.0 - 1.0;
@@ -711,21 +740,6 @@ fn hw_gi_miss(_origin_ws: vec3<f32>, dir_ws: vec3<f32>, _max_t: f32) -> vec3<f32
     return vec3<f32>(0.0);
 }
 
-fn hw_gi_card_axis(dir_os: vec3<f32>) -> u32 {
-    let abs_d = abs(dir_os);
-    var axis_idx: u32 = 0u;
-    if (abs_d.y >= abs_d.x && abs_d.y >= abs_d.z) {
-        axis_idx = 2u;
-    } else if (abs_d.z >= abs_d.x) {
-        axis_idx = 4u;
-    }
-    var signed_axis: u32 = axis_idx;
-    if (axis_idx == 0u && dir_os.x > 0.0) { signed_axis = 1u; }
-    else if (axis_idx == 2u && dir_os.y > 0.0) { signed_axis = 3u; }
-    else if (axis_idx == 4u && dir_os.z > 0.0) { signed_axis = 5u; }
-    return signed_axis;
-}
-
 fn hw_gi_card_normal_ws(
     normal_oct: vec2<f32>,
     world_to_object: mat4x3<f32>,
@@ -816,7 +830,12 @@ fn hw_gi_shade_hit(
     let tn = hit_t / max_t;
     let falloff = max(1.0 - tn * tn, 0.0);
     if (inst.card_slot.w > 0.5) {
-        let signed_axis = hw_gi_card_axis(dir_os);
+        let signed_axis = card_axis_at_hit(
+            hit_os,
+            dir_os,
+            inst.card_aabb_min.xyz,
+            inst.card_aabb_max.xyz,
+        );
         // Once the coherent scene finishes streaming, the card-light pass has
         // baked exact world-space sun visibility into this atlas. It is stable
         // under camera motion and turns the steady-state hit path into one
