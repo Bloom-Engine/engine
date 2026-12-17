@@ -363,13 +363,15 @@ impl MaterialSystem {
     }
 
     /// Draws the casters of `cascade` at `stage` into the open depth-only `pass`.
-    pub(super) fn draw_shadow_casters<'a>(
+    /// The meshes' lifetime is apart from the pass's (the encoder's borrow): one `meshes` serves
+    /// every cascade's passes.
+    pub(super) fn draw_shadow_casters<'a, 'm: 'a>(
         &'a self,
         queue: &gpu::Queue,
         pass: &mut gpu::RenderPass<'a>,
         (cascade, stage): (usize, CasterStage),
         light_vp: [[f32; 4]; 4],
-        meshes: impl Fn(u64, usize) -> Option<MeshBounds<'a>>,
+        meshes: impl Fn(u64, usize) -> Option<MeshBounds<'m>>,
     ) {
         let (Some(views), Some(camera)) = (&self.shadows.views, &self.shadows.camera) else {
             return;
