@@ -73,6 +73,23 @@ pub(super) fn compressed_mean(
     }
 }
 
+/// An instance's colour for a hit. `color` is the material's factor, `flat` the same times the mesh's
+/// mean vertex colour. Where the kernel reads the vertex colours at the hit (`readable`), and the
+/// picture too, they must not be in here.
+fn hit_color(
+    color: [f32; 3],
+    flat: [f32; 3],
+    mean: [f32; 3],
+    picture: u32,
+    readable: bool,
+) -> [f32; 3] {
+    let own = if readable { color } else { flat };
+    if readable && (picture as usize) < PT_MAX_TEXTURES {
+        return own;
+    }
+    std::array::from_fn(|i| own[i] * mean[i])
+}
+
 /// The instance's `geo.w`: the base colour picture in the low half, the emission picture in the high
 /// half, 0 for none. A picture past the kernel's table counts as none (white).
 pub(super) fn packed_pictures(base: u32, emission: u32) -> u32 {
@@ -93,6 +110,30 @@ impl Renderer {
         }
     }
 
+    fn texture_mean(&self, picture: u32) -> [f32; 3] {
+        self.texture_means
+            .get(&picture)
+            .copied()
+            .unwrap_or([1.0; 3])
+    }
+
+    /// An instance's one colour (linear) for the hits that read no picture of it (`hit_color`).
+    pub(super) fn instance_albedo(
+        &self,
+        node: &crate::scene::SceneNode,
+        readable: bool,
+    ) -> [f32; 3] {
+        let picture = node.material.texture_idx;
+        let mean = self.texture_mean(picture);
+        hit_color(
+            node.material.color,
+            node.flat_albedo,
+            mean,
+            picture,
+            readable,
+        )
+    }
+
     /// An instance's emission (linear, not limited) and the emission picture the kernel multiplies it
     /// by at a hit. Where the kernel cannot read the picture (`readable` false: no geometry to take
     /// the texture coordinates from, or no texture table) the colour holds the picture's mean, and the
@@ -106,11 +147,7 @@ impl Renderer {
         if picture == 0 || (readable && (picture as usize) < PT_MAX_TEXTURES) {
             return (factor, picture);
         }
-        let mean = self
-            .texture_means
-            .get(&picture)
-            .copied()
-            .unwrap_or([1.0; 3]);
+        let mean = self.texture_mean(picture);
         (std::array::from_fn(|i| factor[i] * mean[i]), 0)
     }
 }
@@ -147,6 +184,16 @@ mod tests {
             mean.iter().all(|value| (value - 1.0).abs() < 1e-4),
             "{mean:?}"
         );
+    }
+
+    #[test]
+    fn a_hit_counts_vertex_colour_and_picture_once() {
+        let (color, flat, mean) = ([0.5; 3], [0.25; 3], [0.5; 3]);
+        assert_eq!(hit_color(color, flat, mean, 3, true), color);
+        assert_eq!(hit_color(color, flat, mean, 3, false), [0.125; 3]);
+        // past the kernel's table: the vertex colour is read, the picture is not
+        let past = PT_MAX_TEXTURES as u32;
+        assert_eq!(hit_color(color, flat, mean, past, true), [0.25; 3]);
     }
 
     #[test]

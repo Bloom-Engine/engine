@@ -290,7 +290,7 @@ fn fetch_hit_attrs(geo: vec4<u32>, prim: u32, bary: vec2<f32>) -> HitAttrs {
 }
 
 // The texture table gives the stored sRGB values.
-fn pt_glow_to_linear(c: vec3<f32>) -> vec3<f32> {
+fn pt_srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let high = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
     return select(high, c / 12.92, c <= vec3<f32>(0.04045));
 }
@@ -1350,17 +1350,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let attrs = fetch_hit_attrs(inst.geo, hit.primitive_index, hit.barycentrics);
             n_hit = normal_to_world(attrs.normal_os, hit.world_to_object);
             if (PT_HAS_TEXTURES) {
-                alb_hit = inst.albedo * pt_tex_sample(inst.geo.w & 0xffffu, attrs.uv);
+                // The vertex colour holds an imported material's base colour factor. (The card has both.)
+                alb_hit = inst.albedo * pt_srgb_to_linear(pt_tex_sample(inst.geo.w & 0xffffu, attrs.uv))
+                    * clamp(attrs.color, vec3<f32>(0.0), vec3<f32>(1.0));
             } else {
                 alb_hit = albedo_at_hit(inst, hit_os, dir);
             }
             let glow_picture = inst.geo.w >> 16u;
             if (PT_HAS_TEXTURES && glow_picture != 0u) {
-                glow *= pt_glow_to_linear(pt_tex_sample(glow_picture, attrs.uv));
-            }
-            // The traced diffuse takes the vertex colour too, as the raster's base colour does.
-            if (gi_mode) {
-                alb_hit *= clamp(attrs.color, vec3<f32>(0.0), vec3<f32>(1.0));
+                glow *= pt_srgb_to_linear(pt_tex_sample(glow_picture, attrs.uv));
             }
         } else {
             var nf = inst.normal_ws;

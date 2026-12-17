@@ -183,7 +183,7 @@ pub struct SceneNode {
     /// back to a fixed up-vector. Phase-2 Mesh Cards (ticket 013)
     /// upgrades this to textured per-hit normals.
     pub flat_normal_ws: [f32; 3],
-    /// Mean world-space albedo cached alongside `flat_normal_ws`.
+    /// The material's colour times the mean vertex colour (no picture), cached with `flat_normal_ws`.
     /// For the hit-lighting-lite path in 007b HW trace.
     pub flat_albedo: [f32; 3],
     /// Index into the scene-graph's shared node-uniform pool. `None`
@@ -2023,7 +2023,7 @@ impl SceneGraph {
                         // Radially symmetric — fall back to world-up.
                         node.flat_normal_ws = [0.0, 1.0, 0.0];
                     }
-                    node.flat_albedo = node.material.color;
+                    node.flat_albedo = node.mean_color();
 
                     // Ticket 013 V2 — allocate 6 consecutive slots per
                     // signed AABB axis and schedule the capture pass.

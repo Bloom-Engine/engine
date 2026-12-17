@@ -10092,9 +10092,10 @@ impl Renderer {
                 transparent_transport_enabled,
             );
             if !transport.active() {
-                albedo_sum[0] += n.flat_albedo[0];
-                albedo_sum[1] += n.flat_albedo[1];
-                albedo_sum[2] += n.flat_albedo[2];
+                let flat = self.instance_albedo(n, false);
+                for (sum, value) in albedo_sum.iter_mut().zip(flat) {
+                    *sum += value;
+                }
                 opaque_albedo_count = opaque_albedo_count.saturating_add(1);
             }
             if build_static_pt_geometry {
@@ -10141,13 +10142,11 @@ impl Renderer {
                     uses_uv1,
                 );
             }
-            let (glow, glow_picture) = self.instance_emission(
-                e,
-                n.material.emissive_texture_idx,
-                runtime_texture_count != 0 && index_count != 0,
-            );
+            let readable = runtime_texture_count != 0 && index_count != 0;
+            let (glow, glow_picture) =
+                self.instance_emission(e, n.material.emissive_texture_idx, readable);
             instance_data.push(InstanceGiDataCpu {
-                albedo: n.flat_albedo,
+                albedo: self.instance_albedo(n, readable),
                 emissive_r: glow[0],
                 normal_ws: n.flat_normal_ws,
                 double_sided: if n.material.double_sided { 1.0 } else { 0.0 },

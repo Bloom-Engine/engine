@@ -32,6 +32,7 @@ struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) normal_os: vec3<f32>,
+    @location(2) color: vec3<f32>,
 };
 
 struct FsOut {
@@ -50,7 +51,14 @@ fn vs_main(v: VertexIn) -> VsOut {
     out.clip_pos = u.ortho_vp * vec4<f32>(v.position, 1.0);
     out.uv = v.uv;
     out.normal_os = v.normal;
+    out.color = v.color.rgb;
     return out;
+}
+
+// Colour pictures are stored as sRGB values and not decoded by the texture unit, as in the scene shader.
+fn card_srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let high = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(high, c / 12.92, c <= vec3<f32>(0.04045));
 }
 
 fn card_oct_encode(normal_raw: vec3<f32>) -> vec2<f32> {
@@ -78,14 +86,15 @@ fn fs_main(
     in: VsOut,
     @builtin(front_facing) front_facing: bool,
 ) -> FsOut {
-    var albedo = u.base_color.rgb;
+    // The vertex colour holds an imported material's base colour factor.
+    var albedo = u.base_color.rgb * clamp(in.color, vec3<f32>(0.0), vec3<f32>(1.0));
     if (u.base_color.w > 0.5) {
-        albedo = albedo * textureSample(albedo_tex, albedo_samp, in.uv).rgb;
+        albedo = albedo * card_srgb_to_linear(textureSample(albedo_tex, albedo_samp, in.uv).rgb);
     }
 
     var emissive = u.emissive.rgb;
     if (u.emissive.w > 0.5) {
-        emissive = emissive * textureSample(emissive_tex, albedo_samp, in.uv).rgb;
+        emissive = emissive * card_srgb_to_linear(textureSample(emissive_tex, albedo_samp, in.uv).rgb);
     }
 
     // Card capture is deliberately two-sided. Orient the stored normal toward

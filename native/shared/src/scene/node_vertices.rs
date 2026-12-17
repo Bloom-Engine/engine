@@ -58,6 +58,23 @@ impl SceneNode {
         }
     }
 
+    /// The material's colour times the mean vertex colour, taken from at most 4096 vertices.
+    pub fn mean_color(&self) -> [f32; 3] {
+        let count = self.vertex_count();
+        let (mut sum, mut read) = ([0.0f32; 3], 0.0f32);
+        for i in (0..count).step_by(count.div_ceil(4096).max(1)) {
+            let color = self.vertex(i).color;
+            for (sum, value) in sum.iter_mut().zip(color) {
+                *sum += value.clamp(0.0, 1.0);
+            }
+            read += 1.0;
+        }
+        if read == 0.0 {
+            return self.material.color;
+        }
+        std::array::from_fn(|i| self.material.color[i] * sum[i] / read)
+    }
+
     /// The sum of every vertex normal, in vertex order.
     pub fn normal_sum(&self) -> [f32; 3] {
         match self.shared_model_mesh.as_ref() {
