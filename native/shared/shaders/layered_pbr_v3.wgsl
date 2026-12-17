@@ -121,10 +121,11 @@ fn layered_iridescence_sensitivity(
         * cos(2.2399e6 * phase + shift.x)
         * exp(-4.5282e9 * phase_squared);
     xyz /= 1.0685e-7;
+    // CIE XYZ to linear Rec.709, by rows. (Khronos' sample has it by columns.)
     return vec3<f32>(
-        3.2404542 * xyz.x - 0.9692660 * xyz.y + 0.0556434 * xyz.z,
-        -1.5371385 * xyz.x + 1.8760108 * xyz.y - 0.2040259 * xyz.z,
-        -0.4985314 * xyz.x + 0.0415560 * xyz.y + 1.0572252 * xyz.z,
+        3.2404542 * xyz.x - 1.5371385 * xyz.y - 0.4985314 * xyz.z,
+        -0.9692660 * xyz.x + 1.8760108 * xyz.y + 0.0415560 * xyz.z,
+        0.0556434 * xyz.x - 0.2040259 * xyz.y + 1.0572252 * xyz.z,
     );
 }
 
