@@ -71,12 +71,14 @@ impl StaticVertex3D {
         }
     }
 
-    /// Whether the packed fields can hold the vertex. A normal may be longer than 1 by rounding.
+    /// Whether the packed fields can hold the vertex. What is past a range by rounding alone is cut.
     fn packs(v: &Vertex3D) -> bool {
         let signed = |values: &[f32]| values.iter().all(|value| value.abs() <= 1.0001);
         signed(&v.normal)
             && signed(&v.tangent)
-            && v.color.iter().all(|value| (0.0..=1.0).contains(value))
+            && v.color
+                .iter()
+                .all(|value| (-0.0001..=1.0001).contains(value))
     }
 
     /// Locations 0, 1, 2, 3 and 6, as in `Vertex3D::desc()`.
@@ -508,6 +510,14 @@ mod tests {
             assert_eq!(VertexLayout::for_store(&store), VertexLayout::Full96);
         }
         assert!(VertexLayout::Static.holds(&base));
+        // past 1 by a conversion's rounding: cut to 1
+        let mut rounded = base.clone();
+        rounded[1].color = [1.0000001, -0.00001, 1.0, 1.0];
+        rounded[1].normal = [0.0, 1.0000001, 0.0];
+        assert_eq!(VertexLayout::for_vertices(&rounded), VertexLayout::arena());
+        let packed = StaticVertex3D::from_vertex(&rounded[1]);
+        assert_eq!(packed.color, [65535, 0, 65535, 65535]);
+        assert_eq!(packed.normal, [0, 32767, 0, 0]);
     }
 
     #[test]

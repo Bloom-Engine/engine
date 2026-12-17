@@ -72,6 +72,14 @@ impl SceneNode {
         self.shared_model_mesh.iter().chain(levels)
     }
 
+    /// Whether any vertex hangs on a joint.
+    pub(crate) fn any_skin(&self) -> bool {
+        match self.shared_model_mesh.as_ref() {
+            Some(mesh) => mesh.vertices.any_skin(),
+            None => (self.vertices.iter()).any(|v| v.weights.iter().sum::<f32>() > 0.01),
+        }
+    }
+
     /// Vertex `i` whole.
     pub fn vertex(&self, i: usize) -> Vertex3D {
         match self.shared_model_mesh.as_ref() {
