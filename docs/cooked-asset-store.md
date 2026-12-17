@@ -68,7 +68,12 @@ mobile devices and most Android ones. A package for one platform can leave the o
 package must ship both:** the browser's device decides.
 
 The report gives each layer's error against its source: a signal-to-noise ratio, or for normals the
-angle between the stored and the decoded direction. The engine does not load these files yet.
+angle between the stored and the decoded direction.
+
+A game loads the array by its name without the ending, `loadTextureArray('assets/terrain/albedo')`,
+and links it with `setMaterialTextureArray`. If the package has only the family its device cannot
+sample, the engine decodes that one on the CPU at half the resolution, which takes the same memory as
+the blocks, and logs the file that is missing.
 
 ### Store/cache location
 

@@ -374,6 +374,35 @@ macro_rules! __bloom_ffi_game_loop {
             })
         }
 
+        // bloom_load_texture_array
+        //
+        // A cooked array (`bloom-cook texture-array`) by its name without the ending: the device
+        // decides which family's file is read.
+        #[no_mangle]
+        pub extern "C" fn bloom_load_texture_array(name_ptr: *const u8) -> f64 {
+            $crate::ffi::guard("bloom_load_texture_array", move || {
+                let name = $crate::string_header::str_from_header(name_ptr);
+                let renderer = &mut engine().renderer;
+                let files = renderer.texture_array_files(name);
+                let read = |file: &String| {
+                    let path: &str = &bloom_resolve_asset_path(file);
+                    std::fs::read(path).ok()
+                };
+                let Some(bytes) = files.iter().find_map(read) else {
+                    $crate::ffi::log_error(&format!(
+                        "[texture_array] {name}: no {}",
+                        files.join(" and no ")
+                    ));
+                    return 0.0;
+                };
+                let (array, message) = renderer.load_texture_array(name, &bytes);
+                if let Some(message) = message {
+                    $crate::ffi::log_error(&message);
+                }
+                f64::from(array)
+            })
+        }
+
         // bloom_clear_post_pass  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_clear_post_pass() -> f64 {

@@ -893,8 +893,8 @@ declare function bloom_create_texture_array_from_files(paths: number, format: nu
 /// ones are skipped with a warning. Layer index = position in the list, so the
 /// ORDER IS AN ABI — shaders index by it. Returns 0 if nothing decoded.
 ///
-/// Not available on web (no filesystem in wasm); use `createTextureArrayEx`
-/// there.
+/// For large layers, cook them and use `loadTextureArray`: a quarter of the
+/// memory, and no mips to build at load.
 export function createTextureArrayFromFiles(
   paths: string[],
   format: number = TEX_ARRAY_FORMAT_SRGB,
@@ -909,6 +909,29 @@ export function createTextureArrayFromFiles(
     joined = joined + paths[i];
   }
   return bloom_create_texture_array_from_files(joined as any, format, mipLevels);
+}
+
+declare function bloom_load_texture_array(path: number): number;
+
+/// Load a texture array that `bloom-cook texture-array <path> <layer>...`
+/// wrote. The layers stay block-compressed on the GPU, a quarter of RGBA8's
+/// memory, and come with their mips. Colour or linear data, and the order of
+/// the layers, were settled by the cooker.
+///
+/// `path` is the name given to the cooker, without an ending:
+/// `loadTextureArray('assets/terrain/albedo')`. The cooker writes one file per
+/// block family, `albedo.bc7.ktx2` and `albedo.astc.ktx2`, and the engine reads
+/// the one the device can sample: BC7 on desktop GPUs, ASTC on phones and
+/// tablets. Ship both in a web package, where the browser's device decides.
+///
+/// If only the other family was shipped, the engine decodes it on the CPU at
+/// half the resolution, which takes the same memory, and logs which file is
+/// missing.
+///
+/// Returns a 1-based handle for `setMaterialTextureArray`, or 0 if no file was
+/// found or it is no cooked array; the log says which.
+export function loadTextureArray(path: string): number {
+  return bloom_load_texture_array(path as any);
 }
 
 /// EN-014 — link a texture-array handle to a material at one of three

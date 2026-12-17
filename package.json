@@ -2012,6 +2012,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_load_texture_array",
+          "params": [
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_compile_material_instanced_bucket",
           "params": [
             "string",

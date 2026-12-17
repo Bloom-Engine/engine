@@ -220,37 +220,7 @@ impl CompressedImage {
     /// Decode level zero to RGBA8 for adapters without the block format.
     #[cfg(feature = "image-extras")]
     pub fn decode_rgba8(&self) -> Option<Vec<u8>> {
-        let level = self.levels.first()?;
-        match self.format {
-            BlockFormat::Bc7 => image_dds::Surface {
-                width: self.width,
-                height: self.height,
-                depth: 1,
-                layers: 1,
-                mipmaps: 1,
-                image_format: image_dds::ImageFormat::BC7RgbaUnorm,
-                data: level.as_slice(),
-            }
-            .decode_rgba8()
-            .ok()
-            .map(|surface| surface.data),
-            BlockFormat::Astc { width, height } => {
-                let mut rgba = vec![0u8; self.width as usize * self.height as usize * 4];
-                let row = self.width as usize * 4;
-                astc_decode::astc_decode(
-                    level.as_slice(),
-                    self.width,
-                    self.height,
-                    astc_decode::Footprint::new(u32::from(width), u32::from(height)),
-                    |x, y, texel| {
-                        let at = y as usize * row + x as usize * 4;
-                        rgba[at..at + 4].copy_from_slice(&texel);
-                    },
-                )
-                .ok()?;
-                Some(rgba)
-            }
-        }
+        decode_blocks(self.format, self.width, self.height, self.levels.first()?)
     }
 }
 
@@ -450,6 +420,52 @@ impl CompressedArray {
         let data = self.levels.get(level)?;
         let size = data.len() / self.layers as usize;
         data.get(layer as usize * size..(layer as usize + 1) * size)
+    }
+
+    /// One layer of one level as RGBA8, for a device without the block format.
+    #[cfg(feature = "image-extras")]
+    pub fn decode_rgba8(&self, level: usize, layer: u32) -> Option<Vec<u8>> {
+        let width = (self.width >> level).max(1);
+        let height = (self.height >> level).max(1);
+        decode_blocks(self.format, width, height, self.layer(level, layer)?)
+    }
+}
+
+/// The blocks of one image as RGBA8.
+#[cfg(feature = "image-extras")]
+fn decode_blocks(format: BlockFormat, width: u32, height: u32, blocks: &[u8]) -> Option<Vec<u8>> {
+    match format {
+        BlockFormat::Bc7 => image_dds::Surface {
+            width,
+            height,
+            depth: 1,
+            layers: 1,
+            mipmaps: 1,
+            image_format: image_dds::ImageFormat::BC7RgbaUnorm,
+            data: blocks,
+        }
+        .decode_rgba8()
+        .ok()
+        .map(|surface| surface.data),
+        BlockFormat::Astc {
+            width: block_width,
+            height: block_height,
+        } => {
+            let mut rgba = vec![0u8; width as usize * height as usize * 4];
+            let row = width as usize * 4;
+            astc_decode::astc_decode(
+                blocks,
+                width,
+                height,
+                astc_decode::Footprint::new(u32::from(block_width), u32::from(block_height)),
+                |x, y, texel| {
+                    let at = y as usize * row + x as usize * 4;
+                    rgba[at..at + 4].copy_from_slice(&texel);
+                },
+            )
+            .ok()?;
+            Some(rgba)
+        }
     }
 }
 
