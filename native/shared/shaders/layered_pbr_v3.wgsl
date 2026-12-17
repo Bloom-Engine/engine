@@ -11,7 +11,8 @@ struct LayeredPbrFactors {
     specular: vec4<f32>,
     // rgb = linear sheen color factor, w = sheen perceptual roughness.
     sheen: vec4<f32>,
-    // x = anisotropy strength, yz = cos/sin rotation, w = reserved.
+    // x = anisotropy strength, yz = cos/sin rotation, w = 1 when the
+    // occlusion map is placed by the second UV set.
     anisotropy: vec4<f32>,
     // x = factor, y = film IOR, z/w = thickness min/max in nanometers.
     iridescence: vec4<f32>,

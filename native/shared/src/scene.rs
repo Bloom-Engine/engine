@@ -552,17 +552,6 @@ struct SharedSceneGpuResources {
     references: u32,
 }
 
-#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
-struct SceneMaterialKey {
-    metal_rough: [u32; 4],
-    emissive: [u32; 4],
-    spec_gloss: [u32; 4],
-    textures: [u32; 5],
-    texture_transforms: [u32; StandardMaterialTextureSlot::COUNT * 8],
-    texture_strengths: [u32; 3],
-    leaf_through: [u32; 3],
-}
-
 #[derive(Copy, Clone)]
 struct SharedSceneMaterial {
     id: MaterialId,

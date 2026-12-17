@@ -220,6 +220,8 @@ pub struct MaterialLayeredPbr {
     pub iridescence_thickness_minimum: f32,
     pub iridescence_thickness_maximum: f32,
     pub iridescence_thickness_texture: Option<MaterialTextureBinding>,
+    /// The occlusion map is placed by TEXCOORD_1. No lobe, but only the layered shader reads that set.
+    pub occlusion_uv1: bool,
 }
 
 impl Default for MaterialLayeredPbr {
@@ -255,6 +257,7 @@ impl Default for MaterialLayeredPbr {
             iridescence_thickness_minimum: 100.0,
             iridescence_thickness_maximum: 400.0,
             iridescence_thickness_texture: None,
+            occlusion_uv1: false,
         }
     }
 }
@@ -692,8 +695,8 @@ pub(crate) use gltf_load::decode_image_rgba;
 #[cfg(feature = "models3d")]
 pub use gltf_load::{
     flat_corners, load_gltf_animation, load_gltf_animation_file, load_gltf_staged,
-    load_gltf_staged_from_source_path, load_gltf_staged_referenced, parse_gltf_document,
-    require_source_geometry_hash,
+    load_gltf_staged_from_source_path, load_gltf_staged_referenced,
+    material_has_own_specular_or_ior, parse_gltf_document, require_source_geometry_hash,
 };
 
 pub struct ModelAnimation {
