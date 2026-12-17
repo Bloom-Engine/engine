@@ -10423,9 +10423,9 @@ impl Renderer {
                 albedo_sum[2] * inv,
             ];
         }
-        // PT-2 diagnostic (BLOOM_PT_DEBUG only): eprintln is unreliable
-        // after init on Windows, so drop a summary file in cwd.
-        if self.pt_debug > 0.0 {
+        // PT-2 diagnostic, with BLOOM_PT_DEBUG set only (not for a debug view set from code):
+        // eprintln is unreliable after init on Windows, so drop a summary file in cwd.
+        if self.pt_debug > 0.0 && std::env::var_os("BLOOM_PT_DEBUG").is_some() {
             let with_geo = instance_data.iter().filter(|d| d.geo[2] > 0).count();
             let _ = std::fs::write(
                 "pt_geo_debug.txt",
