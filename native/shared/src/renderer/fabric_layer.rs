@@ -85,9 +85,9 @@ struct Fabric {
     repeats: [f32; 2],
     range: [f32; 3],
     mean_roughness: f32,
+    mean_occlusion: f32,
     sheen: [f32; 4],
-    sheen_albedo: [f32; 8],
-    sheen_fit: Option<[[f32; 3]; 8]>,
+    sheen_fit: [[f32; 3]; 8],
     /// The spread of the whole tile's normals along u and v.
     relief: [f32; 2],
     /// `far_fuzz` of the whole tile.
@@ -240,38 +240,6 @@ pub fn colour_mips(size: u32, level0: &[u8]) -> Vec<Vec<u8>> {
     levels
 }
 
-/// The sheen lobe's directional albedo (the share of the light it reflects) at
-/// 1 - n.v = 0, 1/7 .. 1, for its roughness: the lobe of fabric_layer.wgsl, integrated.
-pub fn sheen_albedo(roughness: f32) -> [f32; 8] {
-    let alpha = (roughness * roughness).max(0.07);
-    let (steps_t, steps_p) = (96usize, 192usize);
-    let mut out = [0.0f32; 8];
-    for (i, e) in out.iter_mut().enumerate() {
-        let mu = (1.0 - i as f32 / 7.0).max(1e-3);
-        let v = [(1.0 - mu * mu).sqrt(), 0.0, mu];
-        let mut sum = 0.0f64;
-        for t in 0..steps_t {
-            let theta = (t as f32 + 0.5) / steps_t as f32 * std::f32::consts::FRAC_PI_2;
-            let (st, ct) = theta.sin_cos();
-            for p in 0..steps_p {
-                let phi = (p as f32 + 0.5) / steps_p as f32 * std::f32::consts::TAU;
-                let l = [st * phi.cos(), st * phi.sin(), ct];
-                let h = [l[0] + v[0], l[1] + v[1], l[2] + v[2]];
-                let len = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt();
-                let n_dot_h = (h[2] / len).clamp(0.0, 1.0);
-                let sin2 = (1.0 - n_dot_h * n_dot_h).clamp(0.0, 1.0);
-                let d = (2.0 + 1.0 / alpha) * sin2.powf(0.5 / alpha) / std::f32::consts::TAU;
-                let vis = 1.0 / (4.0 * (ct + mu - ct * mu).max(1e-4));
-                sum += (d * vis * ct * st) as f64;
-            }
-        }
-        let solid =
-            std::f64::consts::FRAC_PI_2 / steps_t as f64 * std::f64::consts::TAU / steps_p as f64;
-        *e = ((sum * solid) as f32).min(1.0);
-    }
-    out
-}
-
 fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -292,16 +260,9 @@ fn unit(a: [f32; 3]) -> [f32; 3] {
 /// The shader adds it to its one lobe by how much of the tile's
 /// spread of normals a pixel holds, so that cloth at a distance keeps what its yarn sides
 /// reflect. `mean` and `spread` are the last level of `normal_moment_mips`; `fit` is the
-/// fitted lobe if the fabric has one, `albedo` the lobe's reflectance by view angle. The
-/// arithmetic is the shader's (fabric_layer.wgsl: fabric_facet, fabric_n_dot_l,
+/// fabric's lobe by view angle. The arithmetic is the shader's (fabric_layer.wgsl: fabric_facet, fabric_n_dot_l,
 /// fabric_sheen_lobe), with the dimming of facets on.
-pub fn far_fuzz(
-    mean: [f32; 2],
-    spread: [f32; 2],
-    sheen_roughness: f32,
-    albedo: &[f32; 8],
-    fit: Option<&[[f32; 3]; 8]>,
-) -> [[[f32; 4]; 8]; 2] {
+pub fn far_fuzz(mean: [f32; 2], spread: [f32; 2], fit: &[[f32; 3]; 8]) -> [[[f32; 4]; 8]; 2] {
     use std::f32::consts::{PI, TAU};
     let table = |entries: [f32; 8], n_dot_v: f32| {
         let x = (1.0 - n_dot_v).clamp(0.0, 1.0) * 7.0;
@@ -311,48 +272,38 @@ pub fn far_fuzz(
     // (n.v, a, b, reflectance) as the shader's fabric_view_of
     let view_of = |cosine: f32| -> [f32; 4] {
         let n_dot_v = cosine.max(1e-4);
-        match fit {
-            Some(fit) => [
-                n_dot_v,
-                table(fit.map(|at| at[0]), n_dot_v),
-                table(fit.map(|at| at[1]), n_dot_v),
-                table(*albedo, n_dot_v),
-            ],
-            None => [n_dot_v, 0.0, 0.0, table(*albedo, n_dot_v)],
-        }
+        [0, 1, 2, 3].map(|k| {
+            if k == 0 {
+                n_dot_v
+            } else {
+                table(fit.map(|at| at[k - 1]), n_dot_v)
+            }
+        })
     };
     let lobe = |n: [f32; 3], view: [f32; 4], v: [f32; 3], l: [f32; 3]| -> f32 {
         let n_dot_l = dot3(n, l);
         if n_dot_l <= 0.0 {
             return 0.0;
         }
-        if fit.is_some() {
-            let cosine = dot3(n, v);
-            let toward = [0, 1, 2].map(|c| v[c] - n[c] * cosine);
-            let x = if dot3(toward, toward) > 1e-8 {
-                unit(toward)
-            } else {
-                unit([1.0 - n[0] * n[0], -n[1] * n[0], -n[2] * n[0]])
-            };
-            let y = [
-                n[1] * x[2] - n[2] * x[1],
-                n[2] * x[0] - n[0] * x[2],
-                n[0] * x[1] - n[1] * x[0],
-            ];
-            let w = [
-                view[1] * dot3(l, x) + view[2] * n_dot_l,
-                view[1] * dot3(l, y),
-                n_dot_l,
-            ];
-            let len2 = dot3(w, w);
-            return view[3] * w[2] * view[1] * view[1] / (PI * len2 * len2 * n_dot_l.max(1e-4));
-        }
-        let h = unit([l[0] + v[0], l[1] + v[1], l[2] + v[2]]);
-        let n_dot_h = dot3(n, h).clamp(0.0, 1.0);
-        let alpha = (sheen_roughness * sheen_roughness).max(0.07);
-        let d =
-            (2.0 + 1.0 / alpha) * (1.0 - n_dot_h * n_dot_h).clamp(0.0, 1.0).powf(0.5 / alpha) / TAU;
-        d / (4.0 * (n_dot_l + view[0] - n_dot_l * view[0]).max(1e-4))
+        let cosine = dot3(n, v);
+        let toward = [0, 1, 2].map(|c| v[c] - n[c] * cosine);
+        let x = if dot3(toward, toward) > 1e-8 {
+            unit(toward)
+        } else {
+            unit([1.0 - n[0] * n[0], -n[1] * n[0], -n[2] * n[0]])
+        };
+        let y = [
+            n[1] * x[2] - n[2] * x[1],
+            n[2] * x[0] - n[0] * x[2],
+            n[0] * x[1] - n[1] * x[0],
+        ];
+        let w = [
+            view[1] * dot3(l, x) + view[2] * n_dot_l,
+            view[1] * dot3(l, y),
+            n_dot_l,
+        ];
+        let len2 = dot3(w, w);
+        view[3] * w[2] * view[1] * view[1] / (PI * len2 * len2 * n_dot_l.max(1e-4))
     };
     let facet = |cosine: f32, facing: f32, cloth: f32| -> f32 {
         if cosine <= 0.0 {
@@ -672,6 +623,13 @@ impl Renderer {
         let normal_levels: Vec<&[u8]> = normal.iter().map(Vec::as_slice).collect();
         // (the last level is the whole tile's)
         let whole = normal.last().expect("a level");
+        let mean_occlusion = maps
+            .colour
+            .chunks_exact(4)
+            .map(|t| t[3] as f64)
+            .sum::<f64>()
+            / (texels / 4) as f64
+            / 255.0;
         let mean_roughness = maps
             .packed
             .chunks_exact(4)
@@ -705,15 +663,10 @@ impl Renderer {
                 &normal_levels,
             ),
         ];
-        // (a fabric that brings no lobe of its own has the fitted one at its roughness)
-        let sheen_fit = Some(
-            desc.sheen_fit
-                .unwrap_or_else(|| fuzz_fit::fuzz_fit(desc.sheen_roughness)),
-        );
-        let albedo = match sheen_fit {
-            Some(fit) => fit.map(|at| at[2]),
-            None => sheen_albedo(desc.sheen_roughness),
-        };
+        // (a fabric that brings no lobe of its own has the default at its roughness)
+        let sheen_fit = desc
+            .sheen_fit
+            .unwrap_or_else(|| fuzz_fit(desc.sheen_roughness));
         self.fabric_layer.fabrics.insert(
             name.to_owned(),
             Fabric {
@@ -721,21 +674,19 @@ impl Renderer {
                 repeats,
                 range: desc.range,
                 mean_roughness: (mean_roughness as f32).max(0.01),
+                mean_occlusion: mean_occlusion as f32,
                 sheen: [
                     desc.sheen[0],
                     desc.sheen[1],
                     desc.sheen[2],
                     desc.sheen_roughness,
                 ],
-                sheen_albedo: albedo,
                 sheen_fit,
                 relief: [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0],
                 sheen_far: far_fuzz(
                     [whole[0] as f32 / 127.5 - 1.0, whole[1] as f32 / 127.5 - 1.0],
                     [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0],
-                    desc.sheen_roughness,
-                    &albedo,
-                    sheen_fit.as_ref(),
+                    &sheen_fit,
                 ),
                 views,
             },
@@ -879,15 +830,15 @@ impl Renderer {
                         fabric.mean_roughness,
                     ],
                     sheen: fabric.sheen,
-                    sheen_albedo: fabric.sheen_albedo,
+                    sheen_albedo: fabric.sheen_fit.map(|at| at[2]),
                     relief: [
                         fabric.relief[0],
                         fabric.relief[1],
-                        fabric.sheen_fit.is_some() as u8 as f32,
+                        fabric.mean_occlusion,
                         0.0,
                     ],
-                    sheen_a: fabric.sheen_fit.map_or([0.0; 8], |fit| fit.map(|at| at[0])),
-                    sheen_b: fabric.sheen_fit.map_or([0.0; 8], |fit| fit.map(|at| at[1])),
+                    sheen_a: fabric.sheen_fit.map(|at| at[0]),
+                    sheen_b: fabric.sheen_fit.map(|at| at[1]),
                     sheen_far: fabric.sheen_far[0],
                     sheen_far_turn: fabric.sheen_far[1],
                 }),
@@ -1083,9 +1034,9 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
     const ALWAYS: [(&str, &str); 8] = [
         ("    let n_dot_l = max(dot(n, l_dir), 0.0);\n    var transmission = vec3<f32>(0.0);",
          "    let n_dot_l = fabric_n_dot_l(n, l_dir);\n    var transmission = vec3<f32>(0.0);"),
-        // (the fuzz under the ambient light)
+        // (the fuzz under the ambient light, and the yarns' share of it)
         ("    var lit = lighting.ambient.rgb * lighting.ambient.a * base_color;",
-         "    var lit = lighting.ambient.rgb * lighting.ambient.a * (base_color + fabric_sheen_ambient(n, normalize(lighting.camera_pos.xyz - in.world_pos)));"),
+         "    var lit = lighting.ambient.rgb * lighting.ambient.a * fabric_sky_share() * (base_color + fabric_sheen_ambient());"),
         ("struct VertexInputScene {", "struct VertexInputScene {\n    @location(7) fabric_uv: vec2<f32>,"),
         ("struct VertexOutputScene {", "struct VertexOutputScene {\n    @location(7) fabric_uv: vec2<f32>,"),
         ("o.uv = in.uv;", "o.uv = in.uv; o.fabric_uv = in.fabric_uv;"),
@@ -1095,7 +1046,7 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
         // (the fuzz's lobe in place of the woven profiles' grazing term, which a fabric
         // material never has: its weave does not run)
         ("    } else if (strand_strength < 0.0) {\n        specular += -strand_strength * sqrt(diffuse_color) * pow(1.0-n_dot_v, 2.0) * 0.32;\n    }",
-         "    }\n    specular = fabric_lobes(n, v, l_dir, h, f, n_dot_l, specular);"),
+         "    }\n    specular = fabric_lobes(l_dir, n_dot_l, specular);"),
     ];
     // What the shadings that read the metal-rough map have (full and mobile).
     const WITH_MR: [(&str, &str); 5] = [
@@ -1105,13 +1056,13 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
         ("clamp(mr_tex_sample.b * material.metal_rough.x, 0.0, 1.0),", "0.0,"),
         ("max(roughness_raw + yarn.w,", "max(fabric_roughness(roughness_raw) + yarn.w,"),
         ("    let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w) * vertex_occlusion;",
-         "    let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w) * vertex_occlusion * fabric_occlusion;"),
+         "    let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w) * vertex_occlusion * fabric_sky_light();"),
     ];
     // The fuzz under light from all around, as each of the two writes its diffuse term.
     const AMBIENT: [(&str, &str); 2] = [
-        ("irradiance * base_color * kd * occlusion", "irradiance * (base_color * kd + fabric_sheen_ambient(n, v)) * (occlusion * fabric_sky_share())"),
+        ("irradiance * base_color * kd * occlusion", "irradiance * (base_color * kd + fabric_sheen_ambient()) * occlusion"),
         ("irradiance * light_diffuse * (vec3<f32>(1.0) - env_brdf) * occlusion",
-         "irradiance * (light_diffuse * (vec3<f32>(1.0) - env_brdf) + fabric_sheen_ambient(n, v)) * (occlusion * fabric_sky_share())"),
+         "irradiance * (light_diffuse * (vec3<f32>(1.0) - env_brdf) + fabric_sheen_ambient()) * occlusion"),
     ];
     let with_mr = base.contains(MR_SAMPLE);
     let full = base.contains(SHEET);
@@ -1180,8 +1131,8 @@ pub(super) fn fabric_shader_source(base: &str) -> String {
         );
         source = replace_once(
             &source,
-            "    specular = fabric_lobes(n, v, l_dir, h, f, n_dot_l, specular);",
-            "    if (!fabric_lamp) { specular = fabric_lobes(n, v, l_dir, h, f, n_dot_l, specular); } else { specular += fabric_plain_fuzz; }",
+            "    specular = fabric_lobes(l_dir, n_dot_l, specular);",
+            "    if (!fabric_lamp) { specular = fabric_lobes(l_dir, n_dot_l, specular); } else { specular += fabric_plain_fuzz; }",
         );
         source = format!("var<private> fabric_lamp: bool = false;\n{source}");
     }
@@ -1203,6 +1154,7 @@ mod files;
 #[path = "fabric_fuzz_fit.rs"]
 mod fuzz_fit;
 pub use files::FabricFiles;
+pub use fuzz_fit::fuzz_fit;
 
 #[cfg(test)]
 #[path = "fabric_layer_cost_tests.rs"]
@@ -1333,19 +1285,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn the_sheen_reflects_more_at_grazing_angles_and_never_more_than_it_receives() {
-        for roughness in [0.3, 0.55, 1.0] {
-            let albedo = sheen_albedo(roughness);
-            assert!(albedo.windows(2).all(|w| w[1] > w[0]), "{albedo:?}");
-            assert!(albedo[0] > 0.0 && albedo[7] <= 1.0, "{albedo:?}");
-        }
-        // (numerically integrated in double precision: 0.0430 facing, 0.8715 edge on, at 0.3)
-        let albedo = sheen_albedo(0.3f32.sqrt());
-        assert!((albedo[0] - 0.0430).abs() < 0.002, "{albedo:?}");
-        assert!((albedo[7] - 0.8715).abs() < 0.03, "{albedo:?}");
     }
 
     #[test]

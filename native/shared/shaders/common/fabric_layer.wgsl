@@ -16,10 +16,10 @@ struct FabricUniforms {
     sheen_albedo_lo: vec4<f32>,
     sheen_albedo_hi: vec4<f32>,
     // xy = the spread of the whole tile's normals along u and v (standard deviations),
-    // z = 1 with a fitted fuzz lobe
+    // z = the mean of its occlusion map
     relief: vec4<f32>,
-    // A fitted fuzz lobe (relief.z = 1): a clamped cosine linearly transformed, its two matrix
-    // terms at the same eight angles; the albedo table is then its reflectance.
+    // The fuzz lobe: a clamped cosine linearly transformed, its two matrix terms at the same
+    // eight angles; the albedo table is its reflectance.
     sheen_a_lo: vec4<f32>,
     sheen_a_hi: vec4<f32>,
     sheen_b_lo: vec4<f32>,
@@ -52,6 +52,8 @@ const FABRIC_FACET_SHADE: bool = true;
 var<private> fabric_mr: vec4<f32>;
 var<private> fabric_colour: vec3<f32>;
 var<private> fabric_occlusion: f32;
+// (the same over the map's own mean: its pattern without its level)
+var<private> fabric_hollows: f32;
 var<private> fabric_roughness_scale: f32;
 var<private> fabric_variance: f32;
 var<private> fabric_thread: f32;
@@ -186,6 +188,7 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
     let shown = wear * (1.0 - height * (1.0 - wear));
     fabric_colour = mix(colour.rgb * fabric.range.rgb, vec3<f32>(1.0), shown);
     fabric_occlusion = mix(colour.a, 1.0, wear);
+    fabric_hollows = mix(colour.a / max(fabric.relief.z, 0.01), 1.0, wear);
     fabric_roughness_scale = mix(packed.r / max(fabric.range.w, 0.01), 1.0, wear);
     fabric_thread = height;
     fabric_sheen_weight = packed.b;
@@ -328,24 +331,15 @@ fn fabric_roughness(roughness: f32) -> f32 {
 }
 
 // The fuzz's lobe for one light on a facet `n` whose tangent toward the view is `x`, and
-// `view` = (n.v, the fitted lobe's two terms, its reflectance). Built in: an inverted-Gaussian
-// distribution and the visibility that keeps it finite at grazing angles. Fitted (registered
-// with the fabric): a clamped cosine transformed by a matrix that depends on the view's angle,
-// the form multiple scattering in a layer of fibres is fitted with.
-fn fabric_sheen_lobe(n: vec3<f32>, x: vec3<f32>, view: vec4<f32>, l: vec3<f32>, h: vec3<f32>) -> f32 {
+// `view` = (n.v, the lobe's two terms, its reflectance): a clamped cosine transformed by a matrix
+// that depends on the view's angle, the form multiple scattering in a layer of fibres is fitted
+// with (fabric_fuzz_fit.rs, or the fabric's own numbers).
+fn fabric_sheen_lobe(n: vec3<f32>, x: vec3<f32>, view: vec4<f32>, l: vec3<f32>) -> f32 {
     let n_dot_l = dot(n, l);
     if (n_dot_l <= 0.0) { return 0.0; }
-    if (fabric.relief.z > 0.5) {
-        let w = vec3<f32>(view.y * dot(l, x) + view.z * n_dot_l, view.y * dot(l, cross(n, x)), n_dot_l);
-        let len2 = dot(w, w);
-        let len = sqrt(len2);
-        return view.w * w.z * view.y * view.y / (PI * len2 * len2 * max(n_dot_l, 1e-4));
-    }
-    let n_dot_h = clamp(dot(n, h), 0.0, 1.0);
-    let alpha = max(fabric.sheen.w * fabric.sheen.w, 0.07);
-    let sin2 = clamp(1.0 - n_dot_h * n_dot_h, 0.0, 1.0);
-    let d = (2.0 + 1.0 / alpha) * pow(sin2, 0.5 / alpha) / (2.0 * PI);
-    return d / (4.0 * max(n_dot_l + view.x - n_dot_l * view.x, 1e-4));
+    let w = vec3<f32>(view.y * dot(l, x) + view.z * n_dot_l, view.y * dot(l, cross(n, x)), n_dot_l);
+    let len2 = dot(w, w);
+    return view.w * w.z * view.y * view.y / (PI * len2 * len2 * max(n_dot_l, 1e-4));
 }
 
 // The fuzz lobe below the highest level: `lobe`, the mean normal's, and what the yarn sides add
@@ -381,11 +375,11 @@ fn fabric_far_fuzz(l: vec3<f32>, lobe: f32) -> f32 {
 // which is most of what cloth reflects back at a distance. Below that level the sun's fuzz is
 // the mean normal's lobe. (A lamp never comes here: `fabric_plain_fuzz`.)
 // `mean_normal_specular` is the scene shader's own.
-fn fabric_lobes(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, fresnel: vec3<f32>, whole: f32, mean_normal_specular: vec3<f32>) -> vec3<f32> {
+fn fabric_lobes(l: vec3<f32>, whole: f32, mean_normal_specular: vec3<f32>) -> vec3<f32> {
     if (FABRIC_DETAIL < 1) { return mean_normal_specular + fabric_plain_fuzz; }
     if (!fabric_facets || whole <= 1e-5) {
         return mean_normal_specular
-            + fabric.sheen.rgb * (fabric_sheen_weight * fabric_far_fuzz(l, fabric_sheen_lobe(fabric_mean_n, fabric_mean_x, fabric_mean_view, l, h)));
+            + fabric.sheen.rgb * (fabric_sheen_weight * fabric_far_fuzz(l, fabric_sheen_lobe(fabric_mean_n, fabric_mean_x, fabric_mean_view, l)));
     }
     let cloth = dot(fabric_under, l);
     var fuzz = 0.0;
@@ -395,7 +389,7 @@ fn fabric_lobes(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, fresnel:
         if (n_dot_l <= 0.0) { continue; }
         let view = fabric_facet_view[i];
         let share = select(0.16666667, 0.33333334, i == 0) * fabric_facet(n_dot_l, dot(facet, fabric_under), cloth);
-        fuzz += share * fabric_sheen_lobe(facet, fabric_facet_x[i], view, l, h);
+        fuzz += share * fabric_sheen_lobe(facet, fabric_facet_x[i], view, l);
     }
     return mean_normal_specular + fuzz * (fabric_sheen_weight / whole) * fabric.sheen.rgb;
 }
@@ -411,14 +405,24 @@ fn fabric_sky_share() -> f32 {
     return 1.0 - 0.505 * clamp(1.0 - fabric_mean.z * fabric_mean.z, 0.0, 1.0);
 }
 
-// The fuzz under light from all around, over the same five facets. Below that level, with a
-// fitted lobe: the mean normal's, read as the base's loss to the fuzz is (`fabric_begin`), at
-// the yarns' mean cosine to the view. The cloth's own normal seen head on reflects half of what
-// its yarn sides do, and under a low sun the sky is a large part of the light. The built-in
-// lobe keeps the cloth's own normal: it is too bright as it is, and this would add to that.
-fn fabric_sheen_ambient(n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+// What the cloth's own relief leaves of light from all around: the yarns' share, or with their
+// shading turned off the fabric's occlusion map. Not both: they are two measures of the same
+// hollows. Against five real fabrics path traced as true relief under an even sky, the diffuse
+// light was 0.14 of the sky too dark on average with both and 0.09 with the share alone.
+// Without the normal map the share is the whole tile's, one number: the occlusion map then
+// gives its pattern and the share the level.
+fn fabric_sky_light() -> f32 {
+    if (!FABRIC_FACET_SHADE) { return fabric_occlusion; }
+    if (!FABRIC_NORMAL) { return fabric_sky_share() * fabric_hollows; }
+    return fabric_sky_share();
+}
+
+// The fuzz under light from all around, over the same five facets. Below that level, the mean
+// normal's, read as the base's loss to the fuzz is (`fabric_begin`), at the yarns' mean cosine to
+// the view: the cloth's own normal seen head on reflects half of what its yarn sides do, and
+// under a low sun the sky is a large part of the light.
+fn fabric_sheen_ambient() -> vec3<f32> {
     var albedo = fabric_mean_view.w;
-    if (fabric.relief.z <= 0.5) { albedo = fabric_sheen_albedo(abs(dot(n, v))); }
     if (fabric_facets) {
         albedo = 0.33333334 * fabric_facet_view[0].w
             + 0.16666667 * (fabric_facet_view[1].w + fabric_facet_view[2].w + fabric_facet_view[3].w + fabric_facet_view[4].w);

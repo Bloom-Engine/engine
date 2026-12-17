@@ -296,20 +296,17 @@ fn render_the_reference_cases() {
     };
     {
         // (what registration works out for the fuzz at a distance, for the record)
-        use bloom_shared::renderer::fabric_layer::{far_fuzz, normal_moment_mips, sheen_albedo};
+        use bloom_shared::renderer::fabric_layer::{far_fuzz, fuzz_fit, normal_moment_mips};
         let levels = normal_moment_mips(size, &normal);
         let whole = levels.last().unwrap();
-        let albedo = desc
+        let fit = desc
             .sheen_fit
-            .map_or(sheen_albedo(desc.sheen_roughness), |fit| {
-                fit.map(|at| at[2])
-            });
+            .unwrap_or_else(|| fuzz_fit(desc.sheen_roughness));
+        let albedo = fit.map(|at| at[2]);
         let table = far_fuzz(
             [whole[0] as f32 / 127.5 - 1.0, whole[1] as f32 / 127.5 - 1.0],
             [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0],
-            desc.sheen_roughness,
-            &albedo,
-            desc.sheen_fit.as_ref(),
+            &fit,
         );
         println!(
             "whole tile: spread {:.3} {:.3}; reflectance {albedo:.3?}",
