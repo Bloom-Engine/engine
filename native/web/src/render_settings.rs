@@ -381,6 +381,13 @@ pub fn bloom_set_fabric_detail(level: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_texture_array_anisotropy(samples: f64) -> f64 {
+    engine()
+        .renderer
+        .set_texture_array_anisotropy(samples.clamp(1.0, 16.0) as u32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_fabric_facet_shading(on: f64) -> f64 {
     engine().renderer.set_fabric_facet_shading(on != 0.0);
     1.0

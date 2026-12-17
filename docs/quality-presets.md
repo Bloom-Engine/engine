@@ -13,6 +13,16 @@ together:
 | High | 0.85 | On | Catmull-Rom | 0.45 | Medium + SSR, SSGI, subtle chromatic aberration |
 | Ultra | 1.00 | On | Native | 0.85 | Full effect stack |
 
+The presets also set how many samples a material's texture arrays (terrain layers) take along a
+footprint that is longer than it is wide, so that ground stays sharp at a low angle: 1 for Off and
+Low, 4 for Medium, 8 for High and 16 for Ultra. On a low-class mobile GPU and in a browser every
+preset has 1. `setTextureArrayAnisotropy()` overrides it.
+
+What it costs, in a case close to the worst: ground at a low angle on every one of 2048 x 2048 pixels,
+three layers with albedo and normal, on an M1 Max. The six samples a pixel take 0.5 ms at 1, and 0.9 ms
+more at 4, 1.4 ms more at 8 and 2.1 ms more at 16. Weaker GPUs have not been measured.
+(`array_anisotropy_tests::what_it_costs` in `native/shared`.)
+
 `setQualityPreset()` applies the row as one operation. Call individual setters
 afterward to override it:
 

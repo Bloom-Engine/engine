@@ -7,7 +7,54 @@ use crate::renderer::material_indirection::{ResidentTexture, TextureColorSpace, 
 
 mod compressed;
 
+/// The sampler of the texture arrays, trilinear, with up to `anisotropy` samples along a footprint
+/// that is longer than it is wide.
+pub(super) struct ArraySampler {
+    pub(super) sampler: gpu::Sampler,
+    anisotropy: u16,
+}
+
+impl ArraySampler {
+    pub(super) fn new(device: &gpu::Device, anisotropy: u16) -> Self {
+        let sampler = device.create_sampler(&gpu::SamplerDescriptor {
+            label: Some("material_array_samp"),
+            address_mode_u: gpu::AddressMode::Repeat,
+            address_mode_v: gpu::AddressMode::Repeat,
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            mipmap_filter: gpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: anisotropy,
+            ..Default::default()
+        });
+        Self {
+            sampler,
+            anisotropy,
+        }
+    }
+}
+
 impl MaterialSystem {
+    /// Take another anisotropy for the texture arrays: 1, 2, 4, 8 or 16. Gives the materials whose
+    /// arrays must be linked again for it, each with one of its links (slot and array).
+    pub fn set_array_anisotropy(
+        &mut self,
+        device: &gpu::Device,
+        anisotropy: u16,
+    ) -> Vec<(u32, u32, u32)> {
+        if anisotropy == self.array_sampler.anisotropy {
+            return Vec::new();
+        }
+        self.array_sampler = ArraySampler::new(device, anisotropy);
+        let links = self.material_texture_arrays.iter().enumerate();
+        links
+            .filter(|(index, _)| self.pipelines.get(*index).is_some_and(Option::is_some))
+            .filter_map(|(index, slots)| {
+                let slot = slots.iter().position(Option::is_some)?;
+                Some((index as u32 + 1, slot as u32, slots[slot]?))
+            })
+            .collect()
+    }
+
     /// Create a 2D texture array from RGBA8 layers using the default sRGB
     /// format and a single mip. Returns a 1-based handle, or zero on error.
     pub fn create_texture_array(

@@ -514,6 +514,7 @@
 #[no_mangle] pub extern "C" fn bloom_register_fabric(_name: *const u8, _prefix: *const u8, _tile_m: f64, _yarns_u: f64, _yarns_v: f64, _repeat_u: f64, _repeat_v: f64, _sheen_r: f64, _sheen_g: f64, _sheen_b: f64, _sheen_roughness: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_fabric_material_shift(_name: *const u8, _moved: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_fabric_detail(_level: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_texture_array_anisotropy(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_fabric_facet_shading(_on: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_shadow_filter_4tap(_p0: f64) -> f64 {
     0.0
