@@ -1,8 +1,9 @@
-//! The ray scene's rebuild is booked to itself (`renderer/gpu_time_mark.rs`).
+//! The ray scene's rebuild is booked to itself (bgpu's `build_acceleration_structures_timed`),
+//! and the skin cut takes the bodies past it (`renderer/pt_dyn_still.rs`).
 //!
 //! Skinned meshes re-enter the ray scene every frame: a compute pass skins them and their BLAS
-//! are built again. The builds carry no timestamps, so under completion shares their GPU time used
-//! to land on whatever timed pass ended next. Here many skinned grids, posed anew each frame and
+//! are built again. Untimed, the builds' GPU time landed under completion shares on whatever timed
+//! pass ended next. Here many skinned grids, posed anew each frame and
 //! kept behind the camera (no raster work grows with them), are counted 64 and then 256: the
 //! frame's GPU time grows, and `accel_rebuild` must take most of that growth.
 
@@ -123,7 +124,13 @@ fn timed(
     rows.contains_key("accel_rebuild").then_some(rows)
 }
 
+/// A measurement, run by name and alone (other goldens' engines on the same GPU land inside its
+/// windows, and no share of the time stands then):
+///
+///     cargo test --release --test golden_render the_ray_scenes_rebuild_is_booked_to_itself \
+///         -- --ignored --nocapture
 #[test]
+#[ignore = "a measurement: run it alone"]
 fn the_ray_scenes_rebuild_is_booked_to_itself() {
     // (the ray-traced goldens share one device; timed side by side they would time each other)
     let _guard = lock_rt_goldens();
