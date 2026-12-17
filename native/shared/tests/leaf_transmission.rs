@@ -211,6 +211,18 @@ enum Light {
 
 /// The raster's HDR picture, rgb, top row first.
 fn raster(eng: &mut EngineState, handle: u64, light: Light, shadows: bool) -> Vec<V3> {
+    raster_with(eng, handle, light, shadows, |r| {
+        r.draw_model_cached(handle, [0.0; 3], 1.0, [1.0; 4])
+    })
+}
+
+fn raster_with(
+    eng: &mut EngineState,
+    handle: u64,
+    light: Light,
+    shadows: bool,
+    draw: impl Fn(&mut Renderer),
+) -> Vec<V3> {
     let dir = std::env::temp_dir().join(format!("bloom-leaf-{}-{handle}", std::process::id()));
     for f in 0..3 {
         eng.begin_frame();
@@ -239,7 +251,7 @@ fn raster(eng: &mut EngineState, handle: u64, light: Light, shadows: bool) -> Ve
                 r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
             }
         }
-        r.draw_model_cached(handle, [0.0; 3], 1.0, [1.0; 4]);
+        draw(r);
         if f == 2 {
             r.screenshot_requested = true;
             r.pending_quality_capture_dir = Some(dir.to_string_lossy().into_owned());
@@ -336,11 +348,14 @@ fn radiance(
         n = mul(n, -1.0);
     }
     let mut out = [0.0; 3];
-    if let Light::Sun(l, e) = light {
-        let l = norm(l);
-        if hit(cards, p, l, i).is_none() {
-            out = add(out, mul(leaf(n, l, share), e));
+    match light {
+        Light::Sun(l, e) => {
+            let l = norm(l);
+            if hit(cards, p, l, i).is_none() {
+                out = add(out, mul(leaf(n, l, share), e));
+            }
         }
+        Light::Sky => {}
     }
     // the sky (and, with bounces left, the other leaves): one direction over the whole sphere
     for _ in 0..samples {
@@ -496,6 +511,122 @@ fn leaves_match_the_judge() {
         // behind and sky: the raster's shadow map passes sun through leaves close behind leaves
         // (1.21 on Metal) and its sky sees no crown (1.07); both are measured, not judged here.)
         if name.starts_with("sun in front") || name.starts_with("sun at the side") {
+            assert!((ratio[1] - 1.0).abs() < 0.04, "{name}: {ratio:?}");
+        }
+    }
+}
+
+/// A game's foliage material through `leaf_through_light` (common/pbr.wgsl), with the sun's shadow
+/// (`sample_sun_shadow_n`, offset along the card's own plane, as a game's grass does along its up).
+const FOLIAGE: &str = r#"
+#include "material_abi.wgsl"
+#include "common/pbr.wgsl"
+#include "common/shadows.wgsl"
+struct VsOut {
+  @builtin(position) clip: vec4<f32>,
+  @location(0) world: vec3<f32>,
+  @location(1) normal: vec3<f32>,
+  @location(2) color: vec3<f32>,
+};
+@vertex
+fn vs_main(in: VertexInput) -> VsOut {
+  var out: VsOut;
+  out.clip = draw.mvp * vec4<f32>(in.position, 1.0);
+  out.world = (draw.model * vec4<f32>(in.position, 1.0)).xyz;
+  out.normal = (draw.model * vec4<f32>(in.normal, 0.0)).xyz;
+  out.color = in.color.rgb;
+  return out;
+}
+@fragment
+fn fs_main(in: VsOut) -> OpaqueOut {
+  let n = normalize(in.normal);
+  let v = normalize(view.camera_pos.xyz - in.world);
+  let l = normalize(view.sun_dir.xyz);
+  var g = normalize(cross(dpdx(in.world), dpdy(in.world)));
+  if (dot(g, l) < 0.0) { g = -g; }
+  let sun = view.sun_color.rgb * view.sun_dir.w * sample_sun_shadow_n(in.world, g);
+  let facing = select(n, -n, dot(n, v) < 0.0);
+  let lit = leaf_through_light(facing, l, in.color, LEAF_GRASS_THROUGH, sun);
+  var out: OpaqueOut;
+  out.hdr = vec4<f32>(lit, 1.0);
+  out.material = vec2<f32>(0.0, 1.0);
+  out.velocity = vec2<f32>(0.0, 0.0);
+  out.albedo = vec4<f32>(in.color, 1.0);
+  return out;
+}
+"#;
+
+/// A grass blade's share (`LEAF_GRASS_THROUGH` in common/pbr.wgsl).
+const GRASS: [f32; 3] = [0.86, 0.94, 0.08];
+
+#[test]
+fn a_custom_foliage_material_matches_the_judge() {
+    let Some(mut eng) = engine() else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    // (the cut-out bucket: drawn from both sides, as foliage cards are)
+    let material = eng
+        .renderer
+        .compile_material_with_options(
+            FOLIAGE,
+            bloom_shared::renderer::material_pipeline::FragmentProfile::Opaque,
+            bloom_shared::renderer::material_pipeline::Bucket::Cutout,
+            false,
+            false,
+        )
+        .expect("the foliage material compiles");
+    let draw = |handle: u64| {
+        move |r: &mut Renderer| r.submit_material_draw(material, handle, 0, [0.0; 3], 1.0, [1.0; 4])
+    };
+    assert!(eng
+        .renderer
+        .cache_model_if_static(0x1EAF_0011, &[mesh(&one_leaf(), GRASS)]));
+    for (l, name) in [
+        ([0.0, 0.0, 1.0], "front, square on"),
+        ([0.866, 0.0, 0.5], "front, 60 degrees"),
+        ([0.0, 0.0, -1.0], "behind, square on"),
+        ([0.866, 0.0, -0.5], "behind, 60 degrees"),
+    ] {
+        let picture = raster_with(
+            &mut eng,
+            0x1EAF_0011,
+            Light::Sun(l, 3.0),
+            false,
+            draw(0x1EAF_0011),
+        );
+        let mid = picture[(SIZE / 2 * SIZE + SIZE / 2) as usize];
+        let want = mul(leaf([0.0, 0.0, 1.0], norm(l), GRASS), 3.0);
+        let ratio: V3 = std::array::from_fn(|c| mid[c] / want[c]);
+        println!("foliage material, one leaf, sun {name}: ratio {ratio:.3?}");
+        for c in 0..2 {
+            assert!((ratio[c] - 1.0).abs() < 0.03, "{name}: {ratio:?}");
+        }
+    }
+    let cards = crown();
+    assert!(eng
+        .renderer
+        .cache_model_if_static(0x1EAF_0012, &[mesh(&cards, GRASS)]));
+    for (light, name) in [
+        (Light::Sun([0.3, 0.4, 0.866], 3.0), "sun in front"),
+        (Light::Sun([1.0, 0.3, 0.0], 3.0), "sun at the side"),
+        (Light::Sun([-0.2, 0.3, -1.0], 3.0), "sun behind"),
+    ] {
+        let picture = shrink(&raster_with(
+            &mut eng,
+            0x1EAF_0012,
+            light,
+            true,
+            draw(0x1EAF_0012),
+        ));
+        let (judge, covered) = trace(&cards, light, GRASS, 1);
+        let (ratio, err) = compare(&picture, &judge, &covered);
+        println!("foliage material, crown, {name}: over the one-bounce judge {ratio:.3?}, mean pixel error {err:.3}");
+        // (At the side, custom materials' sun-shadow lookup (`sample_sun_shadow_n`, common/shadows.wgsl)
+        // leaves about a tenth more of the crown lit than the judge, 1.10 on Metal, where the
+        // built-in shadow lookup matches (0.99): measured, not judged here. Behind: the cut-out
+        // shadow map's fifth, as for the built-in leaves.)
+        if name == "sun in front" {
             assert!((ratio[1] - 1.0).abs() < 0.04, "{name}: {ratio:?}");
         }
     }

@@ -131,6 +131,25 @@ fn ibl(
   return (diffuse + specular) * occlusion;
 }
 
+// A thin leaf, two-sided: the light leaving it toward the viewer from one light. Lambert on the side
+// the light is on (base / pi), and through the leaf from the other side its diffuse transmission, a
+// share of the base colour per linear RGB channel, held so that reflection and transmission
+// together stay at most 1. `n` is the normal on the viewer's side (flip a card's normal toward the
+// viewer first); `light` the light's irradiance (colour times intensity). A game's own foliage shader
+// may call this for each light; the built-in cut-outs use the same model (core.rs `set_leaf`).
+// (`shade_foliage` below keeps its older model for now.)
+fn leaf_through_light(n: vec3<f32>, l: vec3<f32>, base: vec3<f32>, share: vec3<f32>, light: vec3<f32>) -> vec3<f32> {
+  let through = min(max(share, vec3<f32>(0.0)), max(vec3<f32>(1.0) - base, vec3<f32>(0.0)) / max(base, vec3<f32>(1e-4)));
+  let c = dot(n, l);
+  return base / PI * select(through * -c, vec3<f32>(c), c >= 0.0) * light;
+}
+
+// A grass blade's transmission share (PROSPECT-D, Feret et al. 2017: N 1.5, Cab 40, Car 8, Cw 0.012
+// cm, Cm 0.005 g/cm2; transmittance over reflectance per linear sRGB channel, each weighted by the
+// channel's colour-matching sensitivity under a 6500 K light). A thick olive-like leaf is about
+// (0.20, 0.265, 0.007), a typical broadleaf (0.56, 0.63, 0.038).
+const LEAF_GRASS_THROUGH: vec3<f32> = vec3<f32>(0.86, 0.94, 0.08);
+
 // =====================================================================
 // EN-012 — Foliage shading model
 // =====================================================================
