@@ -1674,8 +1674,19 @@ pub(super) fn fabric_shader_source(base: &str, lamps: bool, level: u8) -> String
     let layer = include_str!("../../shaders/common/fabric_layer.wgsl");
     let mut layer = if full && level == 0 {
         let call = sun_call(&source);
-        source.insert_str(call.end, "\n        fabric_sun = false;");
-        source.insert_str(call.start, "fabric_sun = true;\n        ");
+        let flagged = format!(
+            "fabric_sun = true;\n        {}\n        fabric_sun = false;",
+            &source[call.clone()]
+        );
+        match source.find("    lit += fabric_strongest(") {
+            // Where lamps reach, the sun comes after their loops: kept until then, its tables'
+            // result held registers through every lamp and cost a third of their price there.
+            Some(after_lamps) if lamps => {
+                source.insert_str(after_lamps, &format!("    {flagged}\n"));
+                source.replace_range(call, "");
+            }
+            _ => source.replace_range(call, &flagged),
+        }
         layer.to_owned()
     } else {
         // Keep the other shaders byte for byte the same.
@@ -1878,6 +1889,12 @@ mod tests {
                             let (_, flagged) = level0.split_once("fabric_sun = true;").unwrap();
                             let (sun, _) = flagged.split_once("fabric_sun = false;").unwrap();
                             assert_eq!(sun.trim(), &level0[sun_call(&level0)]);
+                            // where lamps reach, after their loops
+                            if near_lamps {
+                                let sun = level0.find("fabric_sun = true;").unwrap();
+                                let spots = level0.find("lit += shade_spot_lights(").unwrap();
+                                assert!(sun > spots, "the sun before the lamps");
+                            }
                         } else {
                             assert!(!level0.contains("fabric_sun"));
                         }
