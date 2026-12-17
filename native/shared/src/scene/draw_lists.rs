@@ -507,7 +507,7 @@ impl SceneGraph {
         &self,
     ) -> Vec<(
         &gpu::Buffer,
-        &gpu::Buffer,
+        &IndexBuffer,
         u32,
         VertexLayout,
         &gpu::BindGroup,
@@ -523,7 +523,7 @@ impl SceneGraph {
         imported_refraction_enabled: bool,
     ) -> Vec<(
         &gpu::Buffer,
-        &gpu::Buffer,
+        &IndexBuffer,
         u32,
         VertexLayout,
         &gpu::BindGroup,

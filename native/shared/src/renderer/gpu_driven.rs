@@ -67,7 +67,7 @@ pub enum MeshGeometry {
     Shared(GeometrySlice),
     Dedicated {
         vertex: gpu::Buffer,
-        index: gpu::Buffer,
+        index: super::IndexBuffer,
         /// The format `vertex` holds.
         layout: super::VertexLayout,
     },
@@ -386,7 +386,7 @@ impl GpuDrivenRenderer {
     }
 
     pub(super) fn shared_geometry(&self) -> (&gpu::Buffer, &gpu::Buffer) {
-        (&self.arena.vertex, &self.arena.index)
+        (&self.arena.vertex, &*self.arena.index)
     }
 
     /// The format of every vertex in the shared arena.
@@ -430,11 +430,12 @@ impl GpuDrivenRenderer {
                         contents: &layout.encode(vertices),
                         usage: gpu::BufferUsages::VERTEX,
                     }),
-                    index: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                        label: Some("cached_static_model_ib"),
-                        contents: bytemuck::cast_slice(indices),
-                        usage: gpu::BufferUsages::INDEX,
-                    }),
+                    index: super::IndexBuffer::new(
+                        device,
+                        "cached_static_model_ib",
+                        indices,
+                        gpu::BufferUsages::INDEX,
+                    ),
                 }
             }
         }
@@ -872,7 +873,7 @@ impl GpuDrivenRenderer {
         pass.set_bind_group(3, joints, &[]);
         pass.set_vertex_buffer(0, self.arena.vertex.slice(..));
         super::bind_skin_zero(pass, self.arena.layout, 1, &self.skin_zero);
-        pass.set_index_buffer(self.arena.index.slice(..), gpu::IndexFormat::Uint32);
+        pass.set_index_buffer(self.arena.index.slice(..), self.arena.index.format());
         let indirect = match route {
             IndirectRoute::All => &self.indirect_buffer,
             IndirectRoute::Compatibility => self

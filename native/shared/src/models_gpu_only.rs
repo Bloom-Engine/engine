@@ -13,7 +13,7 @@
 
 use super::{MeshData, ModelData};
 use crate::gpu::{self, util::DeviceExt, BufferUsages};
-use crate::renderer::{Renderer, VertexLayout};
+use crate::renderer::{IndexBuffer, Renderer, VertexLayout};
 use crate::scene::SceneGeometryKey;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -29,7 +29,7 @@ pub fn set_cpu_geometry_kept(kept: bool) {
 #[derive(Debug)]
 pub struct GpuOnlyGeometry {
     pub(crate) vertex: gpu::Buffer,
-    pub(crate) index: gpu::Buffer,
+    pub(crate) index: IndexBuffer,
     pub(crate) layout: VertexLayout,
     pub(crate) key: SceneGeometryKey,
     pub(crate) vertex_count: usize,
@@ -82,11 +82,7 @@ impl MeshData {
                 contents: &layout.encode(&whole),
                 usage: usage | BufferUsages::VERTEX,
             }),
-            index: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                label: Some("model_gpu_only_ib"),
-                contents: bytemuck::cast_slice(&self.indices),
-                usage: usage | BufferUsages::INDEX,
-            }),
+            index: IndexBuffer::new(device, "model_gpu_only_ib", &self.indices, usage),
             layout,
             key: crate::scene::SceneGraph::geometry_key_of(&whole, &self.indices),
             vertex_count: whole.len(),

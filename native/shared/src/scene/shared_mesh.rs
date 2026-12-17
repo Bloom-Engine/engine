@@ -16,7 +16,7 @@ struct SharedMeshEntry {
     /// even if a new mesh was allocated at the same address.
     mesh: Weak<MeshData>,
     key: Option<SceneGeometryKey>,
-    lod_buffers: Option<(gpu::Buffer, gpu::Buffer, VertexLayout)>,
+    lod_buffers: Option<(gpu::Buffer, IndexBuffer, VertexLayout)>,
 }
 
 #[derive(Default)]
@@ -77,7 +77,7 @@ impl SharedMeshCache {
         &mut self,
         device: &gpu::Device,
         mesh: &Arc<MeshData>,
-    ) -> (gpu::Buffer, gpu::Buffer, VertexLayout) {
+    ) -> (gpu::Buffer, IndexBuffer, VertexLayout) {
         if let Some(geometry) = mesh.gpu_only() {
             return (
                 geometry.vertex.clone(),
@@ -96,11 +96,12 @@ impl SharedMeshCache {
                         contents: &layout.encode(&mesh.vertices.to_vertices()),
                         usage: gpu::BufferUsages::VERTEX,
                     }),
-                    device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                        label: Some("scene_shared_lod_ib"),
-                        contents: bytemuck::cast_slice(&mesh.indices),
-                        usage: gpu::BufferUsages::INDEX,
-                    }),
+                    IndexBuffer::new(
+                        device,
+                        "scene_shared_lod_ib",
+                        &mesh.indices,
+                        gpu::BufferUsages::INDEX,
+                    ),
                     layout,
                 )
             })

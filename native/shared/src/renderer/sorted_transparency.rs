@@ -135,7 +135,7 @@ impl material_system::MaterialSystem {
             super::vertex_formats::zero_slot(u32::from(material.wants_instancing)),
             &self.skin_zero,
         );
-        pass.set_index_buffer(mesh.index.slice(..), gpu::IndexFormat::Uint32);
+        pass.set_index_buffer(mesh.index.slice(..), mesh.index.format());
         let instance_range = self.bind_instance_buffer(pass, &command.instance);
         if instance_range.end > instance_range.start {
             match self.kept_instance_ranges(command.instance.as_ref()) {
@@ -362,7 +362,7 @@ impl Renderer {
             );
             pass.set_index_buffer(
                 draw.mesh.index.slice(draw.index_byte_offset..),
-                gpu::IndexFormat::Uint32,
+                draw.mesh.index.format(),
             );
             pass.draw_indexed(draw.mesh.index_range(), draw.mesh.base_vertex, 0..1);
         }
@@ -485,7 +485,7 @@ impl Renderer {
                 );
                 pass.set_index_buffer(
                     draw.mesh.index.slice(draw.index_byte_offset..),
-                    gpu::IndexFormat::Uint32,
+                    draw.mesh.index.format(),
                 );
                 pass.draw_indexed(draw.mesh.index_range(), draw.mesh.base_vertex, 0..1);
             } else {

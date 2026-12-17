@@ -1,7 +1,9 @@
 //! The render pass and atlas copies of one frame's mesh-card captures.
 
 use super::types::{card_normal_transform, CardSlotMetaCpu};
-use super::{vertex_formats, Renderer, VertexLayout, CARD_SLOTS_PER_ROW, CARD_SLOT_SIZE};
+use super::{
+    vertex_formats, IndexBuffer, Renderer, VertexLayout, CARD_SLOTS_PER_ROW, CARD_SLOT_SIZE,
+};
 use crate::gpu;
 
 /// What a card's emission is divided by to fit its 8-bit texture, and multiplied by where the texture
@@ -53,7 +55,7 @@ pub(super) struct CardCaptureDraw {
     pub texture_bg: gpu::BindGroup,
     pub vertex_buffer: gpu::Buffer,
     pub vertex_layout: VertexLayout,
-    pub index_buffer: gpu::Buffer,
+    pub index_buffer: IndexBuffer,
     pub index_count: u32,
     pub cell_x: u32,
     pub cell_y: u32,
@@ -119,7 +121,7 @@ impl Renderer {
                     1,
                     self.gpu_driven.skin_zero(),
                 );
-                pass.set_index_buffer(draw.index_buffer.slice(..), gpu::IndexFormat::Uint32);
+                pass.set_index_buffer(draw.index_buffer.slice(..), draw.index_buffer.format());
                 pass.draw_indexed(0..draw.index_count, 0, 0..1);
             }
         }

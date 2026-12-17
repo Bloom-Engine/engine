@@ -160,7 +160,7 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
     fn make_fullscreen_tri(
         device: &gpu::Device,
         queue: &gpu::Queue,
-    ) -> (gpu::Buffer, gpu::Buffer, u32) {
+    ) -> (gpu::Buffer, crate::renderer::IndexBuffer, u32) {
         let mut verts: [Vertex3D; 3] = [Vertex3D::default(); 3];
         verts[0].position = [-1.0, -1.0, 0.5];
         verts[1].position = [3.0, -1.0, 0.5];
@@ -184,7 +184,7 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
             mapped_at_creation: false,
         });
         queue.write_buffer(&ib, 0, bytemuck::cast_slice(&indices));
-        (vb, ib, 3)
+        (vb, crate::renderer::IndexBuffer::wide(ib), 3)
     }
 
     /// More draws than the per-draw pool starts with: every draw still reads

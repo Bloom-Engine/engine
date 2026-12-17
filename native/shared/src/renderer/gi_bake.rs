@@ -815,6 +815,10 @@ impl Renderer {
                 let Some(ib) = node.gpu_ib.as_ref() else {
                     continue;
                 };
+                // The bake reads the indices as words.
+                if ib.format() != gpu::IndexFormat::Uint32 {
+                    continue;
+                }
                 (
                     sdf_tex.clone(),
                     sdf_view.clone(),

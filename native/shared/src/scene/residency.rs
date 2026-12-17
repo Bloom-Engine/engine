@@ -136,7 +136,7 @@ fn geometry_bytes(node: &SceneNode) -> u64 {
         return 0;
     }
     u64::from(node.gpu_vertex_count) * node.gpu_vb_layout.stride()
-        + u64::from(node.gpu_index_count) * 4
+        + u64::from(node.gpu_index_count) * node.gpu_ib.as_ref().map_or(4, IndexBuffer::width)
 }
 
 /// Let go of the node's buffers and BLAS (the shared ones go with their

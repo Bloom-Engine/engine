@@ -13,8 +13,8 @@ use crate::models::{
 use crate::renderer::{
     gpu_driven::{self, GeometrySlice, GpuDrawRecord},
     material_indirection::MaterialId,
-    ImportedIridescenceDrawRef, ImportedRefractiveDrawRef, ImportedTransparentDrawRef, MeshDrawRef,
-    Uniforms3D, Vertex3D, VertexLayout,
+    ImportedIridescenceDrawRef, ImportedRefractiveDrawRef, ImportedTransparentDrawRef, IndexBuffer,
+    MeshDrawRef, Uniforms3D, Vertex3D, VertexLayout,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -120,7 +120,7 @@ pub struct SceneNode {
     /// The format `gpu_vb` holds (vertex_formats.rs).
     pub(crate) gpu_vb_layout: VertexLayout,
     pub(crate) gpu_secondary_uv_vb: Option<gpu::Buffer>,
-    pub gpu_ib: Option<gpu::Buffer>,
+    pub gpu_ib: Option<IndexBuffer>,
     /// Deduplicated geometry used only by the GPU-driven main/depth path.
     /// Compatibility consumers retain `gpu_vb`/`gpu_ib`, so shadows,
     /// reflections, GI, LODs and ray tracing remain byte-for-byte unchanged.
@@ -307,7 +307,7 @@ pub struct LodLevel {
     gpu_vb: Option<gpu::Buffer>,
     gpu_vb_layout: VertexLayout,
     gpu_secondary_uv_vb: Option<gpu::Buffer>,
-    gpu_ib: Option<gpu::Buffer>,
+    gpu_ib: Option<IndexBuffer>,
     gpu_index_count: u32,
     /// This level's slice of the shared static-geometry arena, so a node on a
     /// reduced level stays on the GPU-driven path and in the batched shadow
@@ -331,7 +331,7 @@ impl SceneNode {
     }
     /// The active level's own GPU geometry (vertex buffer, index buffer, index count, vertex
     /// format), or None when the base geometry is drawn or the level is not uploaded.
-    pub fn active_lod_geometry(&self) -> Option<(&gpu::Buffer, &gpu::Buffer, u32, VertexLayout)> {
+    pub fn active_lod_geometry(&self) -> Option<(&gpu::Buffer, &IndexBuffer, u32, VertexLayout)> {
         if self.active_lod < 0 {
             return None;
         }
@@ -352,7 +352,7 @@ impl SceneNode {
     ) -> Option<(
         i32,
         &gpu::Buffer,
-        &gpu::Buffer,
+        &IndexBuffer,
         u32,
         VertexLayout,
         Option<GeometrySlice>,
@@ -543,7 +543,7 @@ struct SharedSceneGeometry {
 struct SharedSceneGpuResources {
     vertex: gpu::Buffer,
     layout: VertexLayout,
-    index: gpu::Buffer,
+    index: IndexBuffer,
     blas: Option<gpu::Blas>,
     blas_ready: bool,
     mesh_sdf: Option<gpu::Texture>,
@@ -1804,12 +1804,12 @@ impl SceneGraph {
                                 contents: &layout.encode(&lod.vertices),
                                 usage: gpu::BufferUsages::VERTEX,
                             }));
-                        lod.gpu_ib =
-                            Some(device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                                label: Some("scene_node_lod_ib"),
-                                contents: bytemuck::cast_slice(&lod.indices),
-                                usage: gpu::BufferUsages::INDEX,
-                            }));
+                        lod.gpu_ib = Some(IndexBuffer::new(
+                            device,
+                            "scene_node_lod_ib",
+                            &lod.indices,
+                            gpu::BufferUsages::INDEX,
+                        ));
                         lod.gpu_index_count = lod.indices.len() as u32;
                     }
                     lod.dirty = false;
@@ -1968,16 +1968,13 @@ impl SceneGraph {
                         )
                     };
                     node.gpu_vb = Some(vertex_buffer);
-                    node.gpu_ib =
-                        Some(device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                            label: Some("scene_shared_ib"),
-                            contents: bytemuck::cast_slice(node.indices()),
-                            usage: ib_usage,
-                        }));
+                    let index_buffer =
+                        IndexBuffer::new(device, "scene_shared_ib", node.indices(), ib_usage);
+                    let index_bytes = node.index_count() as u64 * index_buffer.width();
+                    node.gpu_ib = Some(index_buffer);
                     use std::sync::atomic::Ordering::Relaxed;
                     PREPARE_DETAIL[0].fetch_add(1, Relaxed);
-                    PREPARE_DETAIL[1]
-                        .fetch_add((vertex_bytes + node.index_count() * 4) as u64, Relaxed);
+                    PREPARE_DETAIL[1].fetch_add(vertex_bytes as u64 + index_bytes, Relaxed);
                     PREPARE_DETAIL[2]
                         .fetch_add(build_started.elapsed().as_micros() as u64, Relaxed);
                 }
@@ -2039,7 +2036,7 @@ impl SceneGraph {
                         let size_desc = gpu::BlasTriangleGeometrySizeDescriptor {
                             vertex_format: gpu::VertexFormat::Float32x3,
                             vertex_count: node.gpu_vertex_count,
-                            index_format: Some(gpu::IndexFormat::Uint32),
+                            index_format: node.gpu_ib.as_ref().map(IndexBuffer::format),
                             index_count: Some(node.gpu_index_count),
                             flags: gpu::AccelerationStructureGeometryFlags::OPAQUE,
                         };
@@ -2815,7 +2812,7 @@ impl SceneGraph {
             &'a SceneNode,
             Option<&'a LodLevel>,
             &'a gpu::Buffer,
-            &'a gpu::Buffer,
+            &'a IndexBuffer,
             u32,
             VertexLayout,
         ),
@@ -2916,7 +2913,7 @@ impl SceneGraph {
             pass.set_bind_group(2, material, &[]);
             pass.set_vertex_buffer(0, vb.slice(..));
             crate::renderer::vertex_formats::bind_skin_zero(pass, layout, 1, skin_zero);
-            pass.set_index_buffer(ib.slice(..), gpu::IndexFormat::Uint32);
+            pass.set_index_buffer(ib.slice(..), ib.format());
             pass.draw_indexed(0..index_count, 0, 0..1);
         }
     }
@@ -2983,7 +2980,7 @@ impl SceneGraph {
                 crate::renderer::vertex_formats::zero_slot(u32::from(secondary_uv.is_some())),
                 skin_zero,
             );
-            pass.set_index_buffer(ib.slice(..), gpu::IndexFormat::Uint32);
+            pass.set_index_buffer(ib.slice(..), ib.format());
             pass.draw_indexed(0..index_count, 0, 0..1);
         }
     }

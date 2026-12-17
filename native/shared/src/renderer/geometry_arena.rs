@@ -7,7 +7,9 @@
 //! `StaticVertex3D` (`VertexLayout::arena()`; 96 bytes on OpenGL). A mesh
 //! those can't hold is refused too.
 
-use super::super::{material_indirection::GpuCompletionTracker, Vertex3D, VertexLayout};
+use super::super::{
+    material_indirection::GpuCompletionTracker, IndexBuffer, Vertex3D, VertexLayout,
+};
 use super::GeometrySlice;
 use crate::gpu;
 
@@ -24,7 +26,8 @@ struct RetiredGeometry {
 
 pub(super) struct GeometryArena {
     pub(super) vertex: gpu::Buffer,
-    pub(super) index: gpu::Buffer,
+    /// 32-bit indices: visibility shading reads them as words.
+    pub(super) index: IndexBuffer,
     vertex_capacity: u64,
     index_capacity: u64,
     pub(super) vertex_end: u64,
@@ -244,8 +247,8 @@ fn create_vertex_arena(device: &gpu::Device, size: u64) -> gpu::Buffer {
     })
 }
 
-fn create_index_arena(device: &gpu::Device, size: u64) -> gpu::Buffer {
-    device.create_buffer(&gpu::BufferDescriptor {
+fn create_index_arena(device: &gpu::Device, size: u64) -> IndexBuffer {
+    IndexBuffer::wide(device.create_buffer(&gpu::BufferDescriptor {
         label: Some("gpu_driven_shared_indices"),
         size,
         usage: gpu::BufferUsages::INDEX
@@ -253,7 +256,7 @@ fn create_index_arena(device: &gpu::Device, size: u64) -> gpu::Buffer {
             | gpu::BufferUsages::COPY_SRC
             | gpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
-    })
+    }))
 }
 
 /// Past this size the arena stops doubling and grows by this much at a time.

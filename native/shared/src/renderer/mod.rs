@@ -81,6 +81,7 @@ pub mod gpu_driven;
 mod hiz;
 mod immediate_draw3d;
 mod immediate_motion;
+mod index_buffer;
 mod joint_pages;
 mod layered_pbr;
 mod layered_pbr_pt;
@@ -241,6 +242,7 @@ pub(crate) use formats::{CARD_AXES_PER_MESH, CARD_MAX_SLOTS};
 mod types;
 pub(crate) use types::Uniforms3D;
 // Pass/compute uniform parameter structs extracted for EN-052.
+pub use index_buffer::IndexBuffer;
 use types::*;
 use types::{
     fnv1a_bytes, secondary_uv_desc, DirLight, DrawCall2D, DrawCall3D, LightingUniforms, PointLight,
@@ -380,7 +382,7 @@ struct GpuMesh {
 #[derive(Copy, Clone)]
 pub(super) struct MeshDrawRef<'a> {
     pub(super) vertex: &'a gpu::Buffer,
-    pub(super) index: &'a gpu::Buffer,
+    pub(super) index: &'a IndexBuffer,
     pub(super) first_index: u32,
     pub(super) index_count: u32,
     pub(super) base_vertex: i32,
@@ -10722,7 +10724,7 @@ impl Renderer {
                 gpu::BlasTriangleGeometrySizeDescriptor {
                     vertex_format: gpu::VertexFormat::Float32x3,
                     vertex_count: n.gpu_vertex_count,
-                    index_format: Some(gpu::IndexFormat::Uint32),
+                    index_format: n.gpu_ib.as_ref().map(IndexBuffer::format),
                     index_count: Some(n.gpu_index_count),
                     flags: gpu::AccelerationStructureGeometryFlags::OPAQUE,
                 }
@@ -10751,7 +10753,7 @@ impl Renderer {
                         vertex_buffer: vb,
                         first_vertex: 0,
                         vertex_stride: n.gpu_vb_layout.stride(),
-                        index_buffer: Some(ib),
+                        index_buffer: Some(&**ib),
                         first_index: Some(0),
                         transform_buffer: None,
                         transform_buffer_offset: None,
@@ -12992,7 +12994,7 @@ impl Renderer {
                             pass.set_bind_group(2, &mesh.material_bg, &[]);
                             pass.set_vertex_buffer(0, draw.vertex.slice(..));
                             bind_skin_zero(&mut pass, draw.layout, 1, self.gpu_driven.skin_zero());
-                            pass.set_index_buffer(draw.index.slice(..), gpu::IndexFormat::Uint32);
+                            pass.set_index_buffer(draw.index.slice(..), draw.index.format());
                             pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..1);
                         }
                     }
@@ -14281,13 +14283,12 @@ impl Renderer {
                                 contents: bytemuck::cast_slice(&whole),
                                 usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::STORAGE,
                             }),
-                        index: self
-                            .device
-                            .create_buffer_init(&gpu::util::BufferInitDescriptor {
-                                label: Some("cached_skinned_model_ib"),
-                                contents: bytemuck::cast_slice(&mesh.indices),
-                                usage: gpu::BufferUsages::INDEX,
-                            }),
+                        index: IndexBuffer::new(
+                            &self.device,
+                            "cached_skinned_model_ib",
+                            &mesh.indices,
+                            gpu::BufferUsages::INDEX,
+                        ),
                     }
                 } else {
                     let geometry_identity = (*mesh as *const crate::models::MeshData) as usize;
@@ -14330,14 +14331,18 @@ impl Renderer {
                         index_count: mesh.index_count() as u32,
                     },
                 );
-                let (vertex_byte_offset, index_byte_offset, geometry_layout) = match &geometry {
-                    gpu_driven::MeshGeometry::Shared(slice) => (
-                        slice.vertex_offset,
-                        slice.index_offset,
-                        self.gpu_driven.arena_layout(),
-                    ),
-                    gpu_driven::MeshGeometry::Dedicated { layout, .. } => (0, 0, *layout),
-                };
+                let (vertex_byte_offset, index_byte_offset, geometry_layout, index_width) =
+                    match &geometry {
+                        gpu_driven::MeshGeometry::Shared(slice) => (
+                            slice.vertex_offset,
+                            slice.index_offset,
+                            self.gpu_driven.arena_layout(),
+                            4,
+                        ),
+                        gpu_driven::MeshGeometry::Dedicated { layout, index, .. } => {
+                            (0, 0, *layout, index.width())
+                        }
+                    };
                 let vertex_buffer_view_id = self.material_system.indirection.register_buffer_view(
                     material_indirection::ResidentBufferView {
                         byte_offset: vertex_byte_offset,
@@ -14347,7 +14352,7 @@ impl Renderer {
                 let index_buffer_view_id = self.material_system.indirection.register_buffer_view(
                     material_indirection::ResidentBufferView {
                         byte_offset: index_byte_offset,
-                        byte_size: (mesh.index_count() * std::mem::size_of::<u32>()) as u64,
+                        byte_size: mesh.index_count() as u64 * index_width,
                     },
                 );
                 let material_uniform = self.create_scene_material_uniform(
