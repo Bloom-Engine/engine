@@ -76,7 +76,12 @@ pub(super) fn ignored_parts(gltf: &gltf::Gltf) -> Vec<String> {
     meshes(gltf, &mut parts);
     for material in gltf.materials() {
         let on = named("material", material.name(), material.index());
-        textures(&material, &on, &mut parts);
+        textures(
+            &material,
+            &on,
+            follows_occlusion(gltf, &material),
+            &mut parts,
+        );
         extensions_of(&material, &on, &mut parts);
     }
     skeletons_and_movement(gltf, &mut parts);
@@ -156,9 +161,20 @@ fn slots<'a>(material: &gltf::Material<'a>) -> Vec<(&'static str, gltf::Texture<
     .collect()
 }
 
-fn textures(material: &gltf::Material<'_>, on: &str, parts: &mut Parts) {
+/// Whether `second_coordinates` places the material's occlusion map by TEXCOORD_1 on every mesh.
+fn follows_occlusion(gltf: &gltf::Gltf, material: &gltf::Material<'_>) -> bool {
+    super::layered_pbr_import::places_occlusion_by_uv1(material)
+        && super::layered_pbr_import::fabric_from_material(material).is_none()
+        && !gltf
+            .meshes()
+            .flat_map(|mesh| mesh.primitives())
+            .filter(|primitive| primitive.material().index() == material.index())
+            .any(|primitive| primitive.get(&gltf::Semantic::Joints(0)).is_some())
+}
+
+fn textures(material: &gltf::Material<'_>, on: &str, occlusion: bool, parts: &mut Parts) {
     for (slot, texture, set) in slots(material) {
-        if set != 0 {
+        if set != 0 && !(slot == "occlusion" && occlusion) {
             parts.add(
                 format!("texture coordinate set {set} of the {slot} map"),
                 "set 0 is used, so the map sits in the wrong place",

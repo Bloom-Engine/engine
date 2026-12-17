@@ -132,7 +132,52 @@ pub(super) fn retain_layered_normal_image_indices(
     }
 }
 
-pub(super) fn retain_material_tex_coords_1(
+/// The texture coordinate set of the occlusion map, if there is one.
+pub(super) fn occlusion_tex_coord(material: &gltf::Material<'_>) -> Option<u64> {
+    let info = material.occlusion_texture()?;
+    let transformed = info
+        .extension_value("KHR_texture_transform")
+        .and_then(|transform| transform.get("texCoord"))
+        .and_then(serde_json::Value::as_u64);
+    Some(transformed.unwrap_or(u64::from(info.tex_coord())))
+}
+
+/// Whether this material's occlusion map can be placed by TEXCOORD_1 on a mesh without bones. Not on
+/// glass; and a skinned mesh stays with the shaders that know skin and fabric.
+pub(super) fn places_occlusion_by_uv1(material: &gltf::Material<'_>) -> bool {
+    let glass = material
+        .transmission()
+        .is_some_and(|transmission| transmission.transmission_factor() > 0.0);
+    !glass && occlusion_tex_coord(material) == Some(1)
+}
+
+/// The second coordinates a primitive keeps, and the fabric and the occlusion map's placing
+/// (`occlusion_uv1`), which need them.
+pub(super) fn second_coordinates(
+    material: &gltf::Material<'_>,
+    primitive: &gltf::Primitive<'_>,
+    transmission: crate::models::MaterialTransmission,
+    layered_pbr: &mut MaterialLayeredPbr,
+    position_count: usize,
+    read_values: impl FnOnce() -> Option<Vec<[f32; 2]>>,
+) -> (Option<Vec<[f32; 2]>>, Option<crate::models::MaterialFabric>) {
+    let fabric = fabric_from_material(material);
+    let skinned = primitive.get(&gltf::Semantic::Joints(0)).is_some();
+    layered_pbr.occlusion_uv1 = !skinned && fabric.is_none() && places_occlusion_by_uv1(material);
+    let coords = retain_material_tex_coords_1(
+        transmission,
+        *layered_pbr,
+        fabric.is_some(),
+        position_count,
+        read_values,
+    );
+    layered_pbr.occlusion_uv1 &= coords.is_some();
+    // (a fabric without its coordinates cannot be drawn as one)
+    let fabric = fabric.filter(|_| coords.is_some());
+    (coords, fabric)
+}
+
+fn retain_material_tex_coords_1(
     transmission: crate::models::MaterialTransmission,
     layered_pbr: MaterialLayeredPbr,
     fabric: bool,
@@ -270,11 +315,17 @@ fn texture_binding_from_extension_value(
     })
 }
 
-pub(super) fn layered_pbr_from_material(
-    gltf: &gltf::Gltf,
+/// Whether the material's specular and IOR differ from what a material without the two extensions has.
+/// The engine refuses cooked geometry with such a material, unless it is alpha-masked: for the cooker,
+/// so that both go by one rule.
+pub fn material_has_own_specular_or_ior(mat: &gltf::Material<'_>) -> bool {
+    specular_and_ior(mat, None).has_specular_ior()
+}
+
+fn specular_and_ior(
     mat: &gltf::Material<'_>,
     runtime_texture_indices: Option<&[u32]>,
-) -> Result<MaterialLayeredPbr, String> {
+) -> MaterialLayeredPbr {
     let mut out = MaterialLayeredPbr::default();
     if let Some(ior) = mat.ior() {
         out.ior_authored = true;
@@ -291,6 +342,15 @@ pub(super) fn layered_pbr_from_material(
             .specular_color_texture()
             .map(|info| texture_binding_from_info(info, runtime_texture_indices));
     }
+    out
+}
+
+pub(super) fn layered_pbr_from_material(
+    gltf: &gltf::Gltf,
+    mat: &gltf::Material<'_>,
+    runtime_texture_indices: Option<&[u32]>,
+) -> Result<MaterialLayeredPbr, String> {
+    let mut out = specular_and_ior(mat, runtime_texture_indices);
     if let Some(clearcoat) = mat
         .extension_value("KHR_materials_clearcoat")
         .and_then(serde_json::Value::as_object)

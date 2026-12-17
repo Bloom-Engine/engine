@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
 
-pub(crate) const GEOMETRY_RECIPE_VERSION: u32 = 5;
+pub(crate) const GEOMETRY_RECIPE_VERSION: u32 = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct CookOptions {
@@ -603,10 +603,17 @@ fn material_has_layered_pbr(material: &gltf::Material<'_>) -> bool {
     // specular-glossiness only. Conservatively keep any explicitly authored
     // layered extension on the ordinary renderer—even an authored default—so
     // a future virtual implementation cannot reinterpret it silently.
+    // Specular and IOR are the exception: exporters often write their
+    // defaults, which the engine takes. It refuses the whole archive for
+    // other values, except on alpha-masked geometry, which it draws the
+    // ordinary way.
+    if material.alpha_mode() != gltf::material::AlphaMode::Mask
+        && bloom_shared::models::material_has_own_specular_or_ior(material)
+    {
+        return true;
+    }
     [
         "KHR_materials_clearcoat",
-        "KHR_materials_specular",
-        "KHR_materials_ior",
         "KHR_materials_sheen",
         "KHR_materials_anisotropy",
         "KHR_materials_iridescence",
@@ -1037,6 +1044,46 @@ mod tests {
             assert_eq!(source.compatibility.len(), 1);
             assert_eq!(source.compatibility[0].reason, expected_reason);
             assert_eq!(source.compatibility[0].detail, 0);
+        }
+    }
+
+    /// What the engine would refuse the whole archive for stays out of it, and no more.
+    #[test]
+    fn only_specular_and_ior_values_of_their_own_stay_out() {
+        let default = json!({ "extensions": {
+            "KHR_materials_specular": { "specularFactor": 1.0, "specularColorFactor": [1.0, 1.0, 1.0] },
+            "KHR_materials_ior": { "ior": 1.5 }
+        }});
+        let own = [
+            json!({ "KHR_materials_specular": { "specularFactor": 0.4 } }),
+            json!({ "KHR_materials_specular": { "specularColorFactor": [1.0, 0.9, 1.0] } }),
+            json!({ "KHR_materials_ior": { "ior": 1.45 } }),
+        ];
+        let cook = |name: String, material: serde_json::Value| {
+            let bytes = minimal_triangle_glb_with_raw_material(
+                Some(material),
+                &["KHR_materials_specular", "KHR_materials_ior"],
+            );
+            let path = std::env::temp_dir().join(format!(
+                "bloom-cook-specular-{name}-{}.glb",
+                std::process::id()
+            ));
+            std::fs::write(&path, bytes).unwrap();
+            let source = load_geometry_source(&path).unwrap();
+            let _ = std::fs::remove_file(&path);
+            source
+        };
+        assert_eq!(cook("default".into(), default).primitives.len(), 1);
+        for (index, extensions) in own.into_iter().enumerate() {
+            let source = cook(format!("own-{index}"), json!({ "extensions": extensions }));
+            assert!(source.primitives.is_empty(), "{extensions}");
+            assert_eq!(
+                source.compatibility[0].reason,
+                CompatibilityReason::LayeredPbr
+            );
+            let masked = json!({ "extensions": extensions, "alphaMode": "MASK" });
+            let source = cook(format!("masked-{index}"), masked);
+            assert_eq!(source.primitives.len(), 1, "masked {extensions}");
         }
     }
 

@@ -72,13 +72,13 @@ fn textures_name_the_map_and_the_edge() {
         "samplers":[{"wrapS":33071},{"magFilter":9728}],
         "textures":[{"source":0},{"source":0,"sampler":0},{"source":0,"sampler":1}],
         "materials":[
-            {"name":"Wall","occlusionTexture":{"index":0,"texCoord":1}},
+            {"name":"Wall","occlusionTexture":{"index":0,"texCoord":2}},
             {"name":"Sign","emissiveTexture":{"index":1}},
             {"name":"Pixel","pbrMetallicRoughness":{"baseColorTexture":{"index":2}}}]}"#;
     assert_eq!(
         parts(json),
         [
-            "texture coordinate set 1 of the occlusion map in material \"Wall\" (set 0 is used, so the map sits in the wrong place)",
+            "texture coordinate set 2 of the occlusion map in material \"Wall\" (set 0 is used, so the map sits in the wrong place)",
             "textures that clamp or mirror at their edge in material \"Sign\" (they repeat)",
             "textures with hard pixels in material \"Pixel\" (they are smoothed)",
         ]
