@@ -817,6 +817,12 @@ function setupDomBridge() {
   canvas.addEventListener('touchcancel', touchEnd, { passive: false });
 
   document.addEventListener('pointerdown', resumeAudio);
+
+  // Pads are polled in bloom_begin_drawing. Only this event tells a pad that
+  // left from another that took its index before the next frame.
+  window.addEventListener('gamepaddisconnected', (e) => {
+    bloom.bloom_web_pad_disconnected(e.gamepad.index);
+  });
 }
 
 // --- Auto-boot on import ---

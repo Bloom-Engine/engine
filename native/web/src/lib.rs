@@ -259,7 +259,7 @@ pub fn bloom_set_window_icon(_path: f64) {
 
 #[wasm_bindgen]
 pub fn bloom_begin_drawing() {
-    // No event polling needed on web — events are injected from JS via bloom_inject_*
+    input_ffi::poll_pads(); // everything else comes as events, through bloom_inject_*
     engine().begin_frame();
 }
 

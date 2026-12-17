@@ -93,6 +93,42 @@ try {
   await device.queue.onSubmittedWorkDone();
   const validationError = await device.popErrorScope();
   if (validationError) throw new Error("WebGPU validation: " + validationError.message);
+  // A pretend pad, read the way a real one is. The browser's d-pad is buttons 12..15, Bloom's 10..13.
+  const padButton = (value) => ({ pressed: value > 0.5, touched: value > 0, value });
+  const pretendPad = (index, mapping, held) => ({
+    id: "Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)",
+    index, mapping, connected: true, timestamp: 0, axes: [0.5, 1, 0, -1],
+    buttons: Array.from({ length: 18 }, (_, i) => padButton(held[i] ?? 0)),
+  });
+  const padFrame = (pads) => {
+    Object.defineProperty(navigator, "getGamepads", { value: () => pads, configurable: true });
+    bloom.bloom_begin_drawing();
+    bloom.bloom_clear_background(32, 112, 224, 255);
+    const held = [];
+    for (let b = 0; b < 16; b += 1) if (bloom.bloom_is_gamepad_button_down_at(0, b)) held.push(b);
+    const state = JSON.stringify({
+      held,
+      axes: [0, 1, 2, 3, 4, 5].map((a) => bloom.bloom_get_gamepad_axis_at(0, a)),
+      kind: bloom.bloom_get_gamepad_kind_at(0),
+      count: bloom.bloom_get_gamepad_count(),
+      lost: bloom.bloom_gamepad_disconnected_at(0),
+    });
+    bloom.bloom_end_drawing();
+    return state;
+  };
+  const expectPad = (what, got, want) => {
+    if (got !== JSON.stringify(want)) throw new Error(`gamepad, ${what}: ${got}`);
+  };
+  const pad = pretendPad(1, "standard", { 0: 1, 7: 0.25, 12: 1, 17: 1 });
+  const padState = { held: [0, 10, 15], axes: [0.5, 1, 0, -1, 0, 0.25], kind: 2, count: 1, lost: 0 };
+  const noPad = { held: [], axes: [0, 0, 0, 0, 0, 0], kind: 0, count: 0 };
+  expectPad("unknown layout", padFrame([pretendPad(0, "", { 0: 1 })]), { ...noPad, lost: 0 });
+  expectPad("held buttons", padFrame([null, pad]), padState);
+  window.dispatchEvent(Object.assign(new Event("gamepaddisconnected"), { gamepad: { index: 1 } }));
+  expectPad("replaced", padFrame([null, pad]), { ...noPad, lost: 1 });
+  expectPad("its successor", padFrame([null, pad]), padState);
+  expectPad("gone", padFrame([]), { ...noPad, lost: 1 });
+  delete navigator.getGamepads;
   let tsrScopeActive = false;
   const renderTsrFrame = async (cameraX) => {
     bloom.bloom_begin_drawing();
