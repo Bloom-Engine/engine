@@ -1,3 +1,4 @@
+use super::report::ignored_parts;
 use super::*;
 use crate::models::{
     MaterialAlphaMode, MaterialLayeredPbr, MaterialTextureParams, MaterialThicknessSource,
@@ -36,6 +37,9 @@ fn minimal_triangle_glb_with_node_scale(material: &str, node_scale: Option<[f32;
             binary.extend_from_slice(&value.to_le_bytes());
         }
     }
+    for value in [0.0_f32, 0.0, 1.0].repeat(3) {
+        binary.extend_from_slice(&value.to_le_bytes());
+    }
     for index in [0_u16, 1, 2] {
         binary.extend_from_slice(&index.to_le_bytes());
     }
@@ -72,7 +76,8 @@ fn minimal_triangle_glb_with_node_scale(material: &str, node_scale: Option<[f32;
             "bufferViews":[
                 {{"buffer":0,"byteOffset":0,"byteLength":36,"target":34962}},
                 {{"buffer":0,"byteOffset":36,"byteLength":48,"target":34962}},
-                {{"buffer":0,"byteOffset":84,"byteLength":6,"target":34963}}
+                {{"buffer":0,"byteOffset":120,"byteLength":6,"target":34963}},
+                {{"buffer":0,"byteOffset":84,"byteLength":36,"target":34962}}
             ],
             "accessors":[
                 {{
@@ -84,11 +89,12 @@ fn minimal_triangle_glb_with_node_scale(material: &str, node_scale: Option<[f32;
                     "max":[1,1,0]
                 }},
                 {{"bufferView":1,"componentType":5126,"count":3,"type":"VEC4"}},
-                {{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}}
+                {{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}},
+                {{"bufferView":3,"componentType":5126,"count":3,"type":"VEC3"}}
             ],
             "materials":[{material}],
             "meshes":[{{"primitives":[{{
-                "attributes":{{"POSITION":0,"TANGENT":1}},
+                "attributes":{{"POSITION":0,"TANGENT":1,"NORMAL":3}},
                 "indices":2,
                 "material":0
             }}]}}]
@@ -483,7 +489,7 @@ fn textured_specular_glossiness_preserves_runtime_map_and_factors() {
         Some((22, [0.2, 0.4, 0.8, 0.65]))
     );
     assert_eq!(
-        unsupported_material_extension_diagnostics(&document, "bistro.gltf"),
+        ignored_parts(&document),
         Vec::<String>::new(),
         "the now-supported workflow must not emit a misleading warning"
     );
@@ -649,7 +655,7 @@ fn standard_slot_transforms_normal_scale_and_occlusion_strength_are_read() {
     assert_eq!(params.normal_scale, 0.6);
     assert_eq!(params.occlusion_strength, 0.3);
     // Nothing here is left unfollowed.
-    assert!(unsupported_material_extension_diagnostics(&document, "a").is_empty());
+    assert!(ignored_parts(&document).is_empty());
     let other_set = br#"{
         "asset":{"version":"2.0"},
         "extensionsUsed":["KHR_texture_transform","KHR_materials_pbrSpecularGlossiness"],
@@ -665,11 +671,9 @@ fn standard_slot_transforms_normal_scale_and_occlusion_strength_are_read() {
     }"#;
     let document = gltf::Gltf::from_slice(other_set).unwrap();
     assert_eq!(
-        unsupported_material_extension_diagnostics(&document, "a"),
+        ignored_parts(&document),
         [
-            "glTF asset \"a\", material \"m\": the base colour texture's coordinate set 1 is not followed",
-            "glTF asset \"a\", material \"m\": the occlusion texture's coordinate set 1 is not followed",
-            "glTF asset \"a\", material \"m\": the specular-glossiness diffuse texture's transform is not followed",
+            "texture coordinate set 1 of the base colour map in material \"m\" (set 0 is used, so the map sits in the wrong place)",
         ]
     );
     let plain = gltf::Gltf::from_slice(br#"{"asset":{"version":"2.0"},"materials":[{}]}"#).unwrap();
@@ -1054,7 +1058,7 @@ fn invalid_layered_extension_ranges_are_rejected_and_ior_zero_is_preserved() {
 }
 
 #[test]
-fn unsupported_material_extensions_name_the_asset_and_material() {
+fn unsupported_material_extensions_name_the_material() {
     let source = br#"{
         "asset":{"version":"2.0"},
         "extensionsUsed":["VENDOR_materials_velvet"],
@@ -1064,12 +1068,11 @@ fn unsupported_material_extensions_name_the_asset_and_material() {
         }]
     }"#;
     let document = gltf::Gltf::from_slice(source).unwrap();
-    let diagnostics = unsupported_material_extension_diagnostics(&document, "vehicles/coupe.glb");
+    let diagnostics = ignored_parts(&document);
     assert_eq!(diagnostics.len(), 1);
-    assert!(diagnostics[0].contains("vehicles/coupe.glb"));
     assert!(diagnostics[0].contains("Velvet"));
     assert!(diagnostics[0].contains("VENDOR_materials_velvet"));
-    assert!(diagnostics[0].contains("ignored"));
+    assert!(diagnostics[0].contains("no effect"));
 }
 
 #[test]
@@ -1364,6 +1367,36 @@ fn glb_with_json_edit(glb: &[u8], from: &str, to: &str) -> Vec<u8> {
     out.extend_from_slice(&json);
     out.extend_from_slice(rest);
     out
+}
+
+#[test]
+fn an_occlusion_map_is_placed_by_texcoord_1() {
+    let edited = |with_uv1: bool, set: u32, factor: &str| {
+        let glb = glb_with_json_edit(
+            &physical_uv_triangle_glb(0, with_uv1),
+            r#""materials":[{"#,
+            &format!(r#""materials":[{{"occlusionTexture":{{"index":0,"texCoord":{set}}},"#),
+        );
+        glb_with_json_edit(&glb, r#""transmissionFactor":1.0"#, factor)
+    };
+    let load = |glb: &[u8]| load_gltf_staged(glb).expect("staged load").model;
+    let plain = r#""transmissionFactor":0.0"#;
+    let model = load(&edited(true, 1, plain));
+    assert!(model.meshes[0].layered_pbr.occlusion_uv1);
+    assert!(model.meshes[0].layered_pbr.is_active() && !model.meshes[0].layered_pbr.has_lobe());
+    assert_eq!(
+        model.meshes[0].secondary_tex_coords.as_deref(),
+        Some([[0.2, 0.3], [0.8, 0.3], [0.2, 0.9]].as_slice())
+    );
+    for (what, glb) in [
+        ("set 0", edited(true, 0, plain)),
+        ("no second set in the mesh", edited(false, 1, plain)),
+        ("glass", edited(true, 1, r#""transmissionFactor":1.0"#)),
+    ] {
+        let model = load(&glb);
+        assert!(!model.meshes[0].layered_pbr.occlusion_uv1, "{what}");
+        assert!(!model.meshes[0].layered_pbr.is_active(), "{what}");
+    }
 }
 
 #[test]

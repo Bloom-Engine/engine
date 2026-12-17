@@ -17,6 +17,20 @@ declare function bloom_set_fiber_material_profile(suffix: string, value: number)
 export function setFiberMaterialProfile(suffix: string, value: number): boolean {
   return bloom_set_fiber_material_profile(suffix, value) !== 0;
 }
+declare function bloom_set_leaf_material_profile(suffix: string, red: number, green: number, blue: number): number;
+/** How much sunlight, lamp light and sky light passes through the leaves of materials whose name ends with `suffix`:
+ * a share of the base colour per linear RGB channel. Every cut-out non-metal is a leaf unless told otherwise, with an
+ * olive-like default (0.20, 0.265, 0.007, a thick leaf from PROSPECT-D). Thin leaves: a broadleaf about
+ * (0.56, 0.63, 0.04), grass (0.86, 0.94, 0.08). 0, 0, 0 for nets, fences and other cut-outs that are not leaves.
+ * A negative red brings back the default. Holds for models loaded before and after. */
+export function setLeafTransmission(suffix: string, red: number, green: number, blue: number): boolean {
+  return bloom_set_leaf_material_profile(suffix, red, green, blue) !== 0;
+}
+declare function bloom_set_model_leaf_transmission(handle: number, red: number, green: number, blue: number): number;
+/** The same for every mesh of one loaded model, over its materials' settings. False when the model is not loaded. */
+export function setModelLeafTransmission(model: number, red: number, green: number, blue: number): boolean {
+  return bloom_set_model_leaf_transmission(model, red, green, blue) !== 0;
+}
 declare function bloom_set_strand_light(pixels: number): number;
 /** Light the individual fibre ribbons of a groom (setFiberMaterialProfile 2) once per strand and step along it, instead of
  * at every pixel of every layer: the same picture for a fraction of the time when a head is close. `pixels` is the step

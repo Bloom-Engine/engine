@@ -56,6 +56,7 @@ mod texture_store;
 mod world_tiles;
 
 fn main() -> ExitCode {
+    bloom_shared::logging::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("texture") if args.len() >= 3 => {

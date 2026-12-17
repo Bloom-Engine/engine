@@ -203,3 +203,35 @@ fn layered_specialization_rewrites_every_transport_vertex() {
         assert_eq!(base.matches("pt_layered_").count(), 0);
     }
 }
+
+/// The thin film's light comes in CIE XYZ. Its matrix to Rec.709 was transposed in both shaders, so
+/// white came out as (2.17, 0.19, 0.72). Read here from the shaders' own text.
+#[test]
+fn thin_film_matrix_keeps_white_white() {
+    let white = [0.95047f32, 1.0, 1.08883];
+    for source in [
+        include_str!("../../shaders/layered_pbr_v3.wgsl"),
+        include_str!("layered_pbr_pt.rs"),
+    ] {
+        let start = source.find("xyz /= 1.0685e-7;").expect("the film's XYZ");
+        let rows: Vec<&str> = source[start..]
+            .lines()
+            .filter(|line| line.contains("* xyz.x"))
+            .take(3)
+            .collect();
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            // "a * xyz.x + b * xyz.y - c * xyz.z,"
+            let terms = row.replace("- ", "+ -").replace(',', "");
+            let sum: f32 = terms
+                .split(" + ")
+                .zip(white)
+                .map(|(term, value)| {
+                    let factor = term.split('*').next().unwrap().trim();
+                    factor.parse::<f32>().expect("a factor") * value
+                })
+                .sum();
+            assert!((sum - 1.0).abs() < 1e-3, "{row}: white gives {sum}");
+        }
+    }
+}

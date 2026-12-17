@@ -140,7 +140,8 @@ mod ray_query_variant_tests {
         assert!(CARD_LIGHT_HW_WGSL.contains("pos_ws + sun_dir * 0.02"));
         assert!(CARD_LIGHT_HW_WGSL.contains("coarse_visibility"));
         assert!(!CARD_LIGHT_HW_WGSL.contains("textureSampleCompareLevel"));
-        assert!(CARD_CAPTURE_WGSL.contains("@builtin(front_facing) front_facing: bool"));
+        assert!(!CARD_CAPTURE_WGSL.contains("@builtin(front_facing)"));
+        assert!(CARD_CAPTURE_WGSL.contains("dot(in.normal_os, face) >= 0.0"));
         assert!(CARD_CAPTURE_WGSL.contains("let capture_facing_normal = select("));
         assert!(CARD_CAPTURE_WGSL.contains("card_oct_encode(capture_facing_normal)"));
         assert!(CARD_LIGHT_WGSL.contains("never manufacture direct sunlight in the GI feed"));
@@ -161,6 +162,30 @@ mod ray_query_variant_tests {
         assert!(CARD_CAPTURE_WGSL.contains("normal_oct.y"));
         assert!(SSGI_PROBE_TRACE_HW_WGSL.contains("vec2<f32>(albedo_sample.a, emissive_sample.a)"));
         assert!(SSGI_PROBE_TRACE_HW_WGSL.contains("if (dot(normal_ws, incoming_dir_ws) > 0.0)"));
+    }
+
+    /// A card's emission is stored divided by its scale: each shader that reads it multiplies.
+    #[test]
+    fn every_reader_of_card_emission_scales_it_back() {
+        assert!(CARD_CAPTURE_WGSL.contains("clamp(emissive, vec3<f32>(0.0), vec3<f32>(1.0))"));
+        assert!(CARD_LIGHT_WGSL.contains("emissive * slot_m.aabb_min.w"));
+        assert!(CARD_LIGHT_HW_WGSL.contains("emissive_sample.rgb * slot_m.aabb_min.w"));
+        assert!(WSRC_BAKE_HW_WGSL.contains("emissive * inst.card_slot.w"));
+        assert!(SSGI_PROBE_TRACE_HW_WGSL.contains("emissive_sample.rgb * inst.card_slot.w"));
+        gpu::naga::front::wgsl::parse_str(CARD_CAPTURE_WGSL)
+            .unwrap_or_else(|error| panic!("card capture WGSL failed: {error:?}"));
+    }
+
+    /// Without a card, emission is added as it is stored: not times the base colour (issue #655).
+    #[test]
+    fn flat_emission_keeps_its_own_colour() {
+        let glow = "vec3<f32>(inst.emissive_r, inst.card_slot.y, inst.card_slot.z)";
+        for source in [PT_KERNEL_WGSL, WSRC_BAKE_HW_WGSL, SSGI_PROBE_TRACE_HW_WGSL] {
+            assert_eq!(source.matches(glow).count(), 1);
+            assert!(!source.contains("emissive_luma"));
+        }
+        assert!(PT_KERNEL_WGSL.contains("radiance += throughput * glow;"));
+        assert!(SSGI_PROBE_TRACE_SDF_WGSL.contains(&glow.replace("inst.", "glass.")));
     }
 
     #[test]
@@ -222,6 +247,11 @@ mod ray_query_variant_tests {
         assert!(SSGI_PROBE_TEMPORAL_WGSL.contains("current_integrated_shared"));
         assert!(SSGI_PROBE_TEMPORAL_WGSL.contains("u.confidence.x < 0.5"));
         assert!(SSGI_PROBE_TEMPORAL_WGSL.contains("mean_luminance * 5.0"));
+        assert!(SSGI_PROBE_TEMPORAL_WGSL
+            .contains("u.confidence.x < 0.5 && ray_luminance > solid_angle_cap"));
+        for source in [SSGI_PROBE_TRACE_HW_WGSL, WSRC_BAKE_HW_WGSL] {
+            assert_eq!(source.matches("card_axis_at_hit(").count(), 1);
+        }
         assert!(SSGI_PROBE_TEMPORAL_WGSL.contains("concentrated for this sampling density"));
         assert!(!SSGI_PROBE_TEMPORAL_WGSL.contains("spatially_filter_current_sample"));
         assert_eq!(
@@ -311,6 +341,16 @@ mod ray_query_variant_tests {
         assert!(!SSGI_PROBE_RESOLVE_WGSL.contains("textureSampleLevel(radiance_tex"));
         assert!(SSGI_PROBE_RESOLVE_WGSL.contains("fallback_count >= 2u"));
         assert!(SSGI_PROBE_RESOLVE_WGSL.contains("fallback_weight >= 0.25"));
+        // A pixel that none of its four probes fits looks further (issue 662).
+        assert_eq!(
+            SSGI_PROBE_RESOLVE_WGSL
+                .matches("nearest_fitting_probe(")
+                .count(),
+            2
+        );
+        let resolve = format!("{PROBE_HELPERS_WGSL}{SSGI_PROBE_RESOLVE_WGSL}");
+        gpu::naga::front::wgsl::parse_str(&resolve)
+            .unwrap_or_else(|error| panic!("probe resolve WGSL failed: {error:?}"));
         assert!(
             SSGI_PROBE_RESOLVE_WGSL.contains("var fallback_corner_weight = max(w_corner, 0.125)")
         );

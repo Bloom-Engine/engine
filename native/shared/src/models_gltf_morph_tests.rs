@@ -67,6 +67,7 @@ fn face_glb() -> Vec<u8> {
         acc.len() - 1
     };
     let face_pos = b.f32s(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0]);
+    let face_nrm = b.f32s(&[0.0, 0.0, 1.0].repeat(4));
     let face_joints = b.u16s(&[0; 16]);
     let face_weights = b.f32s(&[
         1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
@@ -87,6 +88,7 @@ fn face_glb() -> Vec<u8> {
     ]);
 
     let a_face_pos = accessor(face_pos, "VEC3", 5126, 4, r#","min":[0,0,0],"max":[1,1,0]"#);
+    let a_face_n = accessor(face_nrm, "VEC3", 5126, 4, "");
     let a_face_j = accessor(face_joints, "VEC4", 5123, 4, "");
     let a_face_w = accessor(face_weights, "VEC4", 5126, 4, "");
     let a_face_i = accessor(face_idx, "SCALAR", 5123, 6, "");
@@ -150,7 +152,7 @@ fn face_glb() -> Vec<u8> {
   "skins":[{{"joints":[2],"inverseBindMatrices":{a_ibm}}}],
   "meshes":[
     {{"name":"Face","extras":{{"targetNames":["jawOpen","smile"]}},
-      "primitives":[{{"attributes":{{"POSITION":{a_face_pos},"JOINTS_0":{a_face_j},"WEIGHTS_0":{a_face_w}}},
+      "primitives":[{{"attributes":{{"POSITION":{a_face_pos},"NORMAL":{a_face_n},"JOINTS_0":{a_face_j},"WEIGHTS_0":{a_face_w}}},
         "indices":{a_face_i},
         "targets":[{{"POSITION":{a_jaw}}},{{"POSITION":{a_smile_p},"NORMAL":{a_smile_n}}}]}}]}},
     {{"name":"Teeth","extras":{{"targetNames":["jawOpen","tongueOut"]}},

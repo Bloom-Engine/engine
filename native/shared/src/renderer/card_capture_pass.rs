@@ -1,7 +1,50 @@
 //! The render pass and atlas copies of one frame's mesh-card captures.
 
+use super::types::{card_normal_transform, CardSlotMetaCpu};
 use super::{vertex_formats, Renderer, VertexLayout, CARD_SLOTS_PER_ROW, CARD_SLOT_SIZE};
 use crate::gpu;
+
+/// What a card's emission is divided by to fit its 8-bit texture, and multiplied by where the texture
+/// is read: the largest channel, and 1 for anything that fits. It also marks a captured card in
+/// `InstanceGiDataCpu::card_slot`, so it is never below 1.
+pub(super) fn emission_scale(emissive: [f32; 3]) -> f32 {
+    let largest = emissive[0].max(emissive[1]).max(emissive[2]);
+    if largest.is_finite() {
+        largest.max(1.0)
+    } else {
+        1.0
+    }
+}
+
+/// The emission that `CARD_CAPTURE_WGSL` writes: divided here, so that the shader needs no scale.
+pub(super) fn stored_emission(emissive: [f32; 3]) -> [f32; 3] {
+    let scale = emission_scale(emissive);
+    emissive.map(|channel| channel / scale)
+}
+
+/// A card face as the card-lighting pass needs it. `axis`: 0 to 5 for +X, -X, +Y, -Y, +Z, -Z.
+pub(super) fn card_slot_meta(
+    axis: u32,
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+    transform: &[[f32; 4]; 4],
+    emissive: [f32; 3],
+) -> CardSlotMetaCpu {
+    // The face's normal is a signed axis of the mesh: that column of the transform, in world space.
+    let column = transform[(axis / 2) as usize];
+    let sign = if axis % 2 == 0 { 1.0 } else { -1.0 };
+    let n = [column[0] * sign, column[1] * sign, column[2] * sign];
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-4);
+    let [x0, y0, z0] = bounds_min;
+    let [x1, y1, z1] = bounds_max;
+    CardSlotMetaCpu {
+        normal_ws: [n[0] / len, n[1] / len, n[2] / len, axis as f32],
+        aabb_min: [x0, y0, z0, emission_scale(emissive)],
+        aabb_max: [x1, y1, z1, 0.0],
+        transform: *transform,
+        normal_transform: card_normal_transform(transform),
+    }
+}
 
 /// One axis of one mesh: what to draw, the scratch-grid cell it draws into
 /// and the atlas slot that cell is copied to.
@@ -121,5 +164,38 @@ impl Renderer {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{card_slot_meta, emission_scale, stored_emission};
+
+    #[test]
+    fn only_emission_above_one_is_scaled() {
+        assert_eq!(emission_scale([0.0; 3]), 1.0);
+        assert_eq!(emission_scale([0.0, 1.0, 0.5]), 1.0);
+        assert_eq!(emission_scale([2.0, 10.0, 0.5]), 10.0);
+        assert_eq!(emission_scale([f32::INFINITY, 1.0, 1.0]), 1.0);
+        assert_eq!(emission_scale([f32::NAN, 1.0, 1.0]), 1.0);
+        assert_eq!(stored_emission([0.0, 1.0, 0.5]), [0.0, 1.0, 0.5]);
+        assert_eq!(stored_emission([2.0, 8.0, 0.5]), [0.25, 1.0, 0.0625]);
+    }
+
+    #[test]
+    fn a_face_looks_along_its_signed_axis() {
+        // a quarter turn about y, twice the size: the mesh's x is the world's -z
+        let turned = [
+            [0.0, 0.0, -2.0, 0.0],
+            [0.0, 2.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0, 0.0],
+            [5.0, 6.0, 7.0, 1.0],
+        ];
+        let face = |axis| card_slot_meta(axis, [0.0; 3], [1.0; 3], &turned, [4.0; 3]);
+        assert_eq!(face(0).normal_ws, [0.0, 0.0, -1.0, 0.0]);
+        assert_eq!(face(1).normal_ws, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(face(3).normal_ws, [0.0, -1.0, 0.0, 3.0]);
+        assert_eq!(face(4).normal_ws, [1.0, 0.0, 0.0, 4.0]);
+        assert_eq!(face(4).aabb_min[3], 4.0);
     }
 }

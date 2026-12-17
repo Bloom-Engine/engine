@@ -278,6 +278,7 @@ impl Renderer {
         self.textures[i] = texture;
         self.texture_bind_groups[i] = bind_group;
         self.texture_sizes[i] = (width, height);
+        self.texture_means.remove(&idx);
         self.global_texture_ids[i] = global_id;
     }
 
@@ -469,6 +470,7 @@ impl Renderer {
         self.textures.push(texture);
         self.texture_sizes.push((width, height));
         self.global_texture_ids.push(global_id);
+        self.note_texture_mean(idx, super::instance_emission::chain_mean(chain));
         if alpha_coverage_reference.is_some() && mip_count > 1 {
             self.mask_coverage_texture_count = self.mask_coverage_texture_count.saturating_add(1);
         }
@@ -526,6 +528,7 @@ impl Renderer {
         self.textures[i] = self.textures[0].clone();
         self.texture_bind_groups[i] = self.texture_bind_groups[0].clone();
         self.texture_sizes[i] = (0, 0);
+        self.texture_means.remove(&idx);
     }
 
     /// Drop a model's cached GPU meshes. Must be called when the model is
@@ -829,6 +832,7 @@ impl Renderer {
         self.textures.push(texture);
         self.texture_sizes.push((width, height));
         self.global_texture_ids.push(global_id);
+        self.note_texture_mean(idx, super::instance_emission::compressed_mean(image));
         Some(idx)
     }
 

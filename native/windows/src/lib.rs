@@ -805,6 +805,7 @@ unsafe fn init_engine_for_hwnd(
     // Before the device: the game's cooked shaders, if it ships them. Making the device makes
     // a pipeline already (the first-instance fix-up below shader model 6.8).
     use_shipped_cooked_shaders();
+    bloom_shared::logging::install(); // the instance and its adapters may warn
         let backends = configured_backends();
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends,

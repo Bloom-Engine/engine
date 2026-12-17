@@ -6,7 +6,8 @@
 //! move nothing on a primitive (`export_try_omit_sparse_sk`), and the gltf
 //! crate's validator (1.4) calls them missing data, so a face rig with a
 //! target that leaves the teeth alone failed to load at all, silently. When
-//! every validation error is of that kind the document is taken without
+//! every validation error is of that kind, or a required extension that the loader
+//! reads and the crate refuses, the document is taken without
 //! validation; the crate yields no reader for such an accessor, which every
 //! loader already treats as "nothing" (zero deltas). Anything else is still
 //! rejected, now with a line saying why.
@@ -40,39 +41,66 @@ pub(super) fn split_glb(data: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
 /// The document, and for a GLB its binary chunk borrowed from `data`, not
 /// copied (the gltf crate copies it: a model's whole file, read again). With
 /// a memory-mapped file the texture levels nobody uploads are then never read.
-pub(super) fn parse_borrowed(data: &[u8]) -> Option<(gltf::Gltf, Option<&[u8]>)> {
+pub(super) fn parse_borrowed<'a>(
+    data: &'a [u8],
+    label: Option<&str>,
+) -> Option<(gltf::Gltf, Option<&'a [u8]>)> {
     match split_glb(data) {
-        Some((json, bin)) => Some((parse_gltf(json)?, bin)),
-        None => Some((parse_gltf(data)?, None)),
+        Some((json, bin)) => Some((parse_gltf(json, label)?, bin)),
+        None => Some((parse_gltf(data, label)?, None)),
     }
 }
 
-pub(super) fn parse_gltf(data: &[u8]) -> Option<gltf::Gltf> {
+/// `label`: the file's name, for the line that says why it was rejected.
+pub(super) fn parse_gltf(data: &[u8], label: Option<&str>) -> Option<gltf::Gltf> {
+    parse_gltf_document(data)
+        .map_err(|error| super::report::refused(label, &error))
+        .ok()
+}
+
+/// What the loaders take, and no more. For the cooker, so that it takes the same files.
+pub fn parse_gltf_document(data: &[u8]) -> Result<gltf::Gltf, gltf::Error> {
     match gltf::Gltf::from_slice(data) {
-        Ok(document) => Some(document),
-        Err(gltf::Error::Validation(errors)) if only_zero_accessors(&errors) => {
-            match gltf::Gltf::from_slice_without_validation(data) {
-                Ok(document) => Some(document),
-                Err(error) => {
-                    eprintln!("bloom: glTF rejected: {error}");
-                    None
-                }
-            }
+        Err(gltf::Error::Validation(errors)) if all_can_be_read(&errors) => {
+            gltf::Gltf::from_slice_without_validation(data)
         }
-        Err(error) => {
-            eprintln!("bloom: glTF rejected: {error}");
-            None
-        }
+        read => read,
     }
 }
 
-/// True when every error is an accessor without a bufferView (a zero accessor).
-fn only_zero_accessors(errors: &[(gltf::json::Path, gltf::json::validation::Error)]) -> bool {
+/// Extensions that the loader reads and the gltf crate refuses when a file requires them: it does not
+/// know them, or (specular and volume, in 1.4.1) reads them and leaves them out of its own list.
+/// (A file that requires any other is refused, as the crate does.) One that the loader learns to read
+/// is added here and leaves models_gltf_report.rs.
+const ALSO_READ: [&str; 8] = [
+    "KHR_materials_anisotropy",
+    "KHR_materials_clearcoat",
+    "KHR_materials_diffuse_transmission",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_iridescence",
+    "KHR_materials_sheen",
+    "KHR_materials_specular",
+    "KHR_materials_volume",
+];
+
+/// True when every error is an accessor without a bufferView (a zero accessor) or a required
+/// extension of `ALSO_READ`.
+fn all_can_be_read(errors: &[(gltf::json::Path, gltf::json::validation::Error)]) -> bool {
+    use gltf::json::validation::Error;
     !errors.is_empty()
         && errors.iter().all(|(path, error)| {
-            matches!(error, gltf::json::validation::Error::Missing)
-                && path.as_str().starts_with("accessors[")
-                && path.as_str().ends_with("].bufferView")
+            let path = path.as_str();
+            match error {
+                Error::Missing => path.starts_with("accessors[") && path.ends_with("].bufferView"),
+                // (the path is `extensionsRequired[0] = "KHR_..."`)
+                Error::Unsupported => {
+                    path.starts_with("extensionsRequired[")
+                        && ALSO_READ
+                            .iter()
+                            .any(|name| path.ends_with(&format!("= \"{name}\"")))
+                }
+                _ => false,
+            }
         })
 }
 
@@ -86,7 +114,7 @@ mod tests {
     #[test]
     fn a_zero_accessor_is_accepted() {
         assert!(gltf::Gltf::from_slice(ZERO_ACCESSOR.as_bytes()).is_err());
-        let document = parse_gltf(ZERO_ACCESSOR.as_bytes()).expect("zero accessor parses");
+        let document = parse_gltf(ZERO_ACCESSOR.as_bytes(), None).expect("zero accessor parses");
         let accessor = document.accessors().next().unwrap();
         assert!(accessor.view().is_none() && accessor.sparse().is_none());
     }
@@ -98,6 +126,6 @@ mod tests {
             "accessors":[{"componentType":5126,"count":3,"type":"VEC3"},
                          {"bufferView":0,"componentType":9999,"count":3,"type":"VEC3"}],
             "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36}]}"#;
-        assert!(parse_gltf(bad.as_bytes()).is_none());
+        assert!(parse_gltf(bad.as_bytes(), None).is_none());
     }
 }

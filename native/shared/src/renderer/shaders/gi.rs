@@ -15,7 +15,7 @@ struct CaptureParams {
     ortho_vp: mat4x4<f32>,
     // Mesh's base_color_factor (xyz) + `has_base_texture` flag (w).
     base_color: vec4<f32>,
-    // Mesh's emissive_factor (xyz) + `has_emissive_texture` flag (w).
+    // Mesh's emissive_factor, scaled to fit (xyz) + `has_emissive_texture` flag (w).
     emissive: vec4<f32>,
 };
 
@@ -32,6 +32,8 @@ struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) normal_os: vec3<f32>,
+    @location(2) color: vec3<f32>,
+    @location(3) position_os: vec3<f32>,
 };
 
 struct FsOut {
@@ -50,7 +52,15 @@ fn vs_main(v: VertexIn) -> VsOut {
     out.clip_pos = u.ortho_vp * vec4<f32>(v.position, 1.0);
     out.uv = v.uv;
     out.normal_os = v.normal;
+    out.color = v.color.rgb;
+    out.position_os = v.position;
     return out;
+}
+
+// Colour pictures are stored as sRGB values and not decoded by the texture unit, as in the scene shader.
+fn card_srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let high = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(high, c / 12.92, c <= vec3<f32>(0.04045));
 }
 
 fn card_oct_encode(normal_raw: vec3<f32>) -> vec2<f32> {
@@ -74,18 +84,27 @@ fn card_oct_encode(normal_raw: vec3<f32>) -> vec2<f32> {
 }
 
 @fragment
-fn fs_main(
-    in: VsOut,
-    @builtin(front_facing) front_facing: bool,
-) -> FsOut {
-    var albedo = u.base_color.rgb;
+fn fs_main(in: VsOut) -> FsOut {
+    // The surface's own direction, turned towards this view. (Not from the
+    // winding on the screen: the views along Y are mirrored, so every sunlit
+    // floor was taken for its own back and stored as facing down, issue 662.)
+    let towards_view = -normalize(vec3<f32>(
+        u.ortho_vp[0].z,
+        u.ortho_vp[1].z,
+        u.ortho_vp[2].z,
+    ));
+    var face = cross(dpdx(in.position_os), dpdy(in.position_os));
+    if (dot(face, towards_view) < 0.0) { face = -face; }
+
+    // The vertex colour holds an imported material's base colour factor.
+    var albedo = u.base_color.rgb * clamp(in.color, vec3<f32>(0.0), vec3<f32>(1.0));
     if (u.base_color.w > 0.5) {
-        albedo = albedo * textureSample(albedo_tex, albedo_samp, in.uv).rgb;
+        albedo = albedo * card_srgb_to_linear(textureSample(albedo_tex, albedo_samp, in.uv).rgb);
     }
 
     var emissive = u.emissive.rgb;
     if (u.emissive.w > 0.5) {
-        emissive = emissive * textureSample(emissive_tex, albedo_samp, in.uv).rgb;
+        emissive = emissive * card_srgb_to_linear(textureSample(emissive_tex, albedo_samp, in.uv).rgb);
     }
 
     // Card capture is deliberately two-sided. Orient the stored normal toward
@@ -99,7 +118,7 @@ fn fs_main(
     let capture_facing_normal = select(
         -in.normal_os,
         in.normal_os,
-        front_facing,
+        dot(in.normal_os, face) >= 0.0,
     );
 
     // Both card textures are already sampled by every textured GI hit and
@@ -110,9 +129,8 @@ fn fs_main(
 
     var out: FsOut;
     out.albedo = vec4<f32>(albedo, normal_oct.x);
-    // Rgba8UnormSrgb clamps emissive at 1.0 per channel; that's fine
-    // for Sponza-scale lanterns. Pre-divide by EMISSIVE_SCALE at write
-    // and multiply back at sample if HDR emissive becomes necessary.
+    // The texture holds 0 to 1. The factor of a stronger lamp comes divided by its largest channel,
+    // and every reader multiplies by that number (emission_scale in card_capture_pass.rs).
     out.emissive = vec4<f32>(
         clamp(emissive, vec3<f32>(0.0), vec3<f32>(1.0)),
         normal_oct.y,
@@ -506,7 +524,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ndotup = max(dot(n_ws, vec3<f32>(0.0, 1.0, 0.0)), 0.0);
     let sky = u.sky_color.xyz * ndotup;
 
-    let lit = albedo * (direct + sky) + emissive;
+    let lit = albedo * (direct + sky) + emissive * slot_m.aabb_min.w;
     textureStore(radiance_out, vec2<i32>(px), vec4<f32>(lit, 1.0));
 }
 ";
@@ -539,7 +557,7 @@ struct CardLightParams {
 
 struct InstanceGiData {
     albedo: vec3<f32>,
-    emissive_luma: f32,
+    emissive_r: f32,
     normal_ws: vec3<f32>,
     double_sided: f32,
     card_slot: vec4<f32>,
@@ -719,7 +737,8 @@ fn cs_main(
             let direct = u.sun_color.xyz * ndotl * visibility / 3.14159265;
             let ndotup = max(dot(n_ws, vec3<f32>(0.0, 1.0, 0.0)), 0.0);
             let sky = u.sky_color.xyz * ndotup;
-            let lit = albedo_sample.rgb * (direct + sky) + emissive_sample.rgb;
+            let lit = albedo_sample.rgb * (direct + sky)
+                + emissive_sample.rgb * slot_m.aabb_min.w;
             textureStore(radiance_out, vec2<i32>(px), vec4<f32>(lit, 1.0));
         }
     }
@@ -915,7 +934,7 @@ struct WsrcBakeParams {
 
 struct HwBakeInstanceGiData {
     albedo: vec3<f32>,
-    emissive_luma: f32,
+    emissive_r: f32,
     normal_ws: vec3<f32>,
     double_sided: f32,
     card_slot: vec4<f32>,
@@ -952,17 +971,12 @@ fn hw_bake_card_uv(
     hit_os: vec3<f32>,
     dir_os: vec3<f32>,
 ) -> vec2<f32> {
-    let abs_d = abs(dir_os);
-    var axis_idx: u32 = 0u;
-    if (abs_d.y >= abs_d.x && abs_d.y >= abs_d.z) {
-        axis_idx = 2u;
-    } else if (abs_d.z >= abs_d.x) {
-        axis_idx = 4u;
-    }
-    var signed_axis: u32 = axis_idx;
-    if (axis_idx == 0u && dir_os.x > 0.0) { signed_axis = 1u; }
-    else if (axis_idx == 2u && dir_os.y > 0.0) { signed_axis = 3u; }
-    else if (axis_idx == 4u && dir_os.z > 0.0) { signed_axis = 5u; }
+    let signed_axis = card_axis_at_hit(
+        hit_os,
+        dir_os,
+        inst.card_aabb_min.xyz,
+        inst.card_aabb_max.xyz,
+    );
 
     let slot = u32(inst.card_slot.x) + signed_axis;
     let slot_x = slot % 64u;
@@ -1055,7 +1069,7 @@ fn hw_bake_shade_hit(
         let direct = u.sun_color.xyz * ndotl * hw_bake_sun_visibility() / 3.14159265;
         let ndotup = max(dot(hit_n, vec3<f32>(0.0, 1.0, 0.0)), 0.0);
         let sky = u.sky_color.xyz * ndotup;
-        return albedo * (direct + sky) + emissive;
+        return albedo * (direct + sky) + emissive * inst.card_slot.w;
     }
     let hit_n = inst.normal_ws;
     let ndotl = max(dot(hit_n, u.sun_dir.xyz), 0.0);
@@ -1063,7 +1077,7 @@ fn hw_bake_shade_hit(
     let ndotup = max(dot(hit_n, vec3<f32>(0.0, 1.0, 0.0)), 0.0);
     let sky = u.sky_color.xyz * ndotup;
     return inst.albedo * (direct + sky)
-         + inst.albedo * inst.emissive_luma;
+         + vec3<f32>(inst.emissive_r, inst.card_slot.y, inst.card_slot.z);
 }
 
 fn hw_bake_miss(probe_pos: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {

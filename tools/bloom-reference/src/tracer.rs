@@ -1,9 +1,9 @@
 //! Path-tracing core for bloom-reference: rays, BVH, camera, RNG,
-//! GGX/Burley BRDF, environment sampling, punctual lights, and the
+//! GGX highlight and matt BRDF, environment sampling, punctual lights, and the
 //! integrator. Split from main.rs (2000-line file policy).
 
 use crate::layered_pbr::{
-    burley_diffuse, d_ggx, evaluate_base_brdf, fresnel_schlick, v_smith, BaseMaterial,
+    d_ggx, evaluate_base_brdf, fresnel_schlick, matt_diffuse, v_smith, BaseMaterial,
 };
 use crate::*;
 
@@ -434,7 +434,7 @@ pub(crate) fn seed_for(pixel: UVec2, sample: u32, global_seed: u64) -> u64 {
 }
 
 // ============================================================
-// BRDF (GGX + Burley diffuse, metalness-aware)
+// BRDF (GGX + the matt rest, metalness-aware)
 // ============================================================
 
 fn specular_probability(f0: Vec3, n_dot_v: f32, metallic: f32) -> f32 {
@@ -650,20 +650,12 @@ pub(crate) fn sample_brdf(surface: &SurfaceSample, view_world: Vec3, rng: &mut R
         let l_world = t * l_tangent.x + bt * l_tangent.y + n * l_tangent.z;
         let n_dot_l = l_tangent.z.max(0.0);
         let n_dot_v = v_tangent.z.max(0.0);
-        let h_tangent = (v_tangent + l_tangent).normalize_or_zero();
-        let l_dot_h = l_tangent.dot(h_tangent).max(0.0);
 
-        // Diffuse crosses the dielectric interface on entry and exit.
-        // Both directional transmission factors are required for reciprocity
-        // and to keep grazing specular from stacking on full diffuse energy.
-        let view_transmission = Vec3::ONE - fresnel_schlick(n_dot_v, f0);
-        let light_transmission = Vec3::ONE - fresnel_schlick(n_dot_l, f0);
-        let diffuse_albedo =
-            surface.base_color * (1.0 - surface.metallic) * view_transmission * light_transmission;
-        let fd = burley_diffuse(n_dot_l, n_dot_v, l_dot_h, surface.roughness);
-        // BRDF · cos / PDF, with PDF = cos / pi, collapses to
-        // BRDF · pi. Burley already divides by pi, so multiply here.
-        let weight = diffuse_albedo * fd * std::f32::consts::PI;
+        // BRDF · cos / PDF, with PDF = cos / pi, collapses to BRDF · pi.
+        let weight = surface.base_color
+            * (1.0 - surface.metallic)
+            * matt_diffuse(n_dot_l, n_dot_v, surface.roughness, 0.04, 1.0)
+            * std::f32::consts::PI;
         let p_diff = 1.0 - p_spec;
         BrdfSample {
             direction_world: l_world,
