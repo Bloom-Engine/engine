@@ -139,6 +139,8 @@ mod ssgi_temporal_diagnostics;
 mod ssr_pass;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod ssr_temporal_diagnostics;
+mod strand_light;
+mod strand_rows;
 mod sun_rebake;
 mod surface_profile;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
@@ -285,6 +287,8 @@ struct GpuMesh {
     profile_name: Option<std::sync::Arc<str>>,
     skin_candidate: Option<std::sync::Arc<str>>,
     skin_mask: Option<gpu::Buffer>,
+    /// A hair mesh made of ribbons (`strand_light.rs`).
+    strands: Option<strand_light::StrandMesh>,
     fabric: Option<fabric_layer::MeshFabric>,
     geometry: gpu_driven::MeshGeometry,
     index_count: u32,
@@ -1540,6 +1544,7 @@ pub struct Renderer {
     cached_model_motion: model_draw::CachedModelMotionHistory,
     /// Per-frame O(1) translucent-pass gate for cached-model draws.
     has_blend_model_draws: bool,
+    strand_light: strand_light::StrandLight,
     has_layered_blend_model_draws: bool,
     has_refractive_model_draws: bool,
     has_refractive_scene_nodes: bool,
@@ -8545,6 +8550,7 @@ impl Renderer {
             model_draw_commands: Vec::with_capacity(64),
             cached_model_motion: Default::default(),
             has_blend_model_draws: false,
+            strand_light: strand_light::StrandLight::new(),
             has_layered_blend_model_draws: false,
             has_refractive_model_draws: false,
             has_refractive_scene_nodes: false,
@@ -14271,7 +14277,15 @@ impl Renderer {
                     (Vec::new(), ([1.0; 3], [-1.0; 3]))
                 };
                 // whole vertices for the upload (the mesh keeps them compact)
-                let whole = mesh.vertices.to_vertices();
+                let mut whole = mesh.vertices.to_vertices();
+                let strand_rows = (is_skinned
+                    && mesh.alpha_mode == MaterialAlphaMode::Blend
+                    && mesh.material_name.is_some())
+                .then(|| strand_rows::analyze(&whole, &mesh.indices))
+                .flatten();
+                if let Some(rows) = strand_rows.as_ref() {
+                    rows.fill_tangents(&mut whole);
+                }
                 if mesh.vertices.is_empty() {
                     local_min = [1.0; 3];
                     local_max = [-1.0; 3];
@@ -14544,8 +14558,11 @@ impl Renderer {
                         profile.write(&self.queue, &material_uniform, name, row, false);
                     }
                 }
+                let strands =
+                    strand_rows.map(|rows| strand_light::StrandMesh::new(&self.device, rows));
                 GpuMesh {
                     profile_name,
+                    strands,
                     skin_candidate,
                     skin_mask,
                     fabric: self.mesh_fabric(

@@ -27,6 +27,8 @@
   },
   "files": [
     "src/",
+    "THIRD_PARTY_NOTICES.md",
+    "licenses/**",
     "perry.config.ts",
     "native/shared/Cargo.toml",
     "native/shared/Cargo.lock",
@@ -2433,6 +2435,11 @@
         {
           "name": "bloom_set_fiber_material_profile",
           "params": ["string","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_strand_light",
+          "params": ["f64"],
           "returns": "f64"
         },
         {

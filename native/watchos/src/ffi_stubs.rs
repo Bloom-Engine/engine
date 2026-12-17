@@ -498,6 +498,7 @@
 #[no_mangle] pub extern "C" fn bloom_set_room_occluder(_i: f64, _k: f64, _ax: f64, _ay: f64, _az: f64, _bx: f64, _by: f64, _bz: f64, _r: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_scene_set_indirect_occlusion(_h: f64, _a: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_model_sheet_transmission(_m: f64, _a: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_strand_light(_pixels: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_fiber_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_cutout_reconstruction(_value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_eye_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }

@@ -1259,6 +1259,7 @@ impl Renderer {
             // The mixed dispatcher merge-walks this list with the independently
             // sorted imported list, avoiding a second combined allocation.
             self.material_system.sort_translucent();
+            self.record_strand_light(encoder, profiler);
             if self.temporal_reactive_active
                 && !self.material_system.translucent_commands.is_empty()
             {

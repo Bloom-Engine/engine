@@ -312,6 +312,13 @@ impl Renderer {
         let mut joint_page = 0;
         let mut current_pipeline_key = None;
         for draw in draws {
+            if !weighted && self.draw_strand_lit(pass, draw.stable_id, reactive) {
+                pass.set_bind_group(1, &self.lighting_bind_group, &[]);
+                pass.set_bind_group(3, &self.joint_bind_group, &[]);
+                joint_page = 0;
+                current_pipeline_key = None;
+                continue;
+            }
             self.bind_joint_page(
                 pass,
                 3,
@@ -424,6 +431,10 @@ impl Renderer {
             };
             if take_imported {
                 let draw = imported.next().expect("peeked imported draw");
+                if self.draw_strand_lit(pass, draw.stable_id, reactive) {
+                    current_pipeline = None;
+                    continue;
+                }
                 let layout = draw.mesh.layout;
                 let key = SortedPipelineKey::Imported {
                     double_sided: draw.double_sided,
