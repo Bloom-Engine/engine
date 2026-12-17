@@ -2768,9 +2768,9 @@ impl SceneGraph {
         pass: &mut gpu::RenderPass<'a>,
         gpu_driven_enabled: bool,
         imported_refraction_enabled: bool,
-        base_pipeline: &'a crate::renderer::vertex_formats::MeshPipelines,
+        base_pipeline: &'a crate::renderer::vertex_formats::LeafPipelines,
         layered: Option<&'a crate::renderer::layered_pbr_scene::SceneLayeredPbrResources>,
-        prepassed_pipeline: Option<&'a crate::renderer::vertex_formats::MeshPipelines>,
+        prepassed_pipeline: Option<&'a crate::renderer::vertex_formats::LeafPipelines>,
         skin_zero: &'a gpu::Buffer,
     ) {
         self.render_with_material_pipeline_selection(
@@ -2790,7 +2790,7 @@ impl SceneGraph {
         pass: &mut gpu::RenderPass<'a>,
         render_layer: u32,
         imported_refraction_enabled: bool,
-        base_pipeline: &'a crate::renderer::vertex_formats::MeshPipelines,
+        base_pipeline: &'a crate::renderer::vertex_formats::LeafPipelines,
         layered: Option<&'a crate::renderer::layered_pbr_scene::SceneLayeredPbrResources>,
         skin_zero: &'a gpu::Buffer,
     ) {
@@ -2932,16 +2932,15 @@ impl SceneGraph {
         pass: &mut gpu::RenderPass<'a>,
         gpu_driven_enabled: bool,
         imported_refraction_enabled: bool,
-        base_pipeline: &'a crate::renderer::vertex_formats::MeshPipelines,
+        base_pipeline: &'a crate::renderer::vertex_formats::LeafPipelines,
         layered: Option<&'a crate::renderer::layered_pbr_scene::SceneLayeredPbrResources>,
         render_layer: u32,
-        prepassed_pipeline: Option<&'a crate::renderer::vertex_formats::MeshPipelines>,
+        prepassed_pipeline: Option<&'a crate::renderer::vertex_formats::LeafPipelines>,
         skin_zero: &'a gpu::Buffer,
     ) {
-        // With `prepassed_pipeline`, the nodes the depth prepass drew
-        // (`SceneNode::depth_prepassed`) take it, or the layered prepassed one;
-        // the rest keep the depth-writing pipelines. Every choice is per
-        // vertex format (vertex_formats.rs).
+        // With `prepassed_pipeline`, the nodes the depth prepass drew (`SceneNode::depth_prepassed`)
+        // take it, or the layered prepassed one; the rest keep the depth-writing pipelines. Every
+        // choice is per vertex format, and a cut-out's the leaf twin (vertex_formats.rs).
         let mut current_pipeline = None;
         for (node, active_lod, vb, ib, index_count, layout) in self.opaque_node_draws(
             gpu_driven_enabled,
@@ -2965,14 +2964,15 @@ impl SceneGraph {
                 continue;
             }
             let prepassed = prepassed_pipeline.is_some() && node.depth_prepassed();
-            let key = (layered_material.is_some(), uses_uv1, prepassed, layout);
+            let at = (layout, node.material.alpha_mode == MaterialAlphaMode::Mask);
+            let key = (layered_material.is_some(), uses_uv1, prepassed, at);
             if current_pipeline != Some(key) {
                 if let (Some(layered), Some(_)) = (layered, layered_material) {
                     pass.set_pipeline(layered.opaque_pipeline(uses_uv1, prepassed, layout));
                 } else if let (true, Some(prepassed_pipeline)) = (prepassed, prepassed_pipeline) {
-                    pass.set_pipeline(prepassed_pipeline.get(layout));
+                    pass.set_pipeline(prepassed_pipeline.get_leaf(layout, at.1));
                 } else {
-                    pass.set_pipeline(base_pipeline.get(layout));
+                    pass.set_pipeline(base_pipeline.get_leaf(layout, at.1));
                 }
                 current_pipeline = Some(key);
             }

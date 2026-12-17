@@ -1344,7 +1344,12 @@ fn create_main_pipeline(
                 module: fragment_shader,
                 entry_point: Some("fs_main_scene"),
                 targets: &super::skin_scattering::main_targets(targets, false),
-                compilation_options: Default::default(),
+                // Its batches hold leaves and walls together: the leaf terms stay compiled in
+                // (`LeafPipelines` for the other paths) until they are drawn apart.
+                compilation_options: gpu::PipelineCompilationOptions {
+                    constants: &[("BLOOM_LEAF", 1.0)],
+                    ..Default::default()
+                },
             }),
             primitive: gpu::PrimitiveState {
                 // Match the canonical prepassed scene pipeline: the depth pass is

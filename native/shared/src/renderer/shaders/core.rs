@@ -77,6 +77,7 @@ struct Lighting {
 };
 
 override BLOOM_DETAILED_SURFACE: bool = true;
+override BLOOM_LEAF: bool = false; // a cut-out material's pipeline (vertex_formats::LeafPipelines)
 
 // Interpolate incoming diffuse radiance and directional sky visibility together.
 fn indirect_irradiance(p: vec3<f32>, n: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
@@ -547,7 +548,7 @@ const LEAF_THROUGH_DEFAULT: vec3<f32> = vec3<f32>(0.20, 0.265, 0.007);
 // held so that reflection and transmission together stay at most 1 a channel.
 fn set_leaf(alpha_cutoff: f32, metallic: f32, sheet: f32, authored: vec3<f32>, base: vec3<f32>) {
     leaf_through = vec3<f32>(0.0);
-    if (alpha_cutoff > 0.0 && strand_strength == 0.0 && sheet <= 0.0 && metallic < 0.5) {
+    if (BLOOM_LEAF && alpha_cutoff > 0.0 && strand_strength == 0.0 && sheet <= 0.0 && metallic < 0.5) {
         let share = select(max(authored, vec3<f32>(0.0)), LEAF_THROUGH_DEFAULT, authored.x < 0.0);
         leaf_through = min(share, max(vec3<f32>(1.0) - base, vec3<f32>(0.0)) / max(base, vec3<f32>(1e-4)));
     }

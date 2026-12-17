@@ -1744,7 +1744,7 @@ pub struct Renderer {
     // Scene pipeline (retained scene graph rendering with normal
     // mapping). Distinct from pipeline_3d so immediate-mode draws
     // don't have to carry tangent vertex data or normal-map bindings.
-    pub scene_pipeline: MeshPipelines,
+    pub scene_pipeline: vertex_formats::LeafPipelines,
     /// The settings the pipelines were last prewarmed for (lazy_pipeline.rs).
     prewarm_signature: u64,
     /// The prewarm threads; they end with the renderer (lazy_pipeline.rs).
@@ -1810,11 +1810,11 @@ pub struct Renderer {
     /// Character shadow tiles in use (crate::character_shadows).
     character_shadows: crate::character_shadows::CharacterShadows,
     /// EN-044 — cached-model pipeline for the prepassed path (no depth write, Equal).
-    pub scene_pipeline_prepassed: MeshPipelines,
+    pub scene_pipeline_prepassed: vertex_formats::LeafPipelines,
     /// The retained scene nodes' depth prepass and prepassed pipeline: as
     /// above, with scene_pipeline's back-face culling.
     scene_node_depth_pipeline: MeshPipelines,
-    scene_node_pipeline_prepassed: MeshPipelines,
+    scene_node_pipeline_prepassed: vertex_formats::LeafPipelines,
     pub scene_material_layout: gpu::BindGroupLayout,
     scene_sheen_albedo_lut: Option<layered_pbr_scene::SceneSheenAlbedoLut>,
     scene_layered_pbr_resources: Option<layered_pbr_scene::SceneLayeredPbrResources>,
@@ -3921,7 +3921,7 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             },
-            MeshPipelines::lazy,
+            vertex_formats::LeafPipelines::lazy,
         );
 
         let create_scene_transparent_pipeline =
@@ -4082,7 +4082,7 @@ impl Renderer {
                         multiview_mask: None,
                         cache: None,
                     },
-                    MeshPipelines::lazy,
+                    vertex_formats::LeafPipelines::lazy,
                 )
             };
         let (scene_pipeline_prepassed, scene_pipeline_prepassed_full) =
