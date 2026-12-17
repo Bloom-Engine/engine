@@ -224,7 +224,12 @@ fn mips(layer: &RgbaImage, kind: Kind) -> Vec<(Vec<u8>, (u32, u32))> {
         // The directions of the normal chain, and the alpha of the plain one: the normal chain
         // keeps its variance there, which no reader of an array asks for.
         let (directions, _) = crate::texture_cook::build_normal_mip_chain(layer);
-        for (texel, direction) in chain.chunks_exact_mut(4).zip(directions.chunks_exact(4)) {
+        for (texel, direction) in chain
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(directions.as_chunks::<4>().0)
+        {
             texel[..3].copy_from_slice(&direction[..3]);
         }
     }
@@ -344,8 +349,18 @@ fn decode(blocks: &[u8], width: u32, height: u32, family: BlockFormat) -> Result
 
 /// How far `decoded` is from `source`: an angle for normals, a ratio of signal to noise for the rest.
 fn error(source: &[u8], decoded: &[u8], kind: Kind) -> String {
-    let pairs = || source.chunks_exact(4).zip(decoded.chunks_exact(4));
-    let alpha = source.chunks_exact(4).any(|texel| texel[3] != 255);
+    let pairs = || {
+        source
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(decoded.as_chunks::<4>().0)
+    };
+    let alpha = source
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|texel| texel[3] != 255);
     let psnr = |channels: std::ops::Range<usize>| {
         let count = (source.len() / 4 * channels.len()) as f64;
         let squared: f64 = pairs()
