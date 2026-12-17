@@ -10,6 +10,7 @@
 //! takes them. FABRIC_REF_SHIFT=0: cells as they lie. FABRIC_REF_TEXELS=<n>: the maps reduced to
 //! n texels a side first. BLOOM_MOBILE_SHADING=1 gives the reduced shader's column.
 //! FABRIC_REF_THREADS=<width>,<shade> varies the threads of both patches.
+//! FABRIC_REF_LOOK=<contrast>,<relief> scales yarn contrast and relief on both patches.
 //!
 //! The second coordinates are the patch's metres, v along +y. glTF's v runs down the image and
 //! Cycles' up it, so the engine's picture is Cycles' with the warp turned end for end; the sun
@@ -144,18 +145,20 @@ fn cache_patch(
         }
     }
     let mut material = MaterialFabric::new(fabric, tile_m);
-    if let Ok(threads) = std::env::var("FABRIC_REF_THREADS") {
-        let (width, shade) = threads
+    let pair = |key: &str, fields: &str| {
+        let input = std::env::var(key).ok()?;
+        let (a, b) = input
             .split_once(',')
-            .expect("FABRIC_REF_THREADS=<width>,<shade>");
-        let value = |s: &str| {
-            s.trim()
-                .parse::<f32>()
-                .expect("FABRIC_REF_THREADS")
-                .clamp(0.0, 0.5)
-        };
-        material.thread_width = value(width);
-        material.thread_shade = value(shade);
+            .unwrap_or_else(|| panic!("{key}={fields}"));
+        Some([a, b].map(|s| s.trim().parse::<f32>().expect(key)))
+    };
+    if let Some([width, shade]) = pair("FABRIC_REF_THREADS", "<width>,<shade>") {
+        material.thread_width = width.clamp(0.0, 0.5);
+        material.thread_shade = shade.clamp(0.0, 0.5);
+    }
+    if let Some([contrast, relief]) = pair("FABRIC_REF_LOOK", "<contrast>,<relief>") {
+        material.thread_contrast = contrast.clamp(0.25, 3.0);
+        material.thread_relief = relief.clamp(0.0, 2.0);
     }
     let mesh = MeshData {
         material_name: Some("reference_cloth".into()),
