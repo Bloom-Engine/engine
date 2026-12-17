@@ -126,7 +126,7 @@ pub struct GpuDrivenRenderer {
     main_visibility_compat_pipeline: Option<LazyRenderPipeline>,
     main_visibility_compat_prepassed_pipeline: Option<LazyRenderPipeline>,
     visibility: super::visibility_buffer::VisibilityBufferRuntime,
-    /// Zero joints/weights for 64-byte static draws (`vertex_formats.rs`).
+    /// Zero joints/weights for static draws (`vertex_formats.rs`).
     skin_zero: gpu::Buffer,
     pub(super) draw_scratch: Vec<GpuDrawRecord>,
     pub stats: SubmissionStats,

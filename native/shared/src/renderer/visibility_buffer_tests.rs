@@ -23,7 +23,7 @@ fn packed_record_is_exactly_one_rg32uint_texel() {
     assert!(report.starts_with("{\"format\":\"rg32uint\""));
     assert!(report.contains("\"native_1080p_bytes\":16588800"));
     assert!(report.contains("\"required_feature\":\"primitive-index\""));
-    // The arena's 64-byte static vertices (vertex_formats.rs).
+    // The arena's 40-byte static vertices (vertex_formats.rs).
     assert!(report.contains("\"vertex_stride_bytes\":40"));
     assert!(report.contains("\"shipping_enabled\":false"));
 }
