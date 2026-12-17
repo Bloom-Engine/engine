@@ -39,6 +39,8 @@ struct FabricUniforms {
     // and on the fuzz under light from all around, at the tables' eight angles.
     seen_sky_lo: vec4<f32>,
     seen_sky_hi: vec4<f32>,
+    // xy = variation in width and shade, zw = yarns per tile along u and v
+    threads: vec4<f32>,
 };
 
 @group(2) @binding(11) var fabric_colour_tex: texture_2d<f32>;
@@ -46,6 +48,7 @@ struct FabricUniforms {
 @group(2) @binding(13) var fabric_normal_tex: texture_2d<f32>;
 @group(2) @binding(14) var fabric_samp: sampler;
 @group(2) @binding(15) var<uniform> fabric: FabricUniforms;
+@group(2) @binding(16) var fabric_thread_tex: texture_2d<f32>;
 
 // Whether the fabric's normal map is read (the full shader), or colour and packed only.
 const FABRIC_NORMAL: bool = true;
@@ -111,18 +114,31 @@ var<private> fabric_dp2: vec3<f32>;
 var<private> fabric_duv1: vec2<f32>;
 var<private> fabric_duv2: vec2<f32>;
 
-// The move of a cell, in tiles: a whole number of weave repeats, so no yarn is cut at a cell's
-// border (tools/fabric_reference/spec.json gives the same hash to the reference).
-fn fabric_cell_shift(cell: vec2<f32>) -> vec2<f32> {
-    let c = vec2<u32>(vec2<i32>(cell));
-    var h = (c.x * 0x9E3779B1u) ^ (c.y * 0x85EBCA77u);
+fn fabric_hash(seed: u32) -> u32 {
+    var h = seed;
     h ^= h >> 15u;
     h *= 0x2C1B3C6Du;
     h ^= h >> 12u;
     h *= 0x297A2D39u;
     h ^= h >> 15u;
+    return h;
+}
+
+// The move of a cell, in tiles: a whole number of weave repeats, so no yarn is cut at a cell's
+// border (tools/fabric_reference/spec.json gives the same hash to the reference).
+fn fabric_cell_shift(cell: vec2<f32>) -> vec2<f32> {
+    let c = vec2<u32>(vec2<i32>(cell));
+    let h = fabric_hash((c.x * 0x9E3779B1u) ^ (c.y * 0x85EBCA77u));
     let repeats = vec2<u32>(max(fabric.tile.yz, vec2<f32>(1.0)));
     return vec2<f32>(vec2<u32>(h % repeats.x, (h >> 16u) % repeats.y)) / vec2<f32>(repeats);
+}
+
+// Four uniform bytes of one hash give a nearly normal sum. Centre it on zero
+// and divide by its standard deviation, sqrt(4 * 65535 / 12).
+fn fabric_deviate(seed: u32) -> f32 {
+    let h = fabric_hash(seed);
+    let sum = (h & 255u) + ((h >> 8u) & 255u) + ((h >> 16u) & 255u) + (h >> 24u);
+    return (f32(sum) - 510.0) * 0.006765875;
 }
 
 // One of the uniform's tables of eight, at 1 - n.v = 0, 1/7 .. 1.
@@ -196,8 +212,31 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
     let gx = dpdx(tiles) * scale;
     let gy = dpdy(tiles) * scale;
     var at = tiles;
+    // Count threads before moving cells so each runs on across them.
+    let yarns = fabric.threads.zw;
+    let pos = tiles * yarns;
+    let index = floor(pos);
+    if (fabric.threads.x > 0.0) {
+        let footprint = max(length(gx * yarns), length(gy * yarns));
+        let fade = 1.0 - smoothstep(0.5, 2.0, footprint);
+        if (fade > 0.0) {
+            let axis = vec2<u32>(0x68E31DA4u, 0xB5297A4Du);
+            let seeds = (vec2<u32>(vec2<i32>(index)) * 0x9E3779B1u) ^ axis;
+            let own = vec2<f32>(fabric_deviate(seeds.x), fabric_deviate(seeds.y));
+            let groups = vec2<u32>(vec2<i32>(floor(index / 5.0)));
+            let keys = (groups * 0x85EBCA77u) ^ vec2<u32>(0x1B56C4E9u, 0xC2B2AE35u);
+            let shared_width = vec2<f32>(fabric_deviate(keys.x), fabric_deviate(keys.y));
+            let z = fabric.threads.x * (0.6 * shared_width + 0.8 * own);
+            let p = mix(vec2<f32>(1.0), clamp(exp(z), vec2<f32>(0.6), vec2<f32>(1.75)), fade);
+            // Stretch the middle at the expense of the gap, keeping both edges fixed.
+            let d = 2.0 * fract(pos) - 1.0;
+            let t = abs(d);
+            let within = 0.5 + 0.5 * sign(d) * (t / p + (1.0 - 1.0 / p) * t * t);
+            at = (index + within) / yarns;
+        }
+    }
     if (fabric.tile.w > 0.5) {
-        at = tiles + fabric_cell_shift(floor(tiles));
+        at += fabric_cell_shift(floor(tiles));
     }
     // (the colour one level sharper than the footprint's: a texel of that level under bilinear
     // filtering covers the pixel, where the footprint's own level blends two pixels' worth and
@@ -207,7 +246,22 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
     let height = packed.g;
     // (worn cloth: at full wear the garment's colour alone; before that the hollows first)
     let shown = wear * (1.0 - height * (1.0 - wear));
-    fabric_colour = mix(colour.rgb * fabric.range.rgb, vec3<f32>(1.0), shown);
+    var multiplier = colour.rgb * fabric.range.rgb;
+    if (fabric.threads.y > 0.0) {
+        // Read the thread's centre, but filter over every thread the pixel covers.
+        let across = (index + 0.5) / 1024.0;
+        let along = uv1 / (0.018 * 64.0);
+        let knots_per_tile = 1.0 / (fabric.tile.x * 0.018 * 64.0);
+        let warp_scale = vec2<f32>(yarns.x / 1024.0, knots_per_tile);
+        let weft_scale = vec2<f32>(yarns.y / 1024.0, knots_per_tile);
+        let warp = textureSampleGrad(fabric_thread_tex, fabric_samp, vec2<f32>(across.x, along.y),
+                                     gx * warp_scale, gy * warp_scale).r;
+        let weft = textureSampleGrad(fabric_thread_tex, fabric_samp, vec2<f32>(across.y, along.x),
+                                     gx.yx * weft_scale, gy.yx * weft_scale).g;
+        let shade = clamp(exp(fabric.threads.y * vec2<f32>(warp, weft)), vec2<f32>(0.55), vec2<f32>(1.5));
+        multiplier *= mix(shade.y, shade.x, packed.a);
+    }
+    fabric_colour = mix(multiplier, vec3<f32>(1.0), shown);
     fabric_occlusion = mix(colour.a, 1.0, wear);
     fabric_hollows = mix(colour.a / max(fabric.relief.z, 0.01), 1.0, wear);
     fabric_roughness_scale = mix(packed.r / max(fabric.range.w, 0.01), 1.0, wear);

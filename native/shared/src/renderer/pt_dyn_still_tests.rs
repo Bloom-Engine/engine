@@ -340,10 +340,7 @@ fn a_garment_with_a_registered_fabric_keeps_the_pool() {
         &mut eng,
         Some(vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]),
         Default::default(),
-        Some(crate::models::MaterialFabric {
-            name: "a_wool_tabby".into(),
-            tile_m: 0.04,
-        }),
+        Some(crate::models::MaterialFabric::new("a_wool_tabby", 0.04)),
     );
     for _ in 0..3 {
         frame(&mut eng, 0.0);

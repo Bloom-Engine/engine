@@ -143,10 +143,7 @@ fn cache(eng: &mut EngineState, handle: u64, fabric: &str) {
         material_name: Some("cost_cloth".into()),
         vertices: at.map(|(x, y)| corner(x, y)).to_vec().into(),
         secondary_tex_coords: Some(at.map(|(x, y)| [x, y]).to_vec()),
-        fabric: Some(MaterialFabric {
-            name: fabric.into(),
-            tile_m: 0.04,
-        }),
+        fabric: Some(MaterialFabric::new(fabric, 0.04)),
         indices: vec![0, 1, 2, 0, 2, 3],
         texture_idx: None,
         normal_texture_idx: None,
