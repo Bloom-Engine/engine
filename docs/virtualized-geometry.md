@@ -311,7 +311,8 @@ does not produce virtualized meshlets:
 | A primitive with morph targets | `morph-targets` |
 | `alphaMode: BLEND` | `alpha-blend` |
 | Active `KHR_materials_transmission` | `transmission` |
-| Authored clearcoat, specular/IOR, sheen, anisotropy, or iridescence | `layered-pbr` |
+| Authored clearcoat, sheen, anisotropy, or iridescence | `layered-pbr` |
+| Specular or IOR values other than the defaults, unless `alphaMode: MASK` | `layered-pbr` |
 
 An entirely incompatible asset still produces a valid metadata-only `.bgeo`.
 For example, Fox records its skinned primitive and zero pages. This makes the

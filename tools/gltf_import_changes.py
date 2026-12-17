@@ -147,9 +147,10 @@ NOT_COOKED = ("clearcoat", "sheen", "anisotropy", "iridescence")
 
 
 def cooked_specular(document):
-    """Of the materials that bloom-cook puts into cooked geometry and that have KHR_materials_specular or
-    KHR_materials_ior: the names of those with other values than the defaults, and how many have the
-    defaults. The engine refuses a cooked file with one of the first kind, as a whole."""
+    """For geometry cooked before recipe 6 (issue #652). Of the materials that bloom-cook put into it and
+    that have KHR_materials_specular or KHR_materials_ior: the names of those with other values than the
+    defaults, and how many have the defaults. The engine refuses a cooked file with one of the first
+    kind, as a whole."""
     skinned = {node["mesh"] for node in document.get("nodes", []) if "mesh" in node and "skin" in node}
     used = {primitive["material"]
             for index, mesh in enumerate(document.get("meshes", [])) if index not in skinned
@@ -276,7 +277,8 @@ def main():
     for part, count in sorted(uses.items(), key=lambda use: -use[1]):
         print(f"{count:5}  {WHAT[part]}")
     print("\nNot new: cooked geometry that the engine refuses, because a material in it has specular or IOR")
-    print("values that the cooked path does not know. Such a model is drawn the ordinary way.")
+    print("values that the cooked path does not know. Such a model is drawn the ordinary way. Cooked again with")
+    print("geometry recipe 6 or later, only those materials are.")
     for path, names in refused:
         more = f" and {len(names) - 5} more" if len(names) > 5 else ""
         print(f"  {path} [{', '.join(names[:5])}{more}]")
