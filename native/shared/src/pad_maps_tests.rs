@@ -202,6 +202,19 @@ fn apple_remote_is_a_kind_of_its_own() {
     assert_eq!(held(&f), [BUTTON_START]);
 }
 
+#[test]
+fn play_pause_is_start_and_no_key() {
+    const PLAY_PAUSE: i64 = 6;
+    const MENU: i64 = 5;
+    assert_eq!(uikit_press_key(PLAY_PAUSE), None);
+    assert_eq!(uikit_press_key(MENU), Some(27));
+    assert_eq!(uikit_press_key(2041), Some(27));
+    let arrows_and_select = [0, 1, 2, 3, 4].map(uikit_press_key);
+    assert_eq!(arrows_and_select, [256, 257, 258, 259, 265].map(Some));
+    let keyboard = [2082, 2081, 2080, 2079, 2040, 2044].map(uikit_press_key);
+    assert_eq!(keyboard, [256, 257, 258, 259, 265, 32].map(Some));
+}
+
 fn pad(id: usize) -> ApplePad {
     ApplePad { id, extended: true }
 }
@@ -233,6 +246,9 @@ fn a_remote_is_pad_zero_only_while_there_is_no_full_pad() {
     assert_eq!(n.owners, [Some(remote(9)), None, None, None]);
     n.update(&[remote(9), pad(1)]);
     assert_eq!(n.owners, [Some(pad(1)), Some(remote(9)), None, None]);
+    // The lost pad's number is empty for one poll, then the remote's.
+    n.update(&[remote(9)]);
+    assert_eq!(n.owners, [None, Some(remote(9)), None, None]);
     n.update(&[remote(9)]);
     assert_eq!(n.owners, [Some(remote(9)), None, None, None]);
     // Full pads come first even when the system lists the remote first.
@@ -248,6 +264,73 @@ fn a_remote_is_pad_zero_only_while_there_is_no_full_pad() {
         n.owners,
         [Some(pad(1)), Some(pad(2)), Some(pad(4)), Some(pad(3))]
     );
+}
+
+#[test]
+fn a_lost_pads_number_is_empty_for_one_poll() {
+    let mut n = ApplePadNumbers::new();
+    n.update(&[pad(1)]);
+    // Another pad arrives in the very poll that loses the first: it waits for
+    // number 0 rather than settling on 1.
+    n.update(&[pad(2)]);
+    assert_eq!(n.owners, [None; 4]);
+    n.update(&[pad(2)]);
+    assert_eq!(n.owners, [Some(pad(2)), None, None, None]);
+    // Pad 0 stays, pad 1 is replaced.
+    n.update(&[pad(2), pad(3)]);
+    n.update(&[pad(2), pad(4)]);
+    assert_eq!(n.owners, [Some(pad(2)), None, None, None]);
+    n.update(&[pad(2), pad(4)]);
+    assert_eq!(n.owners, [Some(pad(2)), Some(pad(4)), None, None]);
+}
+
+/// One frame with these controllers connected, each holding `buttons`.
+fn apple_frame(n: &mut ApplePadNumbers, inp: &mut InputState, on: &[ApplePad], buttons: u16) {
+    inp.end_frame();
+    n.report(inp, on, |_, pad, _| PadFrame {
+        kind: if pad.extended {
+            PS
+        } else {
+            GAMEPAD_KIND_REMOTE
+        },
+        axes: [0.0; 6],
+        buttons,
+    });
+    inp.begin_frame();
+}
+
+#[test]
+fn losing_the_pad_is_reported_before_the_remote_takes_over() {
+    let (mut n, mut inp) = (ApplePadNumbers::new(), InputState::new());
+    let held = 1 << BUTTON_SOUTH;
+    apple_frame(&mut n, &mut inp, &[pad(1), remote(9)], held);
+    apple_frame(&mut n, &mut inp, &[pad(1), remote(9)], held);
+    assert!(inp.gamepad_button_down_at(0, BUTTON_SOUTH));
+
+    apple_frame(&mut n, &mut inp, &[remote(9)], 0);
+    assert!(inp.gamepad_disconnected_at(0));
+    assert!(inp.gamepad_button_released_at(0, BUTTON_SOUTH));
+    assert!(!inp.gamepad_connected_at(0));
+    assert!(!inp.is_gamepad_available_at(0));
+
+    apple_frame(&mut n, &mut inp, &[remote(9)], 0);
+    assert!(inp.gamepad_connected_at(0));
+    assert!(!inp.gamepad_disconnected_at(0));
+    assert_eq!(inp.gamepad_kind_at(0), GAMEPAD_KIND_REMOTE);
+}
+
+#[test]
+fn a_pad_taking_over_from_the_remote_loses_nothing() {
+    let (mut n, mut inp) = (ApplePadNumbers::new(), InputState::new());
+    apple_frame(&mut n, &mut inp, &[remote(9)], 0);
+    apple_frame(&mut n, &mut inp, &[remote(9)], 0);
+    apple_frame(&mut n, &mut inp, &[remote(9), pad(1)], 0);
+    for p in 0..MAX_GAMEPADS {
+        assert!(!inp.gamepad_disconnected_at(p));
+    }
+    assert!(inp.is_gamepad_available_at(0));
+    assert_eq!(inp.gamepad_kind_at(0), PS);
+    assert_eq!(inp.gamepad_kind_at(1), GAMEPAD_KIND_REMOTE);
 }
 
 // --- Windows -------------------------------------------------------------------
@@ -280,6 +363,146 @@ fn xinput_sticks_have_y_down() {
     let f = xinput_frame(0, [32767, 32767, -32768, -32768], [255, 0]);
     assert_eq!(f.axes, [1.0, -1.0, -1.0, 1.0, 1.0, 0.0]);
     assert_eq!(f.kind, GAMEPAD_KIND_XBOX);
+}
+
+// --- Android -------------------------------------------------------------------
+
+fn android_pad(id: i32, vendor: i32, trigger_axes: bool) -> AndroidPadEvent {
+    AndroidPadEvent::Connected {
+        id,
+        vendor,
+        trigger_axes,
+    }
+}
+
+/// One frame after these events.
+fn android_frame(pads: &mut AndroidPads, inp: &mut InputState, events: &[AndroidPadEvent]) {
+    for e in events {
+        pads.event(*e);
+    }
+    inp.end_frame();
+    pads.report(inp);
+    inp.begin_frame();
+}
+
+fn held_at(inp: &InputState, pad: usize) -> Vec<usize> {
+    (0..16)
+        .filter(|b| inp.gamepad_button_down_at(pad, *b))
+        .collect()
+}
+
+#[test]
+fn android_every_key_has_its_number() {
+    let (mut pads, mut inp) = (AndroidPads::new(), InputState::new());
+    android_frame(&mut pads, &mut inp, &[android_pad(5, 0x054c, true)]);
+    assert_eq!(inp.gamepad_kind_at(0), PS);
+    for (key, button) in [
+        (96, BUTTON_SOUTH),
+        (97, BUTTON_EAST),
+        (99, BUTTON_WEST),
+        (100, BUTTON_NORTH),
+        (102, BUTTON_LEFT_BUMPER),
+        (103, BUTTON_RIGHT_BUMPER),
+        (109, BUTTON_BACK),
+        (108, BUTTON_START),
+        (106, BUTTON_LEFT_STICK),
+        (107, BUTTON_RIGHT_STICK),
+        (19, BUTTON_DPAD_UP),
+        (20, BUTTON_DPAD_DOWN),
+        (21, BUTTON_DPAD_LEFT),
+        (22, BUTTON_DPAD_RIGHT),
+        (110, BUTTON_GUIDE),
+        (188, BUTTON_MISC),
+    ] {
+        assert!(android_takes_key(key));
+        let key = |down| AndroidPadEvent::Key { id: 5, key, down };
+        android_frame(&mut pads, &mut inp, &[key(true)]);
+        assert_eq!(held_at(&inp, 0), [button]);
+        android_frame(&mut pads, &mut inp, &[key(false)]);
+        assert_eq!(held_at(&inp, 0), [0usize; 0]);
+    }
+    // Back and the volume keys stay the Activity's.
+    assert!(!android_takes_key(4));
+    assert!(!android_takes_key(24));
+}
+
+#[test]
+fn android_axes_hat_and_both_kinds_of_triggers() {
+    let (mut pads, mut inp) = (AndroidPads::new(), InputState::new());
+    let axes = AndroidAxes {
+        x: 0.5,
+        y: 1.0,
+        z: -0.5,
+        rz: -1.0,
+        hat_x: 1.0,
+        hat_y: -1.0,
+        ltrigger: 0.25,
+        gas: 0.75,
+        ..Default::default()
+    };
+    android_frame(
+        &mut pads,
+        &mut inp,
+        &[
+            android_pad(1, 0x045e, true),
+            android_pad(2, 0x057e, false),
+            AndroidPadEvent::Axes { id: 1, axes },
+            // With trigger axes the key, sent past some threshold, adds nothing.
+            AndroidPadEvent::Key {
+                id: 1,
+                key: 104,
+                down: true,
+            },
+            AndroidPadEvent::Key {
+                id: 2,
+                key: 105,
+                down: true,
+            },
+        ],
+    );
+    let read = |pad| [0, 1, 2, 3, 4, 5].map(|a| inp.gamepad_axis_at(pad, a));
+    assert_eq!(read(0), [0.5, 1.0, -0.5, -1.0, 0.25, 0.75]);
+    assert_eq!(held_at(&inp, 0), [BUTTON_DPAD_UP, BUTTON_DPAD_RIGHT]);
+    assert_eq!(read(1), [0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(held_at(&inp, 1), [0usize; 0]);
+}
+
+#[test]
+fn android_a_tap_within_one_frame_is_seen() {
+    let (mut pads, mut inp) = (AndroidPads::new(), InputState::new());
+    let key = |down| AndroidPadEvent::Key {
+        id: 1,
+        key: 96,
+        down,
+    };
+    android_frame(
+        &mut pads,
+        &mut inp,
+        &[android_pad(1, 0, true), key(true), key(false)],
+    );
+    assert!(inp.gamepad_button_pressed_at(0, BUTTON_SOUTH));
+    android_frame(&mut pads, &mut inp, &[]);
+    assert!(inp.gamepad_button_released_at(0, BUTTON_SOUTH));
+    // Losing the focus lets go of everything.
+    android_frame(&mut pads, &mut inp, &[key(true)]);
+    android_frame(&mut pads, &mut inp, &[AndroidPadEvent::ReleaseAll]);
+    assert!(inp.gamepad_button_released_at(0, BUTTON_SOUTH));
+    assert!(inp.is_gamepad_available_at(0));
+}
+
+#[test]
+fn android_a_lost_pad_is_reported_even_when_another_arrives() {
+    let (mut pads, mut inp) = (AndroidPads::new(), InputState::new());
+    android_frame(&mut pads, &mut inp, &[android_pad(1, 0, true)]);
+    android_frame(
+        &mut pads,
+        &mut inp,
+        &[AndroidPadEvent::Lost { id: 1 }, android_pad(2, 0, true)],
+    );
+    assert!(inp.gamepad_disconnected_at(0));
+    assert!(!inp.is_gamepad_available_at(1));
+    android_frame(&mut pads, &mut inp, &[]);
+    assert!(inp.gamepad_connected_at(0));
 }
 
 // --- Linux ---------------------------------------------------------------------
@@ -438,4 +661,113 @@ fn linux_unknown_numbers_and_codes_do_nothing() {
     p.event(AXIS, 40, 32767);
     let f = p.frame();
     assert_eq!((f.buttons, f.axes), (0, [0.0; 6]));
+}
+
+// --- Web -----------------------------------------------------------------------
+
+#[test]
+fn web_every_button_has_its_number() {
+    let expected = [
+        Some(BUTTON_SOUTH),
+        Some(BUTTON_EAST),
+        Some(BUTTON_WEST),
+        Some(BUTTON_NORTH),
+        Some(BUTTON_LEFT_BUMPER),
+        Some(BUTTON_RIGHT_BUMPER),
+        None, // the triggers are axes
+        None,
+        Some(BUTTON_BACK),
+        Some(BUTTON_START),
+        Some(BUTTON_LEFT_STICK),
+        Some(BUTTON_RIGHT_STICK),
+        Some(BUTTON_DPAD_UP),
+        Some(BUTTON_DPAD_DOWN),
+        Some(BUTTON_DPAD_LEFT),
+        Some(BUTTON_DPAD_RIGHT),
+        Some(BUTTON_GUIDE),
+        Some(BUTTON_MISC),
+        None,
+    ];
+    for (index, button) in expected.into_iter().enumerate() {
+        let mut buttons = [(false, 0.0); 19];
+        buttons[index] = (true, 1.0);
+        let f = web_frame(PS, &buttons, &[0.0; 4]);
+        assert_eq!(held(&f), button.into_iter().collect::<Vec<_>>());
+    }
+    let mut buttons = [(false, 0.0); 18];
+    buttons[17] = (true, 1.0);
+    assert_eq!(web_frame(GAMEPAD_KIND_OTHER, &buttons, &[]).buttons, 0);
+}
+
+#[test]
+fn web_axes_and_triggers() {
+    let mut buttons = [(false, 0.0); 17];
+    buttons[6] = (false, 0.25);
+    buttons[7] = (true, 1.0);
+    let f = web_frame(PS, &buttons, &[0.5, 1.0, -0.5, -1.0]);
+    assert_eq!(f.axes, [0.5, 1.0, -0.5, -1.0, 0.25, 1.0]);
+    assert_eq!(f.buttons, 0);
+    // A pad with fewer controls than the layout.
+    assert_eq!(web_frame(PS, &[], &[0.5]).axes[..2], [0.5, 0.0]);
+}
+
+#[test]
+fn web_pad_kinds() {
+    for (id, kind) in [
+        (
+            "Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)",
+            GAMEPAD_KIND_PLAYSTATION,
+        ),
+        ("054c-0ce6-Wireless Controller", GAMEPAD_KIND_PLAYSTATION),
+        ("54c-ce6-Wireless Controller", GAMEPAD_KIND_PLAYSTATION),
+        (
+            "Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)",
+            GAMEPAD_KIND_NINTENDO,
+        ),
+        ("045e-0b13-Controller", GAMEPAD_KIND_XBOX),
+        (
+            "Xbox 360 Controller (XInput STANDARD GAMEPAD)",
+            GAMEPAD_KIND_XBOX,
+        ),
+        ("xinput", GAMEPAD_KIND_XBOX),
+        ("810-3-USB Gamepad", GAMEPAD_KIND_OTHER),
+        ("", GAMEPAD_KIND_UNKNOWN),
+    ] {
+        assert_eq!(web_pad_kind(id), kind, "{id}");
+    }
+}
+
+#[test]
+fn web_a_lost_pad_is_reported_even_when_replaced_at_its_index() {
+    let (mut web, mut inp) = (WebPads::new(), InputState::new());
+    let mut poll = |web: &mut WebPads, indices: &[u32], buttons: u16| {
+        let frame = PadFrame {
+            kind: PS,
+            axes: [0.0; 6],
+            buttons,
+        };
+        let pads: Vec<_> = indices.iter().map(|i| (*i, frame)).collect();
+        inp.end_frame();
+        web.report(&mut inp, &pads);
+        inp.begin_frame();
+        [
+            inp.is_gamepad_available_at(0),
+            inp.gamepad_connected_at(0),
+            inp.gamepad_disconnected_at(0),
+            inp.gamepad_button_released_at(0, BUTTON_SOUTH),
+        ]
+    };
+    // Index 2: a lone pad is pad 0 whatever the browser calls it.
+    let held = 1 << BUTTON_SOUTH;
+    assert_eq!(poll(&mut web, &[2], held), [true, true, false, false]);
+    assert_eq!(poll(&mut web, &[2], held), [true, false, false, false]);
+    // Another pad is at the same index by the next frame.
+    web.disconnected(2);
+    assert_eq!(poll(&mut web, &[2], 0), [false, false, true, true]);
+    assert_eq!(poll(&mut web, &[2], 0), [true, true, false, false]);
+    // Gone from the list, with no event.
+    assert_eq!(poll(&mut web, &[], 0), [false, false, true, false]);
+    // An event for a pad that never had a number changes nothing.
+    web.disconnected(7);
+    assert_eq!(poll(&mut web, &[7], 0), [true, true, false, false]);
 }

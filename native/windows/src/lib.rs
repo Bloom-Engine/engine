@@ -1163,6 +1163,7 @@ fn poll_gamepads() {
     let dt = eng.delta_time as f32;
     #[allow(static_mut_refs)]
     let slots = unsafe { &mut PAD_SLOTS };
+    slots.begin_poll();
 
     for xi in 0..4u32 {
         let mut state = XINPUT_STATE::default();

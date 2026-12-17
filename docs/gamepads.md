@@ -50,6 +50,17 @@ gamepadRumbleAt(0, 0.5, 0.5, 0.2);
   `isGamepadJustDisconnected(pad)` are true for one frame. A pad that was
   connected at launch reports connected on the first frame. Disconnecting
   releases every held button, so `isGamepadButtonReleased` fires.
+  A lost pad is always reported, even when another takes its number: the number
+  is empty for one frame (disconnected), and the other pad connects on the next.
+  On tvOS a full pad that takes pad 0 from a remote that is still there reports
+  no disconnect; only the kind changes. When the remote moves back to pad 0, the
+  number it leaves does report one.
+
+- **The Apple TV remote**: the touch surface is the left stick, the click SOUTH
+  and play/pause START. Play/pause sends no key; until December 2026 it was
+  also Escape, so a game that paused with it must listen for
+  `GamepadButton.START`. Menu is Escape (or leaves the app, with
+  `setMenuButtonExits(true)`), and the click is also Enter and Space.
 
 `examples/gamepad-test` shows everything Bloom reads from every pad.
 
@@ -67,13 +78,14 @@ Rumble: `pad_rumble_mut(pad)` returns the request `(low, high, seconds left)`;
 the backend drives the motors and counts `seconds` down.
 
 Pad numbers: a backend reading several kinds of source hands numbers out with
-`input::PadSlots` (lowest free number on connect, kept until disconnect), so a
+`input::PadSlots` (lowest free number on connect, kept until disconnect, never
+handed on in the poll that lost the pad; call `begin_poll` first), so a
 lone pad is pad 0 whatever it is. Apple platforms use `pad_maps::ApplePadNumbers`
-instead: the same rule, except that a remote gives pad 0 up to a full pad and
+instead: the same rules, except that a remote gives pad 0 up to a full pad and
 takes it back when no full pad is left.
 
 Mapping: `native/shared/src/pad_maps.rs` turns raw values into a `PadFrame` for
-Apple, XInput and Linux, with no I/O, so it is tested without a pad. A new
+Apple, XInput, Linux and the web, with no I/O, so it is tested without a pad. A new
 backend puts its mapping there, with a test that names every button. One more
 test there checks that the names in `src/core/pads.ts` are `input::BUTTON_*`.
 
@@ -90,9 +102,14 @@ rumble reports, with no I/O, for any platform that can read HID
 | macOS / iOS | GameController | 4 | yes | iOS: pad 0, as taps of the phone |
 | tvOS / visionOS | GameController, remotes too | 4 | yes | no |
 | Linux | `/dev/input/js0` | 1 | from its name | no |
-| Web | not read yet: only injected input | – | – | – |
-| Android | not read yet: only injected input | – | – | – |
+| Web | Gamepad API, pads with the "standard" mapping | 4 | from the id | no |
+| Android | key and motion events, once the game's Activity passes them on (below) | 4 | from the vendor id | no |
 
+- **Android**: the engine side is ready but has never run with a pad. The events
+  arrive in the game's own Activity, so each game copies
+  `docs/android/BloomGamepads.kt` and follows the two steps at its top. Without
+  that no pad is read, and B on a pad acts as Back. MISC is the DualShock 4's
+  touchpad click only.
 - **Apple**: GUIDE and MISC are not read. Until December 2026 the d-pad was
   12–15 there; a game that uses those numbers must switch to the names.
 - **Linux** maps by the kernel's button and axis codes, not by the driver's
@@ -100,3 +117,7 @@ rumble reports, with no I/O, for any platform that can read HID
   gamepad codes has no known layout: its buttons are ignored. A pad without a
   driver of its own reports gamepad codes in whatever order its maker chose, so
   its buttons can be in the wrong place.
+- **Web**: the browser lists a pad only after the player has pressed a button on
+  it, and none inside a frame whose permissions policy forbids `gamepad`. A pad
+  the browser has no standard mapping for is ignored. MISC is the button after
+  the standard 17, on Xbox, PlayStation and Nintendo pads only.

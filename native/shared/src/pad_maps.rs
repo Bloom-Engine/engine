@@ -78,6 +78,23 @@ pub fn apple_remote_frame(surface: (f32, f32), click: f32, play_pause: f32) -> P
     f
 }
 
+/// The Bloom key of a UIKit press (`UIPressType`), on tvOS and visionOS: the
+/// remote's buttons and, at 2000 + HID usage, a keyboard's. Play/pause has
+/// none: it is the pad's START, and as Escape too it would open a game's pause
+/// menu whatever the game uses START for.
+pub fn uikit_press_key(press_type: i64) -> Option<usize> {
+    match press_type {
+        0 | 2082 => Some(256), // up
+        1 | 2081 => Some(257), // down
+        2 | 2080 => Some(258), // left
+        3 | 2079 => Some(259), // right
+        4 | 2040 => Some(265), // select, Enter
+        5 | 2041 => Some(27),  // Menu, Escape
+        2044 => Some(32),      // Space
+        _ => None,
+    }
+}
+
 /// One connected controller, as `ApplePadNumbers` tells them apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApplePad {
@@ -89,6 +106,10 @@ pub struct ApplePad {
 /// Pad numbers on Apple platforms. A pad takes the lowest free number and
 /// keeps it until it disconnects, with one exception, for tvOS: a remote
 /// gives pad 0 up to a full pad, and takes it back when no full pad is left.
+///
+/// The number of a pad that disconnected stays empty for that one poll, and
+/// whoever is next in line for it waits. Otherwise the number would never read
+/// as unavailable and the game would not hear that the pad was lost.
 pub struct ApplePadNumbers {
     pub owners: [Option<ApplePad>; MAX_GAMEPADS],
 }
@@ -101,10 +122,13 @@ impl ApplePadNumbers {
     }
 
     /// `connected`: every controller the platform reads, in the system's order.
+    /// Call once per poll.
     pub fn update(&mut self, connected: &[ApplePad]) {
-        for o in self.owners.iter_mut() {
+        let mut lost = [false; MAX_GAMEPADS];
+        for (o, lost) in self.owners.iter_mut().zip(lost.iter_mut()) {
             if o.is_some_and(|pad| !connected.contains(&pad)) {
                 *o = None;
+                *lost = true;
             }
         }
         for &pad in connected.iter().filter(|p| p.extended) {
@@ -114,12 +138,15 @@ impl ApplePadNumbers {
             let is_remote = |o: &Option<ApplePad>| o.is_some_and(|p| !p.extended);
             let free = self.owners.iter().position(|o| o.is_none());
             if is_remote(&self.owners[0]) {
+                // The remote is still there, so this is not a lost pad.
                 let remote = self.owners[0].replace(pad);
-                if let Some(i) = free {
+                if let Some(i) = free.filter(|i| !lost[*i]) {
                     self.owners[i] = remote;
                 }
             } else if let Some(i) = free.or_else(|| self.owners.iter().position(is_remote)) {
-                self.owners[i] = Some(pad);
+                if !lost[i] {
+                    self.owners[i] = Some(pad);
+                }
             }
         }
         for &pad in connected.iter().filter(|p| !p.extended) {
@@ -127,12 +154,39 @@ impl ApplePadNumbers {
                 continue;
             }
             if let Some(i) = self.owners.iter().position(|o| o.is_none()) {
-                self.owners[i] = Some(pad);
+                if !lost[i] {
+                    self.owners[i] = Some(pad);
+                }
             }
         }
-        if self.owners[0].is_none() && !connected.iter().any(|p| p.extended) {
+        if self.owners[0].is_none() && !lost[0] && !connected.iter().any(|p| p.extended) {
             if let Some(i) = self.owners.iter().position(|o| o.is_some()) {
                 self.owners.swap(0, i);
+            }
+        }
+    }
+
+    /// One poll: numbers the connected pads and hands each one's frame to
+    /// `input`. `read(number, pad, new)` reads a pad; `new`: the number has
+    /// just become this pad's.
+    pub fn report(
+        &mut self,
+        input: &mut InputState,
+        connected: &[ApplePad],
+        mut read: impl FnMut(usize, ApplePad, bool) -> PadFrame,
+    ) {
+        let before = self.owners;
+        self.update(connected);
+        for (number, owner) in self.owners.iter().enumerate() {
+            let changed = *owner != before[number];
+            if changed {
+                // Only when a number changes hands, never every frame: this
+                // also drops the rumble request, and an iPhone without a pad
+                // plays pad 0's as taps of its own.
+                input.set_pad(number, None);
+            }
+            if let Some(pad) = *owner {
+                input.set_pad(number, Some(&read(number, pad, changed)));
             }
         }
     }
@@ -184,6 +238,236 @@ pub fn xinput_frame(mask: u16, sticks: [i16; 4], triggers: [u8; 2]) -> PadFrame 
         f.set_button(button, mask & bit != 0);
     }
     f
+}
+
+// ---------------------------------------------------------------------------
+// Android: KeyEvent and MotionEvent
+// ---------------------------------------------------------------------------
+
+/// What the Activity passes on about its pads. `id` is the `InputDevice`'s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AndroidPadEvent {
+    /// `trigger_axes`: the pad reports its triggers as axes. Pads without
+    /// them (Switch) have only the L2 and R2 keys.
+    Connected {
+        id: i32,
+        vendor: i32,
+        trigger_axes: bool,
+    },
+    Lost {
+        id: i32,
+    },
+    /// `key`: a `KeyEvent.KEYCODE_*`.
+    Key {
+        id: i32,
+        key: i32,
+        down: bool,
+    },
+    Axes {
+        id: i32,
+        axes: AndroidAxes,
+    },
+    /// The app lost the focus, and may never hear of keys let go meanwhile.
+    ReleaseAll,
+}
+
+/// A `MotionEvent`'s axes, by their names there. Y is down positive.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AndroidAxes {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub rz: f32,
+    pub hat_x: f32,
+    pub hat_y: f32,
+    /// A pad has these or `brake` and `gas`; some report both.
+    pub ltrigger: f32,
+    pub rtrigger: f32,
+    pub brake: f32,
+    pub gas: f32,
+}
+
+const KEYCODE_BUTTON_L2: i32 = 104;
+const KEYCODE_BUTTON_R2: i32 = 105;
+
+/// The button of a `KEYCODE_*`. Android's layouts name the face buttons by
+/// position, on PlayStation and Nintendo pads too.
+fn android_button(key: i32) -> Option<usize> {
+    Some(match key {
+        96 => BUTTON_SOUTH,        // BUTTON_A
+        97 => BUTTON_EAST,         // BUTTON_B
+        99 => BUTTON_WEST,         // BUTTON_X
+        100 => BUTTON_NORTH,       // BUTTON_Y
+        102 => BUTTON_LEFT_BUMPER, // BUTTON_L1
+        103 => BUTTON_RIGHT_BUMPER,
+        109 => BUTTON_BACK, // BUTTON_SELECT
+        108 => BUTTON_START,
+        106 => BUTTON_LEFT_STICK, // BUTTON_THUMBL
+        107 => BUTTON_RIGHT_STICK,
+        19 => BUTTON_DPAD_UP,
+        20 => BUTTON_DPAD_DOWN,
+        21 => BUTTON_DPAD_LEFT,
+        22 => BUTTON_DPAD_RIGHT,
+        110 => BUTTON_GUIDE, // BUTTON_MODE
+        188 => BUTTON_MISC,  // BUTTON_1: the DualShock 4's touchpad click
+        _ => return None,
+    })
+}
+
+/// Whether the engine takes this key from a pad. The Activity must then not
+/// pass it on: Android turns an unhandled B into Back, A into a click.
+pub fn android_takes_key(key: i32) -> bool {
+    // C and Z have no place in the contract, but fall back to a click too.
+    matches!(key, 98 | 101 | KEYCODE_BUTTON_L2 | KEYCODE_BUTTON_R2) || android_button(key).is_some()
+}
+
+struct AndroidPad {
+    id: i32,
+    kind: u8,
+    trigger_axes: bool,
+    held: u16,
+    /// Pressed since the last poll, if only briefly: shown held for one frame.
+    tapped: u16,
+    left_trigger_key: bool,
+    right_trigger_key: bool,
+    axes: AndroidAxes,
+}
+
+impl AndroidPad {
+    fn frame(&self) -> PadFrame {
+        let a = &self.axes;
+        let trigger = |axis: f32, pedal: f32, key: bool| {
+            if self.trigger_axes {
+                axis.max(pedal).clamp(0.0, 1.0)
+            } else if key {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        let mut f = PadFrame {
+            kind: self.kind,
+            axes: [
+                a.x,
+                a.y,
+                a.z,
+                a.rz,
+                trigger(a.ltrigger, a.brake, self.left_trigger_key),
+                trigger(a.rtrigger, a.gas, self.right_trigger_key),
+            ],
+            buttons: self.held | self.tapped,
+        };
+        // The d-pad comes as a hat, as keys, or as both.
+        f.set_button(BUTTON_DPAD_UP, a.hat_y < -0.5);
+        f.set_button(BUTTON_DPAD_DOWN, a.hat_y > 0.5);
+        f.set_button(BUTTON_DPAD_LEFT, a.hat_x < -0.5);
+        f.set_button(BUTTON_DPAD_RIGHT, a.hat_x > 0.5);
+        f
+    }
+}
+
+/// Android's pads. It sends changes, not states, so the state is kept here.
+pub struct AndroidPads {
+    slots: PadSlots<i32>,
+    pads: Vec<AndroidPad>,
+    lost: Vec<i32>,
+}
+
+impl AndroidPads {
+    pub const fn new() -> Self {
+        Self {
+            slots: PadSlots::new(),
+            pads: Vec::new(),
+            lost: Vec::new(),
+        }
+    }
+
+    fn pad(&mut self, id: i32) -> Option<&mut AndroidPad> {
+        self.pads.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn event(&mut self, event: AndroidPadEvent) {
+        match event {
+            AndroidPadEvent::Connected {
+                id,
+                vendor,
+                trigger_axes,
+            } => {
+                let kind = match vendor {
+                    0x054c => GAMEPAD_KIND_PLAYSTATION,
+                    0x045e => GAMEPAD_KIND_XBOX,
+                    0x057e => GAMEPAD_KIND_NINTENDO,
+                    _ => GAMEPAD_KIND_OTHER,
+                };
+                if let Some(p) = self.pad(id) {
+                    // Reported again after a change: what is held stays held.
+                    p.kind = kind;
+                    p.trigger_axes = trigger_axes;
+                } else {
+                    self.pads.push(AndroidPad {
+                        id,
+                        kind,
+                        trigger_axes,
+                        held: 0,
+                        tapped: 0,
+                        left_trigger_key: false,
+                        right_trigger_key: false,
+                        axes: AndroidAxes::default(),
+                    });
+                }
+            }
+            AndroidPadEvent::Lost { id } => {
+                self.pads.retain(|p| p.id != id);
+                self.lost.push(id);
+            }
+            AndroidPadEvent::Key { id, key, down } => {
+                let Some(p) = self.pad(id) else { return };
+                match key {
+                    KEYCODE_BUTTON_L2 => p.left_trigger_key = down,
+                    KEYCODE_BUTTON_R2 => p.right_trigger_key = down,
+                    _ => {
+                        let bit = android_button(key).map_or(0, |b| 1u16 << b);
+                        if down {
+                            p.held |= bit;
+                            p.tapped |= bit;
+                        } else {
+                            p.held &= !bit;
+                        }
+                    }
+                }
+            }
+            AndroidPadEvent::Axes { id, axes } => {
+                if let Some(p) = self.pad(id) {
+                    p.axes = axes;
+                }
+            }
+            AndroidPadEvent::ReleaseAll => {
+                for p in self.pads.iter_mut() {
+                    p.held = 0;
+                    p.tapped = 0;
+                    p.left_trigger_key = false;
+                    p.right_trigger_key = false;
+                    p.axes = AndroidAxes::default();
+                }
+            }
+        }
+    }
+
+    /// One poll: hands every pad's state to `input`.
+    pub fn report(&mut self, input: &mut InputState) {
+        self.slots.begin_poll();
+        for id in self.lost.drain(..) {
+            if let Some(number) = self.slots.release(&id) {
+                input.set_pad(number, None);
+            }
+        }
+        for p in self.pads.iter_mut() {
+            if let Some(number) = self.slots.claim(p.id) {
+                input.set_pad(number, Some(&p.frame()));
+                p.tapped = 0;
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -376,6 +660,112 @@ impl LinuxPad {
         f.set_button(BUTTON_DPAD_LEFT, hat_x < -0.5);
         f.set_button(BUTTON_DPAD_RIGHT, hat_x > 0.5);
         f
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Web: the Gamepad API's "standard" layout
+// ---------------------------------------------------------------------------
+
+/// The family of a pad from `Gamepad.id`, whose format is the browser's own:
+/// Chrome "Name (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)", Firefox
+/// "054c-0ce6-Name". The USB vendor decides where there is one: a DualShock 4
+/// calls itself just "Wireless Controller".
+pub fn web_pad_kind(id: &str) -> u8 {
+    let lower = id.to_ascii_lowercase();
+    let vendor = match lower.split_once("vendor: ") {
+        Some((_, rest)) => rest.split([' ', ')']).next(),
+        None => lower.split_once('-').map(|(first, _)| first),
+    };
+    match vendor.map(|v| v.trim_start_matches('0')) {
+        Some("54c") => GAMEPAD_KIND_PLAYSTATION,
+        Some("45e") => GAMEPAD_KIND_XBOX,
+        Some("57e") => GAMEPAD_KIND_NINTENDO,
+        _ => classify_gamepad(id),
+    }
+}
+
+/// A pad whose `mapping` is "standard": (pressed, value) of each button and
+/// the axes, as the browser lists them. Its axes are ours already, y down.
+pub fn web_frame(kind: u8, buttons: &[(bool, f32)], axes: &[f32]) -> PadFrame {
+    let axis = |i: usize| axes.get(i).copied().unwrap_or(0.0);
+    let trigger = |i: usize| buttons.get(i).map_or(0.0, |b| b.1);
+    let mut f = PadFrame {
+        kind,
+        axes: [axis(0), axis(1), axis(2), axis(3), trigger(6), trigger(7)],
+        buttons: 0,
+    };
+    for (index, button) in [
+        (0, BUTTON_SOUTH),
+        (1, BUTTON_EAST),
+        (2, BUTTON_WEST),
+        (3, BUTTON_NORTH),
+        (4, BUTTON_LEFT_BUMPER),
+        (5, BUTTON_RIGHT_BUMPER),
+        (8, BUTTON_BACK),
+        (9, BUTTON_START),
+        (10, BUTTON_LEFT_STICK),
+        (11, BUTTON_RIGHT_STICK),
+        (12, BUTTON_DPAD_UP),
+        (13, BUTTON_DPAD_DOWN),
+        (14, BUTTON_DPAD_LEFT),
+        (15, BUTTON_DPAD_RIGHT),
+        (16, BUTTON_GUIDE),
+        (17, BUTTON_MISC),
+    ] {
+        // 17 is past the standard layout. Chromium puts the touchpad, Capture
+        // and Share there on these three families, and other things on others.
+        let known = index < 17
+            || matches!(
+                kind,
+                GAMEPAD_KIND_PLAYSTATION | GAMEPAD_KIND_NINTENDO | GAMEPAD_KIND_XBOX
+            );
+        f.set_button(button, known && buttons.get(index).is_some_and(|b| b.0));
+    }
+    f
+}
+
+/// The browser's pads by `Gamepad.index`. A browser gives a freed index to the
+/// next pad, so between two frames one pad can replace another at the same
+/// index; the page's `gamepaddisconnected` event tells the two apart.
+pub struct WebPads {
+    slots: PadSlots<u32>,
+    lost: Vec<u32>,
+}
+
+impl WebPads {
+    pub const fn new() -> Self {
+        Self {
+            slots: PadSlots::new(),
+            lost: Vec::new(),
+        }
+    }
+
+    /// From `gamepaddisconnected`: reported in the next poll.
+    pub fn disconnected(&mut self, index: u32) {
+        self.lost.push(index);
+    }
+
+    /// One poll: every standard pad the browser lists, by index.
+    pub fn report(&mut self, input: &mut InputState, pads: &[(u32, PadFrame)]) {
+        self.slots.begin_poll();
+        let mut gone = Vec::new();
+        for index in self.slots.owners().iter().flatten() {
+            if self.lost.contains(index) || !pads.iter().any(|(i, _)| i == index) {
+                gone.push(*index);
+            }
+        }
+        self.lost.clear();
+        for index in gone {
+            if let Some(number) = self.slots.release(&index) {
+                input.set_pad(number, None);
+            }
+        }
+        for (index, frame) in pads {
+            if let Some(number) = self.slots.claim(*index) {
+                input.set_pad(number, Some(frame));
+            }
+        }
     }
 }
 
