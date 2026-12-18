@@ -161,3 +161,69 @@ fn only_the_ray_scene_draws_a_proxy_and_the_figure_leaves_it() {
          without it): the figure did not leave it"
     );
 }
+
+/// Triangles drawn into the lamps' shadow cubes over `frames` frames of `handle` beside a lamp.
+fn lamp_triangles(eng: &mut EngineState, handle: u64, frames: u32) -> u64 {
+    let mut triangles = 0;
+    for f in 0..frames {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(0.5, 0.5, 3.0, 0.5, 0.5, 0.0, 0.0, 1.0, 0.0, 60.0, 0.0);
+        r.add_point_light_with_shadow(0.5, 0.5, 1.0, 6.0, 1.0, 1.0, 1.0, 10.0);
+        let mut pose = [[0.0f32; 4]; 4];
+        pose[0][0] = 1.0;
+        pose[1][1] = 1.0;
+        pose[2][2] = 1.0;
+        pose[3] = [0.0, (f as f32 * 0.3).sin() * 0.01, 0.0, 1.0];
+        r.set_joint_matrices_scaled(0x9A1_0000, &[pose], 1.0, [0.0; 3], 0.0, 1.0);
+        r.draw_model_cached_skinned(handle, [0.0; 3], 1.0, [1.0; 4]);
+        eng.end_frame();
+        triangles += eng.renderer.local_light_shadow_triangles();
+    }
+    triangles
+}
+
+/// The lamps' cubes take the proxy too, in the figure's stead: a few triangles instead of the
+/// figure's thousands in every face it stands in.
+#[test]
+fn the_lamps_cubes_take_the_proxy_instead_of_the_figure() {
+    let Some(mut eng) = engine() else {
+        eprintln!("skip: no GPU device");
+        return;
+    };
+    eng.renderer.set_shadows_enabled(true);
+    if !eng.renderer.set_local_light_shadows(1, 256) {
+        eprintln!("skip: no local-light shadows on this device");
+        return;
+    }
+    let figure = mesh("figure", [0.1, 0.9, 0.1, 1.0], 0.0, 40);
+    let proxy = mesh(
+        bloom_shared::renderer::RAY_PROXY_MATERIAL,
+        [0.9, 0.1, 0.1, 1.0],
+        0.0,
+        1,
+    );
+    let plain = mesh("not a proxy", [0.9, 0.1, 0.1, 1.0], 1.2, 1);
+    assert!(eng
+        .renderer
+        .cache_model_if_static(WITH_PROXY, &[figure.clone(), proxy]));
+    assert!(eng
+        .renderer
+        .cache_model_if_static(WITHOUT_PROXY, &[figure, plain]));
+    let without = lamp_triangles(&mut eng, WITHOUT_PROXY, 20);
+    let with = lamp_triangles(&mut eng, WITH_PROXY, 20);
+    eprintln!("triangles drawn into the lamp's cube over 20 frames: {without} without the proxy, {with} with it");
+    if without == 0 {
+        eprintln!("skip: the lamp's cube drew nothing here");
+        return;
+    }
+    assert!(
+        with > 0,
+        "with the proxy nothing was cast into the lamp's cube"
+    );
+    assert!(
+        with * 100 < without,
+        "with the proxy the lamp's cube still drew {with} triangles ({without} without it)"
+    );
+}

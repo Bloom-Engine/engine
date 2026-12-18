@@ -108,6 +108,7 @@ impl Renderer {
 
     pub(super) fn begin_cached_model_frame(&mut self) {
         self.model_draw_commands.clear();
+        self.lamp_proxy_draws.clear();
         std::mem::swap(
             &mut self.cached_model_motion.previous,
             &mut self.cached_model_motion.current,
@@ -966,6 +967,20 @@ impl Renderer {
                     morphed: morph_bases.get(mesh_idx).copied().unwrap_or(0.0) > 0.0,
                 });
             }
+            // (and the lamps' cubes, which then take it in its figure's stead)
+            if is_proxy && self.immediate_local_cast {
+                let (wmin, wmax) = bounds_override.unwrap_or(([0.0; 3], [-1.0; 3]));
+                self.lamp_proxy_draws.push(super::PtDynamicDraw {
+                    cache_handle: handle_bits,
+                    mesh_idx,
+                    joint_offset,
+                    model: model_matrix,
+                    wmin,
+                    wmax,
+                    pose,
+                    morphed: false,
+                });
+            }
             if is_proxy || !selection.raster(mesh_idx) {
                 continue;
             }
@@ -1019,7 +1034,7 @@ impl Renderer {
                 joint_offset,
                 bounds_override,
                 cast_shadow: self.immediate_cast_shadows,
-                local_cast: self.immediate_local_cast,
+                local_cast: self.immediate_local_cast && !has_proxy,
             });
         }
     }
