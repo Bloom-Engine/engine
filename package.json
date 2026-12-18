@@ -2466,6 +2466,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_volumetric_cloud_quality",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_volumetric_cloud_light",
           "params": [
             "f64",
