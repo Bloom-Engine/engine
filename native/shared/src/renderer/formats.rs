@@ -96,10 +96,7 @@ pub(super) const MATERIAL_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rg8Un
 /// any near-field geometry in a tile dominates surrounding sky.
 pub(super) const HIZ_FORMAT: gpu::TextureFormat = gpu::TextureFormat::R32Float;
 
-/// Number of mip levels in the linear-depth Hi-Z pyramid. 5 covers
-/// a 16-pixel-radius footprint at the coarsest mip — enough for
-/// the 0.25 UV clamp SSAO uses (~100 px at half-res 400-wide).
-/// One linearize pass plus `HIZ_MIP_COUNT - 1` downsample passes.
+/// SSGI uses level zero and four min-downsampled levels.
 pub(super) const HIZ_MIP_COUNT: u32 = 5;
 
 /// Velocity buffer format. Rg16Float: two-channel 16-bit float for

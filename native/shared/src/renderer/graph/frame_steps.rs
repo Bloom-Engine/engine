@@ -13,7 +13,7 @@
 
 use super::{
     AliasClass, Extent, FramePlanKey, GraphBuilder, Ownership, ResourceId, ResourceOrigin, Stages,
-    StepKind, TextureDesc, TextureUsage, Usage, FRAME_FEATURE_SSAO, FRAME_FEATURE_SSGI,
+    StepKind, TextureDesc, TextureUsage, Usage, FRAME_FEATURE_SSGI,
 };
 use crate::gpu;
 
@@ -104,7 +104,7 @@ pub(super) fn declare(graph: &mut GraphBuilder, key: FramePlanKey) {
     let aerial = kept(graph, "aerial-perspective".into(), half, 1);
 
     if let Some(pass) = graph.pass_id("hiz_build") {
-        let chain = key.feature_mask & (FRAME_FEATURE_SSAO | FRAME_FEATURE_SSGI) != 0;
+        let chain = key.feature_mask & FRAME_FEATURE_SSGI != 0;
         let step = graph.add_step(pass, HIZ_STEPS[0], StepKind::Compute);
         graph.step_reads(step, depth, SAMPLED, Stages::COMPUTE);
         graph.step_writes(step, hiz[0], STORAGE_WRITE, Stages::COMPUTE);

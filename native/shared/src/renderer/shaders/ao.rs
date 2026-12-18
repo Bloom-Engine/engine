@@ -1,23 +1,9 @@
 //! Hi-Z linear-depth pyramid + GTAO and its bilateral blur.
 //! Split from renderer/shaders.rs.
 
-/// GTAO (Ground Truth Ambient Occlusion) shader.
-///
-/// Horizon-based AO: for each pixel, reconstruct view-space position
-/// from depth + inverse projection, then march 8 directions around
-/// the pixel (4 steps each). At each step, compute the horizon angle
-/// (elevation of the sample above the surface tangent plane). The
-/// final AO is the average fraction of the hemisphere that is
-/// unoccluded across all directions.
-///
-/// Uses interleaved gradient noise (IGN) for per-pixel direction
-/// jitter to break banding. Output is Rg8Unorm at half resolution
-/// — R = GTAO occlusion, G = contact-shadow factor (both 1 =
-/// unoccluded, 0 = fully occluded).
 /// Linearize the hardware depth buffer into mip 0 of the Hi-Z
 /// pyramid. Stores *positive* view-space distance (|view_z|); sky
-/// pixels (depth ≥ 0.9999) receive the sentinel `HIZ_SKY_Z` so a
-/// subsequent `min` downsample never picks sky over real geometry.
+/// pixels use `HIZ_SKY_Z` so a minimum always favours real geometry.
 pub(in crate::renderer) const HIZ_LINEARIZE_SHADER_WGSL: &str = "
 struct Params {
     /// xy = inv_size (1/mip0_w, 1/mip0_h)
@@ -66,9 +52,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 ";
 
 /// Downsample one Hi-Z mip into the next. Uses `min` so the coarser
-/// mip reports the nearest occluder in its footprint — exactly what
-/// the GTAO horizon scan wants when picking a coarser mip for a
-/// far step.
+/// mip reports the nearest occluder in its footprint for SSGI.
 pub(in crate::renderer) const HIZ_DOWNSAMPLE_SHADER_WGSL: &str = "
 struct Params {
     /// xy = dst-mip size (u32). zw unused.
@@ -93,19 +77,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 ";
 
-/// GTAO compute shader — same 8-dir × 8-step horizon scan +
-/// 12-step contact-shadow ray march as ticket 002, but:
-///   1. Samples a hierarchical linear-depth pyramid instead of the
-///      raw depth buffer. Each scan step `s` picks its mip from
-///      `log2(step_pixels)`, so far steps hit progressively coarser
-///      (cache-resident) data. This is the win Apple TBDR wants to
-///      compensate for the free tile-memory depth cache we lost
-///      going compute.
-///   2. Linear depth lives in the pyramid directly, so `view_pos`
-///      skips the per-sample `-p32 / (depth + p22)` reconstruction.
-///   3. Contact-shadow march is gated on `dot(N, light_vs) > 0.1` —
-///      back-facing pixels skip the whole 12-step march.
-/// Output layout is unchanged: R = noisy AO, G = contact shadow.
+/// GTAO scans level zero of the linear depth pyramid. A coarse minimum
+/// loses the position of its sample, which biases horizons on slopes.
+/// Reconstruct each tap at its texel centre, including the first step.
+/// R is ambient visibility and G is contact shadow.
 pub(in crate::renderer) const SSAO_SHADER_WGSL: &str = "
 struct SsaoParams {
     /// xy = inv_size (1/half_w, 1/half_h), z = radius_ws, w = strength
@@ -124,7 +99,7 @@ struct SsaoParams {
     /// x = temporal blend alpha (steady state, 4-frame EMA ≈ 0.25);
     /// y = per-frame Halton-5 rotation offset for direction basis
     /// (uncorrelated with TAA's Halton-2/3 pixel jitter so the two
-    /// patterns don't resonate); zw unused.
+    /// patterns don't resonate). z enables contact shadows.
     temporal: vec4<f32>,
 };
 
@@ -134,10 +109,6 @@ const HIZ_SKY_Z: f32 = 10000.0;
 @group(0) @binding(1) var ao_out: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(2) var hiz_samp: sampler;
 @group(0) @binding(3) var hiz0: texture_2d<f32>;
-@group(0) @binding(4) var hiz1: texture_2d<f32>;
-@group(0) @binding(5) var hiz2: texture_2d<f32>;
-@group(0) @binding(6) var hiz3: texture_2d<f32>;
-@group(0) @binding(7) var hiz4: texture_2d<f32>;
 @group(0) @binding(8) var velocity_tex: texture_2d<f32>;
 @group(0) @binding(9) var history_in: texture_2d<f32>;
 @group(0) @binding(10) var filt_samp: sampler;
@@ -150,20 +121,10 @@ const HIZ_SKY_Z: f32 = 10000.0;
 const N_DIRS_TOTAL: u32 = 8u;
 const N_DIRS_PER_FRAME: u32 = 2u;
 const N_PHASES: u32 = 4u;
-const N_STEPS: u32 = 8u;
 const PI: f32 = 3.14159265;
-const HIZ_MAX_MIP: i32 = 4;
-// temporal.z opts into short-range contact shadows and their history.
 
-
-fn hiz_sample(uv: vec2<f32>, mip: i32) -> f32 {
-    switch (clamp(mip, 0, HIZ_MAX_MIP)) {
-        case 0: { return textureSampleLevel(hiz0, hiz_samp, uv, 0.0).r; }
-        case 1: { return textureSampleLevel(hiz1, hiz_samp, uv, 0.0).r; }
-        case 2: { return textureSampleLevel(hiz2, hiz_samp, uv, 0.0).r; }
-        case 3: { return textureSampleLevel(hiz3, hiz_samp, uv, 0.0).r; }
-        default: { return textureSampleLevel(hiz4, hiz_samp, uv, 0.0).r; }
-    }
+fn hiz_sample(uv: vec2<f32>) -> f32 {
+    return textureSampleLevel(hiz0, hiz_samp, uv, 0.0).r;
 }
 
 fn view_pos_from_linear(uv: vec2<f32>, linear_z: f32) -> vec3<f32> {
@@ -179,12 +140,27 @@ fn view_pos_from_linear(uv: vec2<f32>, linear_z: f32) -> vec3<f32> {
     return vec3<f32>(view_x, view_y, view_z);
 }
 
-// The Hi-Z mip for march step `s`: step s covers ~s * step_pixels pixels, so
-// floor(log2) of that. Computed per step rather than read from a per-pixel
-// array: a runtime-indexed private array becomes function memory in SPIR-V,
-// which mobile GPUs (Adreno) keep in scratch memory.
-fn step_mip(step_pixels: f32, s: u32) -> i32 {
-    return clamp(i32(floor(log2(max(step_pixels * f32(s), 1.0)))), 0, HIZ_MAX_MIP);
+// Hi-Z stays half resolution even when the AO resolution changes.
+fn horizon_uv(uv: vec2<f32>) -> vec2<f32> {
+    let size = vec2<f32>(textureDimensions(hiz0));
+    return (clamp(floor(uv * size), vec2<f32>(0.0), size - 1.0) + 0.5) / size;
+}
+
+fn horizon(uv: vec2<f32>, z: f32, P: vec3<f32>, N: vec3<f32>, inv_radius: f32) -> f32 {
+    let diff = view_pos_from_linear(uv, z) - P;
+    let dist = length(diff);
+    let h = dot(diff, N) / max(dist, 0.001);
+    let atten = saturate(1.0 - dist * inv_radius);
+    return select(-1.0, mix(-1.0, h, atten), dist > 0.001);
+}
+
+fn scan_step(uv: vec2<f32>, offset: vec2<f32>, P: vec3<f32>, N: vec3<f32>,
+             inv_radius: f32, farther: vec2<f32>) -> vec2<f32> {
+    let pos = horizon_uv(uv + offset);
+    let neg = horizon_uv(uv - offset);
+    let z = vec2<f32>(hiz_sample(pos), hiz_sample(neg));
+    let h = vec2<f32>(horizon(pos, z.x, P, N, inv_radius), horizon(neg, z.y, P, N, inv_radius));
+    return select(max(farther, h), vec2<f32>(-1.0), z >= vec2<f32>(HIZ_SKY_Z * 0.5));
 }
 
 // March one horizon direction (both signs) and return its visibility
@@ -192,57 +168,19 @@ fn step_mip(step_pixels: f32, s: u32) -> i32 {
 // fallback below can reuse it for the directions outside this frame's phase.
 fn scan_direction(angle: f32, P: vec3<f32>, N: vec3<f32>, uv: vec2<f32>,
                   step_size: f32, inv_radius: f32) -> f32 {
-    let dir = vec2<f32>(cos(angle), sin(angle));
-
-    var max_horizon_pos = -1.0;
-    var max_horizon_neg = -1.0;
-    var pos_on_sky = false;
-    var neg_on_sky = false;
-
-    for (var s = 1u; s <= N_STEPS; s = s + 1u) {
-        let offset = dir * step_size * f32(s);
-        let mip = step_mip(step_size * f32(u.size.x), s);
-
-        if (!pos_on_sky) {
-            let uv_pos = uv + offset;
-            let z_pos = hiz_sample(uv_pos, mip);
-            if (z_pos >= HIZ_SKY_Z * 0.5) {
-                pos_on_sky = true;
-            } else {
-                let S_pos = view_pos_from_linear(uv_pos, z_pos);
-                let diff_pos = S_pos - P;
-                let dist_pos = length(diff_pos);
-                if (dist_pos > 0.001) {
-                    let h_pos = dot(diff_pos, N) / dist_pos;
-                    let atten = saturate(1.0 - dist_pos * inv_radius);
-                    max_horizon_pos = max(max_horizon_pos, mix(-1.0, h_pos, atten));
-                }
-            }
-        }
-
-        if (!neg_on_sky) {
-            let uv_neg = uv - offset;
-            let z_neg = hiz_sample(uv_neg, mip);
-            if (z_neg >= HIZ_SKY_Z * 0.5) {
-                neg_on_sky = true;
-            } else {
-                let S_neg = view_pos_from_linear(uv_neg, z_neg);
-                let diff_neg = S_neg - P;
-                let dist_neg = length(diff_neg);
-                if (dist_neg > 0.001) {
-                    let h_neg = dot(diff_neg, N) / dist_neg;
-                    let atten = saturate(1.0 - dist_neg * inv_radius);
-                    max_horizon_neg = max(max_horizon_neg, mix(-1.0, h_neg, atten));
-                }
-            }
-        }
-
-        if (pos_on_sky && neg_on_sky) { break; }
-    }
-
-    let vis_pos = 1.0 - saturate(max_horizon_pos);
-    let vis_neg = 1.0 - saturate(max_horizon_neg);
-    return (vis_pos + vis_neg) * 0.5;
+    let stride = vec2<f32>(cos(angle), sin(angle)) * step_size;
+    var best = vec2<f32>(-1.0);
+    // Scan inward so sky discards everything beyond it on each side.
+    // Unroll the eight steps so Metal can issue the depth reads together.
+    best = scan_step(uv, stride * 8.0, P, N, inv_radius, best);
+    best = scan_step(uv, stride * 7.0, P, N, inv_radius, best);
+    best = scan_step(uv, stride * 6.0, P, N, inv_radius, best);
+    best = scan_step(uv, stride * 5.0, P, N, inv_radius, best);
+    best = scan_step(uv, stride * 4.0, P, N, inv_radius, best);
+    best = scan_step(uv, stride * 3.0, P, N, inv_radius, best);
+    best = scan_step(uv, stride * 2.0, P, N, inv_radius, best);
+    best = scan_step(uv, stride, P, N, inv_radius, best);
+    return 1.0 - dot(saturate(best), vec2<f32>(0.5));
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -255,7 +193,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if (!in_bounds) { return; }
 
-    let center_z = hiz_sample(uv, 0);
+    let center_uv = horizon_uv(uv);
+    let center_z = hiz_sample(center_uv);
     // Sky early-out: write full visibility (no AO, no shadow) both
     // to the bilateral-blur input and to history. Seeding history
     // with 1.0 keeps next-frame's 4-tap cross clamp well-behaved
@@ -266,11 +205,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let P = view_pos_from_linear(uv, center_z);
-    let uv_r = uv + vec2<f32>(inv_sz.x, 0.0);
-    let uv_u = uv + vec2<f32>(0.0, -inv_sz.y);
-    let z_r = hiz_sample(uv_r, 0);
-    let z_u = hiz_sample(uv_u, 0);
+    let P = view_pos_from_linear(center_uv, center_z);
+    let hiz_texel = 1.0 / vec2<f32>(textureDimensions(hiz0));
+    let uv_r = center_uv + vec2<f32>(hiz_texel.x, 0.0);
+    let uv_u = center_uv + vec2<f32>(0.0, -hiz_texel.y);
+    let z_r = hiz_sample(uv_r);
+    let z_u = hiz_sample(uv_u);
     let P_r = view_pos_from_linear(uv_r, z_r);
     let P_u = view_pos_from_linear(uv_u, z_u);
     let N = normalize(cross(P_r - P, P_u - P));
@@ -298,7 +238,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let clamped_radius = clamp(screen_radius, 2.0 * max(inv_sz.x, inv_sz.y), 0.05);
 
     var ao_sum = 0.0;
-    let step_size = clamped_radius / f32(N_STEPS);
+    let step_size = clamped_radius / 8.0;
     let inv_radius = 1.0 / radius_ws;
 
     // Split the 8-direction scan across 4 frames. Frame `phase = k`
@@ -319,10 +259,12 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var scanned = 0u;
     var vis_min = 1.0;
     var vis_max = 0.0;
+    // Each scan covers both signs. Start in the same quadrant so nearby
+    // pixels fetch nearby depths, then scan the perpendicular axis.
+    let first = fract(f32(phase) / f32(N_PHASES) + 2.0 * (ign + u.temporal.y));
     for (var k = 0u; k < N_DIRS_PER_FRAME; k = k + 1u) {
-        let d = phase + k * N_PHASES;
-        let angle = (f32(d) / f32(N_DIRS_TOTAL)) * PI + jitter_angle;
-        let vis = scan_direction(angle, P, N, uv, step_size, inv_radius);
+        let angle = (first + f32(k)) * (0.5 * PI);
+        let vis = scan_direction(angle, P, N, center_uv, step_size, inv_radius);
         ao_sum = ao_sum + vis;
         scanned = scanned + 1u;
         vis_min = min(vis_min, vis);
@@ -356,8 +298,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let anisotropic = (vis_max - vis_min) > 0.3;
     var silhouette = false;
     if (anisotropic) {
-        let z_l = hiz_sample(uv - vec2<f32>(inv_sz.x, 0.0), 0);
-        let z_d = hiz_sample(uv + vec2<f32>(0.0, inv_sz.y), 0);
+        let z_l = hiz_sample(center_uv - vec2<f32>(hiz_texel.x, 0.0));
+        let z_d = hiz_sample(center_uv + vec2<f32>(0.0, hiz_texel.y));
         let z_near = min(min(z_r, z_u), min(z_l, z_d));
         let z_far = max(max(z_r, z_u), max(z_l, z_d));
         silhouette = z_far > center_z * 1.08 || z_near < center_z * 0.92;
@@ -367,7 +309,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var d = 0u; d < N_DIRS_TOTAL; d = d + 1u) {
             if ((d % N_PHASES) == phase) { continue; }
             let angle = (f32(d) / f32(N_DIRS_TOTAL)) * PI + jitter_angle;
-            ao_sum = ao_sum + scan_direction(angle, P, N, uv, step_size, inv_radius);
+            ao_sum = ao_sum + scan_direction(angle, P, N, center_uv, step_size, inv_radius);
             scanned = scanned + 1u;
         }
     }
@@ -401,7 +343,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (march_uv.x < 0.0 || march_uv.x > 1.0 || march_uv.y < 0.0 || march_uv.y > 1.0) {
                 continue;
             }
-            let march_z = hiz_sample(march_uv, 0);
+            let march_z = hiz_sample(march_uv);
             if (march_z >= HIZ_SKY_Z * 0.5) { continue; }
             let scene_pos = view_pos_from_linear(march_uv, march_z);
             if (scene_pos.z > march_pos.z + 0.015 && scene_pos.z < march_pos.z + 0.18) {
@@ -504,7 +446,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 ///
 /// Bindings:
 ///   0 – uniform  (SsaoBlurParams)
-///   1 – ssao_rt  (Rg8Unorm: R = noisy GTAO, G = contact shadow)
+///   1 – ssao_rt  (Rgba8Unorm: R = noisy GTAO, G = contact shadow)
 ///   2 – ao sampler (filtering)
 ///   3 – depth_tex (Depth32Float for edge-stopping)
 ///   4 – depth sampler (non-filtering)

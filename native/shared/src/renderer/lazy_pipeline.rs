@@ -762,11 +762,11 @@ impl super::Renderer {
             if upscale {
                 wanted.push(self.upscale_pipeline.warm_handle());
             }
+            if self.ssao_enabled || self.ssgi_enabled {
+                wanted.push(self.hiz_linearize_pipeline.warm_handle());
+            }
             if self.ssao_enabled {
-                // SSAO reads the Hi-Z pyramid, which the occlusion culler reduces too
                 wanted.extend([
-                    self.hiz_linearize_pipeline.warm_handle(),
-                    self.hiz_downsample_pipeline.warm_handle(),
                     self.ssao_pipeline.warm_handle(),
                     self.ssao_blur_pipeline.warm_handle(),
                     self.occlusion.warm_handle(),
@@ -791,6 +791,7 @@ impl super::Renderer {
             }
             if self.ssgi_enabled {
                 wanted.extend([
+                    self.hiz_downsample_pipeline.warm_handle(),
                     self.probe_place_pipeline.warm_handle(),
                     self.probe_temporal_pipeline.warm_handle(),
                     self.probe_spatial_pipeline.warm_handle(),

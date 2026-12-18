@@ -1,8 +1,4 @@
-//! Hi-Z (hierarchical linear-depth) pyramid build: a linearize pass
-//! into mip 0 followed by min-downsample passes. Consumed by SSAO/SSR
-//! ray-march acceleration and (via the max-reduce in occlusion.rs) the
-//! occlusion-culling grid. Split out of renderer/mod.rs (2000-line file
-//! policy); pipelines and the mip chain stay fields on [`Renderer`].
+//! Linear depth for GTAO and occlusion culling, with coarser minima for SSGI.
 
 use super::formats::halton;
 use super::formats::HIZ_MIP_COUNT;
@@ -252,9 +248,7 @@ impl Renderer {
 }
 
 impl Renderer {
-    /// GTAO compute dispatch (half-res, Hi-Z-accelerated, temporal EMA
-    /// ping-pong). Caller guards on `ssao_enabled` and passes the
-    /// projection terms. Split from end_frame_with_scene.
+    /// GTAO uses linear depth and ping-pongs history for temporal smoothing.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_gtao(
         &mut self,
@@ -269,7 +263,6 @@ impl Renderer {
     ) {
         let p22 = self.current_proj_matrix[2][2];
         let p32 = self.current_proj_matrix[3][2];
-        // --- SSAO (compute GTAO, samples Hi-Z pyramid) --------------
         let ld = self.lighting_uniforms.light_dir;
         let v = &self.current_view_matrix;
         let light_dir_vs = [
@@ -334,22 +327,6 @@ impl Renderer {
                             resource: gpu::BindingResource::TextureView(&self.hiz_views[0]),
                         },
                         gpu::BindGroupEntry {
-                            binding: 4,
-                            resource: gpu::BindingResource::TextureView(&self.hiz_views[1]),
-                        },
-                        gpu::BindGroupEntry {
-                            binding: 5,
-                            resource: gpu::BindingResource::TextureView(&self.hiz_views[2]),
-                        },
-                        gpu::BindGroupEntry {
-                            binding: 6,
-                            resource: gpu::BindingResource::TextureView(&self.hiz_views[3]),
-                        },
-                        gpu::BindGroupEntry {
-                            binding: 7,
-                            resource: gpu::BindingResource::TextureView(&self.hiz_views[4]),
-                        },
-                        gpu::BindGroupEntry {
                             binding: 8,
                             resource: gpu::BindingResource::TextureView(&self.velocity_rt_view),
                         },
@@ -391,3 +368,6 @@ impl Renderer {
         self.ssao_history_frame = self.ssao_history_frame.wrapping_add(1);
     }
 }
+
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod gtao_tests;
