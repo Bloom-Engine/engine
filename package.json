@@ -2373,6 +2373,26 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_volumetric_clouds",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_volumetric_cloud_light",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_chromatic_aberration",
           "params": [
             "f64"

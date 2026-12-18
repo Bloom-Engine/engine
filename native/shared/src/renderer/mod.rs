@@ -156,6 +156,7 @@ mod virtual_geometry_integration;
 mod virtual_model_api;
 #[cfg(feature = "models3d")]
 pub use virtual_model_api::VirtualNodeRole;
+mod volumetric_clouds;
 mod volumetric_fog;
 #[cfg(feature = "models3d")]
 pub use virtual_geometry_integration::RendererVirtualGeometryError;
@@ -674,6 +675,7 @@ pub struct Renderer {
     tonemap_lut: tonemap_lut::TonemapLut,
     /// The game's colour grade (color_grade.rs), read by the composite.
     color_grade: color_grade::ColorGrade,
+    volumetric_clouds: volumetric_clouds::VolumetricClouds,
     volumetric_fog: volumetric_fog::VolumetricFog,
     scene_cover: scene_cover::SceneCover,
     pub composite_sampler: gpu::Sampler,
@@ -8129,6 +8131,7 @@ impl Renderer {
             composite_layout,
             tonemap_lut,
             color_grade,
+            volumetric_clouds: volumetric_clouds::VolumetricClouds::new(),
             volumetric_fog: volumetric_fog::VolumetricFog::new(),
             scene_cover: Default::default(),
             composite_sampler,
@@ -11173,7 +11176,7 @@ impl Renderer {
             ],
             forward: [forward_world[0], forward_world[1], forward_world[2], cam[2]],
             intensity: [intensity, time, self.weather_params[0], self.sky_motion()],
-            cloud: self.cloud_params,
+            cloud: self.sky_deck_params(),
             wind: self.lighting_uniforms.wind,
             prev_vp: self.sky_prev_vp(),
         };
@@ -11605,7 +11608,7 @@ impl Renderer {
                 self.weather_params[0],
                 self.sky_motion(),
             ],
-            cloud: self.cloud_params,
+            cloud: self.sky_deck_params(),
             wind: self.lighting_uniforms.wind,
             prev_vp: self.sky_prev_vp(),
         };
