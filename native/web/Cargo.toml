@@ -10,9 +10,11 @@ crate-type = ["cdylib"]
 # Mirror native/macos: everything defaults ON so existing web games are
 # unaffected; pure-2D games opt out via Perry's per-package feature
 # forwarding (see native/shared/Cargo.toml for the EN-014 rationale).
-default = ["jolt", "models3d", "image-extras"]
+default = ["jolt", "models3d", "image-extras", "thai-words"]
 jolt = ["bloom-shared/jolt"]
 models3d = ["bloom-shared/models3d"]
+# Thai lines break between words (a word list of about 122 KiB); off, only at U+200B.
+thai-words = ["bloom-shared/thai-words"]
 image-extras = ["bloom-shared/image-extras"]
 # Bloom's own WebGPU backend (docs/webgpu-backend.md): the web's default (bgpu's build.rs), so
 # naming it changes nothing; kept for the tools and scripts that name it.
