@@ -2,6 +2,7 @@
 
 declare function bloom_set_volumetric_clouds(enabled: number, base: number, top: number, coverage: number, density: number): number;
 declare function bloom_set_volumetric_cloud_light(ambient: number, sun: number, range: number): number;
+declare function bloom_set_volumetric_cloud_quality(quality: number): number;
 
 /**
  * Volumetric clouds: a layer of cumulus from `base` to `top` metres, marched at a quarter of the
@@ -12,7 +13,8 @@ declare function bloom_set_volumetric_cloud_light(ambient: number, sun: number, 
  * cloud, about 0.02 (thin) to 0.1 (solid). The cover seen from above is the cloud deck's own field,
  * so the shadows `setCloudShadows` casts on the ground lie under these clouds. While on, the sky's
  * flat cloud deck is not drawn; a game drawing its own sky should leave its own clouds out. Off by
- * default. Desktop only (stored and ignored on mobile and web). Returns false where not applied.
+ * default. On every platform but the watch; phones, the TV and the web draw them at low quality
+ * (setVolumetricCloudQuality). Returns false where not applied.
  */
 export function setVolumetricClouds(enabled: boolean, base: number = -1, top: number = 900, coverage: number = -1, density: number = 0.04): boolean {
   return bloom_set_volumetric_clouds(enabled ? 1 : 0, base, top, coverage, density) !== 0;
@@ -25,4 +27,13 @@ export function setVolumetricClouds(enabled: boolean, base: number = -1, top: nu
  */
 export function setVolumetricCloudLight(ambient: number = 1, sun: number = 1, range: number = 30000): boolean {
   return bloom_set_volumetric_cloud_light(ambient, sun, range) !== 0;
+}
+
+/**
+ * How much work the volumetric clouds do a frame: 0 low (a quarter of the render resolution each way,
+ * one pixel in 8 x 8 marched a frame, fewer steps: the default on phones, the TV and the web), 1 high
+ * (half the resolution, one in 4 x 4: the desktop's default). Any other value: the device's own.
+ */
+export function setVolumetricCloudQuality(quality: number): boolean {
+  return bloom_set_volumetric_cloud_quality(quality) !== 0;
 }

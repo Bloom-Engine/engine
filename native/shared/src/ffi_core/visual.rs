@@ -338,6 +338,16 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_volumetric_cloud_quality: 0 low, 1 high, else the device's own.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_volumetric_cloud_quality(quality: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_volumetric_cloud_quality", move || {
+                engine()
+                    .renderer
+                    .set_volumetric_cloud_quality(quality.max(0.0) as u32);
+            })
+        }
+
         // bloom_set_volumetric_cloud_light
         #[no_mangle]
         pub extern "C" fn bloom_set_volumetric_cloud_light(

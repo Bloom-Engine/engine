@@ -500,6 +500,9 @@
 #[no_mangle] pub extern "C" fn bloom_set_volumetric_cloud_light(_p0: f64, _p1: f64, _p2: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_volumetric_cloud_quality(_p0: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_sharpen_strength(_p0: f64) -> f64 {
     0.0
 }
