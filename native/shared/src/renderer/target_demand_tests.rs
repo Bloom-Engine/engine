@@ -1,6 +1,8 @@
 //! Post-effect targets made on demand (target_demand.rs): 1x1 while their effect is off, their size
-//! the frame it is switched on, and the picture of that frame the one a run with the effect on from
-//! the start draws at its first frame (auto exposure off, a still camera).
+//! the frame it is switched on, and the picture of that frame the one a run that had the effect on
+//! all along draws at the same frame. Every effect that carries history from frame to frame is off
+//! (TAA, which is on by default, SSAO, SSR, SSGI, auto exposure), so that the two runs differ only
+//! in the target that was made again; a still camera.
 
 use crate::engine::EngineState;
 use crate::gpu;
@@ -26,7 +28,12 @@ fn engine() -> Option<EngineState> {
         .ok(),
     )?;
     let mut eng = EngineState::new(Renderer::new_headless(device, queue, 64, 64));
-    eng.renderer.set_auto_exposure(false);
+    let r = &mut eng.renderer;
+    r.set_auto_exposure(false);
+    r.set_taa_enabled(false);
+    r.set_ssao_enabled(false);
+    r.set_ssr_enabled(false);
+    r.set_ssgi_enabled(false);
     Some(eng)
 }
 
@@ -73,6 +80,8 @@ fn depth_of_field_makes_its_target_when_switched_on_and_draws_as_if_always_on() 
         return;
     };
     dof_on(&mut from_start.renderer, true);
+    frame(&mut from_start);
+    frame(&mut from_start);
     let first = frame(&mut from_start);
     let full = size(&from_start.renderer.dof_rt_texture);
     assert!(full.0 > 1 && full.1 > 1, "on: {full:?}");
@@ -135,14 +144,20 @@ fn every_effect_target_is_1x1_while_off_and_its_size_once_on() {
 }
 
 #[test]
-fn taa_switched_on_later_draws_its_first_frame_as_a_run_with_it_on_from_the_start() {
+fn taa_switched_on_later_draws_like_a_run_with_its_history_started_again() {
     let (Some(mut from_start), Some(mut later)) = (engine(), engine()) else {
         return;
     };
     from_start.renderer.set_taa_enabled(true);
+    frame(&mut from_start);
+    frame(&mut from_start);
+    // Its history started again with the frame the other run turns TAA on (the switch drops it).
+    from_start.renderer.set_taa_enabled(false);
+    from_start.renderer.set_taa_enabled(true);
     let first = frame(&mut from_start);
     for _ in 0..2 {
         frame(&mut later);
+        assert_eq!(size(&later.renderer.taa_textures[0]), (1, 1), "off: 1x1");
     }
     later.renderer.set_taa_enabled(true);
     let switched = frame(&mut later);
