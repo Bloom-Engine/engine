@@ -376,6 +376,13 @@ impl Renderer {
             }
         }
 
+        // EN-011 — every planar reflection probe, before the main pass: the opaque materials in
+        // it sample this frame's probe (drawn after it, they showed the frame before's, issue
+        // 640). The probes read nothing the main pass makes. No-op without probes.
+        profiler.begin("planar_reflections");
+        self.dispatch_planar_reflections(&mut *encoder, scene, profiler);
+        profiler.end("planar_reflections");
+
         let mut opaque_materials_drawn = false;
         profiler.begin("main_hdr_pass");
         // SH-055 diag — "hdr_pass" skips the whole main HDR pass (prepass untouched).
@@ -842,8 +849,7 @@ impl Renderer {
             // Game-compiled opaque materials share this pass (see
             // `dispatch_opaque_materials` for why they must), also in a frame
             // with no model and no node.
-            let beside_scene = has_cached_models || scene.node_count() > 0;
-            if self.main_pass_draws_opaque_materials(beside_scene) {
+            if self.main_pass_draws_opaque_materials() {
                 self.dispatch_opaque_materials(&mut pass);
                 opaque_materials_drawn = true;
             }
@@ -924,14 +930,6 @@ impl Renderer {
             );
         }
         profiler.end("main_hdr_pass");
-
-        // EN-011 — render every registered planar reflection probe
-        // BEFORE the main material pass so the probe RTs are
-        // sampleable when materials run. No-op when no probes are
-        // registered or no opaque material draws are queued.
-        profiler.begin("planar_reflections");
-        self.dispatch_planar_reflections(&mut *encoder, scene, profiler);
-        profiler.end("planar_reflections");
 
         // User-material draws are part of the compiled `hdr_scene` node. The old
         // one-node graph rebuilt and topologically sorted this closure every frame.

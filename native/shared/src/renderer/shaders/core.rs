@@ -155,6 +155,7 @@ fn bounce_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 
 "#,
     include_str!("../../../shaders/common/room_light.wgsl"),
+    include_str!("../../../shaders/common/lobe_energy.wgsl"),
     r#"
 struct MaterialFactors {
     metal_rough: vec4<f32>, // x=metallic, y=roughness
@@ -1184,7 +1185,7 @@ fn shade_pbr_f0(
     } else if (strand_strength < 0.0) {
         specular += -strand_strength * sqrt(diffuse_color) * pow(1.0-n_dot_v, 2.0) * 0.32;
     }
-    let diffuse = (vec3<f32>(1.0) - f) * diffuse_color / PI;
+    let diffuse = diffuse_keep(f, authored_f0, n_dot_l, roughness) * diffuse_color / PI;
     return ((diffuse + specular) * n_dot_l + transmission) * light_color * intensity;
 }
 
@@ -1643,7 +1644,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     if (lighting.room_count.x > 0.5 && !traced_diffuse) {
         lit += room_light_irradiance(in.world_pos, n, in.clip_position.xy) * light_diffuse / PI;
     }
-
+    set_diffuse_keep_view(light_f0, max(dot(n, v), 0.0), roughness, lighting.spot_light_count.y > 0.5);
     // Legacy primary directional (kept for back-compat). Shadow-
     // mapped: only this primary light casts because we currently
     // render a single shadow map. Multi-cascade or multi-light

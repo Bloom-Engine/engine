@@ -1455,8 +1455,8 @@ pub(super) fn fabric_shader_source(base: &str, lamps: bool, level: u8) -> String
     }
     source = replace_once(
         &source,
-        "    let diffuse = (vec3<f32>(1.0) - f) * diffuse_color / PI;",
-        "    let diffuse = (vec3<f32>(1.0) - f) * diffuse_color / PI * fabric_base_seen;",
+        "    let diffuse = diffuse_keep(f, authored_f0, n_dot_l, roughness) * diffuse_color / PI;",
+        "    let diffuse = diffuse_keep(f, authored_f0, n_dot_l, roughness) * diffuse_color / PI\n        * fabric_base_seen;",
     );
     if !by_flag {
         source = with_lamp_copy(&source);

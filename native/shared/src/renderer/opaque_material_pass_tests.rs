@@ -1,7 +1,6 @@
-//! A frame with custom materials and neither model nor node draws them in the main pass, as a frame
-//! with models does, and looks as it did from the second pass it used to take. A reflection probe
-//! keeps that second pass (`main_pass_draws_opaque_materials`), so a probe that no material reads
-//! gives the old way's picture.
+//! A frame with custom materials draws them in the main pass, with or without models, nodes or a
+//! reflection probe (the probes are drawn before it, issue 640), and a probe no material reads
+//! changes nothing in the picture. A material that shows a probe shows this frame's reflection.
 
 use crate::engine::EngineState;
 use crate::gpu;
@@ -122,15 +121,18 @@ fn materials_alone_share_the_main_pass_and_look_the_same() {
         };
         let (before, own_pass_before) = run(effects, true, false).expect("a device");
         assert!(!own_pass, "effects {effects}: a second pass");
-        assert!(own_pass_before, "a probe no longer keeps the second pass");
+        assert!(
+            !own_pass_before,
+            "effects {effects}: a probe brought back the second pass"
+        );
         let different = pixels.as_chunks::<4>().0.iter().any(|p| *p != pixels[..4]);
         assert!(different, "effects {effects}: an empty picture");
         let off = pixels.iter().zip(&before).map(|(a, b)| a.abs_diff(*b));
         let off = off.max().unwrap_or(255);
-        println!("materials alone, effects {effects}: off by {off}");
+        println!("materials alone, effects {effects}: off by {off} with a probe");
         assert!(
             off <= 1,
-            "effects {effects}: off by {off} from the second pass"
+            "effects {effects}: a probe no material reads changed the picture by {off}"
         );
     }
 }
@@ -143,4 +145,109 @@ fn materials_beside_a_model_share_the_main_pass_with_and_without_a_probe() {
         };
         assert!(!own_pass, "probe {probe}: a second pass");
     }
+}
+
+/// A mirror: the probe's picture where the floor is.
+const MIRROR: &str = r#"
+#include "material_abi.wgsl"
+struct VsOut { @builtin(position) clip: vec4<f32> };
+@vertex
+fn vs_main(in: VertexInput) -> VsOut {
+  var out: VsOut;
+  out.clip = draw.mvp * vec4<f32>(in.position, 1.0);
+  return out;
+}
+@fragment
+fn fs_main(in: VsOut) -> OpaqueOut {
+  var out: OpaqueOut;
+  let uv = in.clip.xy / vec2<f32>(128.0);
+  let refl = textureSampleLevel(planar_reflection_tex, planar_reflection_samp, uv, 0.0).rgb;
+  out.hdr = vec4<f32>(refl * 0.9 + vec3<f32>(0.02), 1.0);
+  out.material = vec2<f32>(0.0, 0.1);
+  out.velocity = vec2<f32>(0.0);
+  out.albedo = vec4<f32>(0.5, 0.5, 0.5, 1.0);
+  return out;
+}
+"#;
+
+/// Plain red.
+const RED: &str = r#"
+#include "material_abi.wgsl"
+struct VsOut { @builtin(position) clip: vec4<f32> };
+@vertex
+fn vs_main(in: VertexInput) -> VsOut {
+  var out: VsOut;
+  // (the view's matrix, not draw.mvp: the probe draws it from the mirrored view)
+  out.clip = view.view_proj * draw.model * vec4<f32>(in.position, 1.0);
+  return out;
+}
+@fragment
+fn fs_main(in: VsOut) -> OpaqueOut {
+  var out: OpaqueOut;
+  out.hdr = vec4<f32>(1.5, 0.02, 0.02, 1.0);
+  out.material = vec2<f32>(0.0, 0.5);
+  out.velocity = vec2<f32>(0.0);
+  out.albedo = vec4<f32>(1.0, 0.0, 0.0, 1.0);
+  return out;
+}
+"#;
+
+/// A frame with a model in it draws the opaque materials in the main pass (issue 640): a floor
+/// whose material shows a planar probe must show this frame's reflection, not the last one's. A
+/// red box appears for the first time in frame 3; its reflection must be in frame 3 too.
+#[test]
+fn an_opaque_material_shows_this_frames_reflection_beside_a_model() {
+    let Some(mut eng) = engine(false) else {
+        return;
+    };
+    let mirror = eng
+        .renderer
+        .compile_material(MIRROR)
+        .expect("the mirror compiles");
+    let red = eng
+        .renderer
+        .compile_material(RED)
+        .expect("the red compiles");
+    let probe = eng
+        .renderer
+        .create_planar_reflection(0.0, [0.0, 1.0, 0.0], 0);
+    eng.renderer.set_material_reflection_probe(mirror, probe);
+    let shot = |eng: &mut EngineState, n: u32| {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(20.0, 20.0, 30.0, 255.0);
+        r.begin_mode_3d(0.0, 2.5, 6.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 50.0, 0.0);
+        r.set_directional_light(-0.4, -1.0, -0.3, 255.0, 250.0, 240.0, 1.0);
+        // The floor: the box scaled to 12 m, its top at y = 0.
+        r.submit_material_draw(mirror, BOX, 0, [0.0, -6.0, 0.0], 8.0, [1.0; 4]);
+        if n >= 3 {
+            r.submit_material_draw(red, BOX, 0, [0.0, 1.2, 0.0], 1.0, [1.0; 4]);
+        }
+        // a model in the frame: the materials share the main pass
+        r.draw_model_cached(BOX, [9.0, 4.0, -9.0], 0.5, [1.0; 4]);
+        r.screenshot_requested = true;
+        eng.end_frame();
+        eng.renderer.screenshot_data.take().expect("a picture").2
+    };
+    let reds = |rgba: &[u8], rows: std::ops::Range<u32>| {
+        rows.flat_map(|y| (0..SIZE).map(move |x| ((y * SIZE + x) * 4) as usize))
+            .filter(|&i| rgba[i].max(rgba[i + 2]) > 120 && rgba[i + 1] < 60)
+            .count()
+    };
+    let mut frames = Vec::new();
+    for n in 0..5 {
+        frames.push(shot(&mut eng, n));
+    }
+    // Below the box: the floor, where its reflection lies.
+    let lower = SIZE * 2 / 3..SIZE;
+    let (first, later) = (reds(&frames[3], lower.clone()), reds(&frames[4], lower));
+    println!("red in the floor's reflection: {first} pixels the first frame, {later} the next");
+    assert!(
+        later > 20,
+        "no reflection of the box at all ({later} red pixels)"
+    );
+    assert!(
+        first * 10 >= later * 9,
+        "the reflection came a frame late: {first} red pixels in the box's first frame, {later} in the next"
+    );
 }

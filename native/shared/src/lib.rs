@@ -13,6 +13,9 @@ pub(crate) use web_time::Instant;
 #[cfg(any(feature = "image-extras", feature = "models3d"))]
 mod adapter_profile;
 pub mod app_services;
+/// Rumble on GameController pads' own haptics.
+#[cfg(target_vendor = "apple")]
+pub mod apple_pad_haptics;
 /// Every pad from GameController.
 #[cfg(target_vendor = "apple")]
 pub mod apple_pads;
@@ -53,8 +56,12 @@ pub mod renderer;
 pub mod string_header;
 #[cfg(test)]
 use bgpu::test_device;
+pub mod text_breaks;
 pub mod text_renderer;
 pub mod text_shaping;
+#[cfg(feature = "thai-words")]
+pub mod text_thai;
+pub mod text_wrap;
 pub mod textures;
 pub mod upload_gate;
 #[cfg(feature = "models3d")]

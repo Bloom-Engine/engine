@@ -628,7 +628,7 @@ pub use emissive_strength::{
 
 #[path = "models_gpu_only.rs"]
 mod gpu_only;
-pub use gpu_only::{set_cpu_geometry_kept, warn_gone, GpuOnlyGeometry};
+pub use gpu_only::{cpu_geometry_kept, set_cpu_geometry_kept, warn_gone, GpuOnlyGeometry};
 
 #[path = "models_source_cache.rs"]
 mod source_cache;

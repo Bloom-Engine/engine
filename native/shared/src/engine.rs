@@ -223,6 +223,10 @@ impl EngineState {
         // the frame's new glyphs, once, before it is drawn
         self.text.upload(&mut self.renderer);
         self.heap_after_load.frame();
+        // BLOOM_MEM_STATS: where the memory goes, once a second (the shares are the models', so
+        // without models3d the line keeps them at 0)
+        #[cfg(feature = "models3d")]
+        crate::app_services::memory_figures::note_shares(&self.renderer, &self.models, &self.scene);
         // nodes on moving glTF nodes take their joints' poses (scene/node_motion.rs)
         #[cfg(feature = "models3d")]
         {

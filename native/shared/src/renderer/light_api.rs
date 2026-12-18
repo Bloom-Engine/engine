@@ -4,6 +4,12 @@
 use super::*;
 
 impl Renderer {
+    /// Diagnostic: the lights' diffuse as before issue 671 (the factor 1 - F of each light's half
+    /// vector) instead of its coupling to the specular lobe. Only for comparing the two in one run.
+    pub fn set_diffuse_coupling_study(&mut self, off: bool) {
+        self.diffuse_coupling_off = off;
+    }
+
     // ============================================================
     // Lighting
     // ============================================================
@@ -492,7 +498,9 @@ impl Renderer {
         };
         self.lighting_uniforms.dir_light_count = [0.0, shadows_flag, ssr_share, filter_4tap];
         self.lighting_uniforms.point_light_count = [0.0; 4];
-        self.lighting_uniforms.spot_light_count = [0.0; 4];
+        // y: the diffuse coupling switched off, for the in-run cost comparison (issue 671).
+        let coupling_off = if self.diffuse_coupling_off { 1.0 } else { 0.0 };
+        self.lighting_uniforms.spot_light_count = [0.0, coupling_off, 0.0, 0.0];
         self.shadow_map.virtual_map.clear_local_requests();
         self.shadow_map.local_lights.clear_requests();
     }

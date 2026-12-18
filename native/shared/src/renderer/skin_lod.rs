@@ -68,6 +68,13 @@ impl CachedLod {
     }
 }
 
+impl CachedLod {
+    /// Whether the model's cached mesh `index` is drawn at the finest level alone.
+    pub(super) fn only_finest(&self, index: usize) -> bool {
+        self.placements.get(index) == Some(&SkinLodPlacement::Only(0))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Selection {
     model: Option<Arc<CachedLod>>,

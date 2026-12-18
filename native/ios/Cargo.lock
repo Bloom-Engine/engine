@@ -56,7 +56,7 @@ checksum = "f09c37bc0e9f0924b7dae9988265ef3c76c88538f41a3b06caf4bed07cee5226"
 [[package]]
 name = "bgpu"
 version = "0.1.0-alpha.6"
-source = "git+https://github.com/Bloom-Engine/bgpu?rev=52646cc2e73084710e22be74d2c1eec9a8125c67#52646cc2e73084710e22be74d2c1eec9a8125c67"
+source = "git+https://github.com/Bloom-Engine/bgpu?rev=d600f5bf63d6c5e93c82039d07abfa3e1435eff2#d600f5bf63d6c5e93c82039d07abfa3e1435eff2"
 dependencies = [
  "ash",
  "bytemuck",
@@ -189,6 +189,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "unicode-bidi",
+ "unicode-linebreak",
  "unicode-script",
  "web-sys",
 ]
@@ -1174,6 +1175,12 @@ name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+
+[[package]]
+name = "unicode-linebreak"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
 
 [[package]]
 name = "unicode-properties"

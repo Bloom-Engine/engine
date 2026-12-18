@@ -214,6 +214,10 @@ fn skin_lod_draws_only_selected_placements_and_keeps_base_bounds() {
     assert!(r.cache_model_data(1, model));
     let per_mesh = (3 * (std::mem::size_of::<Vertex3D>() + std::mem::size_of::<u32>())) as u64;
     assert_eq!(r.cached_skin_geometry_bytes(), 9 * per_mesh);
+    // BLOOM_MEM_STATS: nine meshes of the same size, four of them at the finest level alone
+    let (all, finest) = r.skinned_vertex_bytes();
+    assert!(all > 0);
+    assert_eq!(finest * 9, all * 4);
     // Inspect submissions without requiring a ray-capable device or building a BLAS.
     r.hw_rt_enabled = true;
     r.ray_scene_allowed = true;
@@ -249,6 +253,8 @@ fn skin_lod_draws_only_selected_placements_and_keeps_base_bounds() {
     assert_eq!(r.model_gpu_cache[&2].as_ref().unwrap().len(), 5);
     assert_eq!(r.skin_lod.models[&2].sources, [0, 3, 6, 7, 8]);
     assert_eq!(r.cached_skin_geometry_bytes(), 14 * per_mesh);
+    // the second copy left its finest level out: five more meshes, none at the finest level alone
+    assert_eq!(r.skinned_vertex_bytes(), (all / 9 * 14, finest));
     r.set_skin_lod_force(0);
     assert_eq!(draw(&mut r, 1, 12, 2.), base);
     assert_eq!(draw(&mut r, 2, 12, 2.), [0, 1, 2, 4]);
