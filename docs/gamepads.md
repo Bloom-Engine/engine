@@ -100,9 +100,9 @@ rumble reports, with no I/O, for any platform that can read HID
 | Platform | Source | Pads | Kind | Rumble |
 |---|---|---|---|---|
 | Windows | XInput (Xbox-style pads) + HID (DualShock 4, DualSense) | 4 | yes | yes |
-| macOS | GameController + HID (pads it leaves out, below) | 4 | yes | PlayStation pads read over HID only |
-| iOS | GameController | 4 | yes | pad 0, as taps of the phone |
-| tvOS / visionOS | GameController, remotes too | 4 | yes | no |
+| macOS | GameController + HID (pads it leaves out, below) | 4 | yes | pads with haptics, and PlayStation pads read over HID (below) |
+| iOS | GameController | 4 | yes | pads with haptics; else pad 0 as taps of the phone |
+| tvOS / visionOS | GameController, remotes too | 4 | yes | pads with haptics (below) |
 | Linux | `/dev/input/js0` | 1 | from its name | no |
 | Web | Gamepad API, pads with the "standard" mapping | 4 | from the id | no |
 | Android | key and motion events, once the game's Activity passes them on (below) | 4 | from the vendor id | no |
@@ -133,6 +133,12 @@ rumble reports, with no I/O, for any platform that can read HID
   says where to allow it. A sandboxed app (the Mac App Store) also needs the
   entitlements `com.apple.security.device.usb` and, for wireless pads,
   `com.apple.security.device.bluetooth`.
+- **Apple rumble**: a GameController pad with haptics of its own (`GCController.haptics`, Core
+  Haptics; DualSense, Xbox and other current pads) plays its rumble there
+  (`native/shared/src/apple_pad_haptics.rs`). With left and right handle haptics the low motor plays
+  on the left and the high one on the right; with one, the stronger of the two plays. The engines run
+  on a thread of their own, so a frame never waits for one to start. Remotes and older pads have no
+  haptics and play nothing.
 - **Apple**: GUIDE and MISC are not read through GameController. Until December 2026 the d-pad was
   12–15 there; a game that uses those numbers must switch to the names.
 - **Linux** maps by the kernel's button and axis codes, not by the driver's

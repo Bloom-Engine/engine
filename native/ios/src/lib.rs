@@ -945,6 +945,8 @@ fn poll_haptics() {
     unsafe {
         let inp = &mut engine().input;
         if inp.rumble[2] <= 0.0 { return; }
+        // A pad with haptics of its own plays pad 0's rumble (bloom_shared::apple_pad_haptics).
+        if bloom_shared::apple_pad_haptics::pad_rumbles(0) { return; }
         let strength = inp.rumble[0].max(inp.rumble[1]);
         inp.rumble = [0.0, 0.0, 0.0];
         if strength < 0.05 { return; }

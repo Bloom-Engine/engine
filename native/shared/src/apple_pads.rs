@@ -164,6 +164,8 @@ pub fn poll_pads_and(
             extended: true,
         }));
 
+        // GameController's pads by number, for their rumble (apple_pad_haptics.rs).
+        let mut gc_pads: Vec<(usize, usize)> = Vec::new();
         let mut numbered = Vec::new();
         NUMBERS.report(input, &connected, |number, pad, new| {
             if let Some(other) = others.iter().find(|other| id_of(other) == pad.id) {
@@ -173,8 +175,10 @@ pub fn poll_pads_and(
             if new {
                 KINDS[number] = product_kind(pad.id as *const AnyObject);
             }
+            gc_pads.push((number, pad.id));
             read_frame(pad, KINDS[number])
         });
+        crate::apple_pad_haptics::frame(input, &gc_pads);
         numbered
     }
 }
