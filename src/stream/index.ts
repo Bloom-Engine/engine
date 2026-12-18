@@ -203,6 +203,9 @@ export function addTileInstances(tile: number, level: number, cls: number, path:
  * Draw the shown tiles' instances of `cls` with an instanced material and a mesh (as
  * `drawMeshWithMaterialInstanced`). `keep` is the share of them drawn, evenly spread (a quality tier's thinning;
  * 1 for all). Returns the draws.
+ * All tiles of a class share one CoR pose across increasing mesh indices.
+ * For repeated or reordered indices or mixed draw APIs, wrap the calls in
+ * `beginMaterialFigure(model)` and `endMaterialFigure(model)`.
  */
 export function drawWorldInstances(cls: number, material: number, meshHandle: number, meshIndex: number, keep: number): number {
   return bloom_ws_draw_instances(cls, material, meshHandle, meshIndex, keep);

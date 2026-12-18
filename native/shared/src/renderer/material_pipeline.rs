@@ -246,20 +246,33 @@ fn create_per_material_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
 }
 
 fn create_per_draw_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
-    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
-        label: Some("abi_per_draw"),
-        entries: &[
-            // The draw's slot of one pooled buffer, by its offset.
-            gpu::BindGroupLayoutEntry {
-                ty: gpu::BindingType::Buffer {
-                    ty: gpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: None,
-                },
-                ..entry_ubo(0, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT)
+    draw_layout(device, false)
+}
+
+pub(super) fn draw_layout(device: &gpu::Device, cor: bool) -> gpu::BindGroupLayout {
+    let plain = [
+        // The draw's slot of one pooled buffer, by its offset.
+        gpu::BindGroupLayoutEntry {
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: None,
             },
-            entry_ubo(1, gpu::ShaderStages::VERTEX), // JointMatrices (1024 × mat4)
-        ],
+            ..entry_ubo(0, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT)
+        },
+        entry_ubo(1, gpu::ShaderStages::VERTEX), // JointMatrices (1024 × mat4)
+    ];
+    let mut extended;
+    let entries = if cor {
+        extended = plain.to_vec();
+        extended.extend([3, 4].map(|i| super::cor_pipeline::storage(i, gpu::ShaderStages::VERTEX)));
+        extended.as_slice()
+    } else {
+        plain.as_slice()
+    };
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+        entries,
+        label: Some("abi_per_draw"),
     })
 }
 
@@ -457,7 +470,7 @@ struct OwnedVertexBufferLayout {
 /// unmixed paths; the recipe is dropped immediately after specialization.
 struct TranslucentReactiveRecipe {
     source: TranslucentReactiveSource,
-    pipeline_layout: gpu::PipelineLayout,
+    pipeline_layout: super::cor_pipeline::Layout,
     vertex_buffers: Vec<OwnedVertexBufferLayout>,
     hdr_format: gpu::TextureFormat,
     depth_format: gpu::TextureFormat,
@@ -479,6 +492,8 @@ enum TranslucentReactiveSource {
 /// A pipeline ready to receive draws. Owns only the `RenderPipeline`;
 /// the layouts are borrowed from the shared `MaterialAbiLayouts`.
 pub struct MaterialPipeline {
+    pub(super) uses_joint_palette: bool,
+    pub(super) skin_module: Option<gpu::ShaderModule>,
     /// One per vertex format (vertex_formats.rs): packed static meshes and
     /// 96-byte skinned ones draw through the same material.
     pub pipeline: super::vertex_formats::MeshPipelinePair,
@@ -536,10 +551,16 @@ impl MaterialPipeline {
                     .expect("custom material source was validated by its ordinary pipeline")
             }
         };
-        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
-            label: Some(&recipe.label),
-            source: gpu::ShaderSource::Wgsl(source.into()),
-        });
+        let shader = super::cor_pipeline::shader(
+            device,
+            self.skin_module
+                .as_ref()
+                .map(|_| super::cor_pipeline::Vertex::Material),
+            gpu::ShaderModuleDescriptor {
+                label: Some(&recipe.label),
+                source: gpu::ShaderSource::Wgsl(source.into()),
+            },
+        );
         let vertex_buffers = recipe
             .vertex_buffers
             .iter()
@@ -585,6 +606,8 @@ impl MaterialPipeline {
         ];
         self.reactive_pipeline = Some(super::vertex_formats::MeshPipelinePair::new(
             device,
+            &shader,
+            &recipe.pipeline_layout,
             &gpu::RenderPipelineDescriptor {
                 label: Some(&format!("{}_reactive_compatible", recipe.label)),
                 layout: Some(&recipe.pipeline_layout),
@@ -693,7 +716,7 @@ fn expand_material_source(
     Ok(expanded)
 }
 
-fn wgsl_tokens(source: &str) -> Vec<&str> {
+pub(super) fn wgsl_tokens(source: &str) -> Vec<&str> {
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
     let mut index = 0;
@@ -807,6 +830,50 @@ fn declares_reactive_fragment(source: &str) -> Result<bool, MaterialCompileError
     Ok(false)
 }
 
+pub(super) fn uses_palette(source: &str) -> bool {
+    let Ok(module) = naga::front::wgsl::parse_str(source) else {
+        return false;
+    };
+    module.entry_points.iter().any(|entry| {
+        entry.stage == naga::ShaderStage::Vertex
+            && entry.name == "vs_main"
+            && uses_skin(&module, &entry.function)
+    })
+}
+
+// Only calls reachable from the vertex entry consume a pose.
+fn uses_skin(module: &naga::Module, entry: &naga::Function) -> bool {
+    use naga::Statement;
+    let mut pending = vec![entry];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(function) = pending.pop() {
+        let mut blocks = vec![&function.body];
+        while let Some(block) = blocks.pop() {
+            for statement in block.iter() {
+                match statement {
+                    Statement::Call { function, .. } if seen.insert(*function) => {
+                        let called = &module.functions[*function];
+                        if called.name.as_deref() == Some("world_position_from_skinned") {
+                            return true;
+                        }
+                        pending.push(called);
+                    }
+                    Statement::Block(body) => blocks.push(body),
+                    Statement::If { accept, reject, .. } => blocks.extend([accept, reject]),
+                    Statement::Switch { cases, .. } => {
+                        blocks.extend(cases.iter().map(|case| &case.body))
+                    }
+                    Statement::Loop {
+                        body, continuing, ..
+                    } => blocks.extend([body, continuing]),
+                    _ => {}
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Compile a material pipeline. This is the happy-path you call at
 /// `loadMaterial()` time.
 pub fn compile_material(
@@ -814,18 +881,47 @@ pub fn compile_material(
     layouts: &MaterialAbiLayouts,
     desc: &MaterialCompileDesc<'_>,
 ) -> Result<MaterialPipeline, MaterialCompileError> {
+    compile_with_layout(device, layouts, desc, false)
+}
+
+pub(super) fn compile_with_layout(
+    device: &gpu::Device,
+    layouts: &MaterialAbiLayouts,
+    desc: &MaterialCompileDesc<'_>,
+    centers: bool,
+) -> Result<MaterialPipeline, MaterialCompileError> {
     // 1. Resolve #include chain against the baked library +
     //    game-supplied overlay.
     let expanded = expand_material_source(desc.entry_path, desc.extra_sources)?;
-
+    let (shadow_fragment, uses_skin_helper) = super::material_shadow::ShadowRecipe::entries(
+        &wgsl_tokens(desc.lazy_reactive_source.unwrap_or(&expanded)),
+        desc.bucket == Bucket::Cutout,
+    );
+    let uses_joint_palette = uses_skin_helper && uses_palette(&expanded);
+    let skin_module = if centers && uses_joint_palette {
+        super::cor_shader::material(&expanded).map(|code| {
+            device.create_shader_module(gpu::ShaderModuleDescriptor {
+                label: Some("cor_material"),
+                source: gpu::ShaderSource::Wgsl(code.into()),
+            })
+        })
+    } else {
+        None
+    };
     // 2. Create shader module. wgpu's WGSL parser surfaces errors as
     //    panics through the default handler; we catch them by pushing
     //    the scope and popping on failure.
     let _ = device.push_error_scope(gpu::ErrorFilter::Validation);
-    let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
-        label: Some(desc.label),
-        source: gpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(expanded.as_str())),
-    });
+    let module = super::cor_pipeline::shader(
+        device,
+        skin_module
+            .as_ref()
+            .map(|_| super::cor_pipeline::Vertex::Material),
+        gpu::ShaderModuleDescriptor {
+            label: Some(desc.label),
+            source: gpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(expanded.as_str())),
+        },
+    );
     // Note: we don't poll the error scope here because wgpu 29 returns
     // validation errors synchronously via the device's uncaptured-error
     // handler; callers should install their own handler for hot-reload.
@@ -844,11 +940,14 @@ pub fn compile_material(
     if desc.reads_scene && cfg!(not(fold_scene_inputs)) {
         bg_layouts.push(Some(&layouts.scene_inputs));
     }
-    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-        label: Some(desc.label),
-        bind_group_layouts: &bg_layouts,
-        immediate_size: 0,
-    });
+    let pipeline_layout = super::cor_pipeline::layout(
+        device,
+        &gpu::PipelineLayoutDescriptor {
+            label: Some(desc.label),
+            bind_group_layouts: &bg_layouts,
+            immediate_size: 0,
+        },
+    );
 
     // 4. Colour targets based on profile.
     // SH-055 — `lean_mrt` (Android): drop the `material` and `albedo` targets
@@ -959,10 +1058,6 @@ pub fn compile_material(
     } else {
         desc.vertex_buffers
     };
-    let shadow_fragment = super::material_shadow::ShadowRecipe::fragment_for(
-        &wgsl_tokens(desc.lazy_reactive_source.unwrap_or(&expanded)),
-        desc.bucket == Bucket::Cutout,
-    );
     let reactive_vertex_buffers = matches!(desc.profile, FragmentProfile::Translucent).then(|| {
         vertex_buffers
             .iter()
@@ -989,6 +1084,8 @@ pub fn compile_material(
         let label_owned = format!("{}{}", desc.label, label_suffix);
         super::vertex_formats::MeshPipelinePair::new(
             device,
+            &module,
+            &pipeline_layout,
             &gpu::RenderPipelineDescriptor {
                 label: Some(&label_owned),
                 layout: Some(&pipeline_layout),
@@ -1070,6 +1167,8 @@ pub fn compile_material(
     };
 
     Ok(MaterialPipeline {
+        uses_joint_palette,
+        skin_module,
         pipeline,
         reactive_pipeline: None,
         reactive_recipe,

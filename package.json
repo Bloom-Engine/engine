@@ -1779,6 +1779,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_material_figure",
+          "params": ["f64", "f64"],
+          "returns": "void"
+        },
+        {
           "name": "bloom_draw_material",
           "params": [
             "f64",
@@ -3351,6 +3356,13 @@
           "name": "bloom_set_ray_skin_turns",
           "params": [
             "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_skin_cor_min_pixels_per_metre",
+          "params": [
             "f64"
           ],
           "returns": "f64"

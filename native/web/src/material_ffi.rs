@@ -519,6 +519,19 @@ pub fn bloom_clear_all_post_passes() -> f64 {
 }
 
 #[wasm_bindgen]
+pub fn bloom_material_figure(handle: f64, begin: f64) {
+    let eng = engine();
+    if begin != 0.0 {
+        if let Some(model) = eng.models.get(handle) {
+            eng.renderer.cache_model_data(handle.to_bits(), model);
+        }
+        eng.renderer.begin_material_figure(handle.to_bits());
+    } else {
+        eng.renderer.end_material_figure(handle.to_bits());
+    }
+}
+
+#[wasm_bindgen]
 pub fn bloom_draw_material(
     material: f64,
     mesh_handle: f64,

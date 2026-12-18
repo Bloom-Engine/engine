@@ -201,6 +201,8 @@ impl EngineState {
 
         self.input.begin_frame();
         self.renderer.begin_frame_at(self.renderer_time());
+        // All submissions and split views must see one shader generation.
+        self.renderer.poll_material_hot_reload();
         self.frame_count += 1;
 
         // the frame's share of the loading models (`loadModelAsync`), before
@@ -261,7 +263,6 @@ impl EngineState {
             // the culler's readback belongs to another view's camera
             self.renderer.occlusion.set_has_consumers(false);
             self.profiler.end("scene_prepare");
-            self.renderer.poll_material_hot_reload();
             let t = self.renderer_time() as f32;
             let dt = self.delta_time as f32;
             self.renderer.scene_cover_before_full_frame();
@@ -302,11 +303,6 @@ impl EngineState {
             self.profiler.end("scene_prepare");
             #[cfg(feature = "models3d")]
             self.renderer.flush_virtual_model_draws(&self.scene);
-
-            // Phase 6 — drain hot-reload events and rebuild any
-            // material whose .wgsl file changed on disk. Cheap when
-            // nothing has changed (just a try_recv on an empty queue).
-            self.renderer.poll_material_hot_reload();
 
             // Sync material-system PerFrame + PerView UBOs with the
             // current clock + camera before dispatching any queued

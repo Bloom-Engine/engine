@@ -338,6 +338,10 @@ impl Renderer {
             let Some(info) = cmd.instance.as_ref() else {
                 continue;
             };
+            // a skinned figure's instances (#758) reach past the mesh's bounds: drawn whole
+            if cmd.skin.is_some() {
+                continue;
+            }
             let Some(count) = wants_cull(ms, info) else {
                 continue;
             };

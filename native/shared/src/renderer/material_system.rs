@@ -179,6 +179,7 @@ impl PerDrawSlot {
 pub type MaterialHandle = u32;
 
 pub struct MaterialDrawCommand {
+    pub(super) skin: Option<Box<super::cor_skin::MaterialDraw>>,
     pub material: MaterialHandle,
     pub mesh_handle: u64, // matches model_gpu_cache keys
     pub mesh_idx: usize,  // sub-mesh index within that cached model
@@ -303,6 +304,7 @@ pub struct MaterialSystem {
 
     // Compiled pipelines, indexed by MaterialHandle (1-based; 0 = invalid).
     pub pipelines: Vec<Option<MaterialPipeline>>,
+    pub(super) centers_enabled: bool,
     /// Stable material IDs consumed by GPU-driven passes. Kept parallel to
     /// `pipelines`; legacy handles remain the Tier C compatibility API.
     pub material_ids: Vec<MaterialId>,
@@ -791,6 +793,7 @@ impl MaterialSystem {
             layouts,
             pipeline_creation_count: 0,
             pipelines: Vec::new(),
+            centers_enabled: false,
             material_ids: Vec::new(),
             indirection,
             probe_visible: Vec::new(),
@@ -881,7 +884,11 @@ impl MaterialSystem {
             vertex_buffers: &[Vertex3D::desc()],
             wants_instancing,
         };
-        let pipeline = compile_material(device, &self.layouts, &desc)?;
+        let pipeline = if self.centers_enabled {
+            super::material_pipeline::compile_with_layout(device, &self.layouts, &desc, true)?
+        } else {
+            compile_material(device, &self.layouts, &desc)?
+        };
         let created = 1 + u64::from(pipeline.reflection_pipeline.is_some());
         self.pipeline_creation_count = self.pipeline_creation_count.saturating_add(created);
         self.pipelines.push(Some(pipeline));
@@ -1498,14 +1505,14 @@ impl MaterialSystem {
         _legacy_prev_mvp: [[f32; 4]; 4],
         tint: [f32; 4],
         skin_info: [u32; 4],
-    ) {
+    ) -> Option<&mut MaterialDrawCommand> {
         let idx = material as usize;
         if material == 0 || idx > self.pipelines.len() {
-            return;
+            return None;
         }
         let bucket = match self.pipelines[idx - 1].as_ref() {
             Some(p) => p.bucket,
-            None => return,
+            None => return None,
         };
 
         let slot = self.next_draw_slot;
@@ -1534,6 +1541,7 @@ impl MaterialSystem {
         self.per_draw_scratch.push(PerDrawSlot::new(per_draw));
 
         let cmd = MaterialDrawCommand {
+            skin: None,
             material,
             mesh_handle,
             mesh_idx,
@@ -1545,8 +1553,10 @@ impl MaterialSystem {
         };
         if bucket.is_translucent() {
             self.translucent_commands.push(cmd);
+            self.translucent_commands.last_mut()
         } else {
             self.commands.push(cmd);
+            self.commands.last_mut()
         }
     }
 
@@ -1578,14 +1588,14 @@ impl MaterialSystem {
         skin_info: [u32; 4],
         keep: f32,
         (origin, cull_margin): ([f32; 3], Option<f32>),
-    ) {
+    ) -> Option<&mut MaterialDrawCommand> {
         let idx = material as usize;
         if material == 0 || idx > self.pipelines.len() {
-            return;
+            return None;
         }
         let bucket = match self.pipelines[idx - 1].as_ref() {
             Some(p) => p.bucket,
-            None => return,
+            None => return None,
         };
 
         let slot = self.next_draw_slot;
@@ -1615,6 +1625,7 @@ impl MaterialSystem {
         self.per_draw_scratch.push(PerDrawSlot::new(per_draw));
 
         let cmd = MaterialDrawCommand {
+            skin: None,
             material,
             mesh_handle,
             mesh_idx,
@@ -1639,8 +1650,10 @@ impl MaterialSystem {
         };
         if bucket.is_translucent() {
             self.translucent_commands.push(cmd);
+            self.translucent_commands.last_mut()
         } else {
             self.commands.push(cmd);
+            self.commands.last_mut()
         }
     }
 
@@ -1685,10 +1698,14 @@ impl MaterialSystem {
         self.per_draw_pool = Some(pool);
     }
 
-    /// Bind group 3 for the draw in `slot`.
-    pub(super) fn bind_per_draw(&self, pass: &mut gpu::RenderPass<'_>, slot: usize) {
-        let offset = (slot * std::mem::size_of::<PerDrawSlot>()) as u32;
-        pass.set_bind_group(3, self.per_draw_bg.as_ref(), &[offset]);
+    pub(super) fn bind_per_draw(&self, pass: &mut gpu::RenderPass<'_>, cmd: &MaterialDrawCommand) {
+        let offset = (cmd.draw_slot * std::mem::size_of::<PerDrawSlot>()) as u32;
+        let group = cmd
+            .skin
+            .as_ref()
+            .and_then(|d| d.group.as_ref())
+            .or(self.per_draw_bg.as_ref());
+        pass.set_bind_group(3, group, &[offset]);
     }
 
     /// Upload this frame's per-draw uniforms. Once per frame (per view when
@@ -1782,7 +1799,7 @@ impl MaterialSystem {
         }
 
         // The material and vertex format (vertex_formats.rs) bound last.
-        let mut bound: Option<(MaterialHandle, super::VertexLayout)> = None;
+        let mut bound = None;
         for cmd in &self.commands {
             if !accept(cmd.material) {
                 continue;
@@ -1803,20 +1820,22 @@ impl MaterialSystem {
                 continue;
             }
             if let Some((mesh, lmin, lmax)) = mesh_fetch(cmd.mesh_handle, cmd.mesh_idx) {
-                if bound != Some((cmd.material, mesh.layout)) {
+                let shader = cmd.skin_module();
+                let key = (cmd.material, mesh.layout, shader.is_some());
+                if bound != Some(key) {
                     let pipeline = if use_reflection_pipeline {
                         mat.reflection_pipeline.as_ref().unwrap_or(&mat.pipeline)
                     } else {
                         &mat.pipeline
                     };
-                    pass.set_pipeline(pipeline.get(mesh.layout));
+                    pass.set_pipeline(pipeline.draw(mesh.layout, shader));
                     pass.set_bind_group(0, &self.per_frame_bg, &[]);
                     pass.set_bind_group(1, per_view_bg, &[]);
                     pass.set_bind_group(2, self.per_material_bg_for(cmd.material), &[]);
-                    bound = Some((cmd.material, mesh.layout));
+                    bound = Some(key);
                 }
-                self.bind_per_draw(pass, cmd.draw_slot);
-                pass.set_vertex_buffer(0, mesh.vertex.slice(..));
+                self.bind_per_draw(pass, cmd);
+                pass.set_vertex_buffer(0, cmd.material_vertex(mesh.vertex).slice(..));
                 super::vertex_formats::bind_skin_zero(
                     pass,
                     mesh.layout,
@@ -1843,7 +1862,7 @@ impl MaterialSystem {
                     instance_range,
                     planes,
                     lod_eye,
-                    (lmin, lmax),
+                    self.instance_bounds(cmd, (lmin, lmax)),
                 );
             }
         }
@@ -2008,7 +2027,8 @@ impl MaterialSystem {
         let mut last_material = None;
         for cmd in &self.translucent_commands {
             if let Some(mesh) = mesh_fetch(cmd.mesh_handle, cmd.mesh_idx) {
-                let key = (cmd.material, mesh.layout);
+                let shader = cmd.skin_module();
+                let key = (cmd.material, mesh.layout, shader.is_some());
                 let bind_material_state = last_material != Some(key);
                 if self.dispatch_translucent_command(pass, cmd, mesh, false, bind_material_state) {
                     last_material = Some(key);

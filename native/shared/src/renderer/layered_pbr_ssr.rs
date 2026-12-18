@@ -22,7 +22,7 @@ pub(crate) struct SceneIridescenceSsrResources {
 }
 
 impl SceneIridescenceSsrResources {
-    fn metadata_pipeline(&self, secondary_uv: bool, layout: VertexLayout) -> &gpu::RenderPipeline {
+    fn metadata_pipeline(&self, secondary_uv: bool, layout: VertexLayout) -> &LazyRenderPipeline {
         if secondary_uv {
             self.uv1_metadata_pipeline.get(layout)
         } else {
@@ -133,8 +133,8 @@ fn iridescence_ssr_shader_source(base_ssr_shader: &str) -> String {
 
 fn create_metadata_pipeline(
     device: &gpu::Device,
-    layout: &gpu::PipelineLayout,
-    shader: &gpu::ShaderModule,
+    layout: &cor_pipeline::Layout,
+    shader: &cor_pipeline::Shader,
     secondary_uv: bool,
     label: &'static str,
 ) -> MeshPipelines {
@@ -142,8 +142,10 @@ fn create_metadata_pipeline(
     if secondary_uv {
         buffers.push(secondary_uv_desc());
     }
-    MeshPipelines::lazy(
+    MeshPipelines::skinnable(
         device,
+        shader,
+        layout,
         &gpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -294,9 +296,9 @@ impl Renderer {
             .as_ref()
             .expect("layered scene resources initialized")
             .material_layout;
-        let metadata_layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let metadata_layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("iridescence_ssr_metadata_pipeline_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -305,21 +307,30 @@ impl Renderer {
                     Some(&self.joint_layout),
                 ],
                 immediate_size: 0,
-            });
+            },
+        );
         let scalar_source = iridescence_metadata_shader_source(SCENE_SHADER, false);
         let uv1_source = iridescence_metadata_shader_source(SCENE_SHADER, true);
-        let scalar_shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let scalar_shader = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(false)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("iridescence_ssr_metadata_shader"),
                 source: gpu::ShaderSource::Wgsl(scalar_source.into()),
-            });
-        let uv1_shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+            },
+        );
+        let uv1_shader = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(true)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("iridescence_ssr_metadata_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(uv1_source.into()),
-            });
+            },
+        );
         let scalar_metadata_pipeline = create_metadata_pipeline(
             &self.device,
             &metadata_layout,
@@ -452,6 +463,7 @@ impl Renderer {
             };
             let mesh_draw = self.morph.morph_vertex(mesh_draw, command);
             out.push(ImportedIridescenceDrawRef {
+                cor: mesh.skin_group(command),
                 uniforms: &self.model_uniform_bind_groups[command.uniform_slot],
                 material,
                 mesh: mesh_draw,
@@ -522,12 +534,16 @@ impl Renderer {
         let mut joint_page = 0;
         let mut current_uv1 = None;
         for draw in draws {
-            self.bind_joint_page(&mut pass, 3, draw.joint_offset, &mut joint_page);
+            self.bind_skin(&mut pass, draw.joint_offset, draw.cor, &mut joint_page);
             let uses_uv1 = draw.secondary_uv.is_some();
             let layout = draw.mesh.layout;
-            if current_uv1 != Some((uses_uv1, layout)) {
-                pass.set_pipeline(resources.metadata_pipeline(uses_uv1, layout));
-                current_uv1 = Some((uses_uv1, layout));
+            if current_uv1 != Some((uses_uv1, layout, draw.cor.is_some())) {
+                pass.set_pipeline(
+                    resources
+                        .metadata_pipeline(uses_uv1, layout)
+                        .for_skin(draw.cor.is_some()),
+                );
+                current_uv1 = Some((uses_uv1, layout, draw.cor.is_some()));
             }
             pass.set_bind_group(0, draw.uniforms, &[]);
             pass.set_bind_group(2, draw.material, &[]);

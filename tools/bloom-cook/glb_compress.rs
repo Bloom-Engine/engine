@@ -362,7 +362,7 @@ fn read_u32(bytes: &[u8], at: usize) -> Option<u32> {
 
 /// The JSON document, the binary chunk, and any further chunks verbatim
 /// (header included) so extension data survives the rewrite.
-fn split_glb(data: &[u8]) -> Result<(Value, &[u8], Vec<u8>), String> {
+pub(crate) fn split_glb(data: &[u8]) -> Result<(Value, &[u8], Vec<u8>), String> {
     if read_u32(data, 0) != Some(GLB_MAGIC) || read_u32(data, 4) != Some(2) {
         return Err("not a glTF 2.0 binary (.glb)".to_string());
     }
@@ -585,18 +585,7 @@ pub(crate) fn compress_glb(data: &[u8], flags: &[String]) -> Result<(Vec<u8>, St
         root["buffers"][0]["byteLength"] = Value::from(new_bin.len());
     }
 
-    let mut json = serde_json::to_vec(&root).map_err(|error| error.to_string())?;
-    json.resize(json.len().next_multiple_of(4), b' ');
-    let total = 12 + 8 + json.len() + 8 + new_bin.len() + other_chunks.len();
-    let mut out = Vec::with_capacity(total);
-    for value in [GLB_MAGIC, 2, total as u32, json.len() as u32, CHUNK_JSON] {
-        out.extend_from_slice(&value.to_le_bytes());
-    }
-    out.extend_from_slice(&json);
-    out.extend_from_slice(&(new_bin.len() as u32).to_le_bytes());
-    out.extend_from_slice(&CHUNK_BIN.to_le_bytes());
-    out.extend_from_slice(&new_bin);
-    out.extend_from_slice(&other_chunks);
+    let out = assemble(&root, &new_bin, &other_chunks, false)?;
 
     let report = format!(
         "{} image(s) compressed, {} -> {} bytes, {} content hash(es)\n{}",
@@ -607,6 +596,38 @@ pub(crate) fn compress_glb(data: &[u8], flags: &[String]) -> Result<(Vec<u8>, St
         notes.join("\n")
     );
     Ok((out, report))
+}
+
+pub(crate) fn assemble_glb(
+    root: &Value,
+    new_bin: &[u8],
+    other_chunks: &[u8],
+) -> Result<Vec<u8>, String> {
+    assemble(root, new_bin, other_chunks, true)
+}
+
+fn assemble(
+    root: &Value,
+    new_bin: &[u8],
+    other_chunks: &[u8],
+    checked: bool,
+) -> Result<Vec<u8>, String> {
+    let mut json = serde_json::to_vec(root).map_err(|error| error.to_string())?;
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let total = 12 + 8 + json.len() + 8 + new_bin.len() + other_chunks.len();
+    if checked {
+        u32::try_from(total).map_err(|_| "GLB exceeds 4 GiB")?;
+    }
+    let mut out = Vec::with_capacity(total);
+    for value in [GLB_MAGIC, 2, total as u32, json.len() as u32, CHUNK_JSON] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.extend_from_slice(&json);
+    out.extend_from_slice(&(new_bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+    out.extend_from_slice(new_bin);
+    out.extend_from_slice(other_chunks);
+    Ok(out)
 }
 
 pub(crate) fn compress_glb_command(
