@@ -165,7 +165,6 @@ impl Renderer {
         if meshes.is_empty() {
             return false;
         }
-        self.upload_model_meshes(handle, &meshes, &transforms, true);
         // Keep one pose per figure even when only linear levels are resident.
         if skipped_centers {
             self.cor
@@ -173,6 +172,7 @@ impl Renderer {
                 .models
                 .insert(handle);
         }
+        self.upload_model_meshes(handle, &meshes, &transforms, true);
         self.skin_lod
             .models
             .insert(handle, std::sync::Arc::new(lod));

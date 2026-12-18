@@ -435,6 +435,13 @@ impl MorphPass {
             .get(&(handle, joint_offset.max(0.0) as u32, mesh_idx))
     }
 
+    pub(super) fn has_targets(&self, handle: u64, index: usize) -> bool {
+        self.meshes
+            .get(&handle)
+            .and_then(|meshes| meshes.get(index))
+            .is_some_and(Option::is_some)
+    }
+
     pub(super) fn forget_model(&mut self, cache_handle: u64) {
         self.meshes.remove(&cache_handle);
         self.instances.retain(|k, _| k.1 != cache_handle);

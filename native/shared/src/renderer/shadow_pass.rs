@@ -63,6 +63,46 @@ pub(crate) struct ShadowDrawEntry {
 }
 
 impl ShadowDrawEntry {
+    pub(super) fn cached_skin(
+        cmd: &CachedModelDraw,
+        mesh: &GpuMesh,
+        draw: &MeshDrawRef<'_>,
+        vb_idx: usize,
+        cutout_idx: i32,
+        nonce: u64,
+    ) -> Option<Self> {
+        if !cmd.skinned {
+            return None;
+        }
+        // Rigid parts can morph too. Packed vertices need the rigid pipeline.
+        let (wmin, wmax) = cmd
+            .bounds_override
+            .unwrap_or(([1.0, 1.0, 1.0], [-1.0, -1.0, -1.0]));
+        Some(ShadowDrawEntry {
+            vb_idx,
+            layout: draw.layout,
+            ib_idx: vb_idx,
+            index_start: draw.first_index,
+            index_count: draw.index_count,
+            base_vertex: draw.base_vertex,
+            transform: cmd.model,
+            wmin,
+            wmax,
+            cutout_idx,
+            cor: mesh.skin_group(cmd).cloned(),
+            skinned: draw.layout == VertexLayout::Full96,
+            sig: nonce,
+            dynamic: true,
+            joint_offset: cmd.joint_offset,
+            foliage: 0.0,
+            gpu_opaque_shared: false,
+            gpu_index_start: draw.first_index,
+            gpu_base_vertex: draw.base_vertex,
+            key: 0,
+            local_cast: cmd.local_cast,
+        })
+    }
+
     pub(super) fn kind(&self) -> u8 {
         if self.skinned {
             2 + u8::from(self.cor.is_some()) + 2 * u8::from(self.cutout_idx >= 0)
@@ -152,10 +192,28 @@ pub(super) struct Plan<'a> {
 }
 
 impl Renderer {
-    /// The shadow pipeline of a caster of `kind` (0 opaque, 1 cutout, 2
-    /// skinned) whose vertex buffer holds `layout`. Skinned casters are
-    /// always 96-byte.
-    fn shadow_caster_pipeline(&self, kind: u8, layout: VertexLayout) -> &gpu::RenderPipeline {
+    pub(super) fn cached_cutout<'a>(
+        &self,
+        cmd: &CachedModelDraw,
+        mesh: &'a GpuMesh,
+        cutouts: &mut Vec<&'a gpu::BindGroup>,
+    ) -> i32 {
+        let Some(bg) = &mesh.shadow_cutout_bg else {
+            return -1;
+        };
+        // Ordinary skinned figures have always cast solid silhouettes.
+        if cmd.skinned && !self.has_centers(cmd.cache_handle) {
+            return -1;
+        }
+        cutouts.push(bg);
+        (cutouts.len() - 1) as i32
+    }
+
+    pub(super) fn shadow_caster_pipeline(
+        &self,
+        kind: u8,
+        layout: VertexLayout,
+    ) -> &gpu::RenderPipeline {
         caster_pipeline(&self.shadow_map, kind, layout)
     }
 
@@ -660,44 +718,11 @@ impl Renderer {
                         let vb_idx = shadow_vbs.len();
                         shadow_vbs.push(draw.vertex);
                         shadow_ibs.push(draw.index);
-                        // Cutout foliage → alpha-tested shadow pipeline.
-                        let cutout_idx = match &mesh.shadow_cutout_bg {
-                            Some(bg) => {
-                                let i = cutout_bgs.len();
-                                cutout_bgs.push(bg);
-                                i as i32
-                            }
-                            None => -1,
-                        };
-                        if cmd.skinned && !mesh.joint_bounds.is_empty() {
-                            // Sentinel bounds (min > max) when the submit-time
-                            // AABB was empty → uncullable, never lost.
-                            let (wmin, wmax) = cmd
-                                .bounds_override
-                                .unwrap_or(([1.0, 1.0, 1.0], [-1.0, -1.0, -1.0]));
-                            shadow_nodes.push(ShadowDrawEntry {
-                                vb_idx,
-                                layout: draw.layout,
-                                ib_idx: vb_idx,
-                                index_start: draw.first_index,
-                                index_count: draw.index_count,
-                                base_vertex: draw.base_vertex,
-                                transform: cmd.model,
-                                wmin,
-                                wmax,
-                                cutout_idx,
-                                cor: mesh.skin_group(cmd).cloned(),
-                                skinned: true,
-                                sig: nonce,
-                                dynamic: true,
-                                joint_offset: cmd.joint_offset,
-                                foliage: 0.0,
-                                gpu_opaque_shared: false,
-                                gpu_index_start: draw.first_index,
-                                gpu_base_vertex: draw.base_vertex,
-                                key: 0,
-                                local_cast: cmd.local_cast,
-                            });
+                        let cutout_idx = self.cached_cutout(cmd, mesh, &mut cutout_bgs);
+                        if let Some(entry) = ShadowDrawEntry::cached_skin(
+                            cmd, mesh, &draw, vb_idx, cutout_idx, nonce,
+                        ) {
+                            shadow_nodes.push(entry);
                         } else {
                             // Only sway the shadow if the game asked for it AND there is
                             // room in the dynamic-caster budget.
@@ -825,8 +850,11 @@ impl Renderer {
                             wmin,
                             wmax,
                             cutout_idx,
-                            cor: skin.and_then(|s| mesh.cor_group(s.offset)).cloned(),
-                            skinned: skin.is_some(),
+                            cor: skin
+                                .filter(|_| !mesh.joint_bounds.is_empty())
+                                .and_then(|s| mesh.cor_group(s.offset))
+                                .cloned(),
+                            skinned: skin.is_some() && !mesh.joint_bounds.is_empty(),
                             sig: if skin.is_some() {
                                 nonce
                             } else {

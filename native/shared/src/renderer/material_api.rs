@@ -375,10 +375,9 @@ impl Renderer {
             mat4_scale(IDENTITY_MAT4, [scale, scale, scale]),
         );
         let mvp = mat4_multiply(self.current_vp_matrix, model);
-        let Ok(figure) = self.material_figure(material, mesh_handle, mesh_idx, &model, 0) else {
+        let Ok(skin) = self.material_figure(material, mesh_handle, mesh_idx, &model, 0) else {
             return;
         };
-        let skin = self.material_skin(material, mesh_handle, mesh_idx, figure);
         let offset = skin
             .as_ref()
             .map_or(0, |d| joint_pages::joint_offset_in_page(d.offset) as u32);
@@ -412,11 +411,10 @@ impl Renderer {
             return;
         };
         let mvp = self.current_vp_matrix;
-        let Ok(figure) = self.material_figure(material, mesh_handle, mesh_idx, &IDENTITY_MAT4, 0)
+        let Ok(skin) = self.material_figure(material, mesh_handle, mesh_idx, &IDENTITY_MAT4, 0)
         else {
             return;
         };
-        let skin = self.material_skin(material, mesh_handle, mesh_idx, figure);
         let offset = skin
             .as_ref()
             .map_or(0, |d| joint_pages::joint_offset_in_page(d.offset) as u32);
@@ -471,7 +469,7 @@ impl Renderer {
         };
         let model = IDENTITY_MAT4;
         let mvp = self.current_vp_matrix;
-        let Ok(figure) = self.material_figure(
+        let Ok(skin) = self.material_figure(
             material,
             mesh_handle,
             mesh_idx,
@@ -480,7 +478,6 @@ impl Renderer {
         ) else {
             return;
         };
-        let skin = self.material_skin(material, mesh_handle, mesh_idx, figure);
         let offset = skin
             .as_ref()
             .map_or(0, |d| joint_pages::joint_offset_in_page(d.offset) as u32);

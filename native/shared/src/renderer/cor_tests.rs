@@ -181,3 +181,17 @@ fn cor_bounds_enclose_both_poses() {
         }
     }
 }
+
+#[test]
+fn cor_web_single_clip_stages_only_joints() {
+    let body = include_str!("../../../web/src/material_ffi.rs")
+        .split_once("pub fn bloom_update_model_animation(")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    assert!(body.contains(".update_model_animation("));
+    assert!(body.contains(".set_joint_matrices_scaled("));
+    assert!(!body.contains("morph"));
+}

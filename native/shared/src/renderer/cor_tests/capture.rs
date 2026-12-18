@@ -965,7 +965,8 @@ fn cor_vertex_recipes_compile() {
     let Some(r) = renderer(false) else { return };
     for recipe in [
         V::Scene,
-        V::Fabric,
+        V::Fabric(false),
+        V::Fabric(true),
         V::Skin,
         V::Light,
         V::Hair,
@@ -1161,29 +1162,57 @@ fn cor_curvature_sees_centimetre_scale() {
 }
 
 #[test]
-fn cor_masked_shadow_discards_transparent_half() {
+fn cor_masked_shadow_keeps_ordinary_silhouette() {
+    check_masked_shadow(false);
+}
+
+#[test]
+fn cor_masked_shadow_follows_base_texture_offset() {
+    check_masked_shadow(true);
+}
+
+fn check_masked_shadow(transformed: bool) {
     let Some(mut r) = renderer(false) else { return };
     let mut fixture = cylinder(16, 5);
     let mut verts = fixture.vertices.to_vertices();
     for v in &mut verts {
-        v.color[3] = if v.position[1] > 0. { 1. } else { 0. };
+        if transformed {
+            v.uv = [if v.position[1] > 0. { 0.25 } else { 0.75 }, 0.5];
+        } else {
+            v.color[3] = if v.position[1] > 0. { 1. } else { 0. };
+        }
+    }
+    if transformed {
+        fixture.texture_idx =
+            Some(r.register_texture(2, 1, &[255, 255, 255, 0, 255, 255, 255, 255]));
+        fixture.texture_params.transforms[0].row_0[2] = 0.5;
     }
     let centers = fixture.vertices.cor.clone();
     fixture.vertices = verts.into();
     fixture.vertices.cor = centers;
     fixture.alpha_mode = MaterialAlphaMode::Mask;
     fixture.alpha_cutoff = 0.5;
-    for cor in [false, true] {
-        cache(&mut r, &fixture, cor);
+    let mut linear = fixture.clone();
+    linear.vertices.cor = None;
+    r.cache_model_if_static(1, &[linear.clone()]);
+    r.cache_model_if_static(2, &[fixture, linear]);
+    for (flagged, index, kind) in [(true, 0, 5), (true, 1, 4), (false, 0, 2)] {
         stage(
             &mut r,
-            cor,
+            flagged,
             [mat4_translate(IDENTITY_MAT4, [0., 0., 0.5]); 2],
         );
         let depth = texture(&r, 64, 64, gpu::TextureFormat::Depth32Float);
         let view = depth.create_view(&Default::default());
         let mut enc = r.device.create_command_encoder(&Default::default());
-        let m = mesh(&r, cor);
+        let cmd = &r.model_draw_commands[index];
+        let m = &r.model_gpu_cache[&cmd.cache_handle].as_ref().unwrap()[index];
+        let geo = r.gpu_driven.mesh_draw(&m.geometry, m.index_count);
+        let mut cutouts = Vec::new();
+        let mask = r.cached_cutout(cmd, m, &mut cutouts);
+        let entry = shadow_pass::ShadowDrawEntry::cached_skin(cmd, m, &geo, 0, mask, 1).unwrap();
+        assert_eq!(entry.kind(), kind);
+        assert_eq!(cutouts.len(), usize::from(flagged));
         {
             let mut pass = enc.begin_render(&gpu::RenderTargets {
                 label: None,
@@ -1195,10 +1224,12 @@ fn cor_masked_shadow_discards_transparent_half() {
                     gpu::StoreOp::Store,
                 )),
             });
-            pass.set_pipeline(r.shadow_map.pipeline_skinned_cutout.for_skin(cor));
-            bind(&r, &mut pass, true, cor);
-            pass.set_bind_group(2, m.shadow_cutout_bg.as_ref().unwrap(), &[]);
-            pass.draw_indexed(0..m.index_count, 0, 0..1);
+            pass.set_pipeline(r.shadow_caster_pipeline(entry.kind(), entry.layout));
+            pass.set_bind_group(0, &r.shadow_map.uniform_bind_group, &[0]);
+            entry.bind_caster(&mut pass, r.joint_page_bind_groups(), &cutouts);
+            pass.set_vertex_buffer(0, geo.vertex.slice(..));
+            pass.set_index_buffer(geo.index.slice(..), geo.index.format());
+            pass.draw_indexed(geo.index_range(), geo.base_vertex, 0..1);
         }
         let copy = r.record_quality_texture(
             &mut enc,
@@ -1213,12 +1244,12 @@ fn cor_masked_shadow_discards_transparent_half() {
         let at = |y: usize| {
             bytemuck::pod_read_unaligned::<f32>(&bytes[4 * (64 * y + 32)..4 * (64 * y + 33)])
         };
-        assert!(
-            at(16) < 0.9 && at(48) == 1.,
-            "cor={cor} depths {} {}",
-            at(16),
-            at(48)
-        );
+        assert!(at(16) < 0.9);
+        if flagged {
+            assert_eq!(at(48), 1.);
+        } else {
+            assert!(at(48) < 0.9);
+        }
     }
 }
 
@@ -1261,4 +1292,130 @@ fn cor_omitted_fine_level_keeps_material_pose_without_center_buffers() {
     );
     cache(&mut r, &cylinder(8, 5), true);
     assert!(r.material_system.centers_enabled);
+}
+
+#[test]
+fn cor_zero_scale_shares_one_scoped_pose() {
+    let Some(mut r) = renderer(false) else { return };
+    cache(&mut r, &cylinder(8, 5), true);
+    let mat = r.compile_material(SKIN_MATERIAL).unwrap();
+    let a = [IDENTITY_MAT4; 2];
+    let b = [rotation(1, 80.); 2];
+    let probe = |r: &mut Renderer| r.draw_model_cached_skinned(2, [0.; 3], 0., [1.; 4]);
+    for first in [true, false] {
+        r.begin_frame();
+        r.set_joint_matrices(&a);
+        r.set_joint_matrices(&b);
+        assert!(r.begin_material_figure(2));
+        if first {
+            probe(&mut r);
+        }
+        r.submit_material_draw(mat, 2, 0, [0.; 3], 1., [1.; 4]);
+        if !first {
+            probe(&mut r);
+        }
+        r.end_material_figure(2);
+        assert_eq!(r.pending_skin_groups.len(), 1);
+        assert_eq!(r.frame_joint_data, a);
+        assert!(r.model_draw_commands.is_empty());
+        r.draw_model_cached_skinned(2, [0.; 3], 1., [1.; 4]);
+        assert_eq!(&r.frame_joint_data[2..], &b);
+        r.flush_joint_matrices();
+    }
+    r.begin_frame();
+    r.set_joint_matrices(&a);
+    r.set_joint_matrices(&b);
+    probe(&mut r);
+    r.draw_model_cached_skinned(2, [0.; 3], 1., [1.; 4]);
+    assert_eq!(r.frame_joint_data, b);
+}
+
+fn rigid_morph(body: &MeshData) -> MeshData {
+    let mut rigid = body.clone();
+    let mut verts = rigid.vertices.to_vertices();
+    for v in &mut verts {
+        v.joints = [0.; 4];
+        v.weights = [0.; 4];
+    }
+    let count = verts.len();
+    rigid.vertices = verts.into();
+    let mut builder = crate::morph_targets::MorphTargetsBuilder::new(count);
+    builder.add_target(0, Some(&vec![[2., 0., 0.]; count]), None, None, |_, d| d);
+    rigid.morph = Some(Arc::new(
+        builder.build(Arc::new(vec!["width".into()])).unwrap(),
+    ));
+    rigid
+}
+
+#[test]
+fn cor_rigid_morph_uses_its_own_figure_in_either_order() {
+    let Some(mut r) = renderer(false) else { return };
+    let body = cylinder(8, 5);
+    let rigid = rigid_morph(&body);
+    r.cache_model_if_static(7, &[rigid.clone(), body.clone()]);
+    r.cache_model_if_static(8, &[body, rigid]);
+    let mat = r.compile_material(SKIN_MATERIAL).unwrap();
+    r.begin_frame();
+    for key in 1..=4 {
+        r.set_joint_matrices(&[IDENTITY_MAT4; 2]);
+        r.stage_morph_weights(key, &[key as f32 * 0.25]);
+    }
+    for handle in [7, 7, 8, 8] {
+        for i in 0..2 {
+            r.submit_material_draw(mat, handle, i, [0.; 3], 1., [1.; 4]);
+        }
+    }
+    r.flush_joint_matrices();
+    for (figure, index) in [0, 0, 1, 1].into_iter().enumerate() {
+        let cmd = &r.material_system.commands[figure * 2 + index];
+        let offset = (figure * 2) as f32;
+        assert!(r
+            .morph
+            .vertex_buffer(cmd.mesh_handle, offset, index)
+            .is_some());
+        let m = &r.model_gpu_cache[&cmd.mesh_handle].as_ref().unwrap()[index];
+        let base = r.gpu_driven.mesh_draw(&m.geometry, m.index_count).vertex;
+        let draw = cmd.skin.as_ref().unwrap();
+        assert_eq!(draw.offset, offset);
+        assert!(std::ptr::eq(
+            cmd.material_vertex(base),
+            draw.vertex.as_ref().unwrap()
+        ));
+        assert!(cmd.skin_module().is_none());
+    }
+}
+
+#[test]
+fn cor_rigid_morph_shadow_keeps_whole_figure_dynamic() {
+    let Some(mut r) = renderer(false) else { return };
+    for flagged in [true, false] {
+        let mut body = cylinder(8, 5);
+        if !flagged {
+            body.vertices.cor = None;
+        }
+        let rigid = rigid_morph(&body);
+        let id = handle(flagged);
+        r.cache_model_if_static(id, &[body, rigid]);
+        for nonce in 1..=2 {
+            r.begin_frame();
+            r.set_joint_matrices(&[IDENTITY_MAT4; 2]);
+            r.stage_morph_weights(id, &[0.5 * nonce as f32]);
+            r.draw_model_cached_skinned(id, [0.; 3], 1., [1.; 4]);
+            r.flush_joint_matrices();
+            let cmd = &r.model_draw_commands[1];
+            let m = &r.model_gpu_cache[&id].as_ref().unwrap()[1];
+            let geo = r
+                .morph
+                .morph_vertex(r.gpu_driven.mesh_draw(&m.geometry, m.index_count), cmd);
+            let entry =
+                shadow_pass::ShadowDrawEntry::cached_skin(cmd, m, &geo, 0, -1, nonce).unwrap();
+            assert!(entry.dynamic);
+            assert_eq!(entry.sig, nonce);
+            assert_eq!(Some((entry.wmin, entry.wmax)), cmd.bounds_override);
+            assert!(entry.wmax[0] > 2.);
+            if !flagged {
+                assert_eq!(entry.kind(), 2);
+            }
+        }
+    }
 }

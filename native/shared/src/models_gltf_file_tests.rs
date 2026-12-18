@@ -917,3 +917,47 @@ fn cor_levels_gate_stored_and_computed_centers() {
     }
     assert_eq!(cor::FALLBACKS.get(), 4);
 }
+
+#[test]
+fn cor_shared_levels_and_proxies_follow_placement_joints() {
+    use serde_json::json;
+    let bytes = edit_skin_lod_glb(Some(true), |doc| {
+        doc["skins"] = json!([
+            {"joints":[0,5],"extras":{"bloomCenterOfRotation":true}},
+            {"joints":[5,0],"extras":{"bloomCenterOfRotation":true}}
+        ]);
+        doc["nodes"][2]["skin"] = json!(1);
+        doc["nodes"][0]["children"] = json!([1, 2, 3, 4, 5, 6]);
+        doc["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .extend([json!({}), json!({"mesh":1,"skin":1})]);
+        doc["materials"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"_ray_proxy"}));
+        doc["meshes"][0]["primitives"][0]["material"] = json!(3);
+    });
+    for model in loaded(&bytes) {
+        let mut checked = 0;
+        for (mesh, source) in model.meshes.iter().zip(&model.mesh_sources) {
+            let src = source.as_ref().unwrap();
+            if src.mesh_index > 1 {
+                continue;
+            }
+            assert_eq!(
+                mesh.vertices.cor.is_some(),
+                src.mesh_index == 0 && src.primitive_index != 0
+            );
+            assert_eq!(
+                mesh.vertices.joint(0)[0],
+                src.placement_index as f32,
+                "mesh {} primitive {}",
+                src.mesh_index,
+                src.primitive_index
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 8);
+    }
+}

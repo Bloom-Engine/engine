@@ -1161,7 +1161,7 @@ impl Renderer {
             &self.device,
             self.material_system
                 .centers_enabled
-                .then_some(cor_pipeline::Vertex::Fabric),
+                .then_some(cor_pipeline::Vertex::Fabric(way == Level2::Between)),
             gpu::ShaderModuleDescriptor {
                 label: Some("fabric_material_shader"),
                 source: gpu::ShaderSource::Wgsl(code.into()),
@@ -1188,7 +1188,7 @@ impl Renderer {
 
 /// A level 2 `source` that mixes level 1 in, by the draw's `misc.z`: it comes to the fragment as
 /// `sheet`, which is a plant's and no skinned draw sets.
-fn blended(source: &str) -> String {
+pub(super) fn blended(source: &str) -> String {
     let source = replace_once(
         source,
         "const FABRIC_BLEND: bool = false;",
@@ -1595,6 +1595,16 @@ mod cost_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cor_fabric_passes_the_weave_blend_to_the_fragment() {
+        assert!((fine_at(2.35) - 0.5).abs() < 1e-6);
+        for blend in [false, true] {
+            let code = cor_pipeline::Vertex::Fabric(blend).source();
+            assert_eq!(code.contains("o.sheet = u.misc.z;"), blend);
+            assert_eq!(code.contains("fabric_fine = in.sheet;"), blend);
+        }
+    }
 
     #[test]
     fn the_fabric_uniform_matches_the_shader() {

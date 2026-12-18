@@ -200,7 +200,7 @@ pub fn evaluate_single(clip: &AnimationData, time: f32, mixer: &mut crate::model
     mixer.morph.clip = sample_clip(clip, time, n).0;
 }
 
-/// Keep the joint and morph queues in step on both native and web.
+/// Native single-clip draws stage morphs with their pose.
 pub fn sample_and_stage(
     models: &mut ModelManager,
     renderer: &mut crate::renderer::Renderer,
@@ -229,8 +229,7 @@ pub fn sample_and_stage(
 }
 
 /// After an animation update has staged the instance's pose: stage its
-/// morph weights with it (`Renderer::stage_morph_weights`). Every FFI that
-/// poses an instance calls this right after `set_joint_matrices_*`.
+/// morph weights with it (`Renderer::stage_morph_weights`).
 pub fn stage_weights(
     models: &mut ModelManager,
     renderer: &mut crate::renderer::Renderer,

@@ -869,15 +869,6 @@ impl Renderer {
             .get(&handle_bits)
             .and_then(Option::as_ref)
             .map_or(0, Vec::len);
-        // A probe or missing model must leave the next draw its own pose.
-        if scale == 0.0 || mesh_count == 0 {
-            self.morph.pop_group();
-            drop_staged_pose(
-                &mut self.pending_skin_groups,
-                &mut self.pending_skin_groups_prev,
-            );
-            return;
-        }
         let flagged = self.has_centers(handle_bits);
         let scoped = if flagged {
             let Ok(pose) = self.scoped_model_pose(handle_bits, mesh_count) else {
@@ -887,6 +878,17 @@ impl Renderer {
         } else {
             None
         };
+        // A scoped probe already shares the figure's pose.
+        if scale == 0.0 || mesh_count == 0 {
+            if scoped.is_none() {
+                self.morph.pop_group();
+                drop_staged_pose(
+                    &mut self.pending_skin_groups,
+                    &mut self.pending_skin_groups_prev,
+                );
+            }
+            return;
+        }
         let (joint_offset, end, pose_key, bases) = if let Some((figure, key, bases)) = scoped {
             (figure.offset, figure.end, key, Some(bases))
         } else {

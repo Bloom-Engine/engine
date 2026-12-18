@@ -9,7 +9,7 @@ pub(crate) enum Vertex {
     Layered(bool),
     Refractive(bool),
     LayeredRefractive(bool),
-    Fabric,
+    Fabric(bool),
     Skin,
     Light,
     Hair,
@@ -19,7 +19,7 @@ pub(crate) enum Vertex {
 }
 
 impl Vertex {
-    pub(super) fn module(self, device: &gpu::Device) -> gpu::ShaderModule {
+    pub(super) fn source(self) -> String {
         use Vertex::*;
         let (source, kind) = match self {
             Scene => (SCENE_SHADER.to_owned(), Kind::Scene),
@@ -46,10 +46,19 @@ impl Vertex {
                 ),
                 Kind::Scene,
             ),
-            Fabric => (
-                fabric_layer::fabric_shader_source(SCENE_SHADER, false, 0),
-                Kind::Scene,
-            ),
+            Fabric(blend) => {
+                let source = fabric_layer::fabric_shader_source(
+                    SCENE_SHADER,
+                    false,
+                    if blend { 2 } else { 0 },
+                );
+                let source = if blend {
+                    fabric_layer::blended(&source)
+                } else {
+                    source
+                };
+                (source, Kind::Scene)
+            }
             Skin => (skin_profile::skin_shader_source(SCENE_SHADER), Kind::Scene),
             Light => (strand_light::light_shader(SCENE_SHADER), Kind::Scene),
             Hair => (strand_light::hair_shader(SCENE_SHADER), Kind::Scene),
@@ -64,9 +73,13 @@ impl Vertex {
             ),
             Material => unreachable!("materials supply their own vertex module"),
         };
+        cor_shader::specialize(&source, kind)
+    }
+
+    pub(super) fn module(self, device: &gpu::Device) -> gpu::ShaderModule {
         device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("cor_vertex"),
-            source: gpu::ShaderSource::Wgsl(cor_shader::specialize(&source, kind).into()),
+            source: gpu::ShaderSource::Wgsl(self.source().into()),
         })
     }
 }

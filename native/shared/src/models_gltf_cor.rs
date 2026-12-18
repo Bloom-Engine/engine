@@ -176,7 +176,7 @@ fn compute(
 pub fn cook_cor(gltf: &gltf::Gltf, bin: &[u8], all: bool) -> Result<Vec<CorPrimitive>, String> {
     let levels = skin_lod::levels(gltf, None).ok_or("invalid extras.skin_lod")?;
     let selected = Skins::new(gltf, &levels, all);
-    if selected.0.is_empty() {
+    if selected.centers.is_empty() {
         return Ok(Vec::new());
     }
     if !matches!(
@@ -265,30 +265,38 @@ fn streams(
 }
 
 // A mesh can be placed with more than one skin.
-pub(super) struct Skins(HashMap<usize, HashSet<usize>>);
+pub(super) struct Skins {
+    affected: HashSet<usize>,
+    centers: HashMap<usize, HashSet<usize>>,
+}
 
 impl Skins {
     pub(super) fn new(gltf: &gltf::Gltf, levels: &skin_lod::Levels, all: bool) -> Self {
         let counts: Vec<_> = gltf.skins().map(|s| level_count(&s, all)).collect();
-        let mut selected = HashMap::<usize, HashSet<usize>>::new();
+        let mut affected = HashSet::new();
+        let mut centers = HashMap::<usize, HashSet<usize>>::new();
         if counts.iter().any(|&count| count > 0) {
             for node in gltf.nodes() {
                 let (Some(mesh), Some(skin)) = (node.mesh(), node.skin()) else {
                     continue;
                 };
+                if counts[skin.index()] == 0 {
+                    continue;
+                }
+                affected.insert(mesh.index());
                 if levels.mesh_level(mesh.index()) < counts[skin.index()] {
-                    selected
+                    centers
                         .entry(mesh.index())
                         .or_default()
                         .insert(skin.index());
                 }
             }
         }
-        Self(selected)
+        Self { affected, centers }
     }
 
     pub(super) fn uses_mesh(&self, mesh: usize) -> bool {
-        self.0.contains_key(&mesh)
+        self.centers.contains_key(&mesh)
     }
 
     pub(super) fn attach(
@@ -301,7 +309,7 @@ impl Skins {
         scale: f32,
         cancel: &AtomicBool,
     ) -> Option<()> {
-        if self.0.is_empty() {
+        if self.affected.is_empty() {
             return Some(());
         }
         let nodes: Vec<_> = gltf.nodes().map(|n| n.skin().map(|s| s.index())).collect();
@@ -320,22 +328,14 @@ impl Skins {
         }
         for mesh in gltf.meshes() {
             let m = mesh.index();
-            let Some(flags) = self.0.get(&m) else {
-                continue;
-            };
-            let instances = &by_mesh[m];
-            if !instances.iter().any(|(_, _, s)| flags.contains(s)) {
+            if !self.affected.contains(&m) {
                 continue;
             }
-            let streams = streams(&mesh, buffers, cancel)?;
-            let mut expanded = HashMap::new();
-            for &(i, primitive, skin) in instances {
-                let Some(stream) = streams.get(&primitive) else {
-                    continue;
-                };
-                let data = Arc::make_mut(&mut meshes[i]);
-                // The ordinary importer numbered this mesh for its first skin.
-                if Some(skin) != bones.mesh_skins[m] {
+            let instances = &by_mesh[m];
+            // Replacements and proxies use the same palette even without centres.
+            for &(i, _, skin) in instances {
+                if Some(skin) != bones.mesh_skins[m] && meshes[i].vertices.any_skin() {
+                    let data = Arc::make_mut(&mut meshes[i]);
                     let table = &bones.skins[skin];
                     let remap: HashMap<_, _> = bones.skins[bones.mesh_skins[m]?]
                         .iter()
@@ -350,9 +350,23 @@ impl Skins {
                     }
                     data.vertices = vertices.into();
                 }
+            }
+            let Some(flags) = self.centers.get(&m) else {
+                continue;
+            };
+            if !instances.iter().any(|(_, _, s)| flags.contains(s)) {
+                continue;
+            }
+            let streams = streams(&mesh, buffers, cancel)?;
+            let mut expanded = HashMap::new();
+            for &(i, primitive, skin) in instances {
                 if !flags.contains(&skin) {
                     continue;
                 }
+                let Some(stream) = streams.get(&primitive) else {
+                    continue;
+                };
+                let data = Arc::make_mut(&mut meshes[i]);
                 if let Some(centers) = expanded.get(&primitive) {
                     data.vertices.cor = Some(Arc::clone(centers));
                     continue;

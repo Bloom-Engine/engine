@@ -124,6 +124,7 @@ pub(super) struct State {
     pub models: std::collections::HashSet<u64>,
     pub figures: Vec<(u64, usize, usize)>,
     scopes: HashMap<u64, Scope>,
+    morph_offsets: Vec<Option<f32>>,
     #[cfg(test)]
     pub extracted: usize,
     #[cfg(test)]
@@ -162,7 +163,7 @@ impl Renderer {
     pub(super) fn flush_cor(&mut self) {
         let state = self.cor.as_mut().unwrap();
         state.scopes.clear();
-        if state.figures.is_empty() {
+        if state.figures.is_empty() && state.morph_offsets.is_empty() {
             return;
         }
         for &(handle, start, end) in &state.figures {
@@ -246,6 +247,7 @@ impl Renderer {
         }
         state.figures.clear();
         self.finish_cor_materials();
+        self.cor.as_mut().unwrap().morph_offsets.clear();
     }
 
     pub(super) fn draw_cor(&self, id: usize) -> Option<&gpu::BindGroup> {
@@ -288,6 +290,7 @@ struct Scope {
     pose: Option<Result<Figure, ()>>,
     key: Option<skin_lod::PoseKey>,
     morph_bases: Vec<f32>,
+    morph_slot: Option<usize>,
 }
 
 impl State {
@@ -301,7 +304,9 @@ impl State {
     }
 }
 
+#[derive(Default)]
 pub(super) struct MaterialDraw {
+    morph_slot: Option<usize>,
     pub shader: Option<gpu::ShaderModule>,
     pub offset: f32,
     pub bounds: Option<model_cache::Box3>,
@@ -376,6 +381,7 @@ impl Renderer {
             .is_some_and(|(c, last)| c == class && last < index)
         {
             scope.pose = None;
+            scope.morph_slot = None;
         }
         scope.last = None;
         scope.tile = Some((class, index));
@@ -402,14 +408,15 @@ impl Renderer {
         index: usize,
         model: &Matrix,
         instances: u32,
-    ) -> Result<Option<(Figure, Option<model_cache::Box3>)>, ()> {
+    ) -> Result<Option<Box<MaterialDraw>>, ()> {
         if !self.has_centers(handle) {
             return Ok(None);
         }
         let meshes = self.model_gpu_cache[&handle].as_ref().unwrap();
-        let count = meshes.len();
+        let mesh_count = meshes.len();
         let mesh = meshes.get(index).ok_or(())?;
-        let scope = self.cor.as_mut().unwrap().scopes.entry(handle).or_default();
+        let state = self.cor.as_mut().unwrap();
+        let scope = state.scopes.entry(handle).or_default();
         // An ordinary ascending primitive loop is one figure too.
         if !scope.explicit {
             scope.tile = None;
@@ -417,22 +424,38 @@ impl Renderer {
                 last < index && buffer == instances && placement == *model
             }) {
                 scope.pose = None;
+                scope.morph_slot = None;
             }
             scope.last = Some((index, instances, *model));
         }
         if mesh.joint_bounds.is_empty() {
-            return Ok(None);
+            if !self.morph.has_targets(handle, index) {
+                return Ok(None);
+            }
+            // A rigid accessory may arrive before the body takes the pose.
+            let slot = *scope.morph_slot.get_or_insert_with(|| {
+                let slot = state.morph_offsets.len();
+                state
+                    .morph_offsets
+                    .push(scope.pose.and_then(Result::ok).map(|p| p.offset));
+                slot
+            });
+            return Ok(Some(Box::new(MaterialDraw {
+                morph_slot: Some(slot),
+                ..Default::default()
+            })));
         }
         let pipeline = self
             .material_system
             .pipelines
-            .get_mut(material.wrapping_sub(1) as usize)
-            .and_then(Option::as_mut)
+            .get(material.wrapping_sub(1) as usize)
+            .and_then(Option::as_ref)
             .ok_or(())?;
         if !pipeline.uses_joint_palette {
             return Ok(None);
         }
-        let Some(figure) = self.scoped_pose(handle, count)? else {
+        let shader = mesh.cor.as_ref().and_then(|_| pipeline.skin_module.clone());
+        let Some(figure) = self.scoped_pose(handle, mesh_count)? else {
             return Ok(None);
         };
         let bounds = self.skinned_bounds(
@@ -442,7 +465,14 @@ impl Renderer {
             true,
             &Default::default(),
         );
-        Ok(Some((figure, bounds)))
+        #[cfg(test)]
+        count(3);
+        Ok(Some(Box::new(MaterialDraw {
+            shader,
+            offset: figure.offset,
+            bounds,
+            ..Default::default()
+        })))
     }
 
     fn scoped_pose(&mut self, handle: u64, count: usize) -> Result<Option<Figure>, ()> {
@@ -471,7 +501,11 @@ impl Renderer {
             }
             model_draw::StagedSkin::Dropped => Err(()),
         };
-        let scope = self.cor.as_mut().unwrap().scopes.get_mut(&handle).unwrap();
+        let state = self.cor.as_mut().unwrap();
+        let scope = state.scopes.get_mut(&handle).unwrap();
+        if let (Some(slot), Ok(figure)) = (scope.morph_slot, pose) {
+            state.morph_offsets[slot] = Some(figure.offset);
+        }
         scope.pose = Some(pose);
         scope.key = key;
         scope.morph_bases = bases;
@@ -500,36 +534,6 @@ impl Renderer {
         Ok(Some((figure, scope.key, scope.morph_bases.clone())))
     }
 
-    pub(super) fn material_skin(
-        &self,
-        material: u32,
-        handle: u64,
-        index: usize,
-        figure: Option<(Figure, Option<model_cache::Box3>)>,
-    ) -> Option<Box<MaterialDraw>> {
-        let (figure, bounds) = figure?;
-        let mesh = &self.model_gpu_cache[&handle].as_ref().unwrap()[index];
-        if mesh.joint_bounds.is_empty() {
-            return None;
-        }
-        let shader = mesh.cor.as_ref().and_then(|_| {
-            self.material_system.pipelines[(material - 1) as usize]
-                .as_ref()?
-                .skin_module
-                .clone()
-        });
-        #[cfg(test)]
-        count(3);
-        Some(Box::new(MaterialDraw {
-            shader,
-            offset: figure.offset,
-            bounds,
-            group: None,
-            vertex: None,
-            posed: None,
-        }))
-    }
-
     // The per-draw pool may have grown since submission.
     fn finish_cor_materials(&mut self) {
         self.pose_early_materials();
@@ -541,6 +545,20 @@ impl Renderer {
             .chain(&mut system.translucent_commands)
         {
             let Some(draw) = &mut cmd.skin else { continue };
+            if let Some(slot) = draw.morph_slot {
+                let Some(offset) = self.cor.as_ref().unwrap().morph_offsets[slot] else {
+                    cmd.skin = None;
+                    continue;
+                };
+                draw.offset = offset;
+                draw.vertex = self
+                    .morph
+                    .vertex_buffer(cmd.mesh_handle, offset, cmd.mesh_idx)
+                    .cloned();
+                let mesh = &self.model_gpu_cache[&cmd.mesh_handle].as_ref().unwrap()[cmd.mesh_idx];
+                draw.bounds = Some(transform_aabb(&cmd.model, mesh.local_min, mesh.local_max));
+                continue;
+            }
             let page = joint_page_of(draw.offset);
             let joints = if draw.posed.is_some() {
                 &self
@@ -644,7 +662,7 @@ impl Renderer {
         let sys = &mut self.material_system;
         for cmd in sys.commands.iter_mut().chain(&mut sys.translucent_commands) {
             let Some(draw) = &mut cmd.skin else { continue };
-            if draw.posed.is_some() {
+            if draw.morph_slot.is_some() || draw.posed.is_some() {
                 continue;
             }
             if draw.shader.is_some() {

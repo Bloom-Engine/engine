@@ -355,7 +355,6 @@ struct GpuMesh {
     /// shadow pass renders this mesh with the cutout pipeline so foliage casts
     /// its real shape. `None` → opaque caster, uses the plain shadow pipeline.
     shadow_cutout_bg: Option<gpu::BindGroup>,
-    _shadow_cutoff_buf: Option<gpu::Buffer>,
     /// PT-6 — retained CPU geometry for SKINNED meshes only: the
     /// bind-pose vertices/indices are appended into the PT geometry
     /// megabuffer each frame as the window the compute pre-skin pass
@@ -13730,6 +13729,8 @@ impl Renderer {
         is_skinned: bool,
     ) -> Vec<GpuMesh> {
         let mut shared_static_geometry = std::collections::HashMap::new();
+        let flagged = is_skinned
+            && (self.has_centers(handle_bits) || meshes.iter().any(|m| m.vertices.cor.is_some()));
         meshes
             .iter()
             .enumerate()
@@ -13967,55 +13968,20 @@ impl Renderer {
                 } else {
                     None
                 };
-                // Cutout casters get an alpha-test shadow bind group (base colour +
-                // sampler + cutoff). wgpu keeps the buffer alive via the bind group,
-                // but we hold the strong ref too (matches _material_uniform).
-                let (shadow_cutout_bg, shadow_cutoff_buf) = if mesh.alpha_cutoff > 0.0 {
-                    let cutoff_buf =
-                        self.device
-                            .create_buffer_init(&gpu::util::BufferInitDescriptor {
-                                label: Some("shadow_cutout_cutoff"),
-                                contents: bytemuck::cast_slice(&[
-                                    [
-                                        mesh.alpha_cutoff,
-                                        if mesh.alpha_coverage_mips { 1.0 } else { 0.0 },
-                                        0.0,
-                                        0.0,
-                                    ],
-                                    [1.0, 0.0, 0.0, 0.0],
-                                    [0.0, 1.0, 0.0, 0.0],
-                                ]),
-                                usage: gpu::BufferUsages::UNIFORM,
-                            });
-                    let bi = base_color_idx as usize;
-                    let base_tex = if base_color_idx == 0 || bi >= self.textures.len() {
-                        &self.textures[0]
+                let shadow_cutout_bg = (mesh.alpha_cutoff > 0.0).then(|| {
+                    // Only opted-in figures use the new transformed cutouts.
+                    let uv = if flagged {
+                        mesh.texture_params.transforms[0]
                     } else {
-                        &self.textures[bi]
+                        Default::default()
                     };
-                    let base_view = base_tex.create_view(&gpu::TextureViewDescriptor::default());
-                    let bg = self.device.create_bind_group(&gpu::BindGroupDescriptor {
-                        label: Some("shadow_cutout_bg"),
-                        layout: &self.shadow_map.cutout_tex_layout,
-                        entries: &[
-                            gpu::BindGroupEntry {
-                                binding: 0,
-                                resource: gpu::BindingResource::TextureView(&base_view),
-                            },
-                            gpu::BindGroupEntry {
-                                binding: 1,
-                                resource: gpu::BindingResource::Sampler(&self.sampler),
-                            },
-                            gpu::BindGroupEntry {
-                                binding: 2,
-                                resource: cutoff_buf.as_entire_binding(),
-                            },
-                        ],
-                    });
-                    (Some(bg), Some(cutoff_buf))
-                } else {
-                    (None, None)
-                };
+                    self.create_shadow_cutout_bg(
+                        base_color_idx,
+                        mesh.alpha_cutoff,
+                        mesh.alpha_coverage_mips,
+                        uv,
+                    )
+                });
                 let skin_candidate = skin_profile::candidate(mesh, is_skinned);
                 let skin_mask = self.skin_profiles.bind(
                     &self.device,
@@ -14095,7 +14061,6 @@ impl Renderer {
                     ),
                     _material_uniform: material_uniform,
                     shadow_cutout_bg,
-                    _shadow_cutoff_buf: shadow_cutoff_buf,
                     // PT-6 — bind-pose geometry retained for the dynamic
                     // TLAS path (skinned only; a handful of enemy models,
                     // a few thousand verts each).
