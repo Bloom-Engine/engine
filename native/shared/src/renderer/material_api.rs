@@ -464,6 +464,49 @@ impl Renderer {
         instance_count: u32,
         keep: f32,
     ) {
+        let place = ([0.0; 3], None);
+        self.submit_material_draw_instanced_placed(
+            material,
+            mesh_handle,
+            mesh_idx,
+            (instance_buffer, instance_count, keep),
+            place,
+        );
+    }
+
+    /// #767: [`Self::submit_material_draw_instanced`] for instances the material places
+    /// `origin` away from where the buffer has them (a ring of grass that follows the camera
+    /// adds the camera's grid square). The engine culls them there: one by one on the GPU in the
+    /// main view, by tiles elsewhere. `margin` is how far the vertex stage may move a vertex past
+    /// the mesh's bounds (wind sway, jitter).
+    pub fn submit_material_draw_instanced_at(
+        &mut self,
+        material: material_system::MaterialHandle,
+        mesh_handle: u64,
+        mesh_idx: usize,
+        (instance_buffer, instance_count): (u32, u32),
+        origin: [f32; 3],
+        margin: f32,
+    ) {
+        let place = (origin, Some(margin.max(0.0)));
+        let instances = (instance_buffer, instance_count, 1.0);
+        self.submit_material_draw_instanced_placed(
+            material,
+            mesh_handle,
+            mesh_idx,
+            instances,
+            place,
+        );
+    }
+
+    fn submit_material_draw_instanced_placed(
+        &mut self,
+        material: material_system::MaterialHandle,
+        mesh_handle: u64,
+        mesh_idx: usize,
+        (instance_buffer, instance_count, keep): (u32, u32, f32),
+        place: ([f32; 3], Option<f32>),
+    ) {
         let Some(mesh_idx) = self.skin_lod.cached_index(mesh_handle, mesh_idx) else {
             return;
         };
@@ -495,6 +538,7 @@ impl Renderer {
             [1.0, 1.0, 1.0, 1.0],
             [offset, 0, 0, 0],
             keep,
+            place,
         ) {
             cmd.skin = skin;
         }
