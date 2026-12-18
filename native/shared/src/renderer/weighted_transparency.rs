@@ -57,6 +57,53 @@ fn weighted_transparency_selected(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum BlendPlacement {
+    Single,
+    Hidden,
+    Level { figure: usize, incoming: bool },
+}
+
+impl BlendPlacement {
+    pub(super) fn skinned(figure: usize, level: f32, draw: f32) -> Self {
+        // Both lanes test the same noise, so their surviving intervals must overlap.
+        let lower = level.max(draw).max(0.);
+        let upper = 1. + level.min(draw).min(0.);
+        if lower >= upper {
+            Self::Hidden
+        } else if level == 0. {
+            Self::Single
+        } else {
+            Self::Level {
+                figure,
+                incoming: level > 0.,
+            }
+        }
+    }
+}
+
+fn placement_count(visible: impl Iterator<Item = BlendPlacement>) -> usize {
+    // Each figure submits its meshes together. Count the larger visible level once.
+    let mut current = None;
+    let mut levels = [0usize; 2];
+    let mut total = 0;
+    for placement in visible {
+        match placement {
+            BlendPlacement::Hidden => {}
+            BlendPlacement::Single => total += 1,
+            BlendPlacement::Level { figure, incoming } => {
+                if current != Some(figure) {
+                    total += levels[0].max(levels[1]);
+                    current = Some(figure);
+                    levels = [0; 2];
+                }
+                levels[incoming as usize] += 1;
+            }
+        }
+    }
+    total + levels[0].max(levels[1])
+}
+
 impl Renderer {
     /// Configure conventional imported-transparency composition:
     /// 0 = sorted, 1 = automatic high-count OIT, 2 = force weighted OIT.
@@ -82,30 +129,27 @@ impl Renderer {
                 self.current_view_matrix,
             );
             let camera_planes = crate::scene::extract_frustum_planes(&camera_vp);
-            self.model_draw_commands
-                .iter()
-                .filter_map(|command| {
-                    let mesh = self
-                        .model_gpu_cache
-                        .get(&command.cache_handle)
-                        .and_then(|meshes| meshes.as_ref())
-                        .and_then(|meshes| meshes.get(command.mesh_idx))?;
-                    if mesh.alpha_mode != MaterialAlphaMode::Blend
-                        || (self.imported_refraction_enabled && mesh.transmission.is_active())
-                    {
-                        return None;
-                    }
-                    let (world_min, world_max) = command.bounds_override.unwrap_or_else(|| {
-                        transform_aabb(&command.model, mesh.local_min, mesh.local_max)
-                    });
-                    if world_min[0] <= world_max[0]
-                        && crate::scene::aabb_outside_frustum(&camera_planes, world_min, world_max)
-                    {
-                        return None;
-                    }
-                    Some(())
-                })
-                .count()
+            placement_count(self.model_draw_commands.iter().filter_map(|command| {
+                let mesh = self
+                    .model_gpu_cache
+                    .get(&command.cache_handle)
+                    .and_then(|meshes| meshes.as_ref())
+                    .and_then(|meshes| meshes.get(command.mesh_idx))?;
+                if mesh.alpha_mode != MaterialAlphaMode::Blend
+                    || (self.imported_refraction_enabled && mesh.transmission.is_active())
+                {
+                    return None;
+                }
+                let (world_min, world_max) = command.bounds_override.unwrap_or_else(|| {
+                    transform_aabb(&command.model, mesh.local_min, mesh.local_max)
+                });
+                if world_min[0] <= world_max[0]
+                    && crate::scene::aabb_outside_frustum(&camera_planes, world_min, world_max)
+                {
+                    return None;
+                }
+                Some(command.blend_placement)
+            }))
         } else {
             0
         };
@@ -130,7 +174,10 @@ impl Renderer {
                         .get(&command.cache_handle)
                         .and_then(|meshes| meshes.as_ref())
                         .and_then(|meshes| meshes.get(command.mesh_idx))?;
-                    if !mesh.transmission.is_active() || mesh.refractive_material_bg.is_none() {
+                    if command.blend_placement == BlendPlacement::Hidden
+                        || !mesh.transmission.is_active()
+                        || mesh.refractive_material_bg.is_none()
+                    {
                         return None;
                     }
                     let (world_min, world_max) = command.bounds_override.unwrap_or_else(|| {
@@ -379,6 +426,28 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_counts_are_per_figure_and_respect_both_dissolves() {
+        let level = BlendPlacement::skinned;
+        let placements = [
+            level(0, -0.5, 0.5),
+            level(0, 0.5, -0.5),
+            level(0, 1., 0.),
+            level(0, 0., -1.),
+        ];
+        assert_eq!(placement_count(placements.into_iter()), 0);
+        let placements = [
+            level(0, 0.5, 0.),
+            level(0, 0., 0.),
+            level(0, -0.5, 0.),
+            level(0, -0.5, 0.),
+            level(4, 0.5, 0.),
+            level(4, 0.5, 0.),
+            level(4, -0.5, 0.),
+        ];
+        assert_eq!(placement_count(placements.into_iter()), 5);
+    }
 
     #[test]
     fn hybrid_threshold_preserves_simple_sorted_sets() {

@@ -41,7 +41,29 @@ WHAT = {
                  "drawn by the layered shader, which costs more",
     "edge": "not followed: a texture that should clamp or mirror repeats, where its coordinates leave 0 to 1",
     "diffuse": "the diffuse map of a specular-glossiness material has its transform now",
+    "second": "not followed: a picture on another texture coordinate set is placed by the first (issue #632)",
 }
+
+# The standard slots, which draw from TEXCOORD_0 whatever set the file names (issue #632), as the engine's
+# own report (models_gltf_report.rs, `slots`) lists them. Occlusion follows the second set on meshes without
+# bones (the "occlusion" entry); the layers', transmission's and fabrics' pictures follow theirs.
+FIRST_ONLY = ("baseColorTexture", "metallicRoughnessTexture", "normalTexture", "emissiveTexture",
+              "diffuseTexture")
+
+
+def coordinate_set(slot):
+    return slot.get("extensions", {}).get("KHR_texture_transform", {}).get("texCoord", slot.get("texCoord", 0))
+
+
+def other_sets(material, attributes, skinned, glass):
+    """The slots of a material that name another coordinate set, which the mesh has, and are given the first."""
+    slots = {**material.get("pbrMetallicRoughness", {}), **material,
+             **material.get("extensions", {}).get("KHR_materials_pbrSpecularGlossiness", {})}
+    asks = {key: coordinate_set(slots[key]) for key in FIRST_ONLY if isinstance(slots.get(key), dict)}
+    shadow = coordinate_set(material.get("occlusionTexture", {}))
+    if shadow != 1 or skinned or glass:
+        asks["occlusionTexture"] = shadow
+    return {key for key, number in asks.items() if number != 0 and f"TEXCOORD_{number}" in attributes}
 
 
 def read(path):
@@ -209,6 +231,17 @@ def changes(document, chunk=b"", folder="."):
     second = {primitive.get("material") for mesh in document.get("meshes", [])
               for primitive in mesh["primitives"]
               if "TEXCOORD_1" in primitive["attributes"] and "JOINTS_0" not in primitive["attributes"]}
+    materials = document.get("materials", [])
+    for mesh in document.get("meshes", []):
+        for primitive in mesh["primitives"]:
+            if primitive.get("material") is None:
+                continue
+            material = materials[primitive["material"]]
+            attributes = primitive["attributes"]
+            glass = material.get("extensions", {}).get("KHR_materials_transmission", {}) \
+                .get("transmissionFactor", 0) > 0
+            for key in other_sets(material, attributes, "JOINTS_0" in attributes, glass):
+                found.setdefault("second", set()).add(f"{material.get('name', '')} {key}".strip())
     for index, material in enumerate(document.get("materials", [])):
         extensions = material.get("extensions", {})
         strength = extensions.get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0)
@@ -327,10 +360,19 @@ def self_test():
         assert set(changes(sign, struct.pack("<4f", 0, 0, far, 1))) == expected, (far, way)
     placed = {"name": "wall", "occlusionTexture": {"index": 0, "texCoord": 1}}
     for attributes, expected in (({}, set()), ({"TEXCOORD_1": 2}, {"occlusion"}),
-                                 ({"TEXCOORD_1": 2, "JOINTS_0": 3}, set())):
+                                 ({"TEXCOORD_1": 2, "JOINTS_0": 3}, {"second"})):
         mesh = {"primitives": [{"attributes": {"NORMAL": 1, **attributes}, "material": 0}]}
         walls = {"textures": [{"source": 0}], "materials": [placed], "meshes": [mesh]}
         assert set(changes(walls)) == expected, attributes
+    # (issue #632) base colour on the second set is listed; so is occlusion on a skinned mesh
+    coloured = {"name": "sign", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0, "texCoord": 1}}}
+    for material, attributes, expected in (
+            (coloured, {"TEXCOORD_1": 2}, {"second": {"sign baseColorTexture"}}),
+            (coloured, {}, {}),
+            (placed, {"TEXCOORD_1": 2, "JOINTS_0": 3}, {"second": {"wall occlusionTexture"}})):
+        mesh = {"primitives": [{"attributes": {"NORMAL": 1, **attributes}, "material": 0}]}
+        seen = changes({"textures": [{"source": 0}], "materials": [material], "meshes": [mesh]})
+        assert seen == expected, (material, attributes, seen)
     assert set(changes({"extensionsRequired": ["KHR_draco_mesh_compression"]})) == {"refused"}
     assert changes({"meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1}}]}]}) == {}
     plain = {"KHR_materials_specular": {"specularColorFactor": [1, 1, 1]}, "KHR_materials_ior": {"ior": 1.5}}

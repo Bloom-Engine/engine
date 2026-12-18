@@ -2,11 +2,10 @@ use super::*;
 #[cfg(target_arch = "wasm32")]
 use bloom_web_test_macro::test;
 
-// The fabric layer's golden is declared here and not in golden_render.rs, which is over its
-// line limit and may not grow: a workaround accepted once. When that file is split, this
-// declaration moves to where the others are.
 #[path = "fabric_layer.rs"]
 mod fabric_layer;
+#[path = "skin_lod.rs"]
+mod skin_lod;
 
 /// A tier change after upload must restore exactly the same forward draw.
 #[test]

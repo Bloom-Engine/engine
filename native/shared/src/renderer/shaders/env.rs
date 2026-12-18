@@ -860,7 +860,9 @@ fn sky_fs(in: VsOut) -> SkyOut {
     // sliding along pinned to the camera.
     let cam = vec3<f32>(u.right.w, u.up.w, u.forward.w);
     let cover = u.intensity.z;
-    let cc = cloud_cover_view_weather(cam, dir, sun_dir, u.wind.xy, u.intensity.y, u.cloud, cover);
+    var cc = cloud_cover_view_weather(cam, dir, sun_dir, u.wind.xy, u.intensity.y, u.cloud, cover);
+    // cloud.x -1: the volumetric clouds (volumetric_clouds.rs) draw the deck instead.
+    if (u.cloud.x < -0.5) { cc.x = 0.0; }
     if (cc.x > 0.0) {
         let lit = cc.y * cc.y;
         var cloud_col = mix(vec3<f32>(0.62, 0.66, 0.76), vec3<f32>(2.6, 2.5, 2.35), lit);

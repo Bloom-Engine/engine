@@ -162,6 +162,7 @@ mod virtual_geometry_integration;
 mod virtual_model_api;
 #[cfg(feature = "models3d")]
 pub use virtual_model_api::VirtualNodeRole;
+mod volumetric_clouds;
 mod volumetric_fog;
 #[cfg(feature = "models3d")]
 pub use virtual_geometry_integration::RendererVirtualGeometryError;
@@ -509,6 +510,8 @@ struct CachedModelDraw {
     /// (uniform misc.y = 1.0). The shadow pass renders it through the
     /// skinning pipeline as a dynamic caster; planar reflections skip it.
     skinned: bool,
+    fading: bool,
+    blend_placement: weighted_transparency::BlendPlacement,
     /// Base slot of this draw's pose in the frame joint buffer (mirrors
     /// uniform misc.x, kept here for the shadow pass's ShadowUniforms).
     joint_offset: f32,
@@ -525,7 +528,7 @@ struct CachedModelDraw {
 
 /// Uniform-pool stride for cached-model per-draw uniforms (256 = safe
 /// min_uniform_buffer_offset_alignment on every backend; Uniforms3D is
-/// 224 B).
+/// 240 B).
 pub(crate) const MODEL_UNIFORM_STRIDE: usize = 256;
 
 // ============================================================
@@ -685,6 +688,7 @@ pub struct Renderer {
     tonemap_lut: tonemap_lut::TonemapLut,
     /// The game's colour grade (color_grade.rs), read by the composite.
     color_grade: color_grade::ColorGrade,
+    volumetric_clouds: volumetric_clouds::VolumetricClouds,
     volumetric_fog: volumetric_fog::VolumetricFog,
     scene_cover: scene_cover::SceneCover,
     pub composite_sampler: gpu::Sampler,
@@ -1828,6 +1832,7 @@ pub struct Renderer {
     character_shadows: crate::character_shadows::CharacterShadows,
     /// EN-044 — cached-model pipeline for the prepassed path (no depth write, Equal).
     pub scene_pipeline_prepassed: vertex_formats::LeafPipelines,
+    skin_fade_pipelines: [vertex_formats::LeafPipelines; 2],
     /// The retained scene nodes' depth prepass and prepassed pipeline: as
     /// above, with scene_pipeline's back-face culling.
     scene_node_depth_pipeline: MeshPipelines,
@@ -2278,6 +2283,7 @@ impl Renderer {
                 prev_mvp: IDENTITY_MAT4,
                 model_tint: [1.0, 1.0, 1.0, 1.0],
                 misc: [0.0; 4],
+                fade: [0.0; 4],
             }),
             usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         });
@@ -3858,6 +3864,7 @@ impl Renderer {
         });
 
         let cor_scene::Pipelines {
+            skin_fade_pipelines,
             scene_pipeline_layout,
             scene_pipeline,
             scene_pipeline_full,
@@ -3878,6 +3885,7 @@ impl Renderer {
             &joint_layout,
             &scene_shader,
             &scene_shader_prepassed,
+            &gpu_scene_shader_source,
         );
 
         // Default flat-normal 1×1 texture for meshes that have tangents
@@ -7908,6 +7916,7 @@ impl Renderer {
             composite_layout,
             tonemap_lut,
             color_grade,
+            volumetric_clouds: volumetric_clouds::VolumetricClouds::new(),
             volumetric_fog: volumetric_fog::VolumetricFog::new(),
             scene_cover: Default::default(),
             composite_sampler,
@@ -8504,6 +8513,7 @@ impl Renderer {
             character_tile_pipelines: None,
             character_shadows: Default::default(),
             scene_pipeline_prepassed,
+            skin_fade_pipelines,
             scene_node_depth_pipeline,
             scene_node_pipeline_prepassed,
             froxel,
@@ -10952,7 +10962,7 @@ impl Renderer {
             ],
             forward: [forward_world[0], forward_world[1], forward_world[2], cam[2]],
             intensity: [intensity, time, self.weather_params[0], self.sky_motion()],
-            cloud: self.cloud_params,
+            cloud: self.sky_deck_params(),
             wind: self.lighting_uniforms.wind,
             prev_vp: self.sky_prev_vp(),
         };
@@ -11384,7 +11394,7 @@ impl Renderer {
                 self.weather_params[0],
                 self.sky_motion(),
             ],
-            cloud: self.cloud_params,
+            cloud: self.sky_deck_params(),
             wind: self.lighting_uniforms.wind,
             prev_vp: self.sky_prev_vp(),
         };
@@ -13653,6 +13663,7 @@ impl Renderer {
                 prev_mvp: self.velocity_ref_vp,
                 model_tint: [1.0, 1.0, 1.0, 1.0],
                 misc: [0.0; 4],
+                fade: [0.0; 4],
             }),
         );
         self.render_mode = RenderMode::Mode3D;

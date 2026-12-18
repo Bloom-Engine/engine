@@ -190,7 +190,10 @@ producing an ambiguous recipe.
 shading attributes deterministically, deduplicates shared primitives, and
 cooks the complete texture dependency closure. Its `.bscene` payload contains
 placements, transforms, mesh data, the current material contract, texture
-dependency IDs, and optional skeleton/animation data. The archive and manifest
+dependency IDs, and optional skeleton/animation data. A placement on a glTF
+node that moves without a skin keeps the joint that moves it, and the skeleton
+where its moving-node joints begin, so a cooked scene moves such meshes as the
+`.glb` does (format 4). The archive and manifest
 record sanitation counts; non-finite positions can drop only their affected
 triangles, while invalid transforms and an empty resulting scene fail closed.
 

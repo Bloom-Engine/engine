@@ -1,0 +1,1465 @@
+//! Volumetric clouds: a layer of cumulus marched at a quarter of the pixels, carried over frames.
+//!
+//! The sky's cloud deck (`common/clouds.wgsl`) is a flat picture on a plane. This is the same deck
+//! given a body: a slab from `base` to `top` metres whose cover, seen from above, is the deck's own
+//! field (so the shadow the ground takes from `cloud_shadow_at` falls under these clouds), shaped
+//! into heaped tops and frayed edges by a tiling 3D noise. Off by default; a frame with it off
+//! records nothing and allocates nothing.
+//!
+//! Two passes, recorded right after the scene compose (before the lit fog):
+//!
+//! 1. **march** (compute, half width by half height): per pixel a ray through the slab, up to 96
+//!    steps placed by a per-frame offset, each lit by six steps toward the sun (with the
+//!    multiple-scattering approximation of a second, slower extinction) and by the sky's ambient.
+//!    The ray stops at the scene's farthest depth in its 2x2 block, so clouds behind a hill are not
+//!    marched. Each frame one of these pixels in sixteen is marched, in turn (Bayer order over
+//!    4x4 blocks); a marched pixel is blended with last frame's value looked up where its cloud
+//!    was then (0.75 history), the others carry that value over, and those new on screen are
+//!    marched at once. That hides the per-frame offset and cuts the cost sixteenfold.
+//! 2. **apply** (fullscreen, blended into the composed HDR image): where the scene lies beyond the
+//!    cloud's distance, `colour = colour * transmittance + in-scatter`.
+//!
+//! The noise volume (64³, RGBA8) is made on the CPU once, the first time the clouds are on:
+//! R a Perlin-Worley shape, G B A Worley at three higher frequencies for the edges.
+//!
+//! Not yet: clouds lit by point lights, the clouds in reflections and probes, clouds seen from far
+//! above the slab over a curved earth. Desktop only, as the lit fog.
+
+use super::lazy_pipeline::{LazyComputePipeline, LazyRenderPipeline};
+use super::{Renderer, HDR_FORMAT};
+use crate::gpu;
+
+/// Side of the tiling noise volume, texels.
+pub(super) const NOISE_SIZE: u32 = 64;
+/// Share of last frame's value kept per frame.
+/// Share of last frame's value kept in a pixel marched this frame (one in sixteen is, each frame).
+const HISTORY_WEIGHT: f32 = 0.75;
+const COLOR_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba16Float;
+const DEPTH_FORMAT: gpu::TextureFormat = gpu::TextureFormat::R32Float;
+
+/// What the game sets. See `Renderer::set_volumetric_clouds`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(super) struct Settings {
+    pub enabled: bool,
+    /// Bottom and top of the layer, metres. A negative base follows the deck (`set_cloud_shadows`'
+    /// height), the top then `top` metres above it.
+    pub base: f32,
+    pub top: f32,
+    /// Share of the sky covered, 0 to 1; negative follows the weather (`set_weather`).
+    pub coverage: f32,
+    /// Extinction per metre inside a dense cloud.
+    pub density: f32,
+    /// Multipliers of the scene's ambient and sun on the clouds.
+    pub ambient_strength: f32,
+    pub sun_strength: f32,
+    /// How far the march reaches, metres.
+    pub range: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base: -1.0,
+            top: 900.0,
+            coverage: -1.0,
+            density: 0.04,
+            ambient_strength: 1.0,
+            sun_strength: 1.0,
+            range: 30_000.0,
+        }
+    }
+}
+
+/// Mirrors `CloudParams` in `COMMON_WGSL`.
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct CloudParams {
+    inv_view: [[f32; 4]; 4],
+    prev_view_proj: [[f32; 4]; 4],
+    /// This frame's unjittered projection times view, for the motion the apply pass writes.
+    view_proj: [[f32; 4]; 4],
+    /// p00, p11, p20, p21 of the unjittered projection.
+    proj: [f32; 4],
+    /// base, top, density, range.
+    slab: [f32; 4],
+    /// coverage (negative: the deck's own threshold), shape frequency, detail frequency, detail strength.
+    shape: [f32; 4],
+    /// The deck's parameters (`cloud_params`).
+    deck: [f32; 4],
+    /// xy = wind, z = unused, w = time.
+    wind: [f32; 4],
+    /// Toward the sun; w = 1 when it is above the horizon.
+    sun_dir: [f32; 4],
+    sun_color: [f32; 4],
+    ambient: [f32; 4],
+    /// frame, history weight, march width, march height.
+    misc: [f32; 4],
+    /// proj[2][2], proj[3][2] of the scene's projection, for its depth.
+    lin: [f32; 4],
+}
+
+const COMMON_WGSL: &str = "
+struct CloudParams {
+    inv_view: mat4x4<f32>,
+    prev_view_proj: mat4x4<f32>,
+    view_proj: mat4x4<f32>,
+    proj: vec4<f32>,
+    slab: vec4<f32>,
+    shape: vec4<f32>,
+    deck: vec4<f32>,
+    wind: vec4<f32>,
+    sun_dir: vec4<f32>,
+    sun_color: vec4<f32>,
+    ambient: vec4<f32>,
+    misc: vec4<f32>,
+    lin: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> p: CloudParams;
+
+// Sky is the cleared depth (as the lit fog and TAA test it).
+const SKY_DEPTH: f32 = 0.99999994;
+
+// Interleaved gradient noise (Jimenez 2014).
+fn ign(q: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(q, vec2<f32>(0.06711056, 0.00583715))));
+}
+// View-space position per metre of view depth for a screen uv.
+fn view_ray(uv: vec2<f32>) -> vec3<f32> {
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    return vec3<f32>((ndc.x + p.proj.z) / p.proj.x, (ndc.y + p.proj.w) / p.proj.y, -1.0);
+}
+// Metres from the camera along the pixel's ray to the scene, or a very long way for the sky.
+fn scene_distance(depth: f32, ray_len: f32) -> f32 {
+    if (depth >= SKY_DEPTH) {
+        return 1.0e9;
+    }
+    return p.lin.y / (depth + p.lin.x) * ray_len;
+}
+";
+
+const MARCH_WGSL: &str = "
+@group(0) @binding(1) var noise_tex: texture_3d<f32>;
+@group(0) @binding(2) var noise_samp: sampler;
+@group(0) @binding(3) var depth_tex: texture_depth_2d;
+@group(0) @binding(4) var history_color: texture_2d<f32>;
+@group(0) @binding(5) var lin_samp: sampler;
+@group(0) @binding(6) var out_color: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(7) var out_depth: texture_storage_2d<r32float, write>;
+@group(0) @binding(8) var history_depth: texture_2d<f32>;
+@group(0) @binding(9) var sky_irradiance: texture_2d<f32>;
+
+fn remap(v: f32, lo: f32, hi: f32) -> f32 {
+    return clamp((v - lo) / max(hi - lo, 1e-4), 0.0, 1.0);
+}
+
+// The deck's cover above a point: the field `cloud_shadow_at` darkens the ground with, its three
+// broad octaves only (the noise volume gives the clouds their small detail; the two finest octaves
+// were half the march's time). Their mean stands in for the two left out.
+fn cover_fbm(p0: vec2<f32>) -> f32 {
+    var s = 0.0;
+    var amp = 0.5;
+    var q = p0;
+    for (var i = 0; i < 3; i = i + 1) {
+        s = s + amp * cloud_noise(q);
+        q = q * 2.03;
+        amp = amp * 0.5;
+    }
+    return s + 0.046875;
+}
+fn cover_at(xz: vec2<f32>) -> f32 {
+    let f = cover_fbm((xz - cloud_drift(p.wind.xy, p.wind.w, p.deck.w)) * p.deck.z);
+    let cover = p.shape.x;
+    if (cover < 0.0) {
+        return smoothstep(0.56, 1.04, f);
+    }
+    let c = clamp(cover, 0.0, 1.0);
+    let lo = mix(0.86, -0.26, c);
+    return smoothstep(lo, lo + mix(0.42, 0.20, c), f);
+}
+
+// Extinction per metre at `pos`, its cover `cov` above it. `fine`: with the eroded edges.
+fn density_at(pos: vec3<f32>, cov: f32, fine: bool) -> f32 {
+    let h = (pos.y - p.slab.x) / max(p.slab.y - p.slab.x, 1.0);
+    if (h <= 0.0 || h >= 1.0 || cov <= 0.0) {
+        return 0.0;
+    }
+    // A flat base and tops that rise with the cover: thin cloud stays low, a dense one towers.
+    let top = mix(0.3, 1.0, cov);
+    let profile = smoothstep(0.0, 0.07, h) * (1.0 - smoothstep(top * 0.55, top, h));
+    let c = cov * profile;
+    if (c <= 0.0) {
+        return 0.0;
+    }
+    // The noise rides with the deck's drift, so the clouds keep their shape as they travel.
+    let drift = cloud_drift(p.wind.xy, p.wind.w, p.deck.w);
+    let q = pos - vec3<f32>(drift.x, 0.0, drift.y);
+    let n = textureSampleLevel(noise_tex, noise_samp, q * p.shape.y, 0.0).r;
+    // The cover decides where there is cloud, not how thin it is: inside, a cumulus is as dense
+    // as any (it was scaled by the cover, so at 0.4 every cloud was a mist the sun lit through:
+    // no shadow side, no dark base, soft edges).
+    var s = remap(n, 1.0 - c, 1.0);
+    if (fine && s > 0.0) {
+        let d4 = textureSampleLevel(noise_tex, noise_samp, q * p.shape.z, 0.0);
+        let detail = d4.g * 0.625 + d4.b * 0.25 + d4.a * 0.125;
+        // Wisps at the base, billows higher up.
+        let erode = mix(detail, 1.0 - detail, clamp(h * 4.0, 0.0, 1.0));
+        s = remap(s, erode * p.shape.w, 1.0);
+    }
+    // A cumulus' edge is sharp: full density within a short way of its skin. (Over 0 to 0.3 of
+    // the remapped noise, most of a cloud's inside stayed a fraction of the density: optical
+    // depths of 1 to 3 across a whole cloud, lit through, flat.)
+    return smoothstep(0.0, 0.06, s) * p.slab.z;
+}
+
+fn hg(cos_t: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    return (1.0 - g2) / (12.566371 * pow(max(1.0 + g2 - 2.0 * g * cos_t, 1e-4), 1.5));
+}
+
+// Optical depth from `pos` toward the sun through the cloud above it. The deck's cover is taken as
+// `cov` all along the way (it changes over kilometres; the six steps span a few hundred metres),
+// which spares six evaluations of its field per step.
+fn sun_depth(pos: vec3<f32>, cov: f32) -> f32 {
+    let thick = p.slab.y - p.slab.x;
+    var od = 0.0;
+    var t = 0.0;
+    // From 8 m, doubling (8 to 256 m, half a kilometre in all): the first step decides how bright
+    // the sunlit skin of a cloud is (a long one, 3 % of the layer, put every sample a few optical
+    // depths deep and the sun never reached the clouds). Longer reaches, with one sample standing
+    // for hundreds of metres, found some neighbouring cloud from nearly every point and put every
+    // cloud in full shadow.
+    var dt = 8.0;
+    for (var i = 0; i < 6; i = i + 1) {
+        let s = pos + p.sun_dir.xyz * (t + dt * 0.5);
+        od += density_at(s, cov, false) * dt;
+        t += dt;
+        dt *= 2.0;
+    }
+    return od;
+}
+
+
+// Sun light scattered toward the eye at a point `od` deep toward the sun, `sigma` its extinction.
+// Two parts:
+// - once scattered: the sun through `od`, Beer's law, with the two-lobe phase (the silver lining);
+// - many times scattered: in a cloud of albedo nearly 1 every photon comes out somewhere, so a
+//   thick cloud's sunlit side is about as bright as a white wall and its far side still gets light
+//   through. Diffused light falls off with depth as the two-stream model gives it,
+//   1 / (1 + 0.75 (1 - g) od) with g 0.85, not exponentially, and scatters about evenly. Its
+//   strength, 10 times an isotropic single scatter in a dense cloud, is measured, not derived:
+//   it makes a thick cloud's sunlit top reflect 0.9 as much as a white surface (0.8) in the same
+//   sun, compared in linear light (tests/volumetric_clouds.rs, the white-surface test; a cumulus
+//   reflects 0.7 to 0.9). Thin wisps, where light leaves after a scatter or two, get less of it.
+fn sun_scatter(od: f32, cos_t: f32, sigma: f32) -> f32 {
+    let phase = mix(hg(cos_t, 0.75), hg(cos_t, -0.25), 0.3);
+    let single = exp(-od) * phase;
+    let thick = 1.0 - exp(-sigma * 120.0);
+    let many = (1.0 + 9.0 * thick) * 0.0795775 / (1.0 + 0.1125 * od);
+    return single + many;
+}
+
+// Last frame's clouds at `uv`, Catmull-Rom filtered (nine bilinear taps). A pixel is carried over
+// for fifteen frames in sixteen: bilinear lookups, one after another while the camera turns, would
+// blur the clouds a little more each frame.
+fn history_at(uv: vec2<f32>) -> vec4<f32> {
+    let size = p.misc.zw;
+    let pos = uv * size;
+    let c1 = floor(pos - 0.5) + 0.5;
+    let f = pos - c1;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let o12 = w2 / w12;
+    let t0 = (c1 - 1.0) / size;
+    let t3 = (c1 + 2.0) / size;
+    let t12 = (c1 + o12) / size;
+    var r = vec4<f32>(0.0);
+    r += textureSampleLevel(history_color, lin_samp, vec2<f32>(t0.x, t0.y), 0.0) * w0.x * w0.y;
+    r += textureSampleLevel(history_color, lin_samp, vec2<f32>(t12.x, t0.y), 0.0) * w12.x * w0.y;
+    r += textureSampleLevel(history_color, lin_samp, vec2<f32>(t3.x, t0.y), 0.0) * w3.x * w0.y;
+    r += textureSampleLevel(history_color, lin_samp, vec2<f32>(t0.x, t12.y), 0.0) * w0.x * w12.y;
+    r += textureSampleLevel(history_color, lin_samp, vec2<f32>(t12.x, t12.y), 0.0) * w12.x * w12.y;
+    r += textureSampleLevel(history_color, lin_samp, vec2<f32>(t3.x, t12.y), 0.0) * w3.x * w12.y;
+    r += textureSampleLevel(history_color, lin_samp, vec2<f32>(t0.x, t3.y), 0.0) * w0.x * w3.y;
+    r += textureSampleLevel(history_color, lin_samp, vec2<f32>(t12.x, t3.y), 0.0) * w12.x * w3.y;
+    r += textureSampleLevel(history_color, lin_samp, vec2<f32>(t3.x, t3.y), 0.0) * w3.x * w3.y;
+    // The filter's lobes can overshoot: no negative light, transmittance within 0..1.
+    return vec4<f32>(max(r.rgb, vec3<f32>(0.0)), clamp(r.a, 0.0, 1.0));
+}
+
+// The march's view of pixel `px`: its ray, from the camera.
+struct Ray { dir: vec3<f32>, cam: vec3<f32>, ray_len: f32 };
+fn pixel_ray(px: vec2<u32>) -> Ray {
+    let uv = (vec2<f32>(px) + vec2<f32>(0.5)) / p.misc.zw;
+    let rv = view_ray(uv);
+    return Ray(normalize((p.inv_view * vec4<f32>(rv, 0.0)).xyz), p.inv_view[3].xyz, length(rv));
+}
+
+// The pixel marched this frame in each 4x4 block, in the order of a Bayer matrix: every frame's
+// pixel lies far from the last few frames'.
+fn turn_offset() -> vec2<u32> {
+    var order = array<vec2<u32>, 16>(
+        vec2<u32>(0u, 0u), vec2<u32>(2u, 2u), vec2<u32>(2u, 0u), vec2<u32>(0u, 2u),
+        vec2<u32>(1u, 1u), vec2<u32>(3u, 3u), vec2<u32>(3u, 1u), vec2<u32>(1u, 3u),
+        vec2<u32>(1u, 0u), vec2<u32>(3u, 2u), vec2<u32>(3u, 0u), vec2<u32>(1u, 2u),
+        vec2<u32>(0u, 1u), vec2<u32>(2u, 3u), vec2<u32>(2u, 1u), vec2<u32>(0u, 3u));
+    return order[u32(p.misc.x) % 16u];
+}
+
+// One pixel in sixteen is marched each frame, in turn (4x4); `cs_carry` gives the others last
+// frame's value, looked up where their cloud was then, and marches those that have none (new on
+// screen). (Two dispatches rather than one with a
+// branch: in one, every SIMD group would hold marching lanes and wait for them.)
+@compute @workgroup_size(8, 8, 1)
+fn cs_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let size = vec2<u32>(p.misc.zw);
+    if (gid.x >= size.x || gid.y >= size.y || all((gid.xy & vec2<u32>(3u)) == turn_offset())) {
+        return;
+    }
+    let r = pixel_ray(gid.xy);
+    let dir = r.dir;
+    let cam = r.cam;
+    {
+        let was = textureLoad(history_depth, vec2<i32>(gid.xy), 0).r;
+        let reach0 = select(min(p.slab.w, 20000.0), was, was < 1.0e8);
+        let prev_clip0 = p.prev_view_proj * vec4<f32>(cam + dir * reach0, 1.0);
+        if (prev_clip0.w > 0.0) {
+            let ndc0 = prev_clip0.xy / prev_clip0.w;
+            let prev_uv0 = vec2<f32>(ndc0.x * 0.5 + 0.5, 0.5 - ndc0.y * 0.5);
+            if (all(prev_uv0 >= vec2<f32>(0.0)) && all(prev_uv0 <= vec2<f32>(1.0))) {
+                let at0 = min(vec2<i32>(prev_uv0 * p.misc.zw), vec2<i32>(p.misc.zw) - vec2<i32>(1));
+                textureStore(out_color, vec2<i32>(gid.xy), history_at(prev_uv0));
+                textureStore(out_depth, vec2<i32>(gid.xy), textureLoad(history_depth, at0, 0));
+                return;
+            }
+        }
+    }
+    // Nothing to carry over (off screen last frame): marched now.
+    march_pixel(gid.xy);
+}
+
+fn march_pixel(px: vec2<u32>) {
+    let gid = vec3<u32>(px, 0u);
+    let r = pixel_ray(gid.xy);
+    let dir = r.dir;
+    let cam = r.cam;
+    let ray_len = r.ray_len;
+    // The farthest scene depth under this block of full-resolution pixels: past it nothing shows.
+    let full = vec2<i32>(textureDimensions(depth_tex));
+    let at = vec2<i32>(gid.xy) * 2;
+    var far_depth = 0.0;
+    for (var k = 0; k < 4; k = k + 1) {
+        let q = min(at + vec2<i32>(k & 1, k >> 1u), full - vec2<i32>(1));
+        far_depth = max(far_depth, textureLoad(depth_tex, q, 0));
+    }
+    let scene_t = scene_distance(far_depth, ray_len);
+
+    // The slab along the ray.
+    let base = p.slab.x;
+    let top = p.slab.y;
+    var t0 = 0.0;
+    var t1 = -1.0;
+    if (cam.y < base) {
+        if (dir.y > 1e-4) { t0 = (base - cam.y) / dir.y; t1 = (top - cam.y) / dir.y; }
+    } else if (cam.y > top) {
+        if (dir.y < -1e-4) { t0 = (top - cam.y) / dir.y; t1 = (base - cam.y) / dir.y; }
+    } else {
+        t1 = p.slab.w;
+        if (dir.y > 1e-4) { t1 = (top - cam.y) / dir.y; }
+        if (dir.y < -1e-4) { t1 = (base - cam.y) / dir.y; }
+    }
+    t1 = min(min(t1, p.slab.w), scene_t);
+
+    var light = vec3<f32>(0.0);
+    var trans = 1.0;
+    var depth_sum = 0.0;
+    var weight_sum = 0.0;
+    if (t1 > t0) {
+        // Adaptive: long steps through clear air (the slab over its length in 48 to 96 steps,
+        // hundreds of metres toward the horizon), and on meeting cloud one long step back and on
+        // in short ones (a tenth, 12 to 60 m) until well past it. With long steps only, the first
+        // sample in a cloud lay hundreds of metres inside: its sunlit skin was never seen, and
+        // every cloud was the even grey of its depths, soft at the edge.
+        let coarse = (t1 - t0) / mix(48.0, 96.0, 1.0 - abs(dir.y));
+        let fine = clamp(coarse * 0.1, 12.0, 60.0);
+        let jitter = fract(ign(vec2<f32>(gid.xy)) + p.misc.x * 0.61803399);
+        let cos_t = dot(dir, p.sun_dir.xyz);
+        // The sky's light from above and the ground's from below (radiance: irradiance / pi).
+        let sky_up = textureSampleLevel(sky_irradiance, lin_samp, vec2<f32>(0.25, 0.02), 0.0).rgb;
+        let sky_down = textureSampleLevel(sky_irradiance, lin_samp, vec2<f32>(0.25, 0.98), 0.0).rgb;
+        var t = t0 + jitter * coarse;
+        // Short steps left before going back to long ones (refreshed in cloud).
+        var close = 0;
+        for (var i = 0; i < 256; i = i + 1) {
+            if (t >= t1) {
+                break;
+            }
+            let pos = cam + dir * t;
+            let cov = cover_at(pos.xz);
+            var sigma = 0.0;
+            if (cov > 0.0) {
+                sigma = density_at(pos, cov, true);
+            }
+            if (sigma <= 0.0) {
+                if (close > 0) {
+                    close -= 1;
+                }
+                t += select(coarse, fine, close > 0);
+                continue;
+            }
+            if (close == 0) {
+                // Into cloud on a long step: back to where that step began, on in short ones.
+                close = 12;
+                t = max(t - coarse, t0) + fine * jitter;
+                continue;
+            }
+            close = 12;
+            let dt = fine;
+            let h = clamp((pos.y - base) / max(top - base, 1.0), 0.0, 1.0);
+            // Ambient: the sky's own irradiance (the scene's environment), more of it toward the top,
+            // the ground's below, and the game's ambient.
+            // The sky's light enters a cloud as the sun's does and fades with depth the same way:
+            // the optical depth toward the sun stands in for the way out toward the sky above
+            // (both lead up and out of the cloud). Without it every point inside got the whole
+            // sky, and a cloud's base and shaded side were as bright as its top.
+            let od_sun = sun_depth(pos, cov);
+            let sky_seen = 1.0 / (1.0 + 0.1125 * od_sun);
+            var src = (sky_up * sky_seen * h + sky_down * (1.0 - h)) * p.lin.z / 3.14159265
+                + p.ambient.rgb * mix(0.5, 1.0, h);
+            if (p.sun_dir.w > 0.0) {
+                src += p.sun_color.rgb * sun_scatter(od_sun, cos_t, sigma);
+            }
+            let step_t = exp(-sigma * dt);
+            let absorbed = trans * (1.0 - step_t);
+            light += src * absorbed;
+            depth_sum += t * absorbed;
+            weight_sum += absorbed;
+            trans *= step_t;
+            if (trans < 0.01) {
+                break;
+            }
+            t += fine;
+        }
+        // Far clouds fade into the haze rather than ending at the range.
+        let fade = 1.0 - smoothstep(p.slab.w * 0.5, p.slab.w, t0);
+        light *= fade;
+        trans = mix(1.0, trans, fade);
+    }
+    var dist = 1.0e9;
+    if (weight_sum > 1e-4) {
+        dist = depth_sum / weight_sum;
+    }
+    var value = vec4<f32>(light, trans);
+
+    // Last frame's value where this pixel's cloud was then (or where the sky far away was).
+    let reach = select(min(p.slab.w, 20000.0), dist, dist < 1.0e8);
+    let world = cam + dir * reach;
+    let prev_clip = p.prev_view_proj * vec4<f32>(world, 1.0);
+    if (p.misc.y > 0.0 && prev_clip.w > 0.0) {
+        let prev_ndc = prev_clip.xy / prev_clip.w;
+        let prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
+        if (all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0))) {
+            let history = history_at(prev_uv);
+            value = mix(value, history, p.misc.y);
+        }
+    }
+    textureStore(out_color, vec2<i32>(gid.xy), value);
+    textureStore(out_depth, vec2<i32>(gid.xy), vec4<f32>(dist, 0.0, 0.0, 0.0));
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_march(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = vec2<u32>(p.misc.zw);
+    var px = id.xy;
+    if (p.misc.y > 0.0) {
+        px = id.xy * 4u + turn_offset();
+    }
+    if (px.x >= size.x || px.y >= size.y) {
+        return;
+    }
+    march_pixel(px);
+}
+";
+
+const APPLY_WGSL: &str = "
+@group(0) @binding(1) var depth_tex: texture_depth_2d;
+@group(0) @binding(2) var cloud_color: texture_2d<f32>;
+@group(0) @binding(3) var cloud_depth: texture_2d<f32>;
+@group(0) @binding(4) var lin_samp: sampler;
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((vid & 1u) * 4u) - 1.0;
+    let y = f32((vid >> 1u) * 4u) - 1.0;
+    return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+struct ApplyOut {
+    // Blended: rgb = in-scatter + dst * transmittance; dst alpha is kept.
+    @location(0) color: vec4<f32>,
+    // The motion of the cloud (or of the sky far behind it): the sky draws none, and without it
+    // the temporal resolve drags the clouds behind a turning camera.
+    @location(1) velocity: vec2<f32>,
+};
+
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> ApplyOut {
+    let dims = vec2<f32>(textureDimensions(depth_tex));
+    let uv = frag.xy / dims;
+    let depth = textureLoad(depth_tex, vec2<i32>(frag.xy), 0);
+    let rv = view_ray(uv);
+    let scene_t = scene_distance(depth, length(rv));
+    let small = vec2<i32>(p.misc.zw);
+    let q = min(vec2<i32>(uv * p.misc.zw), small - vec2<i32>(1));
+    let cloud_t = textureLoad(cloud_depth, q, 0).r;
+    // The scene stands in front of the cloud: leave it, and its motion, as they are.
+    if (scene_t < cloud_t) {
+        discard;
+    }
+    var out: ApplyOut;
+    out.color = textureSampleLevel(cloud_color, lin_samp, uv, 0.0);
+    let reach = select(min(p.slab.w, 20000.0), cloud_t, cloud_t < 1.0e8);
+    let dir = normalize((p.inv_view * vec4<f32>(rv, 0.0)).xyz);
+    let world = vec4<f32>(p.inv_view[3].xyz + dir * reach, 1.0);
+    let now = p.view_proj * world;
+    let then = p.prev_view_proj * world;
+    // As the material ABI's compute_motion_vector: NDC motion, halved.
+    out.velocity = (now.xy / now.w - then.xy / then.w) * 0.5;
+    return out;
+}
+";
+
+struct Targets {
+    size: (u32, u32),
+    /// `color[i]`, `depth[i]`: frame i's (ping-pong).
+    color: [gpu::TextureView; 2],
+    depth: [gpu::TextureView; 2],
+}
+
+struct Gpu {
+    params: gpu::FrameBuffer<CloudParams>,
+    march: LazyComputePipeline,
+    carry: LazyComputePipeline,
+    march_layout: gpu::BindGroupLayout,
+    apply: LazyRenderPipeline,
+    apply_layout: gpu::BindGroupLayout,
+    noise_view: gpu::TextureView,
+    noise_sampler: gpu::Sampler,
+    lin_sampler: gpu::Sampler,
+    targets: Option<Targets>,
+    /// The scene depth view the bind groups hold, and the bind groups: made again when it changes.
+    bound_depth: Option<gpu::TextureView>,
+    /// The sky irradiance view the march's bind groups hold.
+    bound_sky: Option<gpu::TextureView>,
+    march_bgs: Option<[gpu::BindGroup; 2]>,
+    apply_bgs: Option<[gpu::BindGroup; 2]>,
+}
+
+pub(super) struct VolumetricClouds {
+    pub(super) settings: Settings,
+    gpu: Option<Gpu>,
+    /// Unjittered projection times view of the last frame marched.
+    prev_view_proj: [[f32; 4]; 4],
+    history_valid: bool,
+    frame: u32,
+}
+
+impl VolumetricClouds {
+    pub(super) fn new() -> Self {
+        Self {
+            settings: Settings::default(),
+            gpu: None,
+            prev_view_proj: [[0.0; 4]; 4],
+            history_valid: false,
+            frame: 0,
+        }
+    }
+
+    /// Whether the sky's flat deck should step aside for these clouds this frame.
+    pub(super) fn replaces_deck(&self) -> bool {
+        self.settings.enabled && self.settings.density > 0.0 && platform_supported()
+    }
+}
+
+/// Desktop only, as the lit fog.
+fn platform_supported() -> bool {
+    cfg!(not(any(
+        target_arch = "wasm32",
+        target_os = "android",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos"
+    )))
+}
+
+// --- the noise volume ---------------------------------------------------------
+
+fn hash3(x: i32, y: i32, z: i32, seed: u32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(0x8da6_b343)
+        ^ (y as u32).wrapping_mul(0xd816_3841)
+        ^ (z as u32).wrapping_mul(0xcb1a_b31f)
+        ^ seed.wrapping_mul(0x9e37_79b9);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    h = h.wrapping_mul(0x297a_2d39);
+    h ^ (h >> 15)
+}
+
+fn unit(h: u32) -> f32 {
+    (h >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// Worley noise of a cell grid `cells` to the side, tiling: 1 at a feature point, 0 far from one.
+fn worley(p: [f32; 3], cells: i32, seed: u32) -> f32 {
+    let q = [
+        p[0] * cells as f32,
+        p[1] * cells as f32,
+        p[2] * cells as f32,
+    ];
+    let c = [
+        q[0].floor() as i32,
+        q[1].floor() as i32,
+        q[2].floor() as i32,
+    ];
+    let mut best = f32::MAX;
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let n = [c[0] + dx, c[1] + dy, c[2] + dz];
+                let w = |v: i32| v.rem_euclid(cells);
+                let h = hash3(w(n[0]), w(n[1]), w(n[2]), seed);
+                let f = [
+                    n[0] as f32 + unit(h),
+                    n[1] as f32 + unit(hash3(h as i32, 1, 0, seed)),
+                    n[2] as f32 + unit(hash3(h as i32, 2, 0, seed)),
+                ];
+                let d = (f[0] - q[0]).powi(2) + (f[1] - q[1]).powi(2) + (f[2] - q[2]).powi(2);
+                best = best.min(d);
+            }
+        }
+    }
+    (1.0 - best.sqrt()).clamp(0.0, 1.0)
+}
+
+/// Gradient (Perlin) noise with period `period` cells, in -1..1 roughly.
+fn perlin(p: [f32; 3], period: i32, seed: u32) -> f32 {
+    let q = [
+        p[0] * period as f32,
+        p[1] * period as f32,
+        p[2] * period as f32,
+    ];
+    let c = [
+        q[0].floor() as i32,
+        q[1].floor() as i32,
+        q[2].floor() as i32,
+    ];
+    let f = [q[0] - c[0] as f32, q[1] - c[1] as f32, q[2] - c[2] as f32];
+    let fade = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    let grad = |ix: i32, iy: i32, iz: i32, x: f32, y: f32, z: f32| {
+        let w = |v: i32| v.rem_euclid(period);
+        let h = hash3(w(ix), w(iy), w(iz), seed) % 12;
+        let (a, b) = match h {
+            0 => (x + y, 0.0),
+            1 => (-x + y, 0.0),
+            2 => (x - y, 0.0),
+            3 => (-x - y, 0.0),
+            4 => (x + z, 0.0),
+            5 => (-x + z, 0.0),
+            6 => (x - z, 0.0),
+            7 => (-x - z, 0.0),
+            8 => (y + z, 0.0),
+            9 => (-y + z, 0.0),
+            10 => (y - z, 0.0),
+            _ => (-y - z, 0.0),
+        };
+        a + b
+    };
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let (u, v, w) = (fade(f[0]), fade(f[1]), fade(f[2]));
+    let mut x = [0.0f32; 8];
+    for (k, slot) in x.iter_mut().enumerate() {
+        let (i, j, l) = ((k & 1) as i32, ((k >> 1) & 1) as i32, ((k >> 2) & 1) as i32);
+        *slot = grad(
+            c[0] + i,
+            c[1] + j,
+            c[2] + l,
+            f[0] - i as f32,
+            f[1] - j as f32,
+            f[2] - l as f32,
+        );
+    }
+    let x00 = lerp(x[0], x[1], u);
+    let x10 = lerp(x[2], x[3], u);
+    let x01 = lerp(x[4], x[5], u);
+    let x11 = lerp(x[6], x[7], u);
+    lerp(lerp(x00, x10, v), lerp(x01, x11, v), w)
+}
+
+/// The noise volume, RGBA8, `size`³ texels, tiling on every axis: R Perlin-Worley (cloud shape),
+/// G B A Worley fBm at rising frequencies (edges).
+pub(super) fn noise_volume(size: u32) -> Vec<u8> {
+    let n = size as usize;
+    let mut out = vec![0u8; n * n * n * 4];
+    let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    for z in 0..n {
+        for y in 0..n {
+            for x in 0..n {
+                let p = [
+                    (x as f32 + 0.5) / n as f32,
+                    (y as f32 + 0.5) / n as f32,
+                    (z as f32 + 0.5) / n as f32,
+                ];
+                let mut pf = 0.0;
+                let mut amp = 0.5;
+                for (o, period) in [4, 8, 16].into_iter().enumerate() {
+                    pf += amp * perlin(p, period, 11 + o as u32);
+                    amp *= 0.5;
+                }
+                let pf = (pf * 0.5 + 0.5).clamp(0.0, 1.0);
+                let wf = |cells: i32, seed: u32| {
+                    worley(p, cells, seed) * 0.625
+                        + worley(p, cells * 2, seed + 1) * 0.25
+                        + worley(p, cells * 4, seed + 2) * 0.125
+                };
+                let shape_w = wf(4, 31);
+                // Perlin-Worley: Perlin's billows cut by Worley's cells.
+                let r =
+                    ((pf - (1.0 - shape_w)) / shape_w.max(1e-3) * 0.5 + 0.5 * pf).clamp(0.0, 1.0);
+                let i = ((z * n + y) * n + x) * 4;
+                out[i] = to8(r);
+                out[i + 1] = to8(wf(4, 41));
+                out[i + 2] = to8(wf(8, 51));
+                out[i + 3] = to8(wf(16, 61));
+            }
+        }
+    }
+    out
+}
+
+// --- GPU ------------------------------------------------------------------------
+
+fn uniform_entry(visibility: gpu::ShaderStages) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility,
+        ty: gpu::BindingType::Buffer {
+            ty: gpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn texture_entry(
+    binding: u32,
+    visibility: gpu::ShaderStages,
+    sample_type: gpu::TextureSampleType,
+    view_dimension: gpu::TextureViewDimension,
+) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: gpu::BindingType::Texture {
+            sample_type,
+            view_dimension,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn sampler_entry(binding: u32, visibility: gpu::ShaderStages) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
+fn storage_entry(binding: u32, format: gpu::TextureFormat) -> gpu::BindGroupLayoutEntry {
+    gpu::BindGroupLayoutEntry {
+        binding,
+        visibility: gpu::ShaderStages::COMPUTE,
+        ty: gpu::BindingType::StorageTexture {
+            access: gpu::StorageTextureAccess::WriteOnly,
+            format,
+            view_dimension: gpu::TextureViewDimension::D2,
+        },
+        count: None,
+    }
+}
+
+/// The shaders with the deck's field (`common/clouds.wgsl`) in front.
+fn source(body: &str) -> String {
+    format!(
+        "{}\n{COMMON_WGSL}{body}",
+        include_str!("../../shaders/common/clouds.wgsl")
+    )
+}
+
+impl Gpu {
+    fn new(device: &gpu::Device, queue: &gpu::Queue) -> Self {
+        let noise = device.create_texture(&gpu::TextureDescriptor {
+            label: Some("vclouds_noise"),
+            size: gpu::Extent3d {
+                width: NOISE_SIZE,
+                height: NOISE_SIZE,
+                depth_or_array_layers: NOISE_SIZE,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D3,
+            format: gpu::TextureFormat::Rgba8Unorm,
+            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            gpu::TexelCopyTextureInfo {
+                texture: &noise,
+                mip_level: 0,
+                origin: gpu::Origin3d::ZERO,
+                aspect: gpu::TextureAspect::All,
+            },
+            &noise_volume(NOISE_SIZE),
+            gpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * NOISE_SIZE),
+                rows_per_image: Some(NOISE_SIZE),
+            },
+            gpu::Extent3d {
+                width: NOISE_SIZE,
+                height: NOISE_SIZE,
+                depth_or_array_layers: NOISE_SIZE,
+            },
+        );
+        let noise_view = noise.create_view(&gpu::TextureViewDescriptor::default());
+        let noise_sampler = device.create_sampler(&gpu::SamplerDescriptor {
+            label: Some("vclouds_noise_sampler"),
+            address_mode_u: gpu::AddressMode::Repeat,
+            address_mode_v: gpu::AddressMode::Repeat,
+            address_mode_w: gpu::AddressMode::Repeat,
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let lin_sampler = device.create_sampler(&gpu::SamplerDescriptor {
+            label: Some("vclouds_sampler"),
+            address_mode_u: gpu::AddressMode::ClampToEdge,
+            address_mode_v: gpu::AddressMode::ClampToEdge,
+            address_mode_w: gpu::AddressMode::ClampToEdge,
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let params = device.create_frame_buffer::<CloudParams>("vclouds_params");
+        let module = |label: &str, body: &str| {
+            device.create_shader_module(gpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: gpu::ShaderSource::Wgsl(source(body).into()),
+            })
+        };
+        let compute = gpu::ShaderStages::COMPUTE;
+        let float = gpu::TextureSampleType::Float { filterable: true };
+        let d2 = gpu::TextureViewDimension::D2;
+
+        let march_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+            label: Some("vclouds_march_layout"),
+            entries: &[
+                uniform_entry(compute),
+                texture_entry(1, compute, float, gpu::TextureViewDimension::D3),
+                sampler_entry(2, compute),
+                texture_entry(3, compute, gpu::TextureSampleType::Depth, d2),
+                texture_entry(4, compute, float, d2),
+                sampler_entry(5, compute),
+                storage_entry(6, COLOR_FORMAT),
+                storage_entry(7, DEPTH_FORMAT),
+                texture_entry(
+                    8,
+                    compute,
+                    gpu::TextureSampleType::Float { filterable: false },
+                    d2,
+                ),
+                texture_entry(9, compute, float, d2),
+            ],
+        });
+        let march_module = module("vclouds_march_shader", MARCH_WGSL);
+        let march_pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+            label: Some("vclouds_march_pl"),
+            bind_group_layouts: &[Some(&march_layout)],
+            ..Default::default()
+        });
+        let entry = |label: &str, entry: &str| {
+            LazyComputePipeline::new(
+                device,
+                &gpu::ComputePipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&march_pl),
+                    module: &march_module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                },
+            )
+        };
+        let march = entry("vclouds_march_pipeline", "cs_march");
+        let carry = entry("vclouds_carry_pipeline", "cs_carry");
+
+        let fragment = gpu::ShaderStages::FRAGMENT;
+        let apply_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+            label: Some("vclouds_apply_layout"),
+            entries: &[
+                uniform_entry(fragment),
+                texture_entry(1, fragment, gpu::TextureSampleType::Depth, d2),
+                texture_entry(2, fragment, float, d2),
+                texture_entry(
+                    3,
+                    fragment,
+                    gpu::TextureSampleType::Float { filterable: false },
+                    d2,
+                ),
+                sampler_entry(4, fragment),
+            ],
+        });
+        let apply_module = module("vclouds_apply_shader", APPLY_WGSL);
+        let apply_pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+            label: Some("vclouds_apply_pl"),
+            bind_group_layouts: &[Some(&apply_layout)],
+            ..Default::default()
+        });
+        let apply = LazyRenderPipeline::new(
+            device,
+            &gpu::RenderPipelineDescriptor {
+                label: Some("vclouds_apply_pipeline"),
+                layout: Some(&apply_pl),
+                vertex: gpu::VertexState {
+                    module: &apply_module,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(gpu::FragmentState {
+                    module: &apply_module,
+                    entry_point: Some("fs_main"),
+                    targets: &[
+                        Some(gpu::ColorTargetState {
+                            format: HDR_FORMAT,
+                            // colour = in-scatter + colour * transmittance; the target's alpha (the
+                            // scene's indirect-light share for the final composite) is kept.
+                            blend: Some(gpu::BlendState {
+                                color: gpu::BlendComponent {
+                                    src_factor: gpu::BlendFactor::One,
+                                    dst_factor: gpu::BlendFactor::SrcAlpha,
+                                    operation: gpu::BlendOperation::Add,
+                                },
+                                alpha: gpu::BlendComponent {
+                                    src_factor: gpu::BlendFactor::Zero,
+                                    dst_factor: gpu::BlendFactor::One,
+                                    operation: gpu::BlendOperation::Add,
+                                },
+                            }),
+                            write_mask: gpu::ColorWrites::ALL,
+                        }),
+                        Some(gpu::ColorTargetState {
+                            format: super::formats::VELOCITY_FORMAT,
+                            blend: None,
+                            write_mask: gpu::ColorWrites::ALL,
+                        }),
+                    ],
+                    compilation_options: Default::default(),
+                }),
+                primitive: gpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: gpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            },
+        );
+        Self {
+            params,
+            march,
+            carry,
+            march_layout,
+            apply,
+            apply_layout,
+            noise_view,
+            noise_sampler,
+            lin_sampler,
+            targets: None,
+            bound_depth: None,
+            bound_sky: None,
+            march_bgs: None,
+            apply_bgs: None,
+        }
+    }
+
+    /// The march's targets at `size`, and bind groups around them and `depth`.
+    fn prepare(
+        &mut self,
+        device: &gpu::Device,
+        size: (u32, u32),
+        depth: &gpu::TextureView,
+        sky: &gpu::TextureView,
+    ) {
+        if self.targets.as_ref().map(|t| t.size) != Some(size) {
+            let make = |label: &str, format: gpu::TextureFormat| {
+                device
+                    .create_texture(&gpu::TextureDescriptor {
+                        label: Some(label),
+                        size: gpu::Extent3d {
+                            width: size.0,
+                            height: size.1,
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: gpu::TextureDimension::D2,
+                        format,
+                        usage: gpu::TextureUsages::STORAGE_BINDING
+                            | gpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&gpu::TextureViewDescriptor::default())
+            };
+            self.targets = Some(Targets {
+                size,
+                color: [
+                    make("vclouds_color_0", COLOR_FORMAT),
+                    make("vclouds_color_1", COLOR_FORMAT),
+                ],
+                depth: [
+                    make("vclouds_depth_0", DEPTH_FORMAT),
+                    make("vclouds_depth_1", DEPTH_FORMAT),
+                ],
+            });
+            self.march_bgs = None;
+            self.apply_bgs = None;
+        }
+        if self.bound_depth.as_ref() != Some(depth) || self.bound_sky.as_ref() != Some(sky) {
+            self.bound_depth = Some(depth.clone());
+            self.bound_sky = Some(sky.clone());
+            self.march_bgs = None;
+            self.apply_bgs = None;
+        }
+        let t = self.targets.as_ref().expect("made above");
+        if self.march_bgs.is_none() {
+            let bg = |write: usize| {
+                device.create_bind_group(&gpu::BindGroupDescriptor {
+                    label: Some("vclouds_march_bg"),
+                    layout: &self.march_layout,
+                    entries: &[
+                        gpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.params.as_entire_binding(),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 1,
+                            resource: gpu::BindingResource::TextureView(&self.noise_view),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 2,
+                            resource: gpu::BindingResource::Sampler(&self.noise_sampler),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 3,
+                            resource: gpu::BindingResource::TextureView(depth),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 4,
+                            resource: gpu::BindingResource::TextureView(&t.color[1 - write]),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 5,
+                            resource: gpu::BindingResource::Sampler(&self.lin_sampler),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 6,
+                            resource: gpu::BindingResource::TextureView(&t.color[write]),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 7,
+                            resource: gpu::BindingResource::TextureView(&t.depth[write]),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 8,
+                            resource: gpu::BindingResource::TextureView(&t.depth[1 - write]),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 9,
+                            resource: gpu::BindingResource::TextureView(sky),
+                        },
+                    ],
+                })
+            };
+            self.march_bgs = Some([bg(0), bg(1)]);
+        }
+        if self.apply_bgs.is_none() {
+            let bg = |read: usize| {
+                device.create_bind_group(&gpu::BindGroupDescriptor {
+                    label: Some("vclouds_apply_bg"),
+                    layout: &self.apply_layout,
+                    entries: &[
+                        gpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.params.as_entire_binding(),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 1,
+                            resource: gpu::BindingResource::TextureView(depth),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 2,
+                            resource: gpu::BindingResource::TextureView(&t.color[read]),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 3,
+                            resource: gpu::BindingResource::TextureView(&t.depth[read]),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 4,
+                            resource: gpu::BindingResource::Sampler(&self.lin_sampler),
+                        },
+                    ],
+                })
+            };
+            self.apply_bgs = Some([bg(0), bg(1)]);
+        }
+    }
+}
+
+/// Inverse of a rigid (rotation + translation) column-major matrix.
+fn rigid_inverse(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let t = [m[3][0], m[3][1], m[3][2]];
+    let mut out = [[0.0f32; 4]; 4];
+    for c in 0..3 {
+        for r in 0..3 {
+            out[c][r] = m[r][c];
+        }
+    }
+    for r in 0..3 {
+        out[3][r] = -(m[r][0] * t[0] + m[r][1] * t[1] + m[r][2] * t[2]);
+    }
+    out[3][3] = 1.0;
+    out
+}
+
+impl Renderer {
+    /// Whether this platform has the volumetric clouds at all. For tests that need them.
+    pub fn volumetric_clouds_supported() -> bool {
+        platform_supported()
+    }
+
+    /// Switch the volumetric clouds on or off and shape the layer: from `base` to `top` metres
+    /// (a negative `base` follows the cloud deck's height, `set_cloud_shadows`, with `top` then
+    /// the layer's thickness), `coverage` the share of the sky covered (0 to 1; negative follows
+    /// the weather, `set_weather`), `density` the extinction per metre inside a dense cloud
+    /// (about 0.02 to 0.1). The cover seen from above is the deck's field, so the cloud shadows
+    /// the ground takes (`cloud_shadow_at`) lie under these clouds; while they are on, the sky's
+    /// flat deck is not drawn. Off by default. Ignored on mobile and web.
+    pub fn set_volumetric_clouds(
+        &mut self,
+        enabled: bool,
+        base: f32,
+        top: f32,
+        coverage: f32,
+        density: f32,
+    ) {
+        let s = &mut self.volumetric_clouds.settings;
+        let fin = |v: f32, or: f32| if v.is_finite() { v } else { or };
+        s.enabled = enabled;
+        s.base = fin(base, -1.0);
+        s.top = fin(top, 900.0).max(1.0);
+        s.coverage = fin(coverage, -1.0).min(1.0);
+        s.density = fin(density, 0.0).clamp(0.0, 10.0);
+        if !enabled {
+            self.volumetric_clouds.history_valid = false;
+        }
+    }
+
+    /// How the volumetric clouds are lit: multipliers of the scene's ambient light and of its sun
+    /// (1 = as the ground gets them), and how far the march reaches in metres (2 to 80 km).
+    pub fn set_volumetric_cloud_light(&mut self, ambient: f32, sun: f32, range: f32) {
+        let clean = |v: f32, lo: f32, hi: f32, or: f32| {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                or
+            }
+        };
+        let s = &mut self.volumetric_clouds.settings;
+        s.ambient_strength = clean(ambient, 0.0, 100.0, 1.0);
+        s.sun_strength = clean(sun, 0.0, 100.0, 1.0);
+        s.range = clean(range, 2_000.0, 80_000.0, 30_000.0);
+    }
+
+    /// The deck's parameters as the sky shader gets them: x (the shadow strength, which the sky
+    /// does not use) is -1 while the volumetric clouds replace the sky's flat deck.
+    pub(super) fn sky_deck_params(&self) -> [f32; 4] {
+        let mut deck = self.cloud_params;
+        if self.volumetric_clouds.replaces_deck() {
+            deck[0] = -1.0;
+        }
+        deck
+    }
+
+    /// The slab's bottom and top this frame, metres.
+    fn cloud_slab(&self) -> (f32, f32) {
+        let s = &self.volumetric_clouds.settings;
+        if s.base < 0.0 {
+            let deck = self.cloud_params[1];
+            (deck, deck + s.top)
+        } else {
+            (s.base, s.top.max(s.base + 1.0))
+        }
+    }
+
+    /// March the clouds and blend them into the composed HDR image. Called right after the scene
+    /// compose, before the lit fog.
+    pub(super) fn record_volumetric_clouds(
+        &mut self,
+        encoder: &mut gpu::CommandEncoder,
+        profiler: &mut crate::profiler::Profiler,
+    ) {
+        let s = self.volumetric_clouds.settings;
+        let perspective = self.current_proj_matrix[2][3] < -0.5;
+        if !self.volumetric_clouds.replaces_deck()
+            || !perspective
+            || self.pt_owns_frame()
+            || self.dbg_skip("volumetric_clouds")
+        {
+            self.volumetric_clouds.history_valid = false;
+            return;
+        }
+        profiler.begin("volumetric_clouds");
+        if self.volumetric_clouds.gpu.is_none() {
+            self.volumetric_clouds.gpu = Some(Gpu::new(&self.device, &self.queue));
+        }
+        let (rw, rh) = self.render_extent();
+        let size = (rw.div_ceil(2).max(1), rh.div_ceil(2).max(1));
+        let view = self.current_view_matrix;
+        let proj = self.current_proj_matrix_unjittered;
+        let inv_view = rigid_inverse(&view);
+        let (base, top) = self.cloud_slab();
+        let lu = &self.lighting_uniforms;
+        let dir = [lu.light_dir[0], lu.light_dir[1], lu.light_dir[2]];
+        let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        let inv_len = if len > 1e-6 { 1.0 / len } else { 0.0 };
+        let sun_dir = [dir[0] * inv_len, dir[1] * inv_len, dir[2] * inv_len];
+        let sun_k = (lu.light_dir[3] * s.sun_strength).max(0.0);
+        let amb_k = lu.ambient[3] * s.ambient_strength;
+        // The deck's cover threshold: the game's coverage, else the weather's, else the deck's own.
+        let coverage = if s.coverage >= 0.0 {
+            s.coverage
+        } else {
+            self.weather_params[0]
+        };
+        let thickness = (top - base).max(1.0);
+        let clouds = &mut self.volumetric_clouds;
+        let history_ok = clouds.history_valid
+            && clouds
+                .gpu
+                .as_ref()
+                .and_then(|g| g.targets.as_ref())
+                .map(|t| t.size)
+                == Some(size);
+        clouds.frame = (clouds.frame + 1) % 1024;
+        let write = (clouds.frame & 1) as usize;
+        let params = CloudParams {
+            inv_view,
+            prev_view_proj: clouds.prev_view_proj,
+            view_proj: super::util::mat4_multiply(proj, view),
+            proj: [proj[0][0], proj[1][1], proj[2][0], proj[2][1]],
+            slab: [base, top, s.density, s.range],
+            // One noise tile across about four times the layer's thickness for the shape, a
+            // sixth of that for the edges.
+            shape: [
+                coverage,
+                1.0 / (thickness * 4.0),
+                1.0 / (thickness * 0.6),
+                0.35,
+            ],
+            deck: self.cloud_params,
+            wind: [lu.wind[0], lu.wind[1], 0.0, lu.wind[3]],
+            sun_dir: [
+                sun_dir[0],
+                sun_dir[1],
+                sun_dir[2],
+                if sun_dir[1] > 0.0 && sun_k > 0.0 {
+                    1.0
+                } else {
+                    0.0
+                },
+            ],
+            sun_color: [
+                lu.light_color[0] * sun_k,
+                lu.light_color[1] * sun_k,
+                lu.light_color[2] * sun_k,
+                0.0,
+            ],
+            ambient: [
+                lu.ambient[0] * amb_k,
+                lu.ambient[1] * amb_k,
+                lu.ambient[2] * amb_k,
+                0.0,
+            ],
+            misc: [
+                clouds.frame as f32,
+                if history_ok { HISTORY_WEIGHT } else { 0.0 },
+                size.0 as f32,
+                size.1 as f32,
+            ],
+            lin: [
+                self.current_proj_matrix[2][2],
+                self.current_proj_matrix[3][2],
+                // The environment's intensity (as the scene's diffuse light takes it) times the game's
+                // ambient strength for the clouds.
+                lu.camera_pos[3] * s.ambient_strength,
+                0.0,
+            ],
+        };
+        clouds.prev_view_proj = super::util::mat4_multiply(proj, view);
+        clouds.history_valid = true;
+        let gpu = clouds.gpu.as_mut().expect("created above");
+        // The sky's irradiance as the scene's diffuse light reads it (the procedural sky's, or the
+        // loaded environment's).
+        let env_owned = (!self.lighting_bg_is_procedural)
+            .then(|| self.env_diffuse_texture.as_ref())
+            .flatten()
+            .map(|t| t.create_view(&Default::default()));
+        let sky = if self.lighting_bg_is_procedural {
+            &self.procedural_env_diffuse_view
+        } else {
+            env_owned.as_ref().unwrap_or(&self.scene_env_default_view)
+        };
+        gpu.prepare(&self.device, size, &self.depth_view, sky);
+        gpu.params.write(&self.queue, &params);
+
+        let bg = &gpu.march_bgs.as_ref().expect("made in prepare")[write];
+        if history_ok {
+            crate::graph_step!(encoder, "vclouds_carry");
+            {
+                let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
+                    label: Some("vclouds_carry"),
+                    timestamp_writes: profiler.compute_pass_timestamp_writes("vclouds_carry"),
+                });
+                pass.set_bind_group(0, bg, &[]);
+                pass.set_pipeline(&gpu.carry);
+                pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+            }
+            crate::graph_leave!(encoder, "vclouds_carry");
+        }
+        crate::graph_step!(encoder, "vclouds_march");
+        {
+            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
+                label: Some("vclouds_march"),
+                timestamp_writes: profiler.compute_pass_timestamp_writes("vclouds_march"),
+            });
+            pass.set_bind_group(0, bg, &[]);
+            pass.set_pipeline(&gpu.march);
+            // With history one pixel in each 4x4 block; without, all.
+            let (w, h) = if history_ok {
+                (size.0.div_ceil(4), size.1.div_ceil(4))
+            } else {
+                size
+            };
+            pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+        crate::graph_leave!(encoder, "vclouds_march");
+        crate::graph_step!(encoder, "vclouds_apply");
+        {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
+                label: Some("vclouds_apply"),
+                color: &[
+                    Some(gpu::ColorTarget::new(
+                        &self.composed_rt_view,
+                        gpu::LoadOp::Load,
+                        gpu::StoreOp::Store,
+                    )),
+                    Some(gpu::ColorTarget::new(
+                        &self.velocity_rt_view,
+                        gpu::LoadOp::Load,
+                        gpu::StoreOp::Store,
+                    )),
+                ],
+                depth: None,
+                timestamps: profiler.pass_timestamp_writes("vclouds_apply"),
+            });
+            pass.set_pipeline(&gpu.apply);
+            pass.set_bind_group(
+                0,
+                &gpu.apply_bgs.as_ref().expect("made in prepare")[write],
+                &[],
+            );
+            pass.draw(0..3, 0..1);
+        }
+        crate::graph_leave!(encoder, "vclouds_apply");
+        profiler.end("volumetric_clouds");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn params_match_the_wgsl_layout() {
+        // 3 mat4 + 10 vec4.
+        assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 10 * 16);
+    }
+
+    #[test]
+    fn shaders_parse_and_validate() {
+        for (name, body) in [("march", MARCH_WGSL), ("apply", APPLY_WGSL)] {
+            let src = source(body);
+            let module = gpu::naga::front::wgsl::parse_str(&src)
+                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
+            gpu::naga::valid::Validator::new(
+                gpu::naga::valid::ValidationFlags::all(),
+                gpu::naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        }
+    }
+
+    /// The volume tiles: opposite faces meet as neighbouring texels do inside it.
+    #[test]
+    fn the_noise_tiles_and_spans_its_range() {
+        let n = 16usize;
+        let v = noise_volume(n as u32);
+        let at = |x: usize, y: usize, z: usize, c: usize| v[((z * n + y) * n + x) * 4 + c] as f32;
+        for c in 0..4 {
+            let (mut seam, mut inner, mut count) = (0.0, 0.0, 0.0);
+            for z in 0..n {
+                for y in 0..n {
+                    seam += (at(n - 1, y, z, c) - at(0, y, z, c)).abs();
+                    inner += (at(n / 2, y, z, c) - at(n / 2 + 1, y, z, c)).abs();
+                    count += 1.0;
+                }
+            }
+            let (seam, inner) = (seam / count, inner / count);
+            assert!(
+                seam < inner * 1.6 + 2.0,
+                "channel {c}: the seam steps {seam:.1} against {inner:.1} inside"
+            );
+            let (lo, hi) = (0..n * n * n).fold((255.0f32, 0.0f32), |(lo, hi), i| {
+                let x = v[i * 4 + c] as f32;
+                (lo.min(x), hi.max(x))
+            });
+            assert!(hi - lo > 100.0, "channel {c} spans only {lo}..{hi}");
+        }
+    }
+
+    #[test]
+    fn rigid_inverse_undoes_a_look_at() {
+        let view =
+            crate::renderer::util::mat4_look_at([3.0, 2.0, -5.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]);
+        let inv = rigid_inverse(&view);
+        assert!((inv[3][0] - 3.0).abs() < 1e-4 && (inv[3][2] + 5.0).abs() < 1e-4);
+    }
+}

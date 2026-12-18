@@ -46,6 +46,7 @@ pub(super) fn shaders(
 }
 
 pub(super) struct Pipelines {
+    pub(super) skin_fade_pipelines: [vertex_formats::LeafPipelines; 2],
     pub(super) scene_pipeline_layout: cor_pipeline::Layout,
     pub(super) scene_pipeline: vertex_formats::LeafPipelines,
     pub(super) scene_pipeline_full: vertex_formats::LeafPipelines,
@@ -68,6 +69,7 @@ pub(super) fn pipelines(
     joint_layout: &gpu::BindGroupLayout,
     scene_shader: &cor_pipeline::Shader,
     scene_shader_prepassed: &gpu::ShaderModule,
+    source: &str,
 ) -> Pipelines {
     let scene_pipeline_layout = cor_pipeline::layout(
         &device,
@@ -82,8 +84,11 @@ pub(super) fn pipelines(
             immediate_size: 0,
         },
     );
-    let (scene_pipeline, scene_pipeline_full) = surface_profile::variants(
-        &device,
+    let ((scene_pipeline, scene_pipeline_full), skin_fade_pipelines) = skin_lod::scene_pipelines(
+        device,
+        source,
+        scene_shader,
+        &scene_pipeline_layout,
         &gpu::RenderPipelineDescriptor {
             label: Some("scene_pipeline"),
             layout: Some(&scene_pipeline_layout),
@@ -135,9 +140,6 @@ pub(super) fn pipelines(
             multisample: gpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
-        },
-        |d, desc| {
-            vertex_formats::LeafPipelines::skinnable(d, &scene_shader, &scene_pipeline_layout, desc)
         },
     );
 
@@ -313,6 +315,7 @@ pub(super) fn pipelines(
         create_scene_pipeline_prepassed("scene_node_pipeline_prepassed", Some(gpu::Face::Back)).1;
 
     Pipelines {
+        skin_fade_pipelines,
         scene_pipeline_layout,
         scene_pipeline,
         scene_pipeline_full,
@@ -332,7 +335,7 @@ impl Renderer {
     // A material or pass may have been used long before the first flagged import.
     pub(super) fn enable_center_pipelines(&mut self) {
         self.material_system.centers_enabled = true;
-        let (shader, prepassed, _) = shaders(
+        let (shader, prepassed, source) = shaders(
             &self.device,
             self.froxel.is_some(),
             self.shadow_map.virtual_map.requested(),
@@ -346,6 +349,7 @@ impl Renderer {
             &self.joint_layout,
             &shader,
             &prepassed,
+            &source,
         );
         if self.detailed_surface {
             std::mem::swap(&mut p.scene_pipeline, &mut p.scene_pipeline_full);
@@ -362,6 +366,7 @@ impl Renderer {
                 &mut p.scene_transparent_double_sided_pipeline_full,
             );
         }
+        self.skin_fade_pipelines = p.skin_fade_pipelines;
         self.scene_pipeline = p.scene_pipeline;
         self.scene_pipeline_prepassed = p.scene_pipeline_prepassed;
         self.scene_transparent_pipeline = p.scene_transparent_pipeline;

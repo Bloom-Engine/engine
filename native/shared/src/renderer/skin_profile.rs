@@ -202,11 +202,8 @@ impl Renderer {
                     attributes: &gpu::vertex_attr_array![7 => Float32x2],
                 }),
                 prepassed,
-                if prepassed {
-                    None
-                } else {
-                    Some(gpu::Face::Back)
-                },
+                // Keep the same faces when a fade bypasses the prepass.
+                (!scene_pass::depth_prepass_draws_default()).then_some(gpu::Face::Back),
                 scattering,
                 if scattering {
                     "skin_scattering_material"
@@ -247,6 +244,8 @@ impl Renderer {
         self.character_tile_pipelines = Some([false, true].map(|prepassed| {
             let code = if prepassed {
                 layered_pbr_scene::strip_prepassed_discard(&source)
+            } else if scene_shading_reduced() && scene_pass::depth_prepass_draws_default() {
+                mobile_shading::fade_shader(&source)
             } else {
                 source.clone()
             };
@@ -267,11 +266,8 @@ impl Renderer {
                 &shader,
                 None,
                 prepassed,
-                if prepassed {
-                    None
-                } else {
-                    Some(gpu::Face::Back)
-                },
+                // Keep the same faces when a fade bypasses the prepass.
+                (!scene_pass::depth_prepass_draws_default()).then_some(gpu::Face::Back),
                 false,
                 "character_tile_material",
             )

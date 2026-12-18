@@ -22,6 +22,7 @@ struct Uniforms3D {
     // the first morph-arena texel of a morphed draw (0 = not morphed).
     // Static draws: z = foliage amount.
     misc: vec4<f32>,
+    fade: vec4<f32>,
 };
 
 struct JointMatrices {
@@ -203,10 +204,8 @@ struct VertexOutputScene {
     @location(3) world_pos: vec3<f32>,
     @location(4) tangent: vec4<f32>,
     @location(5) curr_clip: vec4<f32>,
-    // A level-of-detail cross-fade (SceneNode::dissolve): 0 solid; d in (0, 1] the
-    // part of the surface not drawn yet; d in [-1, 0) the part already handed over
-    // to the level replacing it. See `dissolved`.
-    @location(13) @interpolate(flat) dissolve: f32,
+    // Both levels must lose the same pixels to the draw dissolve.
+    @location(13) @interpolate(flat) dissolve: vec2<f32>,
     // A thin woven sheet's transmission (set_model_sheet_transmission; static draws' misc.w): 0 for everything else.
     // (before prev_clip: gpu_driven.rs and skin_profile.rs patch the struct's text at its end)
     @location(14) @interpolate(flat) sheet: f32,
@@ -351,6 +350,7 @@ fn vs_main_scene(in: VertexInputScene) -> VertexOutputScene {
         o.world_pos = world4.xyz;
         o.normal = normalize(nrm4.xyz);
         o.color = in.color * u.model_tint;
+        o.dissolve = u.fade.xy;
         o.uv = in.uv;
         o.tangent = vec4<f32>(safe_scene_tangent(tan4.xyz), in.tangent.w);
         return o;
@@ -387,7 +387,7 @@ fn vs_main_scene(in: VertexInputScene) -> VertexOutputScene {
     out.normal = normalize((u.model * vec4<f32>(in.normal, 0.0)).xyz);
     out.color = in.color * u.model_tint;
     // (a static draw's misc.x is free: the joint offset of a skinned one)
-    out.dissolve = u.misc.x;
+    out.dissolve = vec2<f32>(u.misc.x, 0.0);
     // (and its misc.w: the morph texel of a skinned one)
     out.sheet = u.misc.w;
     out.uv = in.uv;
@@ -1225,13 +1225,14 @@ fn cutout_edge_on(world_pos: vec3<f32>, frag: vec2<f32>) -> bool {
 // draw complementary pixels, so the pair is never a hole and never doubled. The noise
 // (interleaved gradient noise) moves every frame, which the temporal filter resolves
 // into a blend. Used identically by the depth prepass and the main pass.
-fn dissolved(d: f32, frag: vec2<f32>) -> bool {
-    if (d == 0.0) { return false; }
+fn dissolved(d: vec2<f32>, frag: vec2<f32>) -> bool {
+    if (all(d == vec2<f32>(0.0))) { return false; }
     let frame = floor(lighting.wind.w * 60.0) % 64.0;
     let p = floor(frag) + 5.588238 * frame;
     let n = fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
-    if (d > 0.0) { return n < d; }
-    return n >= 1.0 + d;
+    let incoming = vec2<f32>(n) < d;
+    let outgoing = vec2<f32>(n) >= vec2<f32>(1.0) + d;
+    return any(select(incoming, outgoing, d < vec2<f32>(0.0)));
 }
 
 // The prepass for a mesh with no alpha cutout. It has no work to do, and it

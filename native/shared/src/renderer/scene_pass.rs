@@ -257,6 +257,10 @@ impl Renderer {
                     };
                     let mut current_layout = None;
                     for cmd in &self.model_draw_commands {
+                        // Solid depth would fill the holes left by the dither.
+                        if cmd.fading {
+                            continue;
+                        }
                         if let Some(Some(meshes)) = self.model_gpu_cache.get(&cmd.cache_handle) {
                             if cmd.mesh_idx < meshes.len() {
                                 let mesh = &meshes[cmd.mesh_idx];
@@ -582,16 +586,10 @@ impl Renderer {
                 // their exact depth. That is what lets the hardware early-Z reject the
                 // occluded leaf cards instead of shading every one of them.
                 // Without prepass draws (wasm, Android): classic Less + write.
-                let cached_prepassed = prepass_draws;
                 let character_tiles = self
                     .character_tile_pipelines
                     .as_ref()
                     .filter(|_| self.character_shadows.active > 0);
-                let base_cached_pipeline = if cached_prepassed {
-                    &self.scene_pipeline_prepassed
-                } else {
-                    &self.scene_pipeline
-                };
                 let skin_scattering = self.skin_scattering.active();
                 // (layered, uv1, vertex format); each picked per draw.
                 let mut current_cached_pipeline = None;
@@ -647,7 +645,27 @@ impl Renderer {
                         max_models
                     };
                     let mut joint_page = 0;
-                    for cmd in self.model_draw_commands.iter().take(cached_take) {
+                    // Fading cloth writes depth here. Hide the skin behind it before storing skin light.
+                    let commands = self.model_draw_commands.iter().take(cached_take);
+                    let occluder = |cmd: &CachedModelDraw| {
+                        skin_scattering
+                            && cmd.fading
+                            && self
+                                .model_gpu_cache
+                                .get(&cmd.cache_handle)
+                                .and_then(Option::as_ref)
+                                .and_then(|meshes| meshes.get(cmd.mesh_idx))
+                                .is_some_and(|mesh| {
+                                    mesh.skin_mask.is_none()
+                                        || mesh.fabric.as_ref().and_then(|f| f.drawn()).is_some()
+                                })
+                    };
+                    let early = commands
+                        .clone()
+                        .take(if skin_scattering { cached_take } else { 0 })
+                        .filter(|cmd| occluder(cmd));
+                    let rest = commands.filter(|cmd| !occluder(cmd));
+                    for cmd in early.chain(rest) {
                         if let Some(Some(meshes)) = self.model_gpu_cache.get(&cmd.cache_handle) {
                             if cmd.mesh_idx < meshes.len() {
                                 let mesh = &meshes[cmd.mesh_idx];
@@ -713,7 +731,9 @@ impl Renderer {
                                 let fine = self.fabric_fine(cmd.uniform_slot);
                                 // (a cut-out material: the pipeline with the leaf's transmission)
                                 let leaf = mesh.alpha_mode == MaterialAlphaMode::Mask;
+                                let cached_prepassed = prepass_draws && !cmd.fading;
                                 let key = (
+                                    cached_prepassed,
                                     layered_material.is_some(),
                                     layered_uv1,
                                     mesh.skin_mask.is_some(),
@@ -759,10 +779,16 @@ impl Renderer {
                                                 .for_skin(cmd.cor),
                                         );
                                     } else {
+                                        let pipeline = if cached_prepassed {
+                                            &self.scene_pipeline_prepassed
+                                        } else if prepass_draws {
+                                            &self.skin_fade_pipelines
+                                                [self.detailed_surface as usize]
+                                        } else {
+                                            &self.scene_pipeline
+                                        };
                                         pass.set_pipeline(
-                                            base_cached_pipeline
-                                                .get_leaf(draw.layout, leaf)
-                                                .for_skin(cmd.cor),
+                                            pipeline.get_leaf(draw.layout, leaf).for_skin(cmd.cor),
                                         );
                                     }
                                     current_cached_pipeline = Some(key);

@@ -4,6 +4,7 @@
 //! shadow_pass.rs).
 
 use super::skin_lod::PoseKey;
+use super::weighted_transparency::BlendPlacement;
 use super::*;
 use crate::gpu;
 
@@ -408,6 +409,7 @@ impl Renderer {
                     prev_mvp: previous_mvp,
                     model_tint: tint,
                     misc: [self.immediate_dissolve, 0.0, foliage, sheet],
+                    fade: [0.0; 4],
                 },
             );
 
@@ -419,6 +421,8 @@ impl Renderer {
                 tint,
                 cor: false,
                 skinned: false,
+                fading: false,
+                blend_placement: BlendPlacement::Single,
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
@@ -636,6 +640,7 @@ impl Renderer {
                     prev_mvp: previous_mvp,
                     model_tint: tint,
                     misc: [self.immediate_dissolve, 0.0, foliage, sheet],
+                    fade: [0.0; 4],
                 },
             );
             self.model_draw_commands.push(CachedModelDraw {
@@ -646,6 +651,8 @@ impl Renderer {
                 tint,
                 cor: false,
                 skinned: false,
+                fading: false,
+                blend_placement: BlendPlacement::Single,
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
@@ -732,6 +739,7 @@ impl Renderer {
                     prev_mvp: previous_mvp,
                     model_tint: tint,
                     misc: [self.immediate_dissolve, 0.0, foliage, sheet],
+                    fade: [0.0; 4],
                 },
             );
 
@@ -743,6 +751,8 @@ impl Renderer {
                 tint,
                 cor: false,
                 skinned: false,
+                fading: false,
+                blend_placement: BlendPlacement::Single,
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
@@ -814,6 +824,7 @@ impl Renderer {
                     prev_mvp: previous_mvp,
                     model_tint: tint,
                     misc: [self.immediate_dissolve, 0.0, foliage, sheet],
+                    fade: [0.0; 4],
                 },
             );
 
@@ -825,6 +836,8 @@ impl Renderer {
                 tint,
                 cor: false,
                 skinned: false,
+                fading: false,
+                blend_placement: BlendPlacement::Single,
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
@@ -981,6 +994,7 @@ impl Renderer {
             };
         let has_proxy = (0..mesh_count).any(|mesh_idx| proxy(self, mesh_idx));
         let vp = self.current_vp_matrix;
+        let figure = self.next_model_uniform_slot;
         for mesh_idx in 0..mesh_count {
             // The ray scene keeps a stable set of placements across raster switches; a model's
             // proxy, if it has one, stands in for all of them at every level.
@@ -1004,7 +1018,8 @@ impl Renderer {
                 });
             }
             // (and the lamps' cubes, which then take it in its figure's stead)
-            if is_proxy && self.immediate_local_cast {
+            // (not once the game has dissolved the figure away)
+            if is_proxy && self.immediate_local_cast && self.immediate_dissolve.abs() < 1.0 {
                 let (wmin, wmax) = bounds_override.unwrap_or(([0.0; 3], [-1.0; 3]));
                 self.lamp_proxy_draws.push(super::PtDynamicDraw {
                     cache_handle: handle_bits,
@@ -1017,9 +1032,13 @@ impl Renderer {
                     morphed: false,
                 });
             }
-            if is_proxy || !selection.raster(mesh_idx) {
+            if is_proxy {
                 continue;
             }
+            let Some(raster) = selection.raster(mesh_idx) else {
+                continue;
+            };
+            let casts = raster.casts && self.immediate_dissolve.abs() < 1.0;
             let slot = self.next_model_uniform_slot;
             self.next_model_uniform_slot += 1;
             self.ensure_model_uniform_slot(slot);
@@ -1052,6 +1071,7 @@ impl Renderer {
                     model: model_matrix,
                     prev_mvp: self.velocity_ref_vp,
                     model_tint: tint,
+                    fade: [raster.dissolve, self.immediate_dissolve, 0.0, 0.0],
                     misc: [
                         joint_pages::joint_offset_in_page(joint_offset),
                         1.0,
@@ -1069,10 +1089,16 @@ impl Renderer {
                 tint,
                 cor: use_cor,
                 skinned: true,
+                blend_placement: BlendPlacement::skinned(
+                    figure,
+                    raster.dissolve,
+                    self.immediate_dissolve,
+                ),
+                fading: raster.dissolve != 0.0 || self.immediate_dissolve != 0.0,
                 joint_offset,
                 bounds_override,
-                cast_shadow: self.immediate_cast_shadows,
-                local_cast: self.immediate_local_cast && !has_proxy,
+                cast_shadow: self.immediate_cast_shadows && casts,
+                local_cast: self.immediate_local_cast && casts && !has_proxy,
             });
         }
     }

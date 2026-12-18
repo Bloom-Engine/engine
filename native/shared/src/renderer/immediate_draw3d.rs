@@ -17,16 +17,13 @@ impl Renderer {
         self.immediate_cast_shadows = on;
     }
 
-    /// The cross-fade amount of the immediate MODEL draws that follow (static
-    /// models: `drawModel`, `drawModelRotated`, `drawModelTransform`): 0 solid
-    /// (the default, and every frame's start), d in (0, 1] a level coming in,
-    /// d in [-1, 0) a level going out; a pair drawn with d and d - 1 covers
-    /// every pixel exactly once (the scene shader's `dissolved`, the same
-    /// screen-door a streamed tile's levels change with). Quantised to 1/32 as
-    /// a scene node's is. Shadows are cast whole.
-    pub fn set_immediate_dissolve(&mut self, dissolve: f32) {
-        self.immediate_dissolve = if dissolve.is_finite() {
-            (dissolve.clamp(-1.0, 1.0) * 32.0).round() / 32.0
+    /// Quantise once to 1/32 before pairing q with q - 1 on skinned draws.
+    /// Static opaque prepasses can keep the surface solid at any value.
+    pub fn set_immediate_dissolve(&mut self, dissolve: impl Into<f64>) {
+        // Clamp before narrowing so a large finite script value stays finite.
+        let d = dissolve.into();
+        self.immediate_dissolve = if d.is_finite() {
+            (d.clamp(-1.0, 1.0) as f32 * 32.0).round() / 32.0
         } else {
             0.0
         };

@@ -45,12 +45,27 @@ for crate in linux windows android web macos ios tvos visionos watchos; do
   fi
 done
 
+# The web build's step after wasm-pack (native/web/build.sh): from the package, on a stand-in for
+# wasm-pack's script with Bloom's own WebGPU backend, it must find bgpu's bloom_gpu.js (issue #543).
+if [ -f "$pkg/native/web/Cargo.toml" ]; then
+  web="$work/web-pkg"
+  mkdir -p "$web"
+  printf 'import * as import1 from "bloom_gpu";\nconst imports = { "bloom_gpu": import1 };\n' > "$web/bloom_web.js"
+  if python3 "$pkg/native/web/use_bloom_gpu.py" "$web" >"$work/web.out" 2>&1 && [ -f "$web/bloom_gpu.js" ]; then
+    echo "ok: the web build's use_bloom_gpu.py"
+  else
+    echo "FAILED: the web build's use_bloom_gpu.py"
+    sed 's/^/    /' "$work/web.out" | head -20
+    failed+=("web build (use_bloom_gpu.py)")
+  fi
+fi
+
 if [ "$checked" -eq 0 ]; then
   echo "KIT PROVED NOTHING: the package ships no platform crate"
   exit 2
 fi
 if [ "${#failed[@]}" -gt 0 ]; then
-  echo "${#failed[@]} of $checked platform crates do not resolve from the package: ${failed[*]}"
+  echo "from the package, ${#failed[@]} failed (of $checked platform crates and the web build step): ${failed[*]}"
   exit 1
 fi
 echo "all $checked platform crates resolve from the package"

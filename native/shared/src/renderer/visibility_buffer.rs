@@ -1150,6 +1150,7 @@ struct Uniforms3D {
     prev_mvp: mat4x4<f32>,
     model_tint: vec4<f32>,
     misc: vec4<f32>,
+    fade: vec4<f32>,
 };
 struct GpuDrawRecord {
     uniforms: Uniforms3D,

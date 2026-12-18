@@ -81,6 +81,8 @@
     "native/web/Cargo.lock",
     "native/web/src/**",
     "native/web/build.sh",
+    "native/web/use_bloom_gpu.py",
+    "tools/bgpu_source.py",
     "native/web/splice_game.py",
     "native/web/index.html",
     "native/web/bloom_glue.js",
@@ -2371,6 +2373,26 @@
             "f64",
             "f64",
             "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_volumetric_clouds",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_volumetric_cloud_light",
+          "params": [
             "f64",
             "f64",
             "f64"

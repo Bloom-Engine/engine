@@ -318,6 +318,42 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_volumetric_clouds: the cloud layer (renderer/volumetric_clouds.rs).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_volumetric_clouds(
+            enabled: f64,
+            base: f64,
+            top: f64,
+            coverage: f64,
+            density: f64,
+        ) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_volumetric_clouds", move || {
+                engine().renderer.set_volumetric_clouds(
+                    enabled != 0.0,
+                    base as f32,
+                    top as f32,
+                    coverage as f32,
+                    density as f32,
+                );
+            })
+        }
+
+        // bloom_set_volumetric_cloud_light
+        #[no_mangle]
+        pub extern "C" fn bloom_set_volumetric_cloud_light(
+            ambient: f64,
+            sun: f64,
+            range: f64,
+        ) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_volumetric_cloud_light", move || {
+                engine().renderer.set_volumetric_cloud_light(
+                    ambient as f32,
+                    sun as f32,
+                    range as f32,
+                );
+            })
+        }
+
         // bloom_set_chromatic_aberration  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_chromatic_aberration(strength: f64) -> f64 {
@@ -818,7 +854,7 @@ macro_rules! __bloom_ffi_visual {
         #[no_mangle]
         pub extern "C" fn bloom_set_draw_dissolve(d: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_draw_dissolve", move || {
-                engine().renderer.set_immediate_dissolve(d as f32);
+                engine().renderer.set_immediate_dissolve(d);
             })
         }
 
