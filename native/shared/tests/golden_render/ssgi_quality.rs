@@ -1451,6 +1451,9 @@ fn dump_detailed_bistro_probe_state() {
         dump_h,
     );
     let mut eng = EngineState::new(renderer);
+    // The engine's fixed clock: time-driven content (the sky, wind, dither noise, drift) then
+    // depends on the frame count, not on how long a cold first run took.
+    eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
     configure(&mut eng, true, false);
     let dump_render_scale = std::env::var("BLOOM_BISTRO_PROBE_DUMP_RENDER_SCALE")
         .ok()

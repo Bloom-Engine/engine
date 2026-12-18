@@ -39,6 +39,9 @@ fn engine() -> Option<EngineState> {
     }))
     .ok()?;
     let mut eng = EngineState::new(Renderer::new_headless(device, queue, SIZE, SIZE));
+    // The engine's fixed clock: time-driven content (the sky, wind, dither noise, drift) then
+    // depends on the frame count, not on how long a cold first run took.
+    eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
     let r = &mut eng.renderer;
     r.set_taa_enabled(false);
     r.set_render_scale(1.0);
