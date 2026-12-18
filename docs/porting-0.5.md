@@ -1,0 +1,171 @@
+# Porting a game from 0.4.19 to 0.5
+
+What a game written against Bloom 0.4.19 must do, and what it may want to do, to run on 0.5. The
+API consistency sweep (colours 0–255, degrees, `Texture.handle`) was already in 0.4.19; it is in
+[migration-0.5.md](migration-0.5.md).
+
+No exported function and no native function was removed or renamed. No native function changed its
+parameters. One TS function changed its type (`loadModelAsync`, below).
+
+## Must do
+
+1. **Clear Perry's cache.** The native manifest gained 218 functions. Delete the game's
+   `.perry-cache/` (and `node_modules/.cache/perry` for Android) and touch `main.ts`. Otherwise
+   new calls silently do nothing.
+2. **`loadModelAsync` returns a `Model` at once, not a `Promise<Model>`.** Loader threads prepare
+   the file, and frames finish it within `setModelUploadBudget`. Until `isModelReady(model)` is
+   true:
+   - drawing it draws nothing;
+   - its bounds are a box at the origin;
+   - its counts are 0;
+   - `findJoint` returns -1;
+   - `attachVirtualGeometry` returns false.
+
+   `await loadModelAsync(p)` still compiles but gives a model that is not ready. Wait on
+   `isModelReady`, show progress with `modelLoadProgress`, or use `loadModel` where a blocking
+   load is fine.
+3. **Recook cooked scenes (`.bscene`).** The scene format went from 1 to 4:
+   - 2 added texture transforms, normal scale and occlusion strength;
+   - 3 kept the emissive strength apart from the emissive factor;
+   - 4 keeps the joints of moving, unskinned meshes.
+
+   An older file is refused with `cooked scene version N is incompatible; recook with format 4`.
+   Recook with the cooker of the same engine revision:
+   `cargo run --release --manifest-path tools/bloom-cook/Cargo.toml -- scene-store …`, then
+   `asset-index`. See [cooked-asset-store.md](cooked-asset-store.md). Never edit version fields in
+   place.
+4. **Check the targets.** The renderer runs on Bloom's own GPU layer:
+   - Metal on Apple platforms;
+   - Direct3D 12 on Windows;
+   - Vulkan on Linux and Android;
+   - WebGPU on the web.
+
+   Gone: 32-bit Android, Linux OpenGL, Android OpenGL ES, and the WebGL fallback. A browser
+   without WebGPU now gets a page that says so. Android needs Vulkan 1.1. A game shell can call
+   `BloomGameBridge.nativeDeviceUnsupported` to show a message instead of failing
+   ([android-known-issues.md](android-known-issues.md)). The first engine build fetches the
+   pinned GPU layer once ([gpu-interface.md](gpu-interface.md)).
+5. **tvOS remote:** play/pause is now `GamepadButton.START` only, no longer also Escape. A game
+   that paused on Escape from the remote must listen for START.
+
+## Pictures that change without a code change
+
+Look at these before shipping:
+
+- **2D textures** are decoded from sRGB in the batched 2D shader. Sprites used to draw lighter than
+  flat colours of the same value. This shows in every 2D game.
+- **Emissive strength** (`KHR_materials_emissive_strength`) now multiplies the glow of glTF
+  models and cooked scenes. Files with that extension glow brighter. To get the old look, call
+  `setEmissiveStrengthHonoured(false)` before loading.
+- **glTF import** now honours more of the format:
+  - texture transforms, normal scale and occlusion strength;
+  - occlusion on the second UV set;
+  - strips and fans;
+  - more than four bones per vertex;
+  - CUBICSPLINE and STEP keys;
+  - lamp strength.
+
+  Meshes without normals are lit flat. `tools/gltf_import_changes.py <folder>` lists the models
+  that change.
+- **Foliage:**
+  - cut-out leaves use diffuse transmission instead of a wrap term that was 2.7 times too bright;
+  - the thin-leaf shading lost a stray factor of pi.
+
+  Tune with `setLeafTransmission` and `setModelLeafTransmission`.
+- **Lighting:**
+  - bounced light is decoded from sRGB and counts vertex colours;
+  - environment specular is weighted by multi-scatter energy;
+  - far point lights are no longer dropped;
+  - surfaces inside a room box no longer take open-sky light.
+- **Ray queries** are on by default on Direct3D 12 and on Vulkan off Android. Turn them off with
+  `setHardwareRays(false)` before `initWindow`.
+
+## Calls that only work at the right time
+
+These are new, so they matter only to games that adopt them.
+
+| Call | When |
+|---|---|
+| `setSurfaceScale` (iOS, iPadOS, tvOS) | before `initWindow`, or a game that loads before its first frame holds full-size (4K on a TV) targets until then |
+| `setShadowMapSize`, `setHardwareRays(false)`, `requestVirtualGeometry`, `setCharacterShadowCapacity`, `setSkinScatteringCapacity` | before `initWindow` |
+| `setMaxTextureSize`, `setTextureStreaming`, `setModelCpuGeometry`, `setEmissiveStrengthHonoured`, `setSkinLodFirst` | before loading the models they should apply to |
+
+## Memory on small devices (phones, TVs)
+
+Each of these is off by default:
+
+- `setSurfaceScale(0.5)` before `initWindow`.
+- `setModelCpuGeometry(false)` drops the CPU copy of static meshes, about 60 bytes a vertex.
+  Picking, the path tracer, box cuts and (without ray queries) bounced light then pass over those
+  meshes.
+- `setMaxTextureSize(1024)` and `setTextureStreaming(budgetMb)`.
+- `setSkinLodFirst(1)` skips the finest level of skinned figures.
+- `setSceneCovered` and the cover budgets behind a loading screen.
+- `BLOOM_MEM_STATS=1` logs where the memory goes.
+
+## New APIs, by area
+
+- **App and device:**
+  - app state: `getAppState`, `getAppStateChanges`, `getBackgroundSeconds`;
+  - saved values: `kvSet`, `kvGet`, `kvRemove`, `kvSync`, cloud with `kvSetCloud`,
+    `kvCloudAvailable`, `kvCloudChanges`;
+  - device: `getDeviceGravity`, `getThermalState`, `getLowPowerMode`, `getDeviceModel`,
+    `getDeviceMemoryGb`, `getDeviceCores`;
+  - memory: `getMemoryFootprintMb`, `getMemoryAvailableMb`, `getMemoryPressure`,
+    `getGpuMemoryMb`, `getCpuGeometryMb`;
+  - frames: `setFramePacing`, `getGpuFrameMs`;
+  - downloadable packs: `assetPack*`;
+  - misc: `restartApp`, `setCrashReportPath`;
+  - monitors: `getMonitorCount` and friends, `setMonitor`;
+  - split screen: `setSplitViewCount`, `setSplitViewCamera`, `getSplitViewRect`.
+- **Gamepads** ([gamepads.md](gamepads.md)): one contract on every platform. Buttons are named by
+  position (`GamepadButton`, `GamepadAxis`).
+  - per-pad reads: `getGamepadCount`, `getGamepadAxisAt`, `isGamepadButton{Down,Pressed,Released}At`;
+  - pad events and kind: `isGamepadJust{Connected,Disconnected}`, `getGamepadKind`,
+    `getGamepadButtonLabel`;
+  - settings and rumble: `setGamepadDeadzone`, `gamepadRumbleAt(pad, low, high, seconds)`.
+- **Text:** `lineBreaks` (Unicode line breaking; Thai by word), `drawTextWrapped`,
+  `drawTextWrappedEx`, `measureTextWrapped`, `measureTextWrappedEx`.
+- **Models:**
+  - loading: `isModelReady`, `modelLoadProgress`, `setModelUploadBudget`, `prefetchModel`;
+  - textures: `raiseModelTextures`, `modelTexturesReady`, `releaseModelTextures`,
+    `loadTextureArray`;
+  - virtual geometry: `requestVirtualGeometry`, `attachVirtualGeometry`, `drawModelVirtual`;
+  - draw options: `setDrawShadowCasting`, `setDrawDissolve`.
+- **Animation:**
+  - blending and rate: `animSetBlend`, `animSetBlendSync`, `animSetClipRate`;
+  - IK and feet: `animSetIK`, `animSetIKPole`, `animSetFoot*`;
+  - seeking: `animSeek`, `animSeekPhase`;
+  - morphs: `animSetMorphWeight(s)`;
+  - ragdoll: `configureRagdoll`, `setRagdollJoint`;
+  - clean-up: `freeAnimation`.
+- **Scene and lights:** `addSpotLight`, `addPointLightWithShadow`, `setLocalLightShadows`,
+  `setSceneNodeLocalShadow`, `setSceneNodeWarm`, `setSceneWarmBudget`.
+- **Lighting and post:**
+  - bounced light: `setIrradianceVolume`, `setBounceLight`, `setTracedGi`;
+  - rooms: `setRoomBox`, `setRoomOccluder`;
+  - shadows: `setShadowDistance`, `setShadowFilter4Tap`, `setFarShadow`;
+  - colour and effects: `setColorGrade`, `setNightVision`, `setDepthOfFieldRange`;
+  - atmosphere: `setVolumetricFog`, `setVolumetricClouds`, `setAerialPerspective`, `setWeather`;
+  - upscaling: `setPlatformUpscaler` (MetalFX on Apple).
+- **Characters and materials:** `setSkinMaterialProfile`, `setFiberMaterialProfile`,
+  `setEyeMaterialProfile`, `setStrandLight`, `setCharacterShadows`, `setSkinScattering`,
+  `registerFabric`.
+- **Audio:** `unloadSound`, `unloadMusic`, `setMusicLowpass`.
+- **New modules:**
+  - `@bloomengine/engine/stream` for open worlds: `openWorld`, `addTile`, `updateWorld`, entities,
+    world events and saves ([world-format.md](world-format.md));
+  - `@bloomengine/engine/weather`: `weatherSet`, `weatherTo`, `weatherUpdate`, `weatherDraw`.
+
+Physics has no new API.
+
+## Toolchain
+
+- **Perry:** tested on Perry 0.5.1663–0.5.1665. The known Perry issues in
+  [CLAUDE.md](../CLAUDE.md) (the i64 arrays, packed strings) still apply.
+- **package.json:** the native libraries changed:
+  - macOS links IOKit, for HID pads;
+  - iOS links CoreMotion;
+  - Windows adds `hid` and `setupapi`, and Jolt is now inside the engine's library.
+- **Windows:** Direct3D 12 compiles shaders with DXC unless the game ships a cooked shader pack
+  ([d3d12-backend-known-issues.md](d3d12-backend-known-issues.md)).

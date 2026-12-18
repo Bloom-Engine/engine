@@ -4,6 +4,9 @@
 > still on the 0.4 release line; use this document when testing the 0.5 branch or
 > preparing an upgrade.
 
+Porting a game from 0.4.19? Start with [porting-0.5.md](porting-0.5.md): this page covers the
+API sweep, which 0.4.19 already had.
+
 0.5 makes the API consistent in three places where conventions silently
 diverged. Each change is breaking on purpose — the old inconsistencies
 caused invisible bugs (colors that rendered white, rotations that were
