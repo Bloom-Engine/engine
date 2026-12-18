@@ -129,17 +129,8 @@ impl Renderer {
             self.bloom_mip_views = bm;
             self.bloom_full_view = bf;
             self.rebuild_bloom_pass_resources();
-            let (st, sv) = create_ssao_rt(&self.device, rw, rh);
-            self.ssao_rt_texture = st;
-            self.ssao_rt_view = sv;
-            let (sht, shv) = create_ssao_history_textures(&self.device, rw, rh);
-            self.ssao_history_textures = sht;
-            self.ssao_history_views = shv;
-            self.ssao_history_idx = 0;
-            self.ssao_history_frame = 0;
-            let (sbt, sbv) = create_ssao_blur_rt(&self.device, rw, rh);
-            self.ssao_blur_rt_texture = sbt;
-            self.ssao_blur_rt_view = sbv;
+            // SSAO's, SSR's and SSGI's targets are 1x1 while their effect is off (target_demand.rs).
+            self.make_ssao_targets(target_demand::demand_size(self.ssao_enabled, rw, rh));
             let (hiz_t, hiz_v) = create_linear_depth_hiz_chain(&self.device, rw, rh);
             self.hiz_textures = hiz_t;
             self.hiz_views = hiz_v;
@@ -147,32 +138,14 @@ impl Renderer {
             self.invalidate_registered_virtual_hiz(true);
             self.rebuild_platform_upscaler(width, height, rw, rh);
             self.recreate_taa_targets(width, height, rw, rh);
-            let (sr_t, sr_v) = create_ssr_rt(&self.device, rw, rh);
-            self.ssr_rt_texture = sr_t;
-            self.ssr_rt_view = sr_v;
-            let (ssr_ht, ssr_hv) = create_ssr_history_textures(&self.device, rw, rh);
-            self.ssr_history_textures = ssr_ht;
-            self.ssr_history_views = ssr_hv;
-            self.ssr_history_idx = 0;
-            self.ssr_history_valid = false;
-            let (ssgi_t, ssgi_v) = create_ssgi_rt(&self.device, rw, rh);
-            self.ssgi_rt_textures = ssgi_t;
-            self.ssgi_rt_views = ssgi_v;
+            self.make_ssr_targets(target_demand::demand_size(self.ssr_enabled, rw, rh));
             // Ticket 007a: rebuild the probe grid + 3D radiance textures
             // whenever the render size changes. Probe count scales with
             // half-res resolution, so the header buffer is resized too.
             let (pg_w, pg_h) = probe_grid_dims(rw, rh);
             self.probe_grid_w = pg_w;
             self.probe_grid_h = pg_h;
-            let (ptr, pvr) = create_probe_trace_tex(&self.device, rw, rh);
-            self.probe_trace_tex = ptr;
-            self.probe_trace_view = pvr;
-            let (pht, phv) = create_probe_history_textures(&self.device, rw, rh);
-            self.probe_history_textures = pht;
-            self.probe_history_views = phv;
-            self.probe_history_idx = 0;
-            self.probe_frame_index = 0;
-            self.probe_history_valid = false;
+            self.make_ssgi_targets(target_demand::demand_size(self.ssgi_enabled, rw, rh));
             let (_, probe_world_cache_offset, probe_world_cache_bytes, _) =
                 probe_storage_buffer_layout(pg_w * pg_h, self.hw_rt_enabled);
             self.probe_header_buffer = self.device.create_buffer(&gpu::BufferDescriptor {

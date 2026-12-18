@@ -13203,6 +13203,8 @@ impl Renderer {
                 });
             }
 
+            // Targets of screen-space effects switched on or off since the last frame.
+            self.ensure_screen_targets();
             let graph_debug_markers = self.graph_debug_markers_enabled();
             let mut ctx = FrameCtx2 {
                 r: self,
