@@ -229,6 +229,7 @@ struct PerDraw {
   prev_mvp:   mat4x4<f32>,  // for motion vectors
   model_tint: vec4<f32>,
   skin_info:  vec4<u32>,    // x=joint_offset into global buffer, y=joint_count, z=bits of the draw's dissolve (draw_dissolved), w=0
+  fade:       vec4<f32>,
 };
 
 struct JointMatrices {

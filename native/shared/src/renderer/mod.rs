@@ -500,6 +500,8 @@ struct CachedModelDraw {
     /// (uniform misc.y = 1.0). The shadow pass renders it through the
     /// skinning pipeline as a dynamic caster; planar reflections skip it.
     skinned: bool,
+    fading: bool,
+    blend_placement: weighted_transparency::BlendPlacement,
     /// Base slot of this draw's pose in the frame joint buffer (mirrors
     /// uniform misc.x, kept here for the shadow pass's ShadowUniforms).
     joint_offset: f32,
@@ -516,7 +518,7 @@ struct CachedModelDraw {
 
 /// Uniform-pool stride for cached-model per-draw uniforms (256 = safe
 /// min_uniform_buffer_offset_alignment on every backend; Uniforms3D is
-/// 224 B).
+/// 240 B).
 pub(crate) const MODEL_UNIFORM_STRIDE: usize = 256;
 
 // ============================================================
@@ -1819,6 +1821,7 @@ pub struct Renderer {
     character_shadows: crate::character_shadows::CharacterShadows,
     /// EN-044 — cached-model pipeline for the prepassed path (no depth write, Equal).
     pub scene_pipeline_prepassed: vertex_formats::LeafPipelines,
+    skin_fade_pipelines: [vertex_formats::LeafPipelines; 2],
     /// The retained scene nodes' depth prepass and prepassed pipeline: as
     /// above, with scene_pipeline's back-face culling.
     scene_node_depth_pipeline: MeshPipelines,
@@ -2269,6 +2272,7 @@ impl Renderer {
                 prev_mvp: IDENTITY_MAT4,
                 model_tint: [1.0, 1.0, 1.0, 1.0],
                 misc: [0.0; 4],
+                fade: [0.0; 4],
             }),
             usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         });
@@ -3878,8 +3882,9 @@ impl Renderer {
             ],
             immediate_size: 0,
         });
-        let (scene_pipeline, scene_pipeline_full) = surface_profile::variants(
+        let (scene_passes, skin_fade_pipelines) = skin_lod::scene_pipelines(
             &device,
+            &gpu_scene_shader_source,
             &gpu::RenderPipelineDescriptor {
                 label: Some("scene_pipeline"),
                 layout: Some(&scene_pipeline_layout),
@@ -3934,9 +3939,9 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             },
-            vertex_formats::LeafPipelines::lazy,
         );
 
+        let (scene_pipeline, scene_pipeline_full) = scene_passes;
         let create_scene_transparent_pipeline =
             |label: &'static str, cull_mode: Option<gpu::Face>| {
                 surface_profile::variants(
@@ -8728,6 +8733,7 @@ impl Renderer {
             character_tile_pipelines: None,
             character_shadows: Default::default(),
             scene_pipeline_prepassed,
+            skin_fade_pipelines,
             scene_node_depth_pipeline,
             scene_node_pipeline_prepassed,
             froxel,
@@ -13853,6 +13859,7 @@ impl Renderer {
                 prev_mvp: self.velocity_ref_vp,
                 model_tint: [1.0, 1.0, 1.0, 1.0],
                 misc: [0.0; 4],
+                fade: [0.0; 4],
             }),
         );
         self.render_mode = RenderMode::Mode3D;

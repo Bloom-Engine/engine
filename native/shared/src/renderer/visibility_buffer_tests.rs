@@ -553,6 +553,7 @@ fn gpu_pulls_shared_geometry_and_reconstructs_every_vertex_lane() {
             prev_mvp: identity,
             model_tint: [1.0; 4],
             misc: [0.0; 4],
+            fade: [0.0; 4],
         },
         bounds_min: [-2.0, -1.6, 1.0, 0.0],
         bounds_max: [-0.2, 3.2, 4.0, 0.0],
@@ -572,6 +573,7 @@ struct Uniforms3D {
     prev_mvp: mat4x4<f32>,
     model_tint: vec4<f32>,
     misc: vec4<f32>,
+    fade: vec4<f32>,
 };
 struct GpuDrawRecord {
     uniforms: Uniforms3D,

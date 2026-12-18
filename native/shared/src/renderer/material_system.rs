@@ -140,6 +140,7 @@ pub struct PerDrawUniforms {
     pub prev_mvp: [[f32; 4]; 4],
     pub model_tint: [f32; 4],
     pub skin_info: [u32; 4],
+    pub fade: [f32; 4],
 }
 
 /// What `update_scene_inputs` makes for one set of views.
@@ -156,7 +157,7 @@ struct SceneInputs {
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PerDrawSlot {
     pub uniforms: PerDrawUniforms,
-    _pad: [u32; 8],
+    _pad: [u32; 4],
 }
 
 impl PerDrawSlot {
@@ -166,7 +167,7 @@ impl PerDrawSlot {
         let () = Self::STRIDE_IS_256;
         Self {
             uniforms,
-            _pad: [0; 8],
+            _pad: [0; 4],
         }
     }
 }
@@ -1517,6 +1518,7 @@ impl MaterialSystem {
             prev_mvp,
             model_tint: tint,
             skin_info,
+            fade: [0.0; 4],
         };
         self.per_draw_scratch.push(PerDrawSlot::new(per_draw));
 
@@ -1596,6 +1598,7 @@ impl MaterialSystem {
             prev_mvp,
             model_tint: tint,
             skin_info,
+            fade: [0.0; 4],
         };
         self.per_draw_scratch.push(PerDrawSlot::new(per_draw));
 

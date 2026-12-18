@@ -25,6 +25,8 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let base_alpha = authored_alpha + max(0.0,-eye_strength)*authored_alpha*(1.0-authored_alpha);
     let alpha_cutoff = material.metal_rough.w;
     //PREPASS_STRIP_BEGIN — removed in the prepassed-pipeline variant.
+    // After the cutout branch, Metal can block the second level at equal depth.
+    if (dissolved(in.dissolve, in.clip_position.xy)) { discard; }
     if (alpha_cutoff > 0.0) {
         var survives = base_alpha >= alpha_cutoff;
         if (BLOOM_DETAILED_SURFACE && lighting.weather.z > 0.5) {
@@ -34,7 +36,6 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         }
         if (!survives) { discard; }
     }
-    if (dissolved(in.dissolve, in.clip_position.xy)) { discard; }
     //PREPASS_STRIP_END
     if (alpha_cutoff > 0.0 && dot(n, lighting.camera_pos.xyz - in.world_pos) < 0.0) {
         n = -n;

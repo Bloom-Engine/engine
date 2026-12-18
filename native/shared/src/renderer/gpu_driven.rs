@@ -1567,6 +1567,7 @@ struct Uniforms3D {
     prev_mvp: mat4x4<f32>,
     model_tint: vec4<f32>,
     misc: vec4<f32>,
+    fade: vec4<f32>,
 };
 struct GpuDrawRecord {
     uniforms: Uniforms3D,
@@ -1685,8 +1686,8 @@ mod tests {
 
     #[test]
     fn gpu_record_matches_wgsl_alignment() {
-        assert_eq!(std::mem::size_of::<Uniforms3D>(), 224);
-        assert_eq!(std::mem::size_of::<GpuDrawRecord>(), 272);
+        assert_eq!(std::mem::size_of::<Uniforms3D>(), 240);
+        assert_eq!(std::mem::size_of::<GpuDrawRecord>(), 288);
         assert_eq!(
             std::mem::size_of::<gpu::util::DrawIndexedIndirectArgs>(),
             20

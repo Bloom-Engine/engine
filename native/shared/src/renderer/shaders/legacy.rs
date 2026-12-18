@@ -10,6 +10,7 @@ struct Uniforms3D {
     // Always zero on the immediate path — its verts arrive with joint
     // indices pre-offset CPU-side, so vs_main_3d ignores this field.
     misc: vec4<f32>,
+    fade: vec4<f32>,
 };
 
 struct DirLight {

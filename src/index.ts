@@ -110,7 +110,7 @@ export {
   setModelFoliageWind, setFoliageShadowMotion, setCutoutEdgeFade, setCutoutEnvSpecular,
   requestVirtualGeometry, enableVirtualGeometry, attachVirtualGeometry, drawModelVirtual,
   setVirtualGeometryErrorPixels, virtualGeometryStat, setVirtualGeometryProxyError,
-  drawCube, drawCubeWires, drawSphere, drawSphereWires, setDrawShadowCasting, setDrawLocalShadowCasting,
+  drawCube, drawCubeWires, drawSphere, drawSphereWires, setDrawShadowCasting, setDrawLocalShadowCasting, setDrawDissolve,
   drawCylinder, drawPlane, drawGrid, drawRay, genMeshCube, genMeshHeightmap,
   loadShader, compileMaterial, drawMeshWithMaterial,
   compileRefractiveMaterial, compileTransparentMaterial, compileAdditiveMaterial,

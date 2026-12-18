@@ -21,23 +21,7 @@ use std::{
     sync::Arc,
 };
 
-// ============================================================
-// Scene Node Uniforms (matches Uniforms3D in renderer)
-// ============================================================
-
-#[repr(C)]
-#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-pub(crate) struct NodeUniforms {
-    mvp: [[f32; 4]; 4],
-    model: [[f32; 4]; 4],
-    prev_mvp: [[f32; 4]; 4],
-    model_tint: [f32; 4],
-    /// Mirrors Uniforms3D.misc (joint offset + skinned flag for cached
-    /// skinned model draws). Scene nodes are never skinned — always zero
-    /// here — but the field must exist so the buffer binding satisfies
-    /// the scene shader's grown struct size.
-    misc: [f32; 4],
-}
+type NodeUniforms = Uniforms3D;
 
 // ============================================================
 // Scene Node
@@ -524,7 +508,7 @@ impl SceneNode {
 // ============================================================
 
 /// Stride between per-node uniform slots in the shared pool buffer.
-/// Must be >= sizeof(NodeUniforms) (224B) and a multiple of the device's
+/// Must be >= sizeof(NodeUniforms) (240B) and a multiple of the device's
 /// `min_uniform_buffer_offset_alignment`. 256 is safe on every platform.
 const NODE_UNIFORM_STRIDE: u64 = 256;
 
@@ -2398,6 +2382,7 @@ impl SceneGraph {
                 prev_mvp,
                 model_tint: tint,
                 misc: [node.dissolve, 0.0, 0.0, 0.0],
+                fade: [0.0; 4],
             };
             node.prev_transform = node.transform;
 
