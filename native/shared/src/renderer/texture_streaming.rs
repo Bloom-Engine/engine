@@ -220,26 +220,6 @@ pub(crate) static UPLOAD_DETAIL: [std::sync::atomic::AtomicU64; 2] = [
 ];
 
 #[derive(Default)]
-impl TextureStreaming {
-    /// Bytes of the streamed textures' levels resident now, and of those the levels they never go
-    /// below (`BLOOM_MEM_STATS`). Textures that are not streamed are not in either.
-    pub(crate) fn resident_bytes(&self) -> (u64, u64) {
-        self.entries.values().fold((0, 0), |(now, floor), texture| {
-            let at = |level: u32| {
-                texture
-                    .chain_bytes
-                    .get(level as usize)
-                    .copied()
-                    .unwrap_or(0)
-            };
-            (
-                now + at(texture.resident_level),
-                floor + at(texture.floor_level),
-            )
-        })
-    }
-}
-
 pub(crate) struct TextureStreaming {
     /// The file being imported, set by the model loader round its work.
     current_source: Option<PathBuf>,
@@ -283,6 +263,26 @@ pub(crate) struct TextureStreaming {
     /// Bytes of level chains handed to the GPU since launch (the hitch line
     /// reports a frame's share).
     uploaded_total: u64,
+}
+
+impl TextureStreaming {
+    /// Bytes of the streamed textures' levels resident now, and of those the levels they never go
+    /// below (`BLOOM_MEM_STATS`). Textures that are not streamed are not in either.
+    pub(crate) fn resident_bytes(&self) -> (u64, u64) {
+        self.entries.values().fold((0, 0), |(now, floor), texture| {
+            let at = |level: u32| {
+                texture
+                    .chain_bytes
+                    .get(level as usize)
+                    .copied()
+                    .unwrap_or(0)
+            };
+            (
+                now + at(texture.resident_level),
+                floor + at(texture.floor_level),
+            )
+        })
+    }
 }
 
 /// A level chain on its way to the GPU a band at a time.
