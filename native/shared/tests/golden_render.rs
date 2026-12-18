@@ -36,9 +36,6 @@ mod pollster {
 
 #[path = "golden_render/files.rs"]
 mod files;
-#[path = "golden_render/geometry.rs"]
-mod geometry;
-use geometry::cube_verts;
 #[path = "golden_render/metrics.rs"]
 mod metrics;
 #[path = "golden_render/skin_profile.rs"]
@@ -1590,6 +1587,56 @@ fn golden_many_point_lights_clustered_scene() {
     // no outliers), so the mean tolerance keeps that headroom; the outlier gate stays strict, and
     // froxel_clustered.rs holds the clustered loop to the reference loop on whatever device runs it.
     compare_or_update_tol("many_point_lights_clustered_scene", w, h, &rgba, 8.0);
+}
+
+/// Unit cube as scene-node geometry — 6 faces, outward winding (matches
+/// scene-node conventions: prepare() recomputes bounds from positions).
+fn cube_verts(half: f32, color: [f32; 4]) -> (Vec<Vertex3D>, Vec<u32>) {
+    let h = half;
+    let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
+        (
+            [0.0, 0.0, -1.0],
+            [[-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h]],
+        ),
+        (
+            [0.0, 0.0, 1.0],
+            [[h, -h, h], [-h, -h, h], [-h, h, h], [h, h, h]],
+        ),
+        (
+            [-1.0, 0.0, 0.0],
+            [[-h, -h, h], [-h, -h, -h], [-h, h, -h], [-h, h, h]],
+        ),
+        (
+            [1.0, 0.0, 0.0],
+            [[h, -h, -h], [h, -h, h], [h, h, h], [h, h, -h]],
+        ),
+        (
+            [0.0, 1.0, 0.0],
+            [[-h, h, -h], [h, h, -h], [h, h, h], [-h, h, h]],
+        ),
+        (
+            [0.0, -1.0, 0.0],
+            [[-h, -h, h], [h, -h, h], [h, -h, -h], [-h, -h, -h]],
+        ),
+    ];
+    let mut verts = Vec::new();
+    let mut idx = Vec::new();
+    for (normal, vs) in faces {
+        let base = verts.len() as u32;
+        for p in vs {
+            verts.push(Vertex3D {
+                position: p,
+                normal,
+                color,
+                uv: [0.0, 0.0],
+                joints: [0.0; 4],
+                weights: [0.0; 4],
+                tangent: [0.0; 4],
+            });
+        }
+        idx.extend_from_slice(&[base, base + 2, base + 1, base, base + 3, base + 2]);
+    }
+    (verts, idx)
 }
 
 #[test]
