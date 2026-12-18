@@ -629,6 +629,55 @@ pub(crate) struct PassInputs<'a> {
     pub camera_pos: [f32; 3],
     pub camera_planes: [[f32; 4]; 6],
     pub wind: [f32; 4],
+    /// Casters for the cubes alone: figures' ray proxies (`Renderer::lamp_proxies`).
+    pub proxies: &'a LampProxies<'a>,
+}
+
+/// The frame's ray proxies as lamp-only casters: entries indexing their own buffer lists.
+#[derive(Default)]
+pub(crate) struct LampProxies<'a> {
+    nodes: Vec<ShadowDrawEntry>,
+    vbs: Vec<&'a gpu::Buffer>,
+    ibs: Vec<&'a super::IndexBuffer>,
+}
+
+/// `inputs`' casters with the proxies after them (their buffer indices moved past the others').
+fn with_proxies<'a>(
+    inputs: &PassInputs<'a>,
+    all: &'a mut (
+        Vec<ShadowDrawEntry>,
+        Vec<&'a gpu::Buffer>,
+        Vec<&'a super::IndexBuffer>,
+    ),
+) -> PassInputs<'a> {
+    let offset = inputs.vbs.len();
+    all.0.extend(inputs.nodes.iter().cloned());
+    all.0
+        .extend(inputs.proxies.nodes.iter().cloned().map(|mut entry| {
+            entry.vb_idx += offset;
+            entry.ib_idx += offset;
+            entry
+        }));
+    all.1
+        .extend(inputs.vbs.iter().chain(&inputs.proxies.vbs).copied());
+    all.2
+        .extend(inputs.ibs.iter().chain(&inputs.proxies.ibs).copied());
+    PassInputs {
+        queue: inputs.queue,
+        nodes: &all.0,
+        vbs: &all.1,
+        ibs: &all.2,
+        cutout_bgs: inputs.cutout_bgs,
+        pipeline: inputs.pipeline,
+        pipeline_cutout: inputs.pipeline_cutout,
+        pipeline_skinned: inputs.pipeline_skinned,
+        skin_zero: inputs.skin_zero,
+        joint_pages: inputs.joint_pages,
+        camera_pos: inputs.camera_pos,
+        camera_planes: inputs.camera_planes,
+        wind: inputs.wind,
+        proxies: inputs.proxies,
+    }
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -639,6 +688,8 @@ pub(crate) struct FrameStats {
     pub added_faces: u32,
     pub dynamic_faces: u32,
     pub draws: u32,
+    /// Triangles drawn into the cubes.
+    pub triangles: u64,
 }
 
 pub(crate) struct LocalLightShadows {
@@ -919,7 +970,13 @@ impl LocalLightShadows {
         if !selected.is_empty() {
             profiler.begin("local_light_shadows");
             self.assign_slots(&selected, resolution);
-            self.draw_faces(encoder, profiler, inputs);
+            if inputs.proxies.nodes.is_empty() {
+                self.draw_faces(encoder, profiler, inputs);
+            } else {
+                let mut all = Default::default();
+                let joined = with_proxies(inputs, &mut all);
+                self.draw_faces(encoder, profiler, &joined);
+            }
             profiler.end("local_light_shadows");
         }
         // A light that lost its place (others came nearer) lets its shadow
@@ -1075,6 +1132,10 @@ impl LocalLightShadows {
             }
             draw_cursor.set(draw_cursor.get() + entries.len());
             stats.draws += entries.len() as u32;
+            stats.triangles += entries
+                .iter()
+                .map(|&index| u64::from(inputs.nodes[index].index_count / 3))
+                .sum::<u64>();
             true
         };
 
@@ -1429,6 +1490,58 @@ impl Renderer {
     /// Turn shadows from local lights on (`max_lights` 1 to 8) or off (0), with
     /// `resolution` texels per cube face (0 = 512; 128 to 1024). False when
     /// this build or device does not carry the feature: nothing changes then.
+    /// This frame's ray proxies (`RAY_PROXY_MATERIAL`, `model_draw.rs`) as skinned casters for the
+    /// lamps' cubes, in their figures' stead: a few thousand triangles instead of tens of thousands
+    /// in every face a figure stands in.
+    // (a free function of the fields it reads: the cubes' pass borrows the rest of the renderer)
+    pub(super) fn lamp_proxies<'a>(
+        draws: &[super::PtDynamicDraw],
+        cache: &'a std::collections::HashMap<u64, Option<Vec<super::GpuMesh>>>,
+        gpu_driven: &'a super::gpu_driven::GpuDrivenRenderer,
+    ) -> LampProxies<'a> {
+        let mut proxies = LampProxies::default();
+        for draw in draws {
+            let Some(Some(meshes)) = cache.get(&draw.cache_handle) else {
+                continue;
+            };
+            let Some(mesh) = meshes.get(draw.mesh_idx) else {
+                continue;
+            };
+            let geometry = gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
+            let vb_idx = proxies.vbs.len();
+            proxies.vbs.push(geometry.vertex);
+            proxies.ibs.push(geometry.index);
+            proxies.nodes.push(ShadowDrawEntry {
+                vb_idx,
+                layout: geometry.layout,
+                ib_idx: vb_idx,
+                index_start: geometry.first_index,
+                index_count: geometry.index_count,
+                base_vertex: geometry.base_vertex,
+                transform: draw.model,
+                wmin: draw.wmin,
+                wmax: draw.wmax,
+                cutout_idx: -1,
+                skinned: true,
+                sig: 0,
+                dynamic: true,
+                joint_offset: draw.joint_offset,
+                foliage: 0.0,
+                gpu_opaque_shared: false,
+                gpu_index_start: geometry.first_index,
+                gpu_base_vertex: geometry.base_vertex,
+                key: 0,
+                local_cast: true,
+            });
+        }
+        proxies
+    }
+
+    /// Triangles drawn into the lights' shadow cubes last frame (tests, logs).
+    pub fn local_light_shadow_triangles(&self) -> u64 {
+        self.shadow_map.local_lights.stats.triangles
+    }
+
     pub fn set_local_light_shadows(&mut self, max_lights: u32, resolution: u32) -> bool {
         let lights = &mut self.shadow_map.local_lights;
         if lights.configure(&self.device, max_lights as usize, resolution) {

@@ -8,6 +8,7 @@ use crate::gpu;
 
 /// One shadow caster of this frame, shared by the cascade pass, the virtual
 /// shadow pages and the local-light shadow maps.
+#[derive(Clone)]
 pub(crate) struct ShadowDrawEntry {
     pub(crate) vb_idx: usize,
     /// The vertex format of `vb_idx`'s buffer: picks the pipeline variant.
@@ -1949,6 +1950,11 @@ impl Renderer {
             }
             // Shadow cubes of the few local lights a game asked for, drawn
             // from the same caster lists (renderer/local_light_shadows.rs).
+            let proxies = Self::lamp_proxies(
+                &self.lamp_proxy_draws,
+                &self.model_gpu_cache,
+                &self.gpu_driven,
+            );
             let local_inputs = local_light_shadows::PassInputs {
                 queue: &self.queue,
                 nodes: &shadow_nodes,
@@ -1969,6 +1975,7 @@ impl Renderer {
                     self.current_view_matrix,
                 )),
                 wind: self.lighting_uniforms.wind,
+                proxies: &proxies,
             };
             self.shadow_map
                 .local_lights
