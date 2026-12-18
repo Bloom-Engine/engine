@@ -9,6 +9,12 @@ parameters. One TS function changed its type (`loadModelAsync`, below).
 
 ## 0.5.1
 
+With SSAO on, glossy creases reflect less sky. To isolate the specular
+change while keeping GTAO enabled in both images, run
+`cargo test --release --lib specular_occlusion_tests::render_groove -- --ignored`
+in `native/shared`. The 720p views and 4× crops are in `target/specocc/` at the
+repository root. Each crop shows the old lighting on the left.
+
 Existing custom materials need no shader changes. ABI 4 appends two rectangles to
 `PerView` and keeps the group 4 names and bindings for scene readers. Decay now
 follows elapsed time, so a trail lasts the same time at different frame rates.

@@ -133,6 +133,12 @@ impl Renderer {
         self.ssao_history_frame = 0;
         (self.ssao_blur_rt_texture, self.ssao_blur_rt_view) =
             create_ssao_blur_rt(&self.device, w, h);
+        // Group 1 and both SSR variants hold the filtered view.
+        if self.lighting_bg_is_procedural {
+            self.swap_lighting_bg_to_procedural();
+        } else {
+            self.swap_lighting_bg_to_panorama();
+        }
     }
 
     /// SSR's target and history for a render extent of `w` x `h`.

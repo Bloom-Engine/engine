@@ -144,6 +144,10 @@ impl Renderer {
                 resource: gpu::BindingResource::TextureView(metadata),
             });
         }
+        entries.push(gpu::BindGroupEntry {
+            binding: 12,
+            resource: gpu::BindingResource::TextureView(&self.ssao_blur_rt_view),
+        });
         self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some(label),
             layout,
@@ -220,6 +224,12 @@ impl Renderer {
                 ],
                 cam_rooms: [cam[0], cam[1], cam[2], room_n as f32],
                 rooms,
+                specular_ao: [
+                    self.specular_ao_enabled() as u8 as f32,
+                    l.probe_step[3],
+                    0.0,
+                    0.0,
+                ],
             };
             self.ssr_uniform_buffer.write(&self.queue, &sp);
 
