@@ -40,11 +40,12 @@ pub(super) fn rest_bounds(
 /// skinned mesh, unless the device has no ray queries (no ray scene reads it), the mesh isn't morphed
 /// (the morph base) and the game keeps no CPU geometry (`setModelCpuGeometry(false)`, which also
 /// says no skin profile comes after the load).
+#[cfg(feature = "models3d")]
 pub(super) fn keeps_cpu_copy(skinned: bool, ray_queries: bool, morphed: bool, kept: bool) -> bool {
     skinned && (ray_queries || morphed || kept)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "models3d"))]
 #[test]
 fn a_figure_drops_its_cpu_copy_only_without_rays_morphs_or_kept_geometry() {
     assert!(!keeps_cpu_copy(false, true, true, true), "static: never");
