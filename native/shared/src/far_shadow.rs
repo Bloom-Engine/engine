@@ -56,6 +56,80 @@ pub fn followed_centre(far: &FarShadow, camera: [f32; 2]) -> [f32; 2] {
     ]
 }
 
+/// Once a frame, after the cascades are fitted (`light_vps[far_cascade]` holds the far map's
+/// projection as it would be drawn now): whether a part of a redraw is drawn this frame. A redraw
+/// starts when the map has none or is due; while it runs, receivers sample the map as it was
+/// drawn, through the projection it was drawn with.
+pub fn frame_due(map: &mut crate::shadows::ShadowMap, far_cascade: usize) -> bool {
+    let Some(far) = map.far else { return false };
+    let fresh = map.light_vps[far_cascade];
+    let state = &mut map.far_state;
+    state.frames_since = state.frames_since.saturating_add(1);
+    if state.build.is_none()
+        && (state.rendered_vp.is_none() || state.frames_since >= far.refresh_frames)
+    {
+        state.build = Some(FarBuild { vp: fresh, next: 0 });
+    }
+    if let Some(vp) = state.rendered_vp {
+        map.light_vps[far_cascade] = vp;
+    }
+    state.build.is_some()
+}
+
+/// Where a cascade's static casters are drawn: its static map, cleared; or a far redraw's part,
+/// into the staging map, cleared only by the first part.
+pub fn static_target<'a>(
+    map: &'a crate::shadows::ShadowMap,
+    cascade: usize,
+    far_batch: Option<&FarBatch>,
+) -> gpu::DepthTarget<'a> {
+    match far_batch {
+        Some(batch) => gpu::DepthTarget::new(
+            map.far_state.staging_view(),
+            if batch.first {
+                gpu::LoadOp::Clear(1.0)
+            } else {
+                gpu::LoadOp::Load
+            },
+            gpu::StoreOp::Store,
+        ),
+        None => gpu::DepthTarget::new(
+            &map.static_depth_views[cascade],
+            gpu::LoadOp::Clear(1.0),
+            gpu::StoreOp::Store,
+        ),
+    }
+}
+
+/// The last part of a redraw is drawn: the staging map becomes the far map, and receivers take
+/// the projection it was drawn with.
+pub fn finish(
+    map: &mut crate::shadows::ShadowMap,
+    encoder: &mut gpu::CommandEncoder,
+    far_cascade: usize,
+    casters: usize,
+) {
+    let state = &mut map.far_state;
+    let (Some(build), Some((staging, _, size))) = (state.build.take(), state.staging.as_ref())
+    else {
+        return;
+    };
+    encoder.copy_texture_to_texture(
+        staging.as_image_copy(),
+        map.static_depth_textures[far_cascade].as_image_copy(),
+        gpu::Extent3d {
+            width: *size,
+            height: *size,
+            depth_or_array_layers: 1,
+        },
+    );
+    state.rendered_vp = Some(build.vp);
+    state.frames_since = 0;
+    state.last_casters = casters;
+    state.redraws += 1;
+    map.light_vps[far_cascade] = build.vp;
+}
+
 /// Once a frame, before the cascades are fitted: a following box moves with
 /// the camera. Only the far map is drawn again; the camera cascades and their
 /// splits do not depend on where the box is.
@@ -66,14 +140,42 @@ pub fn follow_camera(map: &mut crate::shadows::ShadowMap, camera: [f32; 3]) {
     }
     let centre = followed_centre(far, [camera[0], camera[2]]);
     if centre != far.center {
+        // Drawn anew, in parts (a redraw of the old box is dropped); the old map serves until the
+        // new one is complete.
         far.center = centre;
-        map.far_state.rendered_vp = None;
+        map.far_state.build = None;
+        map.far_state.frames_since = u32::MAX;
     }
+}
+
+/// Static casters drawn into the far map a frame while it is redrawn. The whole map at once was
+/// one frame of about 10 ms more shadow pass on the CPU and a 134 ms frame after it (some 2,500
+/// casters of a hill town, M1 Max); in parts, into a staging map that is copied in when it is
+/// complete, receivers keep the old map until then.
+pub const FAR_CASTERS_PER_FRAME: usize = 400;
+
+/// A redraw of the far map under way: the projection it is drawn with and the next caster.
+pub struct FarBuild {
+    pub vp: [[f32; 4]; 4],
+    pub next: usize,
+}
+
+/// This frame's part of a redraw: the casters (by their place in the frame's far caster list),
+/// whether it is the first part (the staging map is cleared) and the last (it is copied in).
+pub struct FarBatch {
+    pub vp: [[f32; 4]; 4],
+    pub range: std::ops::Range<usize>,
+    pub first: bool,
+    pub last: bool,
 }
 
 /// Bookkeeping of what the far map holds.
 #[derive(Default)]
 pub struct FarShadowState {
+    /// The redraw under way, if any.
+    pub build: Option<FarBuild>,
+    /// Where a redraw is drawn until it is complete (the map's size with it).
+    staging: Option<(gpu::Texture, gpu::TextureView, u32)>,
     /// The projection the far map was last drawn with; receivers keep
     /// sampling through it until the next redraw.
     pub rendered_vp: Option<[[f32; 4]; 4]>,
@@ -90,6 +192,53 @@ pub struct FarShadowState {
 }
 
 impl FarShadowState {
+    /// This frame's part of the redraw under way over `casters` casters (the staging map it is
+    /// drawn into made as needed).
+    pub fn batch(&mut self, device: &gpu::Device, casters: usize) -> FarBatch {
+        let build = self
+            .build
+            .as_mut()
+            .expect("a far batch while a redraw is under way");
+        let from = build.next.min(casters);
+        let to = (from + FAR_CASTERS_PER_FRAME).min(casters);
+        build.next = to;
+        let batch = FarBatch {
+            vp: build.vp,
+            range: from..to,
+            first: from == 0,
+            last: to >= casters,
+        };
+        let size = crate::shadows::cascade_map_size();
+        if self
+            .staging
+            .as_ref()
+            .is_none_or(|staging| staging.2 != size)
+        {
+            let texture = device.create_texture(&gpu::TextureDescriptor {
+                label: Some("far_shadow_staging"),
+                size: gpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Depth32Float,
+                usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&gpu::TextureViewDescriptor::default());
+            self.staging = Some((texture, view, size));
+        }
+        batch
+    }
+
+    /// The staging map a redraw is drawn into (made by `batch`).
+    pub fn staging_view(&self) -> &gpu::TextureView {
+        &self.staging.as_ref().expect("a far batch made it").1
+    }
+
     /// A uniform buffer and bind group holding at least `nodes` per-node slots.
     pub fn uniforms_for(
         &mut self,
@@ -299,6 +448,7 @@ impl crate::renderer::Renderer {
         if box_changed {
             // The new box is drawn at once; the cascades re-split.
             self.shadow_map.far_state.rendered_vp = None;
+            self.shadow_map.far_state.build = None;
             self.shadow_map.invalidate();
         }
     }

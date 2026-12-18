@@ -168,23 +168,11 @@ impl Renderer {
                 scene_bounds,
             );
 
-            // The static far layer (`crate::far_shadow`): its map is redrawn at
-            // most once per refresh interval. Between redraws receivers keep
-            // sampling it through the projection it was drawn with.
+            // The static far layer (`crate::far_shadow`): redrawn at most once per refresh
+            // interval, in parts over frames; receivers sample the map as it was last drawn.
             let far_cascade = crate::shadows::NUM_CASCADES - 1;
             let far_on = self.shadow_map.far.is_some();
-            let mut far_due = false;
-            if let Some(far_layer) = self.shadow_map.far {
-                let state = &mut self.shadow_map.far_state;
-                state.frames_since = state.frames_since.saturating_add(1);
-                far_due =
-                    state.rendered_vp.is_none() || state.frames_since >= far_layer.refresh_frames;
-                if !far_due {
-                    if let Some(vp) = state.rendered_vp {
-                        self.shadow_map.light_vps[far_cascade] = vp;
-                    }
-                }
-            }
+            let far_due = crate::far_shadow::frame_due(&mut self.shadow_map, far_cascade);
 
             // Staggered cascades (`set_shadow_cascade_stagger`): on its off
             // frames a cascade beyond the first keeps the projection it was
@@ -1067,10 +1055,13 @@ impl Renderer {
                     .map(|vps| vps[cascade] != self.shadow_map.light_vps[cascade])
                     .unwrap_or(true);
                 let is_far = far_on && cascade == far_cascade;
-                let static_stale = (force_all
-                    || vp_changed
-                    || self.shadow_map.rendered_cascade_sig[cascade] != cascade_sigs[cascade])
-                    && (!is_far || far_due);
+                let static_stale = if is_far {
+                    far_due
+                } else {
+                    force_all
+                        || vp_changed
+                        || self.shadow_map.rendered_cascade_sig[cascade] != cascade_sigs[cascade]
+                };
                 let dyn_now = entries.iter().any(|&ei| shadow_nodes[ei].dynamic)
                     || (cascade == 0 && instanced_moving);
                 if !static_stale && !dyn_now && !self.shadow_map.had_dynamic[cascade] {
@@ -1090,12 +1081,15 @@ impl Renderer {
                         .filter(|&ei| !shadow_nodes[ei].dynamic)
                         .take(cap)
                         .collect();
+                    let mut far_batch = None;
                     if is_far {
                         self.shadow_map.far_state.uniforms_for(
                             &self.device,
                             &self.shadow_map.uniform_layout,
                             static_entries.len(),
                         );
+                        let state = &mut self.shadow_map.far_state;
+                        far_batch = Some(state.batch(&self.device, static_entries.len()));
                     }
                     // A cache that holds only the clear stays as it is while there is still
                     // nothing to draw into it: no pass (issue 375, the empty cascades under a
@@ -1104,7 +1098,8 @@ impl Renderer {
                         static_entries.is_empty() && instanced_cached[cascade] == 0;
                     let keep_clear = nothing_static
                         && self.shadow_map.static_cache_clear[cascade]
-                        && !self.shadow_map.always_fresh;
+                        && !self.shadow_map.always_fresh
+                        && !is_far;
                     if !keep_clear {
                         let (static_buffer, static_bind_group, static_base) =
                             match (is_far, self.shadow_map.far_state.uniforms.as_ref()) {
@@ -1121,7 +1116,7 @@ impl Renderer {
                             vec![0u8; stride * static_entries.len().max(1)];
                         for (slot, &ei) in static_entries.iter().enumerate() {
                             let uniforms = crate::shadows::ShadowUniforms {
-                                light_vp: cascade_vp,
+                                light_vp: far_batch.as_ref().map_or(cascade_vp, |b| b.vp),
                                 model: shadow_nodes[ei].transform,
                                 misc: [
                                     joint_pages::joint_offset_in_page(
@@ -1155,10 +1150,10 @@ impl Renderer {
                             let mut shadow_pass = encoder.begin_render(&gpu::RenderTargets {
                                 label: Some("shadow_pass_static"),
                                 color: &[],
-                                depth: Some(gpu::DepthTarget::new(
-                                    &self.shadow_map.static_depth_views[cascade],
-                                    gpu::LoadOp::Clear(1.0),
-                                    gpu::StoreOp::Store,
+                                depth: Some(crate::far_shadow::static_target(
+                                    &self.shadow_map,
+                                    cascade,
+                                    far_batch.as_ref(),
                                 )),
                                 timestamps: shadow_ts,
                             });
@@ -1167,6 +1162,9 @@ impl Renderer {
                             // Only switch when the kind changes.
                             let mut cur_kind: Option<(u8, VertexLayout)> = None;
                             for (slot, &ei) in static_entries.iter().enumerate() {
+                                if far_batch.as_ref().is_some_and(|b| !b.range.contains(&slot)) {
+                                    continue;
+                                }
                                 let entry = &shadow_nodes[ei];
                                 let offset = (static_base + slot * stride) as u32;
                                 let kind: u8 = if entry.skinned {
@@ -1216,23 +1214,27 @@ impl Renderer {
                                     0..1,
                                 );
                             }
-                            self.material_system.draw_shadow_casters(
-                                &self.queue,
-                                &mut shadow_pass,
-                                (cascade, material_shadow::CasterStage::Cached),
-                                cascade_vp,
-                                instanced_meshes,
-                            );
+                            if far_batch.as_ref().is_none_or(|b| b.last) {
+                                self.material_system.draw_shadow_casters(
+                                    &self.queue,
+                                    &mut shadow_pass,
+                                    (cascade, material_shadow::CasterStage::Cached),
+                                    far_batch.as_ref().map_or(cascade_vp, |b| b.vp),
+                                    instanced_meshes,
+                                );
+                            }
                         }
                     }
                     self.shadow_map.static_cache_clear[cascade] = nothing_static;
                     self.shadow_map.rendered_cascade_sig[cascade] = cascade_sigs[cascade];
-                    if is_far {
-                        let state = &mut self.shadow_map.far_state;
-                        state.rendered_vp = Some(cascade_vp);
-                        state.frames_since = 0;
-                        state.last_casters = static_entries.len() + instanced_cached[cascade];
-                        state.redraws += 1;
+                    if far_batch.as_ref().is_some_and(|b| b.last) {
+                        let casters = static_entries.len() + instanced_cached[cascade];
+                        crate::far_shadow::finish(
+                            &mut self.shadow_map,
+                            encoder,
+                            far_cascade,
+                            casters,
+                        );
                     }
                 }
 
