@@ -218,30 +218,76 @@ fn volumetric_cloud_cost_at_1080p() {
         .set_volumetric_clouds(true, 1200.0, 2400.0, 0.55, 0.05);
     eng.profiler.set_enabled(true);
     eng.profiler.set_serial_passes(Some(true));
-    for _ in 0..30 {
-        frame(&mut eng, false);
-    }
-    let mut out = Vec::new();
-    for _ in 0..3 {
-        eng.profiler.set_enabled(false);
-        eng.profiler.set_enabled(true);
+    for quality in [1u32, 0] {
+        eng.renderer.set_volumetric_cloud_quality(quality);
         for _ in 0..30 {
             frame(&mut eng, false);
         }
-        let rows = eng.profiler.snapshot();
-        let ms = |label: &str| {
-            rows.iter()
-                .find_map(|(l, _, gpu)| (*l == label).then_some(*gpu))
-                .flatten()
-                .map_or(-1.0, |us| us / 1000.0)
-        };
-        out.push((
-            ms("vclouds_carry"),
-            ms("vclouds_march"),
-            ms("vclouds_apply"),
-        ));
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            eng.profiler.set_enabled(false);
+            eng.profiler.set_enabled(true);
+            for _ in 0..30 {
+                frame(&mut eng, false);
+            }
+            let rows = eng.profiler.snapshot();
+            let ms = |label: &str| {
+                rows.iter()
+                    .find_map(|(l, _, gpu)| (*l == label).then_some(*gpu))
+                    .flatten()
+                    .map_or(-1.0, |us| us / 1000.0)
+            };
+            out.push((
+                ms("vclouds_carry"),
+                ms("vclouds_march"),
+                ms("vclouds_apply"),
+            ));
+        }
+        eprintln!(
+            "clouds at 1080p, quality {}, (carry, march, apply) ms over three windows: {out:.2?}",
+            if quality == 1 { "high" } else { "low" }
+        );
     }
-    eprintln!("clouds at 1080p, (carry, march, apply) ms over three windows: {out:.2?}");
+}
+
+/// The low quality (phones, the TV, the web) still fills the sky with clouds where the high one does,
+/// and they look alike: the same scene, both settled, 8-bit pictures compared over the sky.
+#[test]
+fn the_low_quality_draws_the_same_clouds() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(mut eng) = engine() else {
+        return;
+    };
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(0.5, 0.45, -0.7, 1.0);
+    eng.renderer.set_cloud_shadows(0.0, 1200.0, 0.0006, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 1200.0, 2400.0, 0.55, 0.05);
+    let mut pictures = Vec::new();
+    for quality in [1u32, 0] {
+        eng.renderer.set_volumetric_cloud_quality(quality);
+        for _ in 0..90 {
+            frame(&mut eng, false);
+        }
+        pictures.push(frame(&mut eng, true).unwrap());
+    }
+    keep("clouds_high.png", &pictures[0]);
+    keep("clouds_low.png", &pictures[1]);
+    let rows = 0..H / 2 - 8;
+    let n = (rows.end * W * 3) as f64;
+    let mse = (0..(rows.end * W) as usize)
+        .flat_map(|i| (0..3).map(move |c| (i, c)))
+        .map(|(i, c)| (pictures[0][i * 4 + c] as f64 - pictures[1][i * 4 + c] as f64).powi(2))
+        .sum::<f64>()
+        / n;
+    let psnr = 10.0 * (255.0f64 * 255.0 / mse.max(1e-9)).log10();
+    eprintln!("low quality against high over the sky: {psnr:.1} dB");
+    assert!(
+        psnr > 26.0,
+        "the low quality's clouds are {psnr:.1} dB from the high one's"
+    );
 }
 
 /// Turning the camera: the clouds come along from their history without holes or smears. After a

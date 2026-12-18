@@ -60,8 +60,9 @@ pub(super) struct Settings {
 
 /// The clouds' work per frame. `High`: a march target of half the render resolution each way, one
 /// pixel in 4x4 marched a frame, 48 to 96 long steps and six toward the sun. `Low` (phones, the TV,
-/// the web): a quarter of the resolution each way, one pixel in 8x8 a frame, two thirds of the steps,
-/// four toward the sun: about a sixteenth of the march's work and a quarter of its memory.
+/// the web): a quarter of the resolution each way, one pixel in 8x8 a frame, two thirds of the long
+/// steps (the six toward the sun stay: fewer reached too short a way and lit every cloud through):
+/// about a sixteenth of the march's work and a quarter of its memory.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Quality {
     Low,
@@ -87,7 +88,7 @@ impl Quality {
     pub(super) fn plan(self) -> (u32, u32, f32, f32) {
         match self {
             Quality::High => (2, 2, 1.0, 6.0),
-            Quality::Low => (4, 3, 0.67, 4.0),
+            Quality::Low => (4, 3, 0.67, 6.0),
         }
     }
 }
@@ -134,7 +135,7 @@ struct CloudParams {
     misc: [f32; 4],
     /// proj[2][2], proj[3][2] of the scene's projection, for its depth.
     lin: [f32; 4],
-    /// log2 of the turn block's side, share of the long steps, sun steps, unused.
+    /// log2 of the turn block's side, share of the long steps, sun steps, the target's divisor.
     tier: [f32; 4],
 }
 
@@ -408,10 +409,12 @@ fn march_pixel(px: vec2<u32>) {
     let ray_len = r.ray_len;
     // The farthest scene depth under this block of full-resolution pixels: past it nothing shows.
     let full = vec2<i32>(textureDimensions(depth_tex));
-    let at = vec2<i32>(gid.xy) * 2;
+    // (the block is the march target's divisor to the side, 2 or 4: tier.w)
+    let div = i32(p.tier.w);
+    let at = vec2<i32>(gid.xy) * div;
     var far_depth = 0.0;
-    for (var k = 0; k < 4; k = k + 1) {
-        let q = min(at + vec2<i32>(k & 1, k >> 1u), full - vec2<i32>(1));
+    for (var k = 0; k < div * div; k = k + 1) {
+        let q = min(at + vec2<i32>(k % div, k / div), full - vec2<i32>(1));
         far_depth = max(far_depth, textureLoad(depth_tex, q, 0));
     }
     let scene_t = scene_distance(far_depth, ray_len);
@@ -1411,7 +1414,7 @@ impl Renderer {
                 lu.camera_pos[3] * s.ambient_strength,
                 0.0,
             ],
-            tier: [block_bits as f32, step_share, sun_steps, 0.0],
+            tier: [block_bits as f32, step_share, sun_steps, divisor as f32],
         };
         clouds.prev_view_proj = super::util::mat4_multiply(proj, view);
         clouds.history_valid = true;
@@ -1507,8 +1510,22 @@ mod tests {
     #[test]
     fn the_turn_order_is_the_bayer_matrix_and_visits_every_pixel() {
         let table = [
-            (0, 0), (2, 2), (2, 0), (0, 2), (1, 1), (3, 3), (3, 1), (1, 3),
-            (1, 0), (3, 2), (3, 0), (1, 2), (0, 1), (2, 3), (2, 1), (0, 3),
+            (0, 0),
+            (2, 2),
+            (2, 0),
+            (0, 2),
+            (1, 1),
+            (3, 3),
+            (3, 1),
+            (1, 3),
+            (1, 0),
+            (3, 2),
+            (3, 0),
+            (1, 2),
+            (0, 1),
+            (2, 3),
+            (2, 1),
+            (0, 3),
         ];
         for (k, want) in table.iter().enumerate() {
             assert_eq!(bayer_offset(k as u32, 2), *want, "turn {k}");
@@ -1521,7 +1538,11 @@ mod tests {
                 assert!(x < side && y < side);
                 seen.insert((x, y));
             }
-            assert_eq!(seen.len() as u32, side * side, "{side}x{side} misses pixels");
+            assert_eq!(
+                seen.len() as u32,
+                side * side,
+                "{side}x{side} misses pixels"
+            );
         }
     }
 
