@@ -233,10 +233,13 @@ fn a_still_skinned_mesh_in_the_skin_pool_keeps_its_ray_geometry_and_traces_the_s
 /// skinned and built afresh (not kept) and traces what it traces when its BLAS was never dropped.
 /// The square is drawn twice, then for four frames only a second square (a skinned draw keeps the
 /// pool running) while the first's window waits, then the first again. Limit 2 drops the BLAS;
-/// limit 0 never does.
+/// limit 0 never does. The ray scene is traced by SSGI, not the path tracer: the pool is not used
+/// while the path tracer's static geometry shares the megabuffers (`build_static_pt_geometry`).
 fn idle_run(limit: u32) -> Option<(Option<bool>, bool, Option<bool>, Vec<u8>, String)> {
     const OTHER: u64 = HANDLE + 1;
     let mut eng = engine()?;
+    eng.renderer.set_path_tracing(0);
+    eng.renderer.set_ssgi_enabled(true);
     eng.renderer.set_ray_scene_skin_pool(true);
     eng.renderer.set_ray_scene_skin_pool_idle_frames(limit);
     cache_square(&mut eng);
