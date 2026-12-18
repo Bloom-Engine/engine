@@ -74,6 +74,121 @@ fn dof_on(r: &mut Renderer, on: bool) {
     r.set_dof_focus_distance(4.0);
 }
 
+fn read_hdr(r: &Renderer, texture: &gpu::Texture) -> Vec<[u16; 4]> {
+    use crate::renderer::quality_readback::ReadbackKind;
+
+    let mut encoder = r.device.create_command_encoder(&Default::default());
+    let read = r.record_quality_texture(
+        &mut encoder,
+        texture,
+        "dof",
+        ReadbackKind::Hdr,
+        gpu::TextureAspect::All,
+        8,
+    );
+    r.queue.submit([encoder.finish()]);
+    let slice = read.buffer.slice(..);
+    slice.map_async(gpu::MapMode::Read, |result| result.unwrap());
+    let _ = r.device.poll(gpu::PollType::wait_indefinitely());
+    assert_eq!(read.padded_bytes_per_row, read.width * 8);
+    let pixels = bytemuck::cast_slice(&slice.get_mapped_range()).to_vec();
+    read.buffer.unmap();
+    pixels
+}
+
+#[test]
+fn depth_of_field_preserves_ao_weights_and_focused_pixels() {
+    let Some(mut eng) = engine() else { return };
+    let cube = eng.models.gen_mesh_cube(1.0, 1.0, 1.0);
+    let mesh = (*eng.models.get(cube).unwrap().meshes[0]).clone();
+    let r = &mut eng.renderer;
+    assert!(r.cache_model_if_static(1, &[mesh]));
+    // Stripes make a blur of either colour or AO weight visible.
+    let material = r
+        .compile_material(
+            r#"
+#include "material_abi.wgsl"
+@vertex fn vs_main(v: VertexInput) -> @builtin(position) vec4<f32> {
+    return draw.mvp * vec4<f32>(v.position, 1.0);
+}
+@fragment fn fs_main(@builtin(position) p: vec4<f32>) -> OpaqueOut {
+    var out: OpaqueOut;
+    let weight = select(0.25, 0.75, (u32(p.x) & 2u) != 0u);
+    out.hdr = vec4<f32>(weight, 0.4, 0.2, 1.0);
+    out.albedo = vec4<f32>(0.5, 0.5, 0.5, weight);
+    return out;
+}
+"#,
+        )
+        .unwrap();
+    // TAA carries the composed weight into DoF at native resolution.
+    r.set_render_scale(1.0);
+    r.set_taa_enabled(true);
+    r.set_sharpen_strength(0.0);
+    r.set_bloom_enabled(false);
+    r.set_ssao_radius(4.0);
+    r.set_dof_range(0.1, 0.1, 0.05);
+    r.ensure_postfx_targets();
+    // Use copyable HDR targets for readback without changing normal allocations.
+    (r.taa_textures[0], r.taa_views[0]) =
+        crate::renderer::formats::create_hdr_rt(&r.device, 64, 64);
+    let mut render = |ao, dof| {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.reset_temporal_history();
+        r.set_ssao_enabled(ao);
+        dof_on(r, dof);
+        if dof {
+            (r.dof_rt_texture, r.dof_rt_view) =
+                crate::renderer::formats::create_hdr_rt(&r.device, 64, 64);
+        }
+        r.begin_mode_3d(0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 45.0, 0.0);
+        // The cube touches the focused wall so AO darkens the contact.
+        r.submit_material_draw(material, 1, 0, [0.0, 0.0, -2.0], 4.0, [1.0; 4]);
+        r.submit_material_draw(material, 1, 0, [0.0, 0.0, 0.5], 1.0, [1.0; 4]);
+        r.screenshot_requested = true;
+        eng.end_frame();
+        eng.renderer.screenshot_data.take().unwrap().2
+    };
+    let no_ao = render(false, false);
+    let off = render(true, false);
+    let on = render(true, true);
+    let no_ao = no_ao.as_chunks::<4>().0;
+    let off = off.as_chunks::<4>().0;
+    let on = on.as_chunks::<4>().0;
+    let r = &eng.renderer;
+    let input = read_hdr(r, &r.taa_textures[0]);
+    let output = read_hdr(r, &r.dof_rt_texture);
+    let mut occluded = false;
+    let mut blurred = false;
+    let mut changed_wall = 0;
+    let mut changed_weights = 0;
+    for y in 24..40 {
+        for x in 24..56 {
+            let i = y * 64 + x;
+            let weight = half::f16::from_bits(input[i][3]).to_f32();
+            assert!(
+                weight > 0.0 && weight < 1.0,
+                "weight at ({x}, {y}): {weight}"
+            );
+            changed_weights += usize::from(input[i][3] != output[i][3]);
+            if x >= 46 {
+                occluded |= no_ao[i] != off[i];
+                changed_wall += usize::from(off[i] != on[i]);
+            } else if x < 40 {
+                blurred |= input[i][..3] != output[i][..3];
+            }
+        }
+    }
+    assert!(occluded, "AO did not affect the focused wall");
+    assert!(blurred, "DoF did not blur the cube");
+    assert_eq!(
+        (changed_wall, changed_weights),
+        (0, 0),
+        "changed focused pixels and AO weights"
+    );
+}
+
 #[test]
 fn depth_of_field_makes_its_target_when_switched_on_and_draws_as_if_always_on() {
     let (Some(mut from_start), Some(mut later)) = (engine(), engine()) else {

@@ -34,8 +34,8 @@ pub(super) fn record(
                 || vp_changed
                 || sm.rendered_cascade_sig[cascade] != plan.cascade_sigs[cascade]
         };
-        let dyn_now = entries.iter().any(|&ei| draw.nodes[ei].dynamic)
-            || (cascade == 0 && plan.instanced_moving);
+        let dyn_now =
+            entries.iter().any(|&ei| draw.nodes[ei].dynamic) || plan.instanced_moving[cascade];
         if !static_stale && !dyn_now && !sm.had_dynamic[cascade] {
             // Live texture already holds exactly this content.
             continue;
@@ -307,7 +307,7 @@ pub(super) fn record(
                         0..1,
                     );
                 }
-                if cascade == 0 && plan.instanced_moving {
+                if plan.instanced_moving[cascade] {
                     draw.material_system.draw_shadow_casters(
                         &draw.queue,
                         &mut shadow_pass,

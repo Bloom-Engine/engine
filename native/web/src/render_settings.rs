@@ -64,6 +64,13 @@ pub fn bloom_set_volumetric_clouds(
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_volumetric_cloud_quality(quality: f64) -> f64 {
+    engine()
+        .renderer
+        .set_volumetric_cloud_quality(quality.max(0.0) as u32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_volumetric_cloud_light(ambient: f64, sun: f64, range: f64) -> f64 {
     engine()
         .renderer
