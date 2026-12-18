@@ -54,6 +54,42 @@ pub(super) struct Settings {
     pub sun_strength: f32,
     /// How far the march reaches, metres.
     pub range: f32,
+    /// How much work a frame does (`Quality`), by device unless the game sets it.
+    pub quality: Quality,
+}
+
+/// The clouds' work per frame. `High`: a march target of half the render resolution each way, one
+/// pixel in 4x4 marched a frame, 48 to 96 long steps and six toward the sun. `Low` (phones, the TV,
+/// the web): a quarter of the resolution each way, one pixel in 8x8 a frame, two thirds of the steps,
+/// four toward the sun: about a sixteenth of the march's work and a quarter of its memory.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Quality {
+    Low,
+    High,
+}
+
+impl Quality {
+    /// The device's own: low where a phone's, the TV's or a browser's GPU draws.
+    pub fn for_device() -> Self {
+        if cfg!(any(
+            target_arch = "wasm32",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "tvos"
+        )) {
+            Quality::Low
+        } else {
+            Quality::High
+        }
+    }
+
+    /// (march target divisor, log2 of the turn block's side, share of the steps, sun steps)
+    pub(super) fn plan(self) -> (u32, u32, f32, f32) {
+        match self {
+            Quality::High => (2, 2, 1.0, 6.0),
+            Quality::Low => (4, 3, 0.67, 4.0),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -67,6 +103,7 @@ impl Default for Settings {
             ambient_strength: 1.0,
             sun_strength: 1.0,
             range: 30_000.0,
+            quality: Quality::for_device(),
         }
     }
 }
@@ -97,6 +134,8 @@ struct CloudParams {
     misc: [f32; 4],
     /// proj[2][2], proj[3][2] of the scene's projection, for its depth.
     lin: [f32; 4],
+    /// log2 of the turn block's side, share of the long steps, sun steps, unused.
+    tier: [f32; 4],
 }
 
 const COMMON_WGSL: &str = "
@@ -114,6 +153,7 @@ struct CloudParams {
     ambient: vec4<f32>,
     misc: vec4<f32>,
     lin: vec4<f32>,
+    tier: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> p: CloudParams;
 
@@ -238,7 +278,7 @@ fn sun_depth(pos: vec3<f32>, cov: f32) -> f32 {
     // for hundreds of metres, found some neighbouring cloud from nearly every point and put every
     // cloud in full shadow.
     var dt = 8.0;
-    for (var i = 0; i < 6; i = i + 1) {
+    for (var i = 0; i < i32(p.tier.z); i = i + 1) {
         let s = pos + p.sun_dir.xyz * (t + dt * 0.5);
         od += density_at(s, cov, false) * dt;
         t += dt;
@@ -306,15 +346,26 @@ fn pixel_ray(px: vec2<u32>) -> Ray {
     return Ray(normalize((p.inv_view * vec4<f32>(rv, 0.0)).xyz), p.inv_view[3].xyz, length(rv));
 }
 
-// The pixel marched this frame in each 4x4 block, in the order of a Bayer matrix: every frame's
-// pixel lies far from the last few frames'.
+// The side of the block one pixel of which is marched a frame (4 or 8), as a mask.
+fn block_mask() -> u32 {
+    return (1u << u32(p.tier.x)) - 1u;
+}
+
+// The pixel marched this frame in each block, in the order of a Bayer matrix (every frame's pixel
+// lies far from the last few frames'): the frame's index within the block, its bits reversed,
+// de-interleaved into x ^ y (even bits) and y (odd bits). For 4x4 it gives the table
+// (0,0) (2,2) (2,0) (0,2) (1,1) ... (`bayer_offset` in Rust, tested against it).
 fn turn_offset() -> vec2<u32> {
-    var order = array<vec2<u32>, 16>(
-        vec2<u32>(0u, 0u), vec2<u32>(2u, 2u), vec2<u32>(2u, 0u), vec2<u32>(0u, 2u),
-        vec2<u32>(1u, 1u), vec2<u32>(3u, 3u), vec2<u32>(3u, 1u), vec2<u32>(1u, 3u),
-        vec2<u32>(1u, 0u), vec2<u32>(3u, 2u), vec2<u32>(3u, 0u), vec2<u32>(1u, 2u),
-        vec2<u32>(0u, 1u), vec2<u32>(2u, 3u), vec2<u32>(2u, 1u), vec2<u32>(0u, 3u));
-    return order[u32(p.misc.x) % 16u];
+    let bits = u32(p.tier.x);
+    let k = u32(p.misc.x) % (1u << (2u * bits));
+    let r = reverseBits(k) >> (32u - 2u * bits);
+    var a = 0u;
+    var y = 0u;
+    for (var i = 0u; i < bits; i = i + 1u) {
+        a |= ((r >> (2u * i)) & 1u) << i;
+        y |= ((r >> (2u * i + 1u)) & 1u) << i;
+    }
+    return vec2<u32>(a ^ y, y);
 }
 
 // One pixel in sixteen is marched each frame, in turn (4x4); `cs_carry` gives the others last
@@ -324,7 +375,7 @@ fn turn_offset() -> vec2<u32> {
 @compute @workgroup_size(8, 8, 1)
 fn cs_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
     let size = vec2<u32>(p.misc.zw);
-    if (gid.x >= size.x || gid.y >= size.y || all((gid.xy & vec2<u32>(3u)) == turn_offset())) {
+    if (gid.x >= size.x || gid.y >= size.y || all((gid.xy & vec2<u32>(block_mask())) == turn_offset())) {
         return;
     }
     let r = pixel_ray(gid.xy);
@@ -391,12 +442,12 @@ fn march_pixel(px: vec2<u32>) {
         // in short ones (a tenth, 12 to 60 m) until well past it. With long steps only, the first
         // sample in a cloud lay hundreds of metres inside: its sunlit skin was never seen, and
         // every cloud was the even grey of its depths, soft at the edge.
-        let coarse = (t1 - t0) / mix(48.0, 96.0, 1.0 - abs(dir.y));
+        let coarse = (t1 - t0) / (mix(48.0, 96.0, 1.0 - abs(dir.y)) * p.tier.y);
         let fine = clamp(coarse * 0.1, 12.0, 60.0);
         // The offset advances by the golden ratio each time THIS pixel is marched (one frame in
         // sixteen), not each frame: stepped per frame, a pixel saw only a few offsets, each pixel
         // of a 4x4 block a different few, and the clouds' edges showed the blocks as steps.
-        let jitter = fract(ign(vec2<f32>(gid.xy)) + floor(p.misc.x / 16.0) * 0.61803399);
+        let jitter = fract(ign(vec2<f32>(gid.xy)) + floor(p.misc.x / f32((block_mask() + 1u) * (block_mask() + 1u))) * 0.61803399);
         let cos_t = dot(dir, p.sun_dir.xyz);
         // The sky's light from above and the ground's from below (radiance: irradiance / pi).
         let sky_up = textureSampleLevel(sky_irradiance, lin_samp, vec2<f32>(0.25, 0.02), 0.0).rgb;
@@ -486,7 +537,7 @@ fn cs_march(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = vec2<u32>(p.misc.zw);
     var px = id.xy;
     if (p.misc.y > 0.0) {
-        px = id.xy * 4u + turn_offset();
+        px = id.xy * (block_mask() + 1u) + turn_offset();
     }
     if (px.x >= size.x || px.y >= size.y) {
         return;
@@ -598,15 +649,21 @@ impl VolumetricClouds {
     }
 }
 
-/// Desktop only, as the lit fog.
+/// Every platform with a GPU that computes: phones, the TV and the web at `Quality::Low`.
 fn platform_supported() -> bool {
-    cfg!(not(any(
-        target_arch = "wasm32",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "watchos"
-    )))
+    cfg!(not(target_os = "watchos"))
+}
+
+/// The Bayer order's offset of turn `k` in a block of side 2^`bits` (the shader's `turn_offset`).
+#[cfg(test)]
+fn bayer_offset(k: u32, bits: u32) -> (u32, u32) {
+    let r = k.reverse_bits() >> (32 - 2 * bits);
+    let (mut a, mut y) = (0, 0);
+    for i in 0..bits {
+        a |= ((r >> (2 * i)) & 1) << i;
+        y |= ((r >> (2 * i + 1)) & 1) << i;
+    }
+    (a ^ y, y)
 }
 
 // --- the noise volume ---------------------------------------------------------
@@ -1221,6 +1278,17 @@ impl Renderer {
         deck
     }
 
+    /// How much work the clouds do a frame (`Quality`): 0 low (phones, the TV, the web by
+    /// default), 1 high (the desktop's default). Anything else: the device's own.
+    pub fn set_volumetric_cloud_quality(&mut self, quality: u32) {
+        self.volumetric_clouds.settings.quality = match quality {
+            0 => Quality::Low,
+            1 => Quality::High,
+            _ => Quality::for_device(),
+        };
+        self.volumetric_clouds.history_valid = false;
+    }
+
     /// The slab's bottom and top this frame, metres.
     fn cloud_slab(&self) -> (f32, f32) {
         let s = &self.volumetric_clouds.settings;
@@ -1254,7 +1322,8 @@ impl Renderer {
             self.volumetric_clouds.gpu = Some(Gpu::new(&self.device, &self.queue));
         }
         let (rw, rh) = self.render_extent();
-        let size = (rw.div_ceil(2).max(1), rh.div_ceil(2).max(1));
+        let (divisor, block_bits, step_share, sun_steps) = s.quality.plan();
+        let size = (rw.div_ceil(divisor).max(1), rh.div_ceil(divisor).max(1));
         let view = self.current_view_matrix;
         let proj = self.current_proj_matrix_unjittered;
         let inv_view = rigid_inverse(&view);
@@ -1342,6 +1411,7 @@ impl Renderer {
                 lu.camera_pos[3] * s.ambient_strength,
                 0.0,
             ],
+            tier: [block_bits as f32, step_share, sun_steps, 0.0],
         };
         clouds.prev_view_proj = super::util::mat4_multiply(proj, view);
         clouds.history_valid = true;
@@ -1382,9 +1452,10 @@ impl Renderer {
             });
             pass.set_bind_group(0, bg, &[]);
             pass.set_pipeline(&gpu.march);
-            // With history one pixel in each 4x4 block; without, all.
+            // With history one pixel in each block (4x4 or 8x8); without, all.
+            let block = 1u32 << block_bits;
             let (w, h) = if history_ok {
-                (size.0.div_ceil(4), size.1.div_ceil(4))
+                (size.0.div_ceil(block), size.1.div_ceil(block))
             } else {
                 size
             };
@@ -1429,8 +1500,29 @@ mod tests {
 
     #[test]
     fn params_match_the_wgsl_layout() {
-        // 3 mat4 + 10 vec4.
-        assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 10 * 16);
+        // 3 mat4 + 11 vec4.
+        assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 11 * 16);
+    }
+
+    #[test]
+    fn the_turn_order_is_the_bayer_matrix_and_visits_every_pixel() {
+        let table = [
+            (0, 0), (2, 2), (2, 0), (0, 2), (1, 1), (3, 3), (3, 1), (1, 3),
+            (1, 0), (3, 2), (3, 0), (1, 2), (0, 1), (2, 3), (2, 1), (0, 3),
+        ];
+        for (k, want) in table.iter().enumerate() {
+            assert_eq!(bayer_offset(k as u32, 2), *want, "turn {k}");
+        }
+        for bits in [2, 3] {
+            let side = 1u32 << bits;
+            let mut seen = std::collections::HashSet::new();
+            for k in 0..side * side {
+                let (x, y) = bayer_offset(k, bits);
+                assert!(x < side && y < side);
+                seen.insert((x, y));
+            }
+            assert_eq!(seen.len() as u32, side * side, "{side}x{side} misses pixels");
+        }
     }
 
     #[test]
