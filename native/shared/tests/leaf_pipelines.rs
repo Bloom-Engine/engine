@@ -119,6 +119,69 @@ fn a_cut_out_card_lets_the_sun_through_and_an_opaque_one_does_not() {
     );
 }
 
+/// The GPU-driven batches draw the leaves apart, with the leaf pipeline: 24 opaque cards on the
+/// left of the picture and 24 cut-out cards on the right, enough draws for the batches
+/// (`GPU_DRIVEN_MIN_DRAWS`), lit from behind. The cut-outs let the sun through.
+#[test]
+fn the_gpu_driven_batches_draw_their_leaves_with_the_leaf_pipeline() {
+    let Some(mut eng) = engine_sized(256) else {
+        eprintln!("skip: no GPU device");
+        return;
+    };
+    eng.renderer.set_shadows_enabled(false);
+    cache_card(&mut eng, OPAQUE_CARD, MaterialAlphaMode::Opaque);
+    cache_card(&mut eng, CUTOUT_CARD, MaterialAlphaMode::Mask);
+    let (w, h, rgba) = render(&mut eng, 8, |eng| {
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(0.0, 0.0, 6.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 60.0, 0.0);
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.02);
+        r.set_directional_light(0.0, 0.0, -1.0, 255.0, 255.0, 255.0, 3.0);
+        for i in 0..24 {
+            let y = (i / 4) as f32 * 0.9 - 2.25;
+            let x = (i % 4) as f32 * 0.9 + 0.45;
+            r.draw_model_cached(OPAQUE_CARD, [-x, y, 0.0], 0.4, [1.0; 4]);
+            r.draw_model_cached(CUTOUT_CARD, [x, y, 0.0], 0.4, [1.0; 4]);
+        }
+    });
+    let report = eng.renderer.renderer_capability_report_json();
+    let submitted = report
+        .split("\"gpu_driven\":")
+        .nth(1)
+        .and_then(|rest| rest.split("\"submitted\":").nth(1))
+        .and_then(|rest| rest.split([',', '}']).next())
+        .and_then(|n| n.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    if submitted < 32 {
+        eprintln!("skip: the draws did not go through the GPU-driven batches ({submitted})");
+        return;
+    }
+    let (w, h) = (w as usize, h as usize);
+    let half = |left: bool| {
+        let (mut sum, mut n) = (0.0f64, 0usize);
+        for y in 0..h {
+            for x in 0..w {
+                if (x < w / 2) != left {
+                    continue;
+                }
+                let p = &rgba[(y * w + x) * 4..(y * w + x) * 4 + 3];
+                let v = (f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0;
+                if v > 4.0 {
+                    sum += v;
+                    n += 1;
+                }
+            }
+        }
+        sum / n.max(1) as f64
+    };
+    let (opaque, cutout) = (half(true), half(false));
+    eprintln!("{submitted} GPU-driven draws, lit from behind: opaque cards {opaque:.1}, cut-outs {cutout:.1}");
+    assert!(
+        cutout > opaque + 10.0,
+        "the batched cut-outs did not let the sun through ({cutout:.1} against {opaque:.1})"
+    );
+}
+
 /// What the leaf terms cost a cached model's draw that is no leaf: a wall filling a 2048 x 2048
 /// frame, drawn opaque (the plain pipeline) and as a cut-out (the leaf twin; its alpha 1 never
 /// discards), in alternating blocks of one run. A measurement: run it alone, by name.
@@ -186,7 +249,8 @@ fn engine_sized(size: u32) -> Option<EngineState> {
             .ok()?;
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_limits: adapter.limits(),
-        required_features: adapter.features() & gpu::Features::TIMESTAMP_QUERY,
+        // (everything the adapter offers: the GPU-driven path wants its indirect and table features)
+        required_features: adapter.features(),
         ..Default::default()
     }))
     .ok()?;

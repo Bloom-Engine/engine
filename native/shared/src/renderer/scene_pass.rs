@@ -1154,7 +1154,8 @@ impl Renderer {
             };
             let uniforms = bytemuck::pod_read_unaligned::<Uniforms3D>(bytes);
             let (wmin, wmax) = transform_aabb(&cmd.model, mesh.local_min, mesh.local_max);
-            let mut draw_flags = gpu_driven::DRAW_FLAG_DOUBLE_SIDED;
+            let mut draw_flags =
+                gpu_driven::DRAW_FLAG_DOUBLE_SIDED | gpu_driven::leaf_flag(mesh.alpha_mode);
             if uniforms.misc[2].abs() <= f32::EPSILON {
                 draw_flags |= gpu_driven::DRAW_FLAG_VISIBILITY_ELIGIBLE;
             }
