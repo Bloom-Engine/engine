@@ -68,6 +68,7 @@ export { setSkinCorMinPixelsPerMetre, setSkinLodBias, setSkinLodForce, setSkinLo
 export { setRayScene, setBlasBuildTriangleBudget, getBlasPending } from './core/ray_scene';
 // The platform upscaler, MetalFX on Apple (core/upscaler.ts).
 export { setPlatformUpscaler } from './core/upscaler';
+export { drawMeshWithMaterialInstancedAt } from './models/instancing';
 
 // Vec2, Vec3, Vec4 as types come from core, as values (constructors) from math
 export type { Vec2, Vec3, Vec4, Color } from './core/index';

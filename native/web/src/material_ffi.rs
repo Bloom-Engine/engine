@@ -213,6 +213,36 @@ pub fn bloom_submit_material_draw_instanced(
     );
 }
 
+/// #767 — `bloom_submit_material_draw_instanced` for instances the material places `origin`
+/// away (see `Renderer::submit_material_draw_instanced_at`).
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn bloom_submit_material_draw_instanced_at(
+    material: f64,
+    mesh_handle: f64,
+    mesh_idx: f64,
+    instance_buffer: f64,
+    instance_count: f64,
+    origin_x: f64,
+    origin_y: f64,
+    origin_z: f64,
+    margin: f64,
+) {
+    let eng = engine();
+    let handle_bits = mesh_handle.to_bits();
+    if let Some(model) = eng.models.get(mesh_handle) {
+        eng.renderer.cache_model_data(handle_bits, model);
+    }
+    eng.renderer.submit_material_draw_instanced_at(
+        material as u32,
+        handle_bits,
+        mesh_idx as usize,
+        (instance_buffer as u32, instance_count as u32),
+        [origin_x as f32, origin_y as f32, origin_z as f32],
+        margin as f32,
+    );
+}
+
 #[wasm_bindgen]
 pub fn bloom_destroy_instance_buffer(handle: f64) {
     engine().renderer.destroy_instance_buffer(handle as u32);

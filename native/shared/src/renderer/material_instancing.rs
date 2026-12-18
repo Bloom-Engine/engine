@@ -286,6 +286,23 @@ impl super::material_system::InstanceTile {
         let r = self.max_scale * half_diag;
         (self.pmin.map(|v| v - r), self.pmax.map(|v| v + r))
     }
+
+    /// `world_bounds` where a draw puts them: moved by its origin, wider by its margin (#767).
+    pub(super) fn placed_bounds(
+        &self,
+        lmin: [f32; 3],
+        lmax: [f32; 3],
+        info: Option<&InstanceDrawInfo>,
+    ) -> ([f32; 3], [f32; 3]) {
+        let (o, m) = info.map_or(([0.0; 3], 0.0), |i| {
+            (i.origin, i.cull_margin.unwrap_or(0.0).max(0.0))
+        });
+        let (bmin, bmax) = self.world_bounds(lmin, lmax);
+        (
+            std::array::from_fn(|k| bmin[k] + o[k] - m),
+            std::array::from_fn(|k| bmax[k] + o[k] + m),
+        )
+    }
 }
 
 impl MaterialSystem {
@@ -337,8 +354,11 @@ impl MaterialSystem {
             }
         };
         let mut run: Option<(u32, u32)> = None;
+        // #767: the instances are drawn moved by the draw's origin; the eye moves the other way
+        let origin = instance.map_or([0.0; 3], |inst| inst.origin);
+        let lod = lod.map(|(lod, eye)| (lod, std::array::from_fn(|k| eye[k] - origin[k])));
         for tile in buffer.tiles.iter() {
-            let (bmin, bmax) = tile.world_bounds(lmin, lmax);
+            let (bmin, bmax) = tile.placed_bounds(lmin, lmax, instance);
             if crate::scene::aabb_outside_frustum(planes, bmin, bmax) {
                 if let Some((s, e)) = run.take() {
                     draw(s..e);
@@ -457,7 +477,10 @@ impl MaterialSystem {
         let buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("material_instance_buffer"),
             size: buffer_size,
-            usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+            // (STORAGE: the GPU culling of #767 reads it, instance_cull.rs)
+            usage: gpu::BufferUsages::VERTEX
+                | gpu::BufferUsages::STORAGE
+                | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         if !packed.is_empty() {
@@ -487,7 +510,10 @@ impl MaterialSystem {
         let buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("dynamic_instance_buffer"),
             size,
-            usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+            // (STORAGE: the GPU culling of #767 reads it, instance_cull.rs)
+            usage: gpu::BufferUsages::VERTEX
+                | gpu::BufferUsages::STORAGE
+                | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         self.instance_buffers.push(Some(InstanceBuffer {
@@ -537,6 +563,7 @@ impl MaterialSystem {
         if idx < self.instance_buffers.len() {
             self.instance_buffers[idx] = None;
         }
+        self.instance_cull.forget(handle);
     }
 }
 

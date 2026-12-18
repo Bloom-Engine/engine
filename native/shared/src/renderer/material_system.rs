@@ -215,6 +215,13 @@ pub struct InstanceDrawInfo {
     /// scatter that was uploaded once: with a distance-thinned buffer the
     /// leading instances are spread evenly over the tile.
     pub keep: f32,
+    /// #767: what the material adds to every instance's position (a ring that follows the
+    /// camera), so the engine's culling tests where the instances are drawn. Zero: none.
+    pub origin: [f32; 3],
+    /// #767: with an origin, how far the vertex stage may move a vertex past the mesh's
+    /// bounds (wind, jitter); `Some` lets the GPU cull the draw's instances one by one in the
+    /// main view (`instance_cull.rs`).
+    pub cull_margin: Option<f32>,
 }
 
 /// EN-001 — owned gpu::Buffer + element count for an instance buffer.
@@ -425,6 +432,8 @@ pub struct MaterialSystem {
     /// `destroy_instance_buffer` so existing handles never collide
     /// with re-issued ones.
     pub instance_buffers: Vec<Option<InstanceBuffer>>,
+    /// #767: this frame's GPU culling of origin-placed instanced draws.
+    pub(crate) instance_cull: super::instance_cull::InstanceCull,
 
     /// EN-014 — texture arrays, indexed by 1-based handle (0 = invalid).
     /// Each entry owns a wgpu D2Array texture + view + layer-count.
@@ -826,6 +835,7 @@ impl MaterialSystem {
             cur_models: Vec::new(),
             prev_vp: super::IDENTITY_MAT4,
             instance_buffers: Vec::new(),
+            instance_cull: Default::default(),
             texture_arrays: Vec::new(),
             texture_array_ids: Vec::new(),
             material_texture_arrays: Vec::new(),
@@ -975,6 +985,7 @@ impl MaterialSystem {
     /// VP that was current when those models were submitted.
     pub fn reset_draw_slot(&mut self, prev_vp: [[f32; 4]; 4]) {
         self.next_draw_slot = 0;
+        self.instance_cull.new_frame();
         self.per_draw_scratch.clear();
         std::mem::swap(&mut self.prev_models, &mut self.cur_models);
         self.cur_models.clear();
@@ -1576,6 +1587,7 @@ impl MaterialSystem {
         tint: [f32; 4],
         skin_info: [u32; 4],
         keep: f32,
+        (origin, cull_margin): ([f32; 3], Option<f32>),
     ) -> Option<&mut MaterialDrawCommand> {
         let idx = material as usize;
         if material == 0 || idx > self.pipelines.len() {
@@ -1630,6 +1642,8 @@ impl MaterialSystem {
                 } else {
                     1.0
                 },
+                origin,
+                cull_margin: cull_margin.filter(|m| m.is_finite()),
             }),
             model,
             local_cast: self.draw_local_cast,
@@ -1719,7 +1733,8 @@ impl MaterialSystem {
         F: FnMut(u64, usize) -> Option<(super::MeshDrawRef<'pass>, [f32; 3], [f32; 3])>,
     {
         let bg = &self.per_view_bg;
-        self.dispatch_with_view(pass, bg, |_| true, false, planes, lod_eye, mesh_fetch);
+        let view = (bg, false, planes, lod_eye, true);
+        self.dispatch_view(pass, |_| true, view, mesh_fetch);
     }
 
     /// EN-011 — like `dispatch`, but uses a caller-supplied PerView
@@ -1743,7 +1758,7 @@ impl MaterialSystem {
         &'pass self,
         pass: &mut gpu::RenderPass<'pass>,
         per_view_bg: &'pass gpu::BindGroup,
-        mut accept: A,
+        accept: A,
         use_reflection_pipeline: bool,
         // View frustum for instance-tile culling (`mesh_fetch` supplies
         // the mesh's local AABB). None = no per-tile culling.
@@ -1751,6 +1766,29 @@ impl MaterialSystem {
         // EN-060: the eye the bound view UBO carries, for distance thinning
         // of instance buffers that asked for it. None = no thinning.
         lod_eye: Option<[f32; 3]>,
+        mesh_fetch: F,
+    ) where
+        F: FnMut(u64, usize) -> Option<(super::MeshDrawRef<'pass>, [f32; 3], [f32; 3])>,
+        A: FnMut(MaterialHandle) -> bool,
+    {
+        let view = (per_view_bg, use_reflection_pipeline, planes, lod_eye, false);
+        self.dispatch_view(pass, accept, view, mesh_fetch);
+    }
+
+    /// `dispatch_with_view`'s body; `culled`: the main view, whose origin-placed instanced
+    /// draws the GPU culled (`instance_cull.rs`) and are drawn from its copies.
+    #[allow(clippy::type_complexity)]
+    fn dispatch_view<'pass, F, A>(
+        &'pass self,
+        pass: &mut gpu::RenderPass<'pass>,
+        mut accept: A,
+        (per_view_bg, use_reflection_pipeline, planes, lod_eye, culled): (
+            &'pass gpu::BindGroup,
+            bool,
+            Option<&[[f32; 4]; 6]>,
+            Option<[f32; 3]>,
+            bool,
+        ),
         mut mesh_fetch: F,
     ) where
         F: FnMut(u64, usize) -> Option<(super::MeshDrawRef<'pass>, [f32; 3], [f32; 3])>,
@@ -1805,6 +1843,14 @@ impl MaterialSystem {
                     &self.skin_zero,
                 );
                 pass.set_index_buffer(mesh.index.slice(..), mesh.index.format());
+                if let Some((at, records, args)) = culled
+                    .then(|| self.instance_cull.placed(cmd.draw_slot))
+                    .flatten()
+                {
+                    pass.set_vertex_buffer(1, records.slice(at.records_at..));
+                    pass.multi_draw_indexed_indirect(args, at.args_at, 1);
+                    continue;
+                }
                 let instance_range = self.bind_instance_buffer(pass, &cmd.instance);
                 if instance_range.end <= instance_range.start {
                     continue;

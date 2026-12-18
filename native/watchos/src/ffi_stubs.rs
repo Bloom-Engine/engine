@@ -255,6 +255,8 @@
 }
 #[no_mangle] pub extern "C" fn bloom_submit_material_draw_instanced(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) {
 }
+#[no_mangle] pub extern "C" fn bloom_submit_material_draw_instanced_at(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64, _p7: f64, _p8: f64) {
+}
 #[no_mangle] pub extern "C" fn bloom_destroy_instance_buffer(_p0: f64) {
 }
 #[no_mangle] pub extern "C" fn bloom_create_planar_reflection(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) -> f64 {
