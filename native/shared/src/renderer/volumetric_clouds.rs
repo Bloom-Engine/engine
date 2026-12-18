@@ -147,6 +147,7 @@ const MARCH_WGSL: &str = "
 @group(0) @binding(6) var out_color: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(7) var out_depth: texture_storage_2d<r32float, write>;
 @group(0) @binding(8) var history_depth: texture_2d<f32>;
+@group(0) @binding(9) var sky_irradiance: texture_2d<f32>;
 
 fn remap(v: f32, lo: f32, hi: f32) -> f32 {
     return clamp((v - lo) / max(hi - lo, 1e-4), 0.0, 1.0);
@@ -210,10 +211,10 @@ fn hg(cos_t: f32, g: f32) -> f32 {
     return (1.0 - g2) / (12.566371 * pow(max(1.0 + g2 - 2.0 * g * cos_t, 1e-4), 1.5));
 }
 
-// Sun light reaching `pos` through the cloud above it toward the sun. The deck's cover is taken as
+// Optical depth from `pos` toward the sun through the cloud above it. The deck's cover is taken as
 // `cov` all along the way (it changes over kilometres; the six steps span a few hundred metres),
 // which spares six evaluations of its field per step.
-fn sun_light(pos: vec3<f32>, cov: f32) -> f32 {
+fn sun_depth(pos: vec3<f32>, cov: f32) -> f32 {
     let thick = p.slab.y - p.slab.x;
     var od = 0.0;
     var t = 0.0;
@@ -224,9 +225,27 @@ fn sun_light(pos: vec3<f32>, cov: f32) -> f32 {
         t += dt;
         dt *= 2.0;
     }
-    // Beer's law, with a slower second extinction standing in for light scattered more than once
-    // (bright cores instead of black ones).
-    return max(exp(-od), 0.7 * exp(-od * 0.25));
+    return od;
+}
+
+// Sun light scattered toward the eye at a point `od` deep toward the sun, with multiple
+// scattering by Wrenninge's octaves (2013): each further octave carries half the light, through half
+// the extinction, with half the phase's forward lobe. Single scattering alone, a quarter of the
+// light a thick cloud sends back, drew sunlit cumulus grey.
+fn sun_scatter(od: f32, cos_t: f32) -> f32 {
+    var sum = 0.0;
+    var a = 1.0;
+    var b = 1.0;
+    var c = 1.0;
+    for (var i = 0; i < 3; i = i + 1) {
+        // Forward scattering for the silver lining, some back toward the sun.
+        let phase = mix(hg(cos_t, 0.75 * c), hg(cos_t, -0.25 * c), 0.3);
+        sum += a * exp(-od * b) * phase;
+        a *= 0.5;
+        b *= 0.5;
+        c *= 0.5;
+    }
+    return sum;
 }
 
 // Last frame's clouds at `uv`, Catmull-Rom filtered (nine bilinear taps). A pixel is carried over
@@ -353,8 +372,9 @@ fn march_pixel(px: vec2<u32>) {
         let dt = (t1 - t0) / f32(steps);
         let jitter = fract(ign(vec2<f32>(gid.xy)) + p.misc.x * 0.61803399);
         let cos_t = dot(dir, p.sun_dir.xyz);
-        // Forward scattering for the silver lining, some back toward the sun.
-        let phase = mix(hg(cos_t, 0.75), hg(cos_t, -0.25), 0.3);
+        // The sky's light from above and the ground's from below (radiance: irradiance / pi).
+        let sky_up = textureSampleLevel(sky_irradiance, lin_samp, vec2<f32>(0.25, 0.02), 0.0).rgb;
+        let sky_down = textureSampleLevel(sky_irradiance, lin_samp, vec2<f32>(0.25, 0.98), 0.0).rgb;
         for (var i = 0; i < steps; i = i + 1) {
             let t = t0 + (f32(i) + jitter) * dt;
             let pos = cam + dir * t;
@@ -367,9 +387,12 @@ fn march_pixel(px: vec2<u32>) {
                 continue;
             }
             let h = clamp((pos.y - base) / max(top - base, 1.0), 0.0, 1.0);
-            var src = p.ambient.rgb * mix(0.45, 1.0, h);
+            // Ambient: the sky's own irradiance (the scene's environment), more of it toward the top,
+            // the ground's below, and the game's ambient.
+            var src = (mix(sky_down, sky_up, h) * p.lin.z / 3.14159265 + p.ambient.rgb)
+                * mix(0.5, 1.0, h);
             if (p.sun_dir.w > 0.0) {
-                src += p.sun_color.rgb * (sun_light(pos, cov) * phase);
+                src += p.sun_color.rgb * sun_scatter(sun_depth(pos, cov), cos_t);
             }
             let step_t = exp(-sigma * dt);
             let absorbed = trans * (1.0 - step_t);
@@ -490,6 +513,8 @@ struct Gpu {
     targets: Option<Targets>,
     /// The scene depth view the bind groups hold, and the bind groups: made again when it changes.
     bound_depth: Option<gpu::TextureView>,
+    /// The sky irradiance view the march's bind groups hold.
+    bound_sky: Option<gpu::TextureView>,
     march_bgs: Option<[gpu::BindGroup; 2]>,
     apply_bgs: Option<[gpu::BindGroup; 2]>,
 }
@@ -821,6 +846,7 @@ impl Gpu {
                     gpu::TextureSampleType::Float { filterable: false },
                     d2,
                 ),
+                texture_entry(9, compute, float, d2),
             ],
         });
         let march_module = module("vclouds_march_shader", MARCH_WGSL);
@@ -927,13 +953,20 @@ impl Gpu {
             lin_sampler,
             targets: None,
             bound_depth: None,
+            bound_sky: None,
             march_bgs: None,
             apply_bgs: None,
         }
     }
 
     /// The march's targets at `size`, and bind groups around them and `depth`.
-    fn prepare(&mut self, device: &gpu::Device, size: (u32, u32), depth: &gpu::TextureView) {
+    fn prepare(
+        &mut self,
+        device: &gpu::Device,
+        size: (u32, u32),
+        depth: &gpu::TextureView,
+        sky: &gpu::TextureView,
+    ) {
         if self.targets.as_ref().map(|t| t.size) != Some(size) {
             let make = |label: &str, format: gpu::TextureFormat| {
                 device
@@ -968,8 +1001,9 @@ impl Gpu {
             self.march_bgs = None;
             self.apply_bgs = None;
         }
-        if self.bound_depth.as_ref() != Some(depth) {
+        if self.bound_depth.as_ref() != Some(depth) || self.bound_sky.as_ref() != Some(sky) {
             self.bound_depth = Some(depth.clone());
+            self.bound_sky = Some(sky.clone());
             self.march_bgs = None;
             self.apply_bgs = None;
         }
@@ -1015,6 +1049,10 @@ impl Gpu {
                         gpu::BindGroupEntry {
                             binding: 8,
                             resource: gpu::BindingResource::TextureView(&t.depth[1 - write]),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 9,
+                            resource: gpu::BindingResource::TextureView(sky),
                         },
                     ],
                 })
@@ -1239,14 +1277,27 @@ impl Renderer {
             lin: [
                 self.current_proj_matrix[2][2],
                 self.current_proj_matrix[3][2],
-                0.0,
+                // The environment's intensity (as the scene's diffuse light takes it) times the game's
+                // ambient strength for the clouds.
+                lu.camera_pos[3] * s.ambient_strength,
                 0.0,
             ],
         };
         clouds.prev_view_proj = super::util::mat4_multiply(proj, view);
         clouds.history_valid = true;
         let gpu = clouds.gpu.as_mut().expect("created above");
-        gpu.prepare(&self.device, size, &self.depth_view);
+        // The sky's irradiance as the scene's diffuse light reads it (the procedural sky's, or the
+        // loaded environment's).
+        let env_owned = (!self.lighting_bg_is_procedural)
+            .then(|| self.env_diffuse_texture.as_ref())
+            .flatten()
+            .map(|t| t.create_view(&Default::default()));
+        let sky = if self.lighting_bg_is_procedural {
+            &self.procedural_env_diffuse_view
+        } else {
+            env_owned.as_ref().unwrap_or(&self.scene_env_default_view)
+        };
+        gpu.prepare(&self.device, size, &self.depth_view, sky);
         gpu.params.write(&self.queue, &params);
 
         let bg = &gpu.march_bgs.as_ref().expect("made in prepare")[write];
