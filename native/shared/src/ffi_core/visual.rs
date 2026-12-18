@@ -1121,6 +1121,15 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        #[no_mangle]
+        pub extern "C" fn bloom_set_white_balance(kelvin: f64, strength: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_white_balance", move || {
+                engine()
+                    .renderer
+                    .set_white_balance(kelvin as f32, strength as f32);
+            })
+        }
+
         // bloom_set_aerial_perspective  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_aerial_perspective(strength: f64) -> f64 {

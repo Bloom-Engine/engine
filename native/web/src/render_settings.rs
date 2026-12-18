@@ -551,6 +551,13 @@ pub fn bloom_set_manual_exposure(value: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_white_balance(kelvin: f64, strength: f64) -> f64 {
+    engine()
+        .renderer
+        .set_white_balance(kelvin as f32, strength as f32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_camera_clip_planes(near: f64, far: f64) -> f64 {
     engine()
         .renderer

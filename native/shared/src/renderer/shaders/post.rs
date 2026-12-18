@@ -742,6 +742,7 @@ struct CompositeParams {
     /// Night vision (`Renderer::set_night_vision`): x = cd/m2 per unit of
     /// scene radiance (0 = off), y = the blue shift's strength (0..1).
     night: vec4<f32>,
+    white_balance: array<vec4<f32>, 3>,
 };
 
 @group(0) @binding(0) var hdr_tex: texture_2d<f32>;
@@ -755,6 +756,16 @@ struct CompositeParams {
 @group(0) @binding(8) var tonemap_lut: texture_3d<f32>;
 @group(0) @binding(9) var grade_lut: texture_3d<f32>;
 @group(0) @binding(10) var receiver_albedo: texture_2d<f32>;
+
+fn balance(c: vec3<f32>) -> vec3<f32> {
+    if (u.white_balance[0].w == 0.0) { return c; }
+    // Out-of-gamut negatives can turn bright in the compact ACES curve.
+    return max(vec3<f32>(0.0), vec3<f32>(
+        dot(u.white_balance[0].xyz, c),
+        dot(u.white_balance[1].xyz, c),
+        dot(u.white_balance[2].xyz, c),
+    ));
+}
 
 override BLOOM_DETAILED_SURFACE: bool = true;
 fn diffuse_visibility(pair: vec2<f32>, weight: f32, uv: vec2<f32>) -> vec3<f32> {
@@ -894,7 +905,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // albedo = 0) so AO also leaves them alone.
     let ao_pair = textureSample(ssao_tex, ssao_samp, sample_uv).rg;
     let ao_weighted = diffuse_visibility(ao_pair, indirect_weight, sample_uv);
-    let hdr_ao = hdr_raw * ao_weighted;
+    let hdr_ao = balance(hdr_raw * ao_weighted);
 
     // Exposure. Two modes:
     //   auto off → manual exposure multiplier (u.params.z).
@@ -961,8 +972,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let ao_b_pair = textureSample(ssao_tex, ssao_samp, uv_b).rg;
         let ao_r = diffuse_visibility(ao_r_pair, s_r.a, uv_r);
         let ao_b = diffuse_visibility(ao_b_pair, s_b.a, uv_b);
-        let ldr_r_full = tonemap_select(night_vision(clean_r * ao_r * exposure, exposure));
-        let ldr_b_full = tonemap_select(night_vision(clean_b * ao_b * exposure, exposure));
+        let ldr_r_full = tonemap_select(night_vision(balance(clean_r * ao_r) * exposure, exposure));
+        let ldr_b_full = tonemap_select(night_vision(balance(clean_b * ao_b) * exposure, exposure));
         ldr = vec3<f32>(ldr_r_full.r, ldr.g, ldr_b_full.b);
     }
 
@@ -985,11 +996,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let t = vec2<f32>(1.0 / dims.x, 1.0 / dims.y);
         let ox = vec2<f32>(t.x, 0.0);
         let oy = vec2<f32>(0.0, t.y);
-        let h_r = textureSample(hdr_tex, hdr_samp, sample_uv + ox).rgb;
-        let h_l = textureSample(hdr_tex, hdr_samp, sample_uv - ox).rgb;
-        let h_d = textureSample(hdr_tex, hdr_samp, sample_uv + oy).rgb;
-        let h_u = textureSample(hdr_tex, hdr_samp, sample_uv - oy).rgb;
-        let sharpen_hdr_scale = ao_weighted * exposure;
+        var h_r = textureSample(hdr_tex, hdr_samp, sample_uv + ox).rgb;
+        var h_l = textureSample(hdr_tex, hdr_samp, sample_uv - ox).rgb;
+        var h_d = textureSample(hdr_tex, hdr_samp, sample_uv + oy).rgb;
+        var h_u = textureSample(hdr_tex, hdr_samp, sample_uv - oy).rgb;
+        var sharpen_hdr_scale = ao_weighted * exposure;
+        // Coloured AO must precede adaptation, just as at the centre.
+        if (u.white_balance[0].w != 0.0) {
+            h_r = balance(h_r * ao_weighted);
+            h_l = balance(h_l * ao_weighted);
+            h_d = balance(h_d * ao_weighted);
+            h_u = balance(h_u * ao_weighted);
+            sharpen_hdr_scale = vec3<f32>(exposure);
+        }
         let h_avg = (h_r + h_l + h_d + h_u) * 0.25 * sharpen_hdr_scale;
         let avg = tonemap_select(night_vision(h_avg, exposure));
         // Recover contrast lost by the temporal resolve without drawing the

@@ -177,6 +177,7 @@ mod visibility_ids;
 pub(crate) mod visibility_shading;
 mod vsm_gpu_casters;
 mod weighted_transparency;
+mod white_balance;
 pub use occlusion::OcclusionCuller;
 use shaders::*;
 use weighted_transparency::TransparencyCompositionPreference;
@@ -710,6 +711,7 @@ pub struct Renderer {
     /// scene radiance (0 = off, the default), the blue shift's strength, and
     /// the share of colour the darkest things keep (0 = none, as the eye).
     pub night_vision: [f32; 3],
+    white_balance: [[f32; 4]; 3],
     /// Auto-exposure on/off. Default off so validation against
     /// the path-traced reference (fixed exposure) stays meaningful.
     pub auto_exposure: bool,
@@ -7932,6 +7934,7 @@ impl Renderer {
             tonemap_kind: 1,
             color_saturation: 1.0,
             night_vision: [0.0, 0.0, 0.0],
+            white_balance: white_balance::OFF,
             auto_exposure: false,
             manual_exposure: 1.0,
             auto_exposure_key: 0.18,
