@@ -49,6 +49,8 @@ pub fn build_cooked_color_mip_chain(
     (bytes, mip_count)
 }
 mod capability_api;
+// The mesh-card atlases only where something reads them.
+mod card_atlas_demand;
 mod card_capture_pass;
 mod instance_emission;
 use card_capture_pass::CardCaptureDraw;
@@ -12837,6 +12839,7 @@ impl Renderer {
         self.select_surface_passes();
         self.prewarm_pipelines(true);
         self.texture_streaming_observe_scene(scene);
+        self.ensure_card_atlases(scene);
         self.has_refractive_scene_nodes =
             self.imported_refraction_enabled && scene.has_refractive_nodes();
         (
