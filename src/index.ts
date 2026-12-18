@@ -62,7 +62,7 @@ export { setDepthOfFieldBokeh, setDepthOfFieldLens } from './core/depth_of_field
 // An opaque full-screen card over the 3D scene (core/cover.ts).
 export { setSceneCovered, isSceneReady, setCoverWarmupFrames, setCoverBudgets } from './core/cover';
 // When a moving sun re-bakes the sky and redraws the shadows (core/light_thresholds.ts).
-export { setSkyRebakeThreshold, setShadowLightHold } from './core/light_thresholds';
+export { setSkyRebakeThreshold, setShadowLightHold, setSunShadowFloor } from './core/light_thresholds';
 // Skinned meshes in the ray scene (core/ray_skin.ts).
 export { setRaySkinCut, setRaySkinTurns } from './core/ray_skin';
 export { setVolumetricClouds, setVolumetricCloudLight, setVolumetricCloudQuality } from './core/clouds';

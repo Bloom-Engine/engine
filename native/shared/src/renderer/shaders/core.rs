@@ -1661,7 +1661,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // wall that faces it was the warm cream of one wall against the grey of the next, a hard change at the corner)
     // (and with traced room light none either: the rays bring the bounce, and 3 % of the sun in a
     // shut room is a leak)
-    let direct_shadow_raw = mix(select(0.03, 0.0, room_surface || traced_diffuse), 1.0, shadow_factor);
+    let direct_shadow_raw = mix(select(lighting.point_light_count.y, 0.0, room_surface || traced_diffuse), 1.0, shadow_factor);
     let legacy_dir = normalize(lighting.light_dir.xyz);
     // Cloud deck (common/clouds.wgsl). Folded into the SUN shadow only: a cloud
     // blocks the sun, it does not stop the sky from being blue. Multiplying it

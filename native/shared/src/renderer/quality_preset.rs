@@ -352,6 +352,7 @@ impl Renderer {
                     crate::shadows::DEFAULT_LIGHT_HOLD_DEGREES
                 }
             }
+            13 => self.set_sun_shadow_floor(value),
             _ => return false,
         }
         true
