@@ -568,6 +568,11 @@ fn import_gltf_with_textures(
 
                 let mat = primitive.material();
                 let pbr = mat.pbr_metallic_roughness();
+                if let Some(mean) =
+                    report::tint(vert_colors.as_deref(), pbr.base_color_texture().is_some())
+                {
+                    report::tinted(source_label, &mat, mean);
+                }
                 let emissive_factor = material_import::emission(&mat);
                 let transmission =
                     match transmission_from_material(&mat, Some(texture_indices.as_slice())) {
@@ -1099,6 +1104,11 @@ fn load_gltf_staged_impl(
 
             let mat = primitive.material();
             let pbr = mat.pbr_metallic_roughness();
+            if let Some(mean) =
+                report::tint(vert_colors.as_deref(), pbr.base_color_texture().is_some())
+            {
+                report::tinted(source_label, &mat, mean);
+            }
             let emissive_factor = material_import::emission(&mat);
             let transmission =
                 match transmission_from_material(&mat, Some(texture_indices.as_slice())) {
