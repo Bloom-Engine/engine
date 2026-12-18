@@ -11,7 +11,7 @@ use std::sync::Arc;
 /// 3: emissive strength kept apart from the factor (scene format 3).
 /// 4: one skeleton for the file: every skin's bones, and moving nodes that carry meshes (a second
 /// skin's vertex joints renumbered).
-pub(crate) const SCENE_RECIPE_VERSION: u32 = 4;
+pub(crate) const SCENE_RECIPE_VERSION: u32 = 5;
 
 pub(crate) struct PreparedScene {
     pub(crate) archive: format::SceneArchive,
@@ -36,7 +36,7 @@ pub(crate) fn prepare_scene(input: &Path, logical_id: &str) -> Result<PreparedSc
         .ok_or_else(|| format!("stage source scene {}", input.display()))?;
     let animation = runtime::load_gltf_animation_file(input)
         .filter(|animation| animation.skeleton.is_some() || !animation.animations.is_empty());
-    let dropped = dropped_parts(&staged.model.meshes, &staged.model.mesh_joints);
+    let dropped = dropped_parts(&staged.model.meshes);
     if !dropped.is_empty() {
         eprintln!(
             "bloom-cook: {}: a cooked scene cannot hold: {}",
@@ -49,7 +49,7 @@ pub(crate) fn prepare_scene(input: &Path, logical_id: &str) -> Result<PreparedSc
 
 /// What the loader read and `format::Primitive` has no place for, with what one sees. (Morph targets
 /// are an error in `convert_scene`.)
-fn dropped_parts(meshes: &[Arc<runtime::MeshData>], mesh_joints: &[Option<u32>]) -> Vec<String> {
+fn dropped_parts(meshes: &[Arc<runtime::MeshData>]) -> Vec<String> {
     let mut names: Vec<&str> = meshes
         .iter()
         .filter_map(|mesh| mesh.material_name.as_deref())
@@ -83,13 +83,6 @@ fn dropped_parts(meshes: &[Arc<runtime::MeshData>], mesh_joints: &[Option<u32>])
         dropped.push(format!(
             "that the occlusion maps of {occlusion} meshes use the second texture coordinates (they \
              sit in the wrong place)"
-        ));
-    }
-    // (issue #703: the format does not carry `ModelData::mesh_joints` yet)
-    let moving = mesh_joints.iter().flatten().count();
-    if moving != 0 {
-        dropped.push(format!(
-            "the joints that move {moving} meshes (they stand still)"
         ));
     }
     dropped
@@ -181,6 +174,7 @@ fn convert_scene(
                     primitive_index: source.primitive_index,
                     placement_index: source.placement_index,
                 }),
+            joint: model.mesh_joint(index),
         });
     }
     let source_geometry_sha256 = model
@@ -502,6 +496,7 @@ fn convert_animation(value: runtime::ModelAnimation) -> Result<format::Animation
                             .map_err(|_| "animation root joint index exceeds u32".to_string())
                     })
                     .collect::<Result<_, _>>()?,
+                rigid_from: u32::try_from(skeleton.rigid_from).unwrap_or(u32::MAX),
             })
         })
         .transpose()?;
@@ -589,15 +584,6 @@ mod tests {
     }
 
     #[test]
-    fn meshes_on_moving_nodes_are_named_as_standing_still() {
-        assert_eq!(
-            dropped_parts(&[], &[Some(0), None, Some(1)]),
-            ["the joints that move 2 meshes (they stand still)"]
-        );
-        assert!(dropped_parts(&[], &[None]).is_empty());
-    }
-
-    #[test]
     fn a_cooked_scene_keeps_the_strength_for_the_load_to_decide() {
         let path = std::env::temp_dir().join(format!(
             "bloom-cook-emissive-strength-{}.glb",
@@ -623,5 +609,89 @@ mod tests {
         };
         let (dim, bright) = (glow(false), glow(true));
         assert_eq!((dim, bright), (1.0, 6.0));
+    }
+
+    /// A triangle on node "Fan" at (0, 2, 0), turning a quarter about y in a second: no skin.
+    fn fan_glb() -> Vec<u8> {
+        let mut binary = Vec::new();
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        for value in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            binary.extend_from_slice(&value.to_le_bytes()); // 0: positions
+        }
+        for index in [0u16, 1, 2, 0] {
+            binary.extend_from_slice(&index.to_le_bytes()); // 36: indices (and padding)
+        }
+        for value in [0.0f32, 1.0] {
+            binary.extend_from_slice(&value.to_le_bytes()); // 44: times
+        }
+        for value in [0.0f32, 0.0, 0.0, 1.0, 0.0, half, 0.0, half] {
+            binary.extend_from_slice(&value.to_le_bytes()); // 52: rotations
+        }
+        let mut json = format!(
+            r#"{{"asset":{{"version":"2.0"}},
+            "buffers":[{{"byteLength":{}}}],
+            "bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}},
+                           {{"buffer":0,"byteOffset":36,"byteLength":6}},
+                           {{"buffer":0,"byteOffset":44,"byteLength":8}},
+                           {{"buffer":0,"byteOffset":52,"byteLength":32}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",
+                           "min":[0,0,0],"max":[1,1,0]}},
+                         {{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}},
+                         {{"bufferView":2,"componentType":5126,"count":2,"type":"SCALAR",
+                           "min":[0],"max":[1]}},
+                         {{"bufferView":3,"componentType":5126,"count":2,"type":"VEC4"}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],
+            "nodes":[{{"name":"Fan","mesh":0,"translation":[0,2,0]}}],
+            "animations":[{{"samplers":[{{"input":2,"output":3}}],
+              "channels":[{{"sampler":0,"target":{{"node":0,"path":"rotation"}}}}]}}],
+            "scenes":[{{"nodes":[0]}}],"scene":0}}"#,
+            binary.len()
+        )
+        .into_bytes();
+        while json.len() % 4 != 0 {
+            json.push(b' ');
+        }
+        let total = 12 + 8 + json.len() + 8 + binary.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json);
+        glb.extend_from_slice(&(binary.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&binary);
+        glb
+    }
+
+    /// Issue #703: a mesh on a moving node keeps its joint through the cook, so a cooked scene
+    /// moves it as the .glb does.
+    #[test]
+    fn a_cooked_scene_keeps_the_joints_of_moving_meshes() {
+        let path = std::env::temp_dir().join(format!("bloom-cook-fan-{}.glb", std::process::id()));
+        std::fs::write(&path, fan_glb()).unwrap();
+        let prepared = prepare_scene(&path, "fan");
+        let _ = std::fs::remove_file(&path);
+        let archive = prepared.expect("cooks").archive;
+        assert_eq!(archive.placements.len(), 1);
+        assert_eq!(archive.placements[0].joint, Some(0));
+        let skeleton = archive
+            .animation
+            .as_ref()
+            .and_then(|animation| animation.skeleton.as_ref())
+            .expect("a skeleton");
+        assert_eq!(skeleton.rigid_from, 0, "every joint is a moving node");
+        let bytes = format::encode_scene(&archive).expect("encodes");
+        let scene = bloom_shared::models_cooked_scene::prepare_cooked_scene(&bytes)
+            .and_then(|prepared| prepared.finish(&[]))
+            .expect("loads");
+        assert_eq!(scene.model.mesh_joints, [Some(0)]);
+        let skeleton = scene
+            .animation
+            .expect("an animation")
+            .skeleton
+            .expect("a skeleton");
+        assert_eq!(skeleton.rigid_from, 0);
     }
 }

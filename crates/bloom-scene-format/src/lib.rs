@@ -11,7 +11,7 @@ use std::collections::HashSet;
 pub const MAGIC: [u8; 8] = *b"BSCENE\0\0";
 /// 2: materials carry the standard slots' UV transforms, normal scale and occlusion strength.
 /// 3: and their emissive strength apart from the emissive factor.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const HEADER_BYTES: usize = 8 + 4 + 8 + 32;
 pub const MAX_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
@@ -61,6 +61,9 @@ pub struct Placement {
     pub transform: [[f32; 4]; 4],
     pub cast_shadow: bool,
     pub source: Option<PrimitiveSource>,
+    /// The skeleton joint that moves this placement: a mesh on a glTF node that moves without a
+    /// skin (the engine's `ModelData::mesh_joints`). None for one that stands still.
+    pub joint: Option<u32>,
 }
 
 #[derive(Copy, Clone, Debug, Encode, Decode, Eq, PartialEq)]
@@ -201,6 +204,9 @@ pub struct AnimationArchive {
 pub struct Skeleton {
     pub joints: Vec<Joint>,
     pub root_joints: Vec<u32>,
+    /// The first joint that is a moving node rather than a skin's bone (`SkeletonData::rigid_from`);
+    /// `u32::MAX` when every joint is a bone.
+    pub rigid_from: u32,
 }
 
 #[derive(Clone, Debug, Encode, Decode, PartialEq)]
@@ -369,6 +375,16 @@ pub fn validate_scene(scene: &SceneArchive) -> Result<(), String> {
             &placement.transform,
             &format!("placement {index} transform"),
         )?;
+        if let Some(joint) = placement.joint {
+            let joints = scene
+                .animation
+                .as_ref()
+                .and_then(|animation| animation.skeleton.as_ref())
+                .map_or(0, |skeleton| skeleton.joints.len());
+            if joint as usize >= joints {
+                return Err(format!("placement {index} moves with absent joint {joint}"));
+            }
+        }
     }
     if let Some(animation) = &scene.animation {
         validate_animation(animation)?;
@@ -770,6 +786,7 @@ mod tests {
                     primitive_index: 0,
                     placement_index: 0,
                 }),
+                joint: None,
             }],
             textures: Vec::new(),
             animation: None,

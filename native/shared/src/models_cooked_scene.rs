@@ -76,7 +76,9 @@ impl PreparedCookedScene {
         let mut transforms = Vec::with_capacity(archive.placements.len());
         let mut shadows = Vec::with_capacity(archive.placements.len());
         let mut sources = Vec::with_capacity(archive.placements.len());
+        let mut joints = Vec::with_capacity(archive.placements.len());
         for placement in archive.placements {
+            joints.push(placement.joint);
             meshes.push(Arc::clone(&primitives[placement.primitive as usize]));
             transforms.push(placement.transform);
             shadows.push(placement.cast_shadow);
@@ -92,7 +94,12 @@ impl PreparedCookedScene {
                 mesh_transforms: transforms,
                 mesh_cast_shadows: shadows,
                 mesh_sources: sources,
-                mesh_joints: Vec::new(),
+                // (empty when nothing moves, as from the glTF loader)
+                mesh_joints: if joints.iter().any(Option::is_some) {
+                    joints
+                } else {
+                    Vec::new()
+                },
                 skin_lod: Default::default(),
                 source_geometry_sha256: Some(archive.source_geometry_sha256),
                 bbox_min: archive.bbox_min,
@@ -299,8 +306,10 @@ fn convert_animation(value: format::AnimationArchive) -> ModelAnimation {
                 .into_iter()
                 .map(|value| value as usize)
                 .collect(),
-            // (the archive keeps no rigid joints: every joint is a bone)
-            rigid_from: usize::MAX,
+            rigid_from: match skeleton.rigid_from {
+                u32::MAX => usize::MAX,
+                first => first as usize,
+            },
         })
     });
     let animations = Arc::new(
