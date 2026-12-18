@@ -950,11 +950,14 @@ pub extern "C" fn bloom_begin_drawing() {
     if *POLL_PHYSICAL_PADS.get_or_init(|| {
         std::env::var("BLOOM_NO_PHYSICAL_PADS").as_deref() != Ok("1")
     }) {
-        bloom_shared::apple_pads::poll_pads_and(
+        let numbered = bloom_shared::apple_pads::poll_pads_and(
             &mut engine().input,
             bloom_shared::apple_pads::Pad0Rule::FirstExtended,
             hid_pads::poll,
         );
+        // Rumble for the PlayStation pads read over HID.
+        let dt = engine().delta_time as f32;
+        hid_pads::rumble(&mut engine().input, &numbered, dt);
     }
 
     engine().begin_frame();

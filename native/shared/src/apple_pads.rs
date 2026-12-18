@@ -117,12 +117,13 @@ pub struct OtherPad {
 }
 
 /// `poll_pads` with pads of another source, which share the numbers. `others` gets the name and the kind of
-/// each full pad GameController lists.
+/// each full pad GameController lists. Returns each other pad's id and the number it has this frame (for its
+/// rumble, `InputState::pad_rumble_mut`).
 pub fn poll_pads_and(
     input: &mut InputState,
     rule: Pad0Rule,
     others: impl FnOnce(&[(String, u8)]) -> Vec<OtherPad>,
-) {
+) -> Vec<(u32, usize)> {
     unsafe {
         let controllers: Option<Retained<AnyObject>> = match AnyClass::get(c"GCController") {
             Some(gc_cls) => msg_send![gc_cls, controllers],
@@ -163,8 +164,10 @@ pub fn poll_pads_and(
             extended: true,
         }));
 
+        let mut numbered = Vec::new();
         NUMBERS.report(input, &connected, |number, pad, new| {
             if let Some(other) = others.iter().find(|other| id_of(other) == pad.id) {
+                numbered.push((other.id, number));
                 return other.frame;
             }
             if new {
@@ -172,5 +175,6 @@ pub fn poll_pads_and(
             }
             read_frame(pad, KINDS[number])
         });
+        numbered
     }
 }

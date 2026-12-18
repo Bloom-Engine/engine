@@ -100,7 +100,7 @@ rumble reports, with no I/O, for any platform that can read HID
 | Platform | Source | Pads | Kind | Rumble |
 |---|---|---|---|---|
 | Windows | XInput (Xbox-style pads) + HID (DualShock 4, DualSense) | 4 | yes | yes |
-| macOS | GameController + HID (pads it leaves out, below) | 4 | yes | no |
+| macOS | GameController + HID (pads it leaves out, below) | 4 | yes | PlayStation pads read over HID only |
 | iOS | GameController | 4 | yes | pad 0, as taps of the phone |
 | tvOS / visionOS | GameController, remotes too | 4 | yes | no |
 | Linux | `/dev/input/js0` | 1 | from its name | no |
@@ -122,7 +122,8 @@ rumble reports, with no I/O, for any platform that can read HID
   The layout comes from SDL's database of known pads
   (`native/shared/assets/gamepads/macos_mappings.txt`, zlib licence, notice
   inside); an unknown gamepad gets the common layout, and an unknown joystick is
-  left alone. GUIDE is read here. Rumble is not.
+  left alone. GUIDE is read here. A PlayStation pad read over HID rumbles
+  (the reports of `native/shared/src/hid_pads.rs`); the others do not.
   **Permissions:** opening a HID device can make macOS ask the player for "Input
   Monitoring". The engine opens only a pad that GameController leaves out, so
   nobody else is asked. If the player refuses, the pad stays silent and the log

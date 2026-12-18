@@ -3,7 +3,8 @@
 //! Wired on macOS 27, for one.
 //!
 //! What an element means, and which pads are ours, is `bloom_shared::pad_maps_hid`'s. PlayStation pads
-//! are read from their reports instead (`bloom_shared::hid_pads`). Rumble is not driven here.
+//! are read from their reports instead (`bloom_shared::hid_pads`), and rumble through the reports it builds
+//! (`rumble`); the other pads' rumble is not driven here.
 //!
 //! A thread with a run loop of its own looks for pads, opens the ones the game thread asks for, and takes
 //! their values. **Opening a device can make macOS ask the player for "Input Monitoring"**, so no device is
@@ -12,9 +13,9 @@
 //! `com.apple.security.device.usb`, and `com.apple.security.device.bluetooth` for wireless pads.
 
 use bloom_shared::apple_pads::OtherPad;
-use bloom_shared::hid_pads::{model_for, parse_report, HidPadModel};
+use bloom_shared::hid_pads::{model_for, parse_report, rumble_report, HidPadModel};
 use bloom_shared::input::{
-    PadFrame, GAMEPAD_KIND_OTHER, GAMEPAD_KIND_PLAYSTATION, GAMEPAD_KIND_UNKNOWN,
+    InputState, PadFrame, GAMEPAD_KIND_OTHER, GAMEPAD_KIND_PLAYSTATION, GAMEPAD_KIND_UNKNOWN,
 };
 use bloom_shared::pad_maps_hid::{not_handed_out, HidElement, HidIdentity, HidPadState, HidSeen};
 use objc2::msg_send;
@@ -34,6 +35,13 @@ extern "C" {
     fn IOHIDManagerCopyDevices(manager: Ref) -> Ref;
     fn IOHIDDeviceGetProperty(device: Ref, key: Ref) -> Ref;
     fn IOHIDDeviceOpen(device: Ref, options: u32) -> i32;
+    fn IOHIDDeviceSetReport(
+        device: Ref,
+        report_type: u32,
+        report_id: isize,
+        report: *const u8,
+        length: isize,
+    ) -> i32;
     fn IOHIDDeviceClose(device: Ref, options: u32) -> i32;
     fn IOHIDDeviceScheduleWithRunLoop(device: Ref, run_loop: Ref, mode: Ref);
     fn IOHIDDeviceUnscheduleFromRunLoop(device: Ref, run_loop: Ref, mode: Ref);
@@ -137,6 +145,9 @@ struct Pad {
     open: bool,
     /// It could not be opened, and is not tried again until it is plugged in anew.
     refused: bool,
+    /// The motors last written (low, high), and the count Bluetooth DualSense reports carry.
+    motors: (u8, u8),
+    seq: u8,
 }
 
 static PADS: Mutex<Vec<Pad>> = Mutex::new(Vec::new());
@@ -195,6 +206,78 @@ pub fn poll(listed: &[(String, u8)]) -> Vec<OtherPad> {
             }
         })
         .collect()
+}
+
+/// Rumble for the PlayStation pads read here, from each one's request (`numbered`: this frame's pads by id
+/// and number, from `poll_pads_and`), counting its seconds down by `dt`. A report is written only when
+/// the motors change, on a thread of its own (a write over Bluetooth can take a while).
+pub fn rumble(input: &mut InputState, numbered: &[(u32, usize)], dt: f32) {
+    for &(id, number) in numbered {
+        let Some(request) = input.pad_rumble_mut(number) else {
+            continue;
+        };
+        let level = |motor: f32| (motor.clamp(0.0, 1.0) * 255.0) as u8;
+        let want = if request[2] > 0.0 {
+            (level(request[0]), level(request[1]))
+        } else {
+            (0, 0)
+        };
+        request[2] = (request[2] - dt).max(0.0);
+        let mut pads = pad_list();
+        let Some(pad) = pads.iter_mut().find(|pad| pad.id == id && pad.open) else {
+            continue;
+        };
+        let Reader::Reports {
+            model, bluetooth, ..
+        } = pad.reader
+        else {
+            continue;
+        };
+        if want == pad.motors {
+            continue;
+        }
+        pad.motors = want;
+        pad.seq = pad.seq.wrapping_add(1);
+        let report = rumble_report(model, bluetooth, pad.seq, want.0, want.1);
+        // (kept until written: the pad may go from the list meanwhile)
+        unsafe { CFRetain(pad.device as Ref) };
+        let _ = writer().send((pad.device, report));
+    }
+}
+
+/// The thread that writes output reports, and lets go of each device once written to.
+fn writer() -> &'static std::sync::mpsc::Sender<(usize, Vec<u8>)> {
+    static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<(usize, Vec<u8>)>> =
+        std::sync::OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<(usize, Vec<u8>)>();
+        let _ = std::thread::Builder::new()
+            .name("bloom-hid-rumble".into())
+            .spawn(move || {
+                let mut said = false;
+                for (device, report) in receive {
+                    const OUTPUT: u32 = 1; // kIOHIDReportTypeOutput
+                    let result = unsafe {
+                        IOHIDDeviceSetReport(
+                            device as Ref,
+                            OUTPUT,
+                            isize::from(report[0]),
+                            report.as_ptr(),
+                            report.len() as isize,
+                        )
+                    };
+                    unsafe { CFRelease(device as Ref) };
+                    if result != 0 && !said {
+                        said = true;
+                        eprintln!(
+                            "bloom: a pad's rumble could not be written over HID (error {:#x})",
+                            result as u32
+                        );
+                    }
+                }
+            });
+        send
+    })
 }
 
 fn app_is_active() -> bool {
@@ -391,6 +474,8 @@ unsafe fn describe(device: Ref, next_id: &mut u32) -> Option<Pad> {
         wanted: false,
         open: false,
         refused: false,
+        motors: (0, 0),
+        seq: 0,
     })
 }
 
