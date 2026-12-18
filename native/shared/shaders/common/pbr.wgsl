@@ -149,6 +149,13 @@ fn leaf_through_light(n: vec3<f32>, l: vec3<f32>, base: vec3<f32>, share: vec3<f
 // channel's colour-matching sensitivity under a 6500 K light). A thick olive-like leaf is about
 // (0.20, 0.265, 0.007), a typical broadleaf (0.56, 0.63, 0.038).
 const LEAF_GRASS_THROUGH: vec3<f32> = vec3<f32>(0.86, 0.94, 0.08);
+// Drying grass, by the same PROSPECT-D computation, for a game to mix per blade by its dryness:
+// chlorophyll gone, brown pigment come, water lost. Half dry (Cab 15, Car 6, Cbrown 0.4, Cw 0.006),
+// dry straw (Cab 2, Car 4, Cbrown 0.8, Cw 0.002; it lets through about what it reflects, a little
+// warmer) and dead grey-brown blades (N 1.6, Cab 1, Car 2, Cbrown 1.6, Cw 0.001, Cm 0.006).
+const LEAF_GRASS_HALFDRY_THROUGH: vec3<f32> = vec3<f32>(1.02, 0.98, 0.31);
+const LEAF_GRASS_DRY_THROUGH: vec3<f32> = vec3<f32>(1.05, 0.99, 0.65);
+const LEAF_GRASS_DEAD_THROUGH: vec3<f32> = vec3<f32>(0.91, 0.81, 0.55);
 
 // =====================================================================
 // EN-012 — Foliage shading model
