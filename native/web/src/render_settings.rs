@@ -753,6 +753,18 @@ pub fn bloom_write_color_grade_neutral(_path: f64, _size: f64) -> f64 {
     0.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_dof_bokeh(enabled: f64) -> f64 {
+    engine().renderer.set_dof_bokeh(enabled != 0.0);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_dof_lens(focal_mm: f64, f_number: f64, sensor_height_mm: f64) -> f64 {
+    engine()
+        .renderer
+        .set_dof_lens(focal_mm as f32, f_number as f32, sensor_height_mm as f32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_dof_range(near_sharp: f64, far_sharp: f64, max_blur: f64) -> f64 {
     engine()
         .renderer
