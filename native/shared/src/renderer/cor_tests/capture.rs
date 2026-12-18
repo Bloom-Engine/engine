@@ -872,6 +872,97 @@ fn cor_reload_waits_for_next_frame() {
 }
 
 #[test]
+fn cor_impulse_displaces_the_pose_in_the_main_pass_and_far_cascade() {
+    use material_shadow::CasterStage;
+    let Some(mut r) = renderer(false) else { return };
+    cache(&mut r, &cylinder(16, 5), true);
+    let source = r#"
+// bloom: reads_impulse
+#include "material_abi.wgsl"
+@vertex fn vs_main(v: VertexInput) -> @builtin(position) vec4<f32> {
+    var p = world_position_from_skinned(v.position, v, true);
+    p.x += 0.5 * impulse_at(vec2<f32>(0.25));
+    return view.view_proj * p;
+}
+@fragment fn fs_main() -> OpaqueOut { return OpaqueOut(); }
+"#;
+    let mat = r.compile_material(source).unwrap();
+    r.begin_frame();
+    r.impulse_field.submit_splat(0.25, 0.25, 1., 1.);
+    r.set_joint_matrices(&[mat4_translate(IDENTITY_MAT4, [-0.25, 0., 0.5]); 2]);
+    r.submit_material_draw(mat, handle(true), 0, [0.; 3], 1., [1.; 4]);
+    r.flush_joint_matrices();
+    let sys = &mut r.material_system;
+    assert!(sys.commands[0].skin_module().is_some());
+    sys.flush_per_draw(&r.queue);
+    let mut view: material_system::PerViewUniforms = bytemuck::Zeroable::zeroed();
+    view.view_proj = IDENTITY_MAT4;
+    view.impulse_rect = r.impulse_field.rect;
+    view.impulse_prev_rect = r.impulse_field.prev_rect;
+    sys.update_frame_uniforms(&r.device, &r.queue, &bytemuck::Zeroable::zeroed(), &view);
+    let colors: Vec<_> = skin_scattering::main_pass_targets(None)
+        .into_iter()
+        .map(|t| texture(&r, 64, 64, t.unwrap().format).create_view(&Default::default()))
+        .collect();
+    let attachments: Vec<_> = colors
+        .iter()
+        .map(|v| {
+            Some(gpu::ColorTarget::new(
+                v,
+                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                gpu::StoreOp::Store,
+            ))
+        })
+        .collect();
+    let mut enc = r.device.create_command_encoder(&Default::default());
+    r.impulse_field.update(&r.queue, &mut enc);
+    let copies = [false, true].map(|shadow| {
+        let depth = texture(&r, 64, 64, formats::DEPTH_FORMAT);
+        let target = depth.create_view(&Default::default());
+        {
+            let mut pass = enc.begin_render(&gpu::RenderTargets {
+                label: None,
+                color: if shadow { &[] } else { &attachments },
+                timestamps: None,
+                depth: Some(gpu::DepthTarget::new(
+                    &target,
+                    gpu::LoadOp::Clear(1.),
+                    gpu::StoreOp::Store,
+                )),
+            });
+            let fetch = material_shadow::cached_meshes(&r.model_gpu_cache, &r.gpu_driven);
+            if shadow {
+                r.material_system.draw_shadow_casters(
+                    &r.queue,
+                    &mut pass,
+                    (2, CasterStage::Moving),
+                    IDENTITY_MAT4,
+                    fetch,
+                );
+            } else {
+                r.material_system.dispatch(&mut pass, None, None, fetch);
+            }
+        }
+        r.record_quality_texture(
+            &mut enc,
+            &depth,
+            "cor_impulse",
+            quality_readback::ReadbackKind::Depth,
+            gpu::TextureAspect::DepthOnly,
+            4,
+        )
+    });
+    r.queue.submit([enc.finish()]);
+    for (shadow, copy) in [false, true].into_iter().zip(copies) {
+        let bytes = read(&r, &copy.buffer);
+        let row = &bytemuck::cast_slice::<u8, f32>(&bytes)[32 * 64..];
+        // The pose alone centres at pixel 24. The splat moves it to pixel 40.
+        assert_eq!(row[24], 1., "shadow={shadow}");
+        assert!(row[40] < 0.9, "shadow={shadow}");
+    }
+}
+
+#[test]
 fn cor_posed_tile_reaches_the_light() {
     let Some(mut r) = renderer(false) else { return };
     let mat = r.compile_material_instanced(SKIN_MATERIAL).unwrap();

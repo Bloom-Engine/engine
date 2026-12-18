@@ -120,7 +120,7 @@ impl material_system::MaterialSystem {
         if bind_material_state {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.per_frame_bg, &[]);
-            pass.set_bind_group(1, &self.per_view_bg, &[]);
+            pass.set_bind_group(1, &self.per_view_bg.ordinary, &[]);
             pass.set_bind_group(2, self.per_material_bg_for(command.material), &[]);
             if material.reads_scene && cfg!(not(fold_scene_inputs)) {
                 if let Some(bind_group) = self.scene_inputs_bg.as_ref() {

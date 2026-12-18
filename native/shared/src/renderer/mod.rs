@@ -1921,10 +1921,7 @@ pub struct Renderer {
     /// Plan ids already emitted through `BLOOM_GRAPH_DUMP_DIR`.
     dumped_frame_plans: std::collections::HashSet<u64>,
 
-    /// Phase 7 — persistent world-space impulse field. Games submit
-    /// splats via `bloom_splat_impulse`; the renderer dispatches a
-    /// compute pass per frame to decay + accumulate, then the front
-    /// view is bound at `group(4) binding(4)` in scene_inputs.
+    /// One field shared by all cameras and passes.
     pub impulse_field: impulse_field::ImpulseField,
 
     /// EN-011 — Planar reflection probes, indexed by 1-based handle.
@@ -1941,7 +1938,7 @@ pub struct Renderer {
     /// Rebuilding one per probe per frame was measurable churn — the
     /// inputs only change on env (re)load or probe creation, both of
     /// which clear the cache slot.
-    pub planar_probe_view_bgs: Vec<Option<gpu::BindGroup>>,
+    pub planar_probe_view_bgs: Vec<Option<material_system::ViewGroups>>,
     /// EN-011 — lazily-built resources for rendering cached models (trees,
     /// house) into the planar probe with a mirrored VP. Single-target HDR
     /// pipeline + a dynamic per-draw model uniform + a sun/ambient uniform.
@@ -7808,6 +7805,7 @@ impl Renderer {
         let transient_pool = transient::TransientPool::new();
         let frame_plan_cache = graph::PlanCache::new();
         let impulse_field = impulse_field::ImpulseField::new(&device);
+        material_system.set_impulse_views(&device, &impulse_field);
         let material_hot_reload = hot_reload::MaterialHotReload::new();
         let imported_refraction_enabled = crate::models::physical_transmission_requested();
         if !imported_refraction_enabled {
@@ -12371,12 +12369,12 @@ impl Renderer {
         if let Some((maps, params)) = self.shadow_map.local_lights.material_resources() {
             local_light_shadows::push_material_bind_entries(&mut entries, maps, params);
         }
-        let bg = self.device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("material_per_view_bg_live"),
-            layout: &self.material_system.layouts.per_view,
-            entries: &entries,
-        });
-        self.material_system.per_view_bg = bg;
+        self.material_system.per_view_bg = self.material_system.layouts.view_groups(
+            &self.device,
+            "material_per_view_bg_live",
+            entries,
+            &self.impulse_field.views,
+        );
         self.material_per_view_bg_live = true;
     }
 
@@ -12724,6 +12722,15 @@ impl Renderer {
                 label: Some("bloom_encoder"),
             });
         self.frame_resource_stats.created_command_encoder();
+
+        if !self.split.active || self.split.index == 0 {
+            self.impulse_field.advance(
+                &self.queue,
+                &mut encoder,
+                self.lighting_uniforms.frame_misc[0],
+                profiler.compute_pass_timestamp_writes("impulse_field"),
+            );
+        }
 
         // Upload immediate-mode 2D data
         profiler.begin("upload_geometry");

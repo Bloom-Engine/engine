@@ -545,6 +545,11 @@ export function loadShader(wgslSource: string): number {
   return bloom_load_shader(wgslSource as any);
 }
 
+// Source flags also work in files and survive hot reload without a second FFI signature.
+function impulseSource(source: string, readsImpulse: boolean): string {
+  return readsImpulse ? "// bloom: reads_impulse\n" + source : source;
+}
+
 /// Phase 1c — compile a material against the shader ABI in
 /// `native/shared/shaders/material_abi.wgsl`. Source may `#include`
 /// the header and common helpers. Returns a handle (>0 on success, 0
@@ -555,8 +560,10 @@ export function loadShader(wgslSource: string): number {
 /// posed positions and an identity palette. If the shader changes the bind
 /// position first or reads the palette directly, compile it after the first
 /// `beginMaterialFigure(model)` with a loaded CoR model.
-export function compileMaterial(wgslSource: string): number {
-  return bloom_compile_material(wgslSource as any);
+///
+/// Pass readsImpulse to sample the trample field in either stage.
+export function compileMaterial(wgslSource: string, readsImpulse: boolean = false): number {
+  return bloom_compile_material(impulseSource(wgslSource, readsImpulse) as any);
 }
 
 /// Material profile — matches `FragmentProfile` in the engine's
@@ -565,13 +572,8 @@ export function compileMaterial(wgslSource: string): number {
 export const PROFILE_OPAQUE = 0;
 export const PROFILE_TRANSLUCENT = 1;
 
-/// Phase 4b — full-control material compile. Pass PROFILE_* and
-/// BUCKET_* constants. `readsScene` enables the group-4 SceneInputs
-/// binding; required for refraction / shoreline / depth-fade effects.
-/// Phase 4b — compile a refractive material (profile=Translucent,
-/// bucket=Refractive, reads_scene=true). The material's shader gets
-/// the SceneInputs bind group at group 4 and can sample the
-/// pre-translucent scene colour via `scene_color_tex`.
+/// Compile a translucent refractive material with SceneInputs enabled.
+/// Sample the pre-translucent scene colour via `scene_color_tex`.
 export function compileRefractiveMaterial(wgslSource: string): number {
   return bloom_compile_material_refractive(wgslSource as any);
 }
@@ -597,8 +599,9 @@ export function compileAdditiveMaterial(wgslSource: string): number {
 /// for foliage cards, chain-link fences, leaf silhouettes. Rendered
 /// double-sided (cull_mode=None) so foliage is visible from both
 /// faces.
-export function compileMaterialCutout(wgslSource: string): number {
-  return bloom_compile_material_cutout(wgslSource as any);
+/// Pass readsImpulse to sample the trample field in either stage.
+export function compileMaterialCutout(wgslSource: string, readsImpulse: boolean = false): number {
+  return bloom_compile_material_cutout(impulseSource(wgslSource, readsImpulse) as any);
 }
 
 /// EN-001 — compile a material that draws via the instanced pipeline.
@@ -615,23 +618,16 @@ export function compileMaterialCutout(wgslSource: string): number {
 /// The pipeline lives in the Opaque bucket (cuts opaque profile +
 /// no scene-color reads). For the shooter's grass/foliage workload
 /// this is the right default; future work can extend to other buckets.
-export function compileMaterialInstanced(wgslSource: string): number {
-  return bloom_compile_material_instanced(wgslSource as any);
+/// Pass readsImpulse to sample the trample field in either stage.
+export function compileMaterialInstanced(wgslSource: string, readsImpulse: boolean = false): number {
+  return bloom_compile_material_instanced(impulseSource(wgslSource, readsImpulse) as any);
 }
 
 declare function bloom_compile_material_instanced_bucket(src: number, bucket: number, readsScene: number): number;
 
-/// Material bucket — the wire values `bloom_compile_material_instanced_bucket`
-/// decodes (see `Renderer::compile_material_instanced_bucket`). These are the
-/// FFI's own numbering, NOT the discriminants of the Rust `Bucket` enum, and
-/// they only cover the buckets the instanced compile can reach: Refractive has
-/// no wire value here — use `compileRefractiveMaterial` for that.
-///
-/// A second, conflicting BUCKET_* block used to sit further up this file with
-/// Phase 4b's numbering (TRANSPARENT=1, REFRACTIVE=2, ADDITIVE=3, CUTOUT=4).
-/// Two `export const`s of the same name made Perry emit duplicate LLVM
-/// definitions, so clang rejected this whole module and every game importing
-/// `bloom/models` failed to link against empty `_perry_init_*` stubs.
+/// Wire values for `bloom_compile_material_instanced_bucket`. These differ
+/// from Rust's Bucket discriminants. Use `compileRefractiveMaterial` for
+/// refraction, which has no instanced wire value.
 export const BUCKET_OPAQUE = 0;
 export const BUCKET_CUTOUT = 1;
 export const BUCKET_ADDITIVE = 2;
@@ -664,9 +660,9 @@ export const BUCKET_TRANSPARENT = 3;
 /// target. Existing shaders and frames containing only ordinary custom
 /// translucency keep the original attachment topology and pipeline.
 export function compileMaterialInstancedBucket(
-  wgslSource: string, bucket: number, readsScene: boolean = false,
+  wgslSource: string, bucket: number, readsScene: boolean = false, readsImpulse: boolean = false,
 ): number {
-  return bloom_compile_material_instanced_bucket(wgslSource as any, bucket, readsScene ? 1 : 0);
+  return bloom_compile_material_instanced_bucket(impulseSource(wgslSource, readsImpulse) as any, bucket, readsScene ? 1 : 0);
 }
 
 /// EN-001 — upload a flat per-instance buffer to the GPU. `data` is
@@ -819,7 +815,8 @@ export function setMaterialProbeVisible(material: number, visible: boolean): boo
 /// `createInstanceBufferLod` buffers are thinned evenly. `moves`: the
 /// material sways, so its shadow is redrawn every frame in the first
 /// map; without it, and in the other maps, it stands still and costs
-/// nothing while the camera does.
+/// nothing while the camera does. Impulse readers update in every
+/// selected cascade because the field changes even in still air.
 ///
 /// The shadow is drawn with the material's own vertex shader, which must
 /// use `view.view_proj` (not `draw.mvp`). Where the shader discards, its
