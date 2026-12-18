@@ -185,8 +185,10 @@ impl Renderer {
                 mapped_at_creation: false,
             });
             self.probe_world_cache_signature = 0;
-            if !sized(&self.dof_rt_texture, width, height) {
-                let (dof_t, dof_v) = create_dof_rt(&self.device, width, height);
+            // (A target an effect reads is 1x1 while the effect is off: target_demand.rs.)
+            let (dof_w, dof_h) = target_demand::demand_size(self.dof_on(), width, height);
+            if !sized(&self.dof_rt_texture, dof_w, dof_h) {
+                let (dof_t, dof_v) = create_dof_rt(&self.device, dof_w, dof_h);
                 self.dof_rt_texture = dof_t;
                 self.dof_rt_view = dof_v;
             }
@@ -195,21 +197,24 @@ impl Renderer {
             let (vel_t, vel_v) = create_velocity_rt(&self.device, rw, rh);
             self.velocity_rt_texture = vel_t;
             self.velocity_rt_view = vel_v;
-            if !sized(&self.motion_blur_rt_texture, width, height) {
-                let (mb_t, mb_v) = create_dof_rt(&self.device, width, height);
+            let (mb_w, mb_h) = target_demand::demand_size(self.motion_blur_on(), width, height);
+            if !sized(&self.motion_blur_rt_texture, mb_w, mb_h) {
+                let (mb_t, mb_v) = create_dof_rt(&self.device, mb_w, mb_h);
                 self.motion_blur_rt_texture = mb_t;
                 self.motion_blur_rt_view = mb_v;
             }
-            if !sized(&self.sss_rt_texture, width, height) {
-                let (sss_t, sss_v) = create_sss_rt(&self.device, width, height);
+            let (sss_w, sss_h) = target_demand::demand_size(self.sss_on(), width, height);
+            if !sized(&self.sss_rt_texture, sss_w, sss_h) {
+                let (sss_t, sss_v) = create_sss_rt(&self.device, sss_w, sss_h);
                 self.sss_rt_texture = sss_t;
                 self.sss_rt_view = sss_v;
             }
             let (up_t, up_v) = self.create_upscale_rt(width, height);
             self.upscale_rt_texture = up_t;
             self.upscale_rt_view = up_v;
-            if !sized(&self.cas_rt_texture, width, height) {
-                let (cas_t, cas_v) = create_dof_rt(&self.device, width, height);
+            let (cas_w, cas_h) = target_demand::demand_size(self.cas_on(), width, height);
+            if !sized(&self.cas_rt_texture, cas_w, cas_h) {
+                let (cas_t, cas_v) = create_dof_rt(&self.device, cas_w, cas_h);
                 self.cas_rt_texture = cas_t;
                 self.cas_rt_view = cas_v;
             }

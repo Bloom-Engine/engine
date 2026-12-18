@@ -135,6 +135,8 @@ mod strand_light;
 mod strand_rows;
 mod sun_rebake;
 mod surface_profile;
+// Post-effect targets made only while their effect is on.
+mod target_demand;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod temporal_diagnostics;
 mod temporal_history;
@@ -2658,10 +2660,10 @@ impl Renderer {
             create_ssao_rt(&device, surface_config.width, surface_config.height);
         let (ssao_history_textures, ssao_history_views) =
             create_ssao_history_textures(&device, surface_config.width, surface_config.height);
-        let (taa_textures, taa_views) =
-            create_taa_textures(&device, surface_config.width, surface_config.height);
+        // 1x1 until their effect is on (target_demand.rs), as are DoF, motion blur, SSS and CAS's.
+        let (taa_textures, taa_views) = create_taa_textures(&device, 1, 1);
         let (taa_depth_history_textures, taa_depth_history_views) =
-            create_taa_depth_history_textures(&device, surface_config.width, surface_config.height);
+            create_taa_depth_history_textures(&device, 1, 1);
         let (ssr_rt_texture, ssr_rt_view) =
             create_ssr_rt(&device, surface_config.width, surface_config.height);
         let (ssr_history_textures, ssr_history_views) =
@@ -2685,16 +2687,13 @@ impl Renderer {
                 | gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let (dof_rt_texture, dof_rt_view) =
-            create_dof_rt(&device, surface_config.width, surface_config.height);
+        let (dof_rt_texture, dof_rt_view) = create_dof_rt(&device, 1, 1);
         let (velocity_rt_texture, velocity_rt_view) =
             create_velocity_rt(&device, surface_config.width, surface_config.height);
         // Motion blur RT reuses the same HDR format as DoF.
-        let (motion_blur_rt_texture, motion_blur_rt_view) =
-            create_dof_rt(&device, surface_config.width, surface_config.height);
+        let (motion_blur_rt_texture, motion_blur_rt_view) = create_dof_rt(&device, 1, 1);
         // SSS RT — full-res HDR, same format as DoF/motion-blur.
-        let (sss_rt_texture, sss_rt_view) =
-            create_sss_rt(&device, surface_config.width, surface_config.height);
+        let (sss_rt_texture, sss_rt_view) = create_sss_rt(&device, 1, 1);
         let (exposure_textures, exposure_views) = create_exposure_textures(&device);
 
         // --- Persistent GPU buffers (reused across frames) ---
@@ -5034,8 +5033,7 @@ impl Renderer {
             },
         );
         let cas_uniform_buffer = device.create_frame_buffer::<RcasParams>("cas_uniform_buffer");
-        let (cas_rt_texture, cas_rt_view) =
-            create_dof_rt(&device, surface_config.width, surface_config.height);
+        let (cas_rt_texture, cas_rt_view) = create_dof_rt(&device, 1, 1);
 
         // --- SSR pipeline ---
         let ssr_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
