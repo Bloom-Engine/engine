@@ -906,6 +906,16 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_update_texture_rgba8_scratch",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_unload_texture",
           "params": [
             "f64"
@@ -1648,6 +1658,21 @@
           "returns": "void"
         },
         {
+          "name": "bloom_submit_material_draw_instanced_at",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
           "name": "bloom_destroy_instance_buffer",
           "params": [
             "f64"
@@ -1778,6 +1803,11 @@
           "name": "bloom_clear_all_post_passes",
           "params": [],
           "returns": "f64"
+        },
+        {
+          "name": "bloom_material_figure",
+          "params": ["f64", "f64"],
+          "returns": "void"
         },
         {
           "name": "bloom_draw_material",
@@ -3352,6 +3382,13 @@
           "name": "bloom_set_ray_skin_turns",
           "params": [
             "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_skin_cor_min_pixels_per_metre",
+          "params": [
             "f64"
           ],
           "returns": "f64"

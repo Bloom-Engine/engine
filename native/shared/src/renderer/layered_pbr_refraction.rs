@@ -168,7 +168,7 @@ impl SceneLayeredRefractiveResources {
         double_sided: bool,
         reactive: bool,
         layout: VertexLayout,
-    ) -> &gpu::RenderPipeline {
+    ) -> &LazyRenderPipeline {
         let pipelines = match (reactive, secondary_uv, double_sided) {
             (false, false, false) => &self.scalar,
             (false, false, true) => &self.scalar_double_sided,
@@ -268,7 +268,7 @@ fn pipeline_layout(
     renderer: &Renderer,
     material_layout: &gpu::BindGroupLayout,
     label: &'static str,
-) -> gpu::PipelineLayout {
+) -> cor_pipeline::Layout {
     #[cfg(fold_scene_inputs)]
     let bind_group_layouts = vec![
         Some(&renderer.uniform_3d_layout),
@@ -289,19 +289,20 @@ fn pipeline_layout(
                 .unwrap_or(&renderer.material_system.layouts.scene_inputs),
         ),
     ];
-    renderer
-        .device
-        .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+    cor_pipeline::layout(
+        &renderer.device,
+        &gpu::PipelineLayoutDescriptor {
             label: Some(label),
             bind_group_layouts: &bind_group_layouts,
             immediate_size: 0,
-        })
+        },
+    )
 }
 
 fn create_pipeline(
     device: &gpu::Device,
-    layout: &gpu::PipelineLayout,
-    shader: &gpu::ShaderModule,
+    layout: &cor_pipeline::Layout,
+    shader: &cor_pipeline::Shader,
     secondary_uv: bool,
     double_sided: bool,
     reactive: bool,
@@ -331,8 +332,10 @@ fn create_pipeline(
             write_mask: gpu::ColorWrites::RED,
         }));
     }
-    MeshPipelines::lazy(
+    MeshPipelines::skinnable(
         device,
+        shader,
+        layout,
         &gpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -401,6 +404,18 @@ impl Renderer {
         )
     }
 
+    pub(super) fn refresh_layered_refraction(&mut self) {
+        if let Some(old) = self.scene_layered_refractive_resources.take() {
+            self.ensure_scene_layered_refraction_resources();
+            if old.uv1.is_some() {
+                self.ensure_scene_layered_refraction_uv1_resources();
+            }
+            if old.reactive.is_some() {
+                self.ensure_scene_layered_refraction_reactive_resources();
+            }
+        }
+    }
+
     fn ensure_scene_layered_refraction_resources(&mut self) -> bool {
         if self.scene_layered_refractive_resources.is_some() {
             return true;
@@ -425,14 +440,18 @@ impl Renderer {
             &material_layout,
             "scene_layered_refractive_pipeline_layout",
         );
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let shader = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::LayeredRefractive(false)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_refractive_shader"),
                 source: gpu::ShaderSource::Wgsl(
                     self.layered_refractive_source(false, false).into(),
                 ),
-            });
+            },
+        );
         let scalar = create_pipeline(
             &self.device,
             &layout,
@@ -486,12 +505,16 @@ impl Renderer {
             &resources.material_layout,
             "scene_layered_refractive_uv1_pipeline_layout",
         );
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let shader = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::LayeredRefractive(true)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_refractive_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(self.layered_refractive_source(true, false).into()),
-            });
+            },
+        );
         let uv1 = create_pipeline(
             &self.device,
             &layout,
@@ -531,12 +554,16 @@ impl Renderer {
             &resources.material_layout,
             "scene_layered_refractive_reactive_pipeline_layout",
         );
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let shader = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::LayeredRefractive(false)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_refractive_reactive_shader"),
                 source: gpu::ShaderSource::Wgsl(self.layered_refractive_source(false, true).into()),
-            });
+            },
+        );
         let reactive = create_pipeline(
             &self.device,
             &layout,
@@ -586,12 +613,16 @@ impl Renderer {
             &resources.material_layout,
             "scene_layered_refractive_reactive_uv1_pipeline_layout",
         );
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let shader = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::LayeredRefractive(true)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_refractive_reactive_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(self.layered_refractive_source(true, true).into()),
-            });
+            },
+        );
         let reactive_uv1 = create_pipeline(
             &self.device,
             &layout,

@@ -147,6 +147,142 @@ fn materials_beside_a_model_share_the_main_pass_with_and_without_a_probe() {
     }
 }
 
+#[test]
+fn unflagged_material_loop_matches_main() {
+    use crate::renderer::{mat4_translate, IDENTITY_MAT4};
+    let Some(mut eng) = engine(false) else { return };
+    let r = &mut eng.renderer;
+    r.set_bloom_enabled(false);
+    r.set_auto_exposure(false);
+    let cube = eng.models.gen_mesh_cube(0.65, 0.65, 0.65);
+    let mut parts = Vec::new();
+    for y in [-0.45, 0.45] {
+        let mut mesh = (*eng.models.get(cube).unwrap().meshes[0]).clone();
+        let mut vertices = mesh.vertices.to_vertices();
+        for v in &mut vertices {
+            v.position[1] += y;
+            v.weights = [1., 0., 0., 0.];
+        }
+        mesh.vertices = vertices.into();
+        parts.push(mesh);
+    }
+    assert!(r.cache_model_if_static(42, &parts));
+    let shader = |args: &str, position: &str, color: &str| {
+        format!(
+            r#"
+#include "material_abi.wgsl"
+@vertex fn vs_main(v: VertexInput{args}) -> @builtin(position) vec4<f32> {{
+    return {position};
+}}
+@fragment fn fs_main() -> OpaqueOut {{
+    var out: OpaqueOut;
+    out.hdr = {color};
+    out.albedo = out.hdr;
+    return out;
+}}
+"#
+        )
+    };
+    let plain = r
+        .compile_material(&shader(
+            "",
+            "draw.mvp * vec4<f32>(v.position, 1.)",
+            "draw.model_tint",
+        ))
+        .unwrap();
+    let skinned = r
+        .compile_material(&shader(
+            "",
+            "view.view_proj * world_position_from_skinned(v.position, v, true)",
+            "draw.model_tint",
+        ))
+        .unwrap();
+    let batch = r
+        .compile_material_instanced(&shader(
+            ", @location(7) offset: vec3<f32>, @location(9) scale: f32",
+            "view.view_proj * vec4<f32>(v.position * scale + offset, 1.)",
+            "vec4<f32>(0.,0.,1.,1.)",
+        ))
+        .unwrap();
+    let instances = r.create_instance_buffer(
+        &[
+            1., -0.45, 0., 0., 0.4, 1., 1., 1., 1., 1., 0.45, 0., 0., 0.4, 1., 1., 1., 1.,
+        ],
+        2,
+    );
+    eng.begin_frame();
+    let r = &mut eng.renderer;
+    r.set_clear_color(0., 0., 0., 255.);
+    r.begin_mode_3d(0., 0., 5., 0., 0., 0., 0., 1., 0., 45., 0.);
+    let pose = [mat4_translate(IDENTITY_MAT4, [0.1, 0., 0.])];
+    assert_eq!(r.place_staged_joint_group(&pose, &pose), Some(0.));
+    // The per-mesh calls must leave the next figure's pose queued.
+    r.set_joint_matrices(&[IDENTITY_MAT4]);
+    r.submit_material_draw(plain, BOX, 0, [-1., 0., 0.], 0.4, [1., 0., 0., 1.]);
+    for i in 0..parts.len() {
+        r.submit_material_draw(skinned, 42, i, [0.; 3], 1., [0., 1., 0., 1.]);
+    }
+    r.submit_material_draw_instanced(batch, BOX, 0, instances, 2);
+    assert_eq!(r.pending_skin_groups, [vec![IDENTITY_MAT4]]);
+    assert_eq!(r.frame_joint_data, pose);
+    let system = &r.material_system;
+    let draws: Vec<_> = system
+        .commands
+        .iter()
+        .map(|c| (c.material, c.mesh_handle, c.mesh_idx, c.draw_slot))
+        .collect();
+    assert_eq!(
+        draws,
+        [
+            (plain, BOX, 0, 0),
+            (skinned, 42, 0, 1),
+            (skinned, 42, 1, 2),
+            (batch, BOX, 0, 3)
+        ]
+    );
+    assert!(system.translucent_commands.is_empty());
+    assert_eq!(system.per_draw_scratch.len(), 4);
+    for slot in &system.per_draw_scratch {
+        assert_eq!(slot.uniforms.skin_info, [0; 4]);
+        assert_eq!(slot.uniforms.fade, [0.; 4]);
+    }
+    // Capture the same inputs and output in both checkouts on the same GPU.
+    let capture = std::env::var_os("BLOOM_MATERIAL_CAPTURE").map(std::path::PathBuf::from);
+    if let Some(path) = &capture {
+        std::fs::write(
+            path.with_extension("uniforms"),
+            bytemuck::cast_slice(&system.per_draw_scratch),
+        )
+        .unwrap();
+        let list: Vec<_> = system
+            .commands
+            .iter()
+            .map(|c| (c.view_depth, c.instance, c.model, c.local_cast))
+            .collect();
+        std::fs::write(
+            path.with_extension("draws"),
+            format!("{draws:?} {list:?} {:?}", r.frame_joint_data),
+        )
+        .unwrap();
+    }
+    r.screenshot_requested = true;
+    eng.end_frame();
+    let (_, _, pixels) = eng.renderer.screenshot_data.take().unwrap();
+    if let Some(path) = capture {
+        std::fs::write(path.with_extension("rgba"), &pixels).unwrap();
+    }
+    for i in 0..3 {
+        let visible = pixels
+            .chunks_exact(4)
+            .filter(|p| {
+                let other = p[(i + 1) % 3].max(p[(i + 2) % 3]);
+                p[i].saturating_sub(other) > 20
+            })
+            .count();
+        assert!(visible > 100, "only {visible} pixels of channel {i}");
+    }
+}
+
 /// A mirror: the probe's picture where the floor is.
 const MIRROR: &str = r#"
 #include "material_abi.wgsl"

@@ -621,7 +621,8 @@ pub(crate) struct PassInputs<'a> {
     /// Opaque and cutout casters per vertex format (vertex_formats.rs).
     pub pipeline: &'a super::vertex_formats::MeshPipelines,
     pub pipeline_cutout: &'a super::vertex_formats::MeshPipelines,
-    pub pipeline_skinned: &'a gpu::RenderPipeline,
+    pub pipeline_skinned: &'a super::lazy_pipeline::LazyRenderPipeline,
+    pub pipeline_skinned_cutout: &'a super::lazy_pipeline::LazyRenderPipeline,
     /// The zero joints/weights stream of static casters.
     pub skin_zero: &'a gpu::Buffer,
     /// A skinned caster binds the page its joints are in.
@@ -671,6 +672,7 @@ fn with_proxies<'a>(
         pipeline: inputs.pipeline,
         pipeline_cutout: inputs.pipeline_cutout,
         pipeline_skinned: inputs.pipeline_skinned,
+        pipeline_skinned_cutout: inputs.pipeline_skinned_cutout,
         skin_zero: inputs.skin_zero,
         joint_pages: inputs.joint_pages,
         camera_pos: inputs.camera_pos,
@@ -1096,28 +1098,18 @@ impl LocalLightShadows {
             let mut current_kind = None;
             for (slot, &entry_index) in entries.iter().enumerate() {
                 let entry = &inputs.nodes[entry_index];
-                let kind = if entry.skinned {
-                    2
-                } else if entry.cutout_idx >= 0 {
-                    1
-                } else {
-                    0
-                };
+                let kind = entry.kind();
                 if current_kind != Some((kind, entry.layout)) {
                     pass.set_pipeline(match kind {
                         1 => inputs.pipeline_cutout.get(entry.layout),
-                        2 => inputs.pipeline_skinned,
+                        4 | 5 => inputs.pipeline_skinned_cutout.for_skin(kind == 5),
+                        2 | 3 => inputs.pipeline_skinned.for_skin(kind == 3),
                         _ => inputs.pipeline.get(entry.layout),
                     });
                     current_kind = Some((kind, entry.layout));
                 }
                 pass.set_bind_group(0, &gpu.draw_bind_group, &[(base + slot * stride) as u32]);
-                if kind == 1 {
-                    pass.set_bind_group(1, inputs.cutout_bgs[entry.cutout_idx as usize], &[]);
-                } else if kind == 2 {
-                    let page = joint_pages::joint_page_of(entry.joint_offset);
-                    pass.set_bind_group(1, inputs.joint_pages.get(page), &[]);
-                }
+                entry.bind_caster(&mut pass, inputs.joint_pages, inputs.cutout_bgs);
                 pass.set_vertex_buffer(0, inputs.vbs[entry.vb_idx].slice(..));
                 super::vertex_formats::bind_skin_zero(&mut pass, entry.layout, 1, inputs.skin_zero);
                 pass.set_index_buffer(
@@ -1495,6 +1487,7 @@ impl Renderer {
     /// in every face a figure stands in.
     // (a free function of the fields it reads: the cubes' pass borrows the rest of the renderer)
     pub(super) fn lamp_proxies<'a>(
+        morph: &'a super::morph_pass::MorphPass,
         draws: &[super::PtDynamicDraw],
         cache: &'a std::collections::HashMap<u64, Option<Vec<super::GpuMesh>>>,
         gpu_driven: &'a super::gpu_driven::GpuDrivenRenderer,
@@ -1509,7 +1502,13 @@ impl Renderer {
             };
             let geometry = gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
             let vb_idx = proxies.vbs.len();
-            proxies.vbs.push(geometry.vertex);
+            proxies.vbs.push(if mesh.cor.is_some() {
+                morph
+                    .vertex_buffer(draw.cache_handle, draw.joint_offset, draw.mesh_idx)
+                    .unwrap_or(geometry.vertex)
+            } else {
+                geometry.vertex
+            });
             proxies.ibs.push(geometry.index);
             proxies.nodes.push(ShadowDrawEntry {
                 vb_idx,
@@ -1522,6 +1521,7 @@ impl Renderer {
                 wmin: draw.wmin,
                 wmax: draw.wmax,
                 cutout_idx: -1,
+                cor: mesh.cor_group(draw.joint_offset).cloned(),
                 skinned: true,
                 sig: 0,
                 dynamic: true,

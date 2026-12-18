@@ -257,7 +257,20 @@ struct Out {
     let instances = sys.create_instance_buffer(&device, &queue, &roots, count);
     let id = IDENTITY_MAT4;
     sys.submit_draw_instanced(
-        &device, &joint, handle, 1, 0, instances, count, id, id, id, [1.; 4], [0; 4], 1.,
+        &device,
+        &joint,
+        handle,
+        1,
+        0,
+        instances,
+        count,
+        id,
+        id,
+        id,
+        [1.; 4],
+        [0; 4],
+        1.,
+        ([0.; 3], None),
     );
     sys.flush_per_draw(&queue);
     let (hdr, _) = draw_opaque(&device, &queue, &mut sys, &mut field, false);
@@ -308,7 +321,20 @@ fn impulse_bends_only_nearby_instances_and_shadows_and_tracks_both_windows() {
     );
     let id = IDENTITY_MAT4;
     sys.submit_draw_instanced(
-        &device, &joint, handle, 1, 0, instances, 2, id, id, id, [1.; 4], [0; 4], 1.,
+        &device,
+        &joint,
+        handle,
+        1,
+        0,
+        instances,
+        2,
+        id,
+        id,
+        id,
+        [1.; 4],
+        [0; 4],
+        1.,
+        ([0.; 3], None),
     );
     // A single mesh also needs its own vertex shader in the cascade.
     let single = GRASS

@@ -123,32 +123,13 @@ pub(super) fn record(
                         }
                         let entry = &draw.nodes[ei];
                         let offset = (static_base + slot * stride) as u32;
-                        let kind: u8 = if entry.skinned {
-                            2
-                        } else if entry.cutout_idx >= 0 {
-                            1
-                        } else {
-                            0
-                        };
+                        let kind: u8 = entry.kind();
                         if cur_kind != Some((kind, entry.layout)) {
                             shadow_pass.set_pipeline(caster_pipeline(sm, kind, entry.layout));
                             cur_kind = Some((kind, entry.layout));
                         }
                         shadow_pass.set_bind_group(0, static_bind_group, &[offset]);
-                        if kind == 1 {
-                            shadow_pass.set_bind_group(
-                                1,
-                                draw.cutout_bgs[entry.cutout_idx as usize],
-                                &[],
-                            );
-                        } else if kind == 2 {
-                            shadow_pass.set_bind_group(
-                                1,
-                                draw.joint_pages
-                                    .get(joint_pages::joint_page_of(entry.joint_offset)),
-                                &[],
-                            );
-                        }
+                        entry.bind_caster(&mut shadow_pass, draw.joint_pages, &draw.cutout_bgs);
                         shadow_pass.set_vertex_buffer(0, draw.vbs[entry.vb_idx].slice(..));
                         bind_skin_zero(
                             &mut shadow_pass,
@@ -302,34 +283,13 @@ pub(super) fn record(
                 for (slot, &ei) in dyn_entries.iter().enumerate() {
                     let entry = &draw.nodes[ei];
                     let offset = (dyn_base + slot * stride) as u32;
-                    let kind: u8 = if entry.skinned {
-                        2
-                    } else if entry.cutout_idx >= 0 {
-                        1
-                    } else {
-                        0
-                    };
+                    let kind: u8 = entry.kind();
                     if cur_kind != Some((kind, entry.layout)) {
                         shadow_pass.set_pipeline(caster_pipeline(sm, kind, entry.layout));
                         cur_kind = Some((kind, entry.layout));
                     }
                     shadow_pass.set_bind_group(0, &sm.uniform_bind_group, &[offset]);
-                    if kind == 1 {
-                        shadow_pass.set_bind_group(
-                            1,
-                            draw.cutout_bgs[entry.cutout_idx as usize],
-                            &[],
-                        );
-                    } else if kind == 2 {
-                        // Joint matrices for skinning the animated
-                        // characters in the immediate-mode batch.
-                        shadow_pass.set_bind_group(
-                            1,
-                            draw.joint_pages
-                                .get(joint_pages::joint_page_of(entry.joint_offset)),
-                            &[],
-                        );
-                    }
+                    entry.bind_caster(&mut shadow_pass, draw.joint_pages, &draw.cutout_bgs);
                     shadow_pass.set_vertex_buffer(0, draw.vbs[entry.vb_idx].slice(..));
                     bind_skin_zero(
                         &mut shadow_pass,

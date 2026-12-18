@@ -753,6 +753,54 @@ macro_rules! __bloom_ffi_models {
             $crate::ffi::feature_off_warn_once("bloom_submit_material_draw_instanced", "models3d");
         }
 
+        // bloom_submit_material_draw_instanced_at  [#767; gated: models3d]
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub extern "C" fn bloom_submit_material_draw_instanced_at(
+            material: f64, mesh_handle: f64, mesh_idx: f64,
+            instance_buffer: f64, instance_count: f64,
+            origin_x: f64, origin_y: f64, origin_z: f64, margin: f64,
+        ) {
+            $crate::ffi::guard("bloom_submit_material_draw_instanced_at", move || {
+                let eng = engine();
+                let handle_bits = mesh_handle.to_bits();
+                if let Some(model) = eng.models.get(mesh_handle) {
+                    eng.renderer.cache_model_data(handle_bits, model);
+                }
+                eng.renderer.submit_material_draw_instanced_at(
+                    material as u32,
+                    handle_bits,
+                    mesh_idx as usize,
+                    (instance_buffer as u32, instance_count as u32),
+                    [origin_x as f32, origin_y as f32, origin_z as f32],
+                    margin as f32,
+                );
+        })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub extern "C" fn bloom_submit_material_draw_instanced_at(_material: f64, _mesh_handle: f64, _mesh_idx: f64, _instance_buffer: f64, _instance_count: f64, _origin_x: f64, _origin_y: f64, _origin_z: f64, _margin: f64) {
+            $crate::ffi::feature_off_warn_once("bloom_submit_material_draw_instanced_at", "models3d");
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_material_figure(handle: f64, begin: f64) {
+            #[cfg(feature = "models3d")]
+            $crate::ffi::guard("bloom_material_figure", move || {
+                let eng = engine();
+                if begin != 0.0 {
+                    if let Some(model) = eng.models.get(handle) {
+                        eng.renderer.cache_model_data(handle.to_bits(), model);
+                    }
+                    eng.renderer.begin_material_figure(handle.to_bits());
+                } else {
+                    eng.renderer.end_material_figure(handle.to_bits());
+                }
+            })
+        }
+
         // bloom_draw_material  [source: linux; gated: models3d]
         #[cfg(feature = "models3d")]
         #[no_mangle]
@@ -849,19 +897,11 @@ macro_rules! __bloom_ffi_models {
                 // 9th-arg garbling bug AND a sqrt(1-sin²) workaround that lost
                 // the sign of cos — model rotation was correct only on half the
                 // circle. 8-arg signature dodges both issues. Matches macOS.
-                let rot_y_f = rot_y as f32;
-                let rot_sin = rot_y_f.sin();
-                let rot_cos = rot_y_f.cos();
                 let eng = engine();
-                eng.models.update_model_animation(handle, anim_index as usize, time as f32);
-                if let Some(anim) = eng.models.get_animation(handle) {
-                    if !anim.joint_matrices.is_empty() {
-                        // PT-7: the anim handle keys the prev-palette
-                        // pairing for skinned motion vectors.
-                        eng.renderer.set_joint_matrices_scaled(handle.to_bits(), &anim.joint_matrices, scale as f32, [px as f32, py as f32, pz as f32], rot_sin, rot_cos);
-                        $crate::anim_morph::stage_weights(&mut eng.models, &mut eng.renderer, handle);
-                    }
-                }
+                $crate::anim_morph::sample_and_stage(
+                    &mut eng.models, &mut eng.renderer, handle, anim_index as usize,
+                    time as f32, scale as f32, [px as f32, py as f32, pz as f32], rot_y as f32,
+                );
         })
         }
         #[cfg(not(feature = "models3d"))]

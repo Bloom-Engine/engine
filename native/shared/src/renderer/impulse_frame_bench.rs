@@ -86,6 +86,7 @@ fn grass(device: &gpu::Device, queue: &gpu::Queue) -> (MaterialSystem, [u32; 2])
         [1.; 4],
         [0; 4],
         1.,
+        ([0.; 3], None),
     );
     sys.flush_per_draw(queue);
     (sys, materials)

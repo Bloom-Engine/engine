@@ -1087,6 +1087,7 @@ mod translucent_sort_tests {
 
     fn cmd(material: MaterialHandle, view_depth: f32) -> MaterialDrawCommand {
         MaterialDrawCommand {
+            skin: None,
             material,
             mesh_handle: 0,
             mesh_idx: 0,

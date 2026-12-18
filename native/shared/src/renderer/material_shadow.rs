@@ -75,27 +75,41 @@ pub(crate) enum CasterStage {
 
 /// What a material's depth-only pipeline is made from, kept for a material that could cast.
 pub(crate) struct ShadowRecipe {
-    pub(crate) module: gpu::ShaderModule,
-    pub(crate) layout: gpu::PipelineLayout,
+    pub(crate) module: super::cor_pipeline::Shader,
+    pub(crate) layout: super::cor_pipeline::Layout,
     pub(crate) instanced: bool,
     /// `None`: nothing is cut out, depth only.
     pub(crate) fragment: Option<&'static str>,
 }
 
 impl ShadowRecipe {
-    /// The fragment entry point of a shader with these `tokens`.
-    pub(crate) fn fragment_for(tokens: &[&str], cutout: bool) -> Option<&'static str> {
-        if tokens.windows(2).any(|pair| pair == ["fn", "fs_shadow"]) {
-            Some("fs_shadow")
-        } else {
-            (cutout || tokens.contains(&"discard")).then_some("fs_main")
+    pub(super) fn entries(tokens: &[&str], cutout: bool) -> (Option<&'static str>, bool) {
+        let mut fragment = cutout.then_some("fs_main");
+        let mut helper = false;
+        let mut previous = "";
+        for &token in tokens {
+            match token {
+                "discard" if fragment.is_none() => fragment = Some("fs_main"),
+                "fs_shadow" if previous == "fn" => fragment = Some("fs_shadow"),
+                "world_position_from_skinned" if previous != "fn" => helper = true,
+                _ => {}
+            }
+            previous = token;
         }
+        (fragment, helper)
+    }
+
+    #[cfg(test)]
+    fn fragment_for(tokens: &[&str], cutout: bool) -> Option<&'static str> {
+        Self::entries(tokens, cutout).0
     }
 
     fn pipeline(&self, device: &gpu::Device) -> MeshPipelinePair {
         let buffers = [Vertex3D::desc(), InstanceData3D::desc()];
         MeshPipelinePair::new(
             device,
+            &self.module,
+            &self.layout,
             &gpu::RenderPipelineDescriptor {
                 label: Some("material_shadow"),
                 layout: Some(&self.layout),
@@ -250,6 +264,12 @@ impl MaterialSystem {
         true
     }
 
+    pub(super) fn reload_caster(&mut self, device: &gpu::Device, material: MaterialHandle) {
+        if let Some(old) = self.shadows.casters.remove(&material) {
+            self.set_shadow_cast(device, material, Some(old.cast));
+        }
+    }
+
     pub(super) fn reload_impulse_caster(&mut self, old: MaterialHandle, new: MaterialHandle) {
         self.shadows.casters.remove(&old);
         if let Some(caster) = self.shadows.casters.remove(&new) {
@@ -299,12 +319,18 @@ impl MaterialSystem {
         commands.iter().filter_map(move |command| {
             let mut instance = command.instance;
             let caster = self.shadows.casters.get(&command.material)?;
-            // Decay changes even a stationary caster in every cascade.
-            if self.reads_impulse(command.material) {
-                if cascade >= caster.cast.cascades || stage != CasterStage::Moving {
-                    return None;
-                }
-            } else if instance.is_none() || !caster.cast.drawn_in(cascade, stage) {
+            let impulse = self.reads_impulse(command.material);
+            // Ordinary single meshes use the renderer's own shadow pipeline.
+            if instance.is_none() && !impulse {
+                return None;
+            }
+            // Both a changing pose and field decay affect every selected cascade.
+            let visible = if command.skin.is_some() || impulse {
+                cascade < caster.cast.cascades && stage == CasterStage::Moving
+            } else {
+                caster.cast.drawn_in(cascade, stage)
+            };
+            if !visible {
                 return None;
             }
             if let Some(i) = &mut instance {
@@ -323,7 +349,15 @@ impl MaterialSystem {
         (lmin, lmax): ([f32; 3], [f32; 3]),
     ) -> bool {
         let Some(instance) = instance else {
-            let (min, max) = super::transform_aabb(&command.model, lmin, lmax);
+            // The pose bounds of a single mesh are already in world space.
+            let (min, max) = if let Some(skin) = &command.skin {
+                let Some(bounds) = skin.bounds else {
+                    return true;
+                };
+                bounds
+            } else {
+                super::transform_aabb(&command.model, lmin, lmax)
+            };
             return !crate::scene::aabb_outside_frustum(planes, min, max);
         };
         let buffer = (instance.buffer_handle as usize)
@@ -335,7 +369,7 @@ impl MaterialSystem {
         buffer.tiles.is_empty()
             || lmin[0] > lmax[0]
             || buffer.tiles.iter().any(|tile| {
-                let (bmin, bmax) = tile.world_bounds(lmin, lmax);
+                let (bmin, bmax) = tile.placed_bounds(lmin, lmax, Some(&instance));
                 !crate::scene::aabb_outside_frustum(planes, bmin, bmax)
             })
     }
@@ -354,7 +388,12 @@ impl MaterialSystem {
             let Some((_, lmin, lmax)) = meshes(command.mesh_handle, command.mesh_idx) else {
                 continue;
             };
-            if !self.draw_reaches(command, instance, planes, (lmin, lmax)) {
+            if !self.draw_reaches(
+                command,
+                instance,
+                planes,
+                self.instance_bounds(command, (lmin, lmax)),
+            ) {
                 continue;
             }
             let Some(instance) = instance else { continue };
@@ -370,6 +409,10 @@ impl MaterialSystem {
                 u64::from(version),
                 u64::from(instance.count),
                 u64::from(instance.keep.to_bits()),
+                // #767: a ring that follows the camera moves with its origin
+                u64::from(instance.origin[0].to_bits())
+                    | u64::from(instance.origin[2].to_bits()) << 32,
+                u64::from(instance.origin[1].to_bits()),
             ] {
                 signature = fnv1a_bytes(signature, &part.to_le_bytes());
             }
@@ -387,7 +430,12 @@ impl MaterialSystem {
         self.shadow_draws(cascade, CasterStage::Moving)
             .any(|(command, instance, _)| {
                 meshes(command.mesh_handle, command.mesh_idx).is_some_and(|(_, lmin, lmax)| {
-                    self.draw_reaches(command, instance, planes, (lmin, lmax))
+                    self.draw_reaches(
+                        command,
+                        instance,
+                        planes,
+                        self.instance_bounds(command, (lmin, lmax)),
+                    )
                 })
             })
     }
@@ -418,19 +466,22 @@ impl MaterialSystem {
             let Some((mesh, lmin, lmax)) = meshes(command.mesh_handle, command.mesh_idx) else {
                 continue;
             };
-            if !self.draw_reaches(command, instance, &planes, (lmin, lmax)) {
+            let bounds = self.instance_bounds(command, (lmin, lmax));
+            if !self.draw_reaches(command, instance, &planes, bounds) {
                 continue;
             }
             if bound.is_none() {
                 let view = cascade_view(camera, light_vp);
                 queue.write_buffer(&views.buffers[cascade], 0, bytemuck::bytes_of(&view));
             }
-            if bound != Some((command.material, mesh.layout)) {
+            let shader = command.skin_module();
+            let key = (command.material, mesh.layout, shader.is_some());
+            if bound != Some(key) {
                 let frame = match stage {
                     CasterStage::Cached => &views.rest_group,
                     CasterStage::Moving => &self.per_frame_bg,
                 };
-                pass.set_pipeline(caster.pipeline.get(mesh.layout));
+                pass.set_pipeline(caster.pipeline.draw(mesh.layout, shader));
                 self.bind_view(
                     pass,
                     &views.groups[cascade],
@@ -438,10 +489,10 @@ impl MaterialSystem {
                     self.reads_impulse(command.material),
                 );
                 pass.set_bind_group(2, self.per_material_bg_for(command.material), &[]);
-                bound = Some((command.material, mesh.layout));
+                bound = Some(key);
             }
-            self.bind_per_draw(pass, command.draw_slot);
-            pass.set_vertex_buffer(0, mesh.vertex.slice(..));
+            self.bind_per_draw(pass, command);
+            pass.set_vertex_buffer(0, command.material_vertex(mesh.vertex).slice(..));
             let range = self.bind_instance_buffer(pass, &instance);
             vertex_formats::bind_skin_zero(
                 pass,
@@ -457,7 +508,7 @@ impl MaterialSystem {
                 range,
                 Some(&planes),
                 Some(eye),
-                (lmin, lmax),
+                bounds,
             );
             triangles += u64::from(instances) * u64::from(mesh.index_count / 3);
         }

@@ -58,6 +58,14 @@ fn column<const N: usize>(
 #[derive(Clone, Debug)]
 pub struct VertexStore {
     positions: Vec<[f32; 3]>,
+    #[cfg(feature = "models3d")]
+    pub cor: Option<Arc<crate::models_cor::Centers>>,
+    // Placements can share centre data but use different skins.
+    #[cfg(feature = "models3d")]
+    pub(crate) cor_levels: usize,
+    #[cfg(feature = "models3d")]
+    pub(crate) cor_min_ppm: Option<f32>,
+    pub(super) external_buffers: Option<Arc<Vec<(String, u64)>>>,
     normals: Column<[f32; 3]>,
     colors: Column<[f32; 4]>,
     uvs: Column<[f32; 2]>,
@@ -78,6 +86,13 @@ impl Default for VertexStore {
 impl VertexStore {
     pub fn from_vertices(vertices: &[Vertex3D]) -> Self {
         Self {
+            #[cfg(feature = "models3d")]
+            cor: None,
+            #[cfg(feature = "models3d")]
+            cor_levels: 1,
+            #[cfg(feature = "models3d")]
+            cor_min_ppm: None,
+            external_buffers: None,
             positions: vertices.iter().map(|v| v.position).collect(),
             normals: column(vertices, |v| v.normal),
             colors: column(vertices, |v| v.color),
@@ -202,7 +217,14 @@ impl VertexStore {
 
     /// Bytes this store holds (for reports).
     pub fn bytes(&self) -> usize {
-        self.positions.len() * 12
+        let bytes = self.positions.len() * 12;
+        #[cfg(feature = "models3d")]
+        let bytes = bytes
+            + self
+                .cor
+                .as_ref()
+                .map_or(0, |c| c.positions.len() * 12 + c.linear.len());
+        bytes
             + self.normals.bytes()
             + self.colors.bytes()
             + self.uvs.bytes()

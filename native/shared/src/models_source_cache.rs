@@ -38,7 +38,7 @@ pub struct SourceModelCache {
 /// several GB/s). It only has to notice a file that changed on disk, not
 /// resist an adversary. SipHash (`DefaultHasher`) ran at about 1.5 GB/s, so
 /// it cost about 60 ms per 100 MB model, on every load and every repeat.
-fn fingerprint(file_data: &[u8]) -> u64 {
+pub(super) fn fingerprint(file_data: &[u8]) -> u64 {
     const K: [u64; 4] = [
         0x9e37_79b9_7f4a_7c15,
         0xc2b2_ae3d_27d4_eb4f,
@@ -118,15 +118,32 @@ impl SourceId {
     }
 }
 
+pub(crate) type Dependencies = Arc<Vec<(String, u64)>>;
+
+pub(crate) fn dependencies(model: &ModelData) -> Option<Dependencies> {
+    model.meshes.first()?.vertices.external_buffers.clone()
+}
+
+pub(crate) fn unchanged(path: &Path, inputs: &Dependencies) -> bool {
+    path.parent().is_some_and(|base| {
+        inputs.iter().all(|(name, expected)| {
+            std::fs::read(base.join(name)).is_ok_and(|bytes| fingerprint(&bytes) == *expected)
+        })
+    })
+}
+
 impl SourceModelCache {
     /// A model sharing the earlier import of `source_path`, if that file was
     /// loaded before with the same bytes and its meshes are still alive.
     pub fn share(&mut self, source_path: &Path, file_data: &[u8]) -> Option<ModelData> {
-        self.share_id(source_path, SourceId::of(source_path, file_data))
+        let model = self.candidate(source_path, SourceId::of(source_path, file_data))?;
+        dependencies(&model)
+            .is_none_or(|inputs| unchanged(source_path, &inputs))
+            .then_some(model)
     }
 
-    /// As [`share`](Self::share), of a file identified already.
-    pub(crate) fn share_id(&mut self, source_path: &Path, id: SourceId) -> Option<ModelData> {
+    /// The caller still needs to check any external buffers.
+    pub(crate) fn candidate(&mut self, source_path: &Path, id: SourceId) -> Option<ModelData> {
         let key = source_path.display().to_string();
         let entry = self.entries.get(&key)?;
         if entry.id != id {

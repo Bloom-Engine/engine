@@ -16,6 +16,7 @@
 //!   bloom-cook texture-dir <in-dir> <out-dir> [--linear]
 //!   bloom-cook texture-store <logical-id> <in> <store> [profile] [texture flags]
 //!   bloom-cook texture-benchmark <in> [texture flags] [--iterations N]
+//!   bloom-cook cor <in.glb> <out.glb> [--all-skins]
 //!   bloom-cook glb-compress <in.glb> <out.glb> [--astc WxH] [--normal-astc WxH|keep] [--mask-astc WxH] [--quality Q]
 //!   bloom-cook texture-array <out> <layer>... [--linear|--normal|--normal-xy] [--family bc,astc] [--quality Q]
 //!   bloom-cook geometry <in.(glb|gltf)> <out.bgeo> [geometry limits]
@@ -40,6 +41,7 @@ mod asset_index;
 mod asset_profile;
 mod asset_resolver;
 mod asset_store;
+mod cor;
 mod geometric_error;
 mod geometry_cook;
 mod geometry_format;
@@ -106,6 +108,18 @@ fn main() -> ExitCode {
             match asset_benchmark::benchmark_texture_command(Path::new(&args[1]), &args[2..]) {
                 Ok(report) => {
                     println!("{report}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("bloom-cook: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("cor") if args.len() >= 3 => {
+            match cor::command(Path::new(&args[1]), Path::new(&args[2]), &args[3..]) {
+                Ok(count) => {
+                    println!("wrote centres for {count} primitive(s)");
                     ExitCode::SUCCESS
                 }
                 Err(error) => {
@@ -320,6 +334,7 @@ fn main() -> ExitCode {
                 "usage: bloom-cook texture <in> <out.dds> \
                  [--normal] [--linear] [--alpha-coverage N]"
             );
+            eprintln!("       bloom-cook cor <in.glb> <out.glb> [--all-skins]");
             eprintln!("       bloom-cook texture-dir <in-dir> <out-dir> [--linear]");
             eprintln!(
                 "       bloom-cook texture-store <logical-id> <in> <store-dir> \
