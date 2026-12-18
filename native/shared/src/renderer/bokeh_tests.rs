@@ -751,10 +751,9 @@ fn probe(r: &Renderer, shader: &gpu::RenderPipeline, bokeh: bool) -> Vec<Pixel> 
         [PostFxSource::Taa0, PostFxSource::Taa1][r.taa_current_idx]
     } else if r.render_scale < 0.999 {
         PostFxSource::Upscale
-    } else if bokeh {
-        PostFxSource::Composed
     } else {
-        PostFxSource::Hdr
+        // Both paths read the composed scene when nothing reconstructs it.
+        PostFxSource::Composed
     };
     let bind = if bokeh {
         &r.bokeh.bindings[source as usize].get().unwrap().composite
