@@ -164,7 +164,8 @@ struct Out { @location(0) hdr:vec4f, @location(1) composed:vec4f, @builtin(frag_
         }
     }
     let composed = vec4f(rgb, fract(pos.x / 16.0));
-    return Out(vec4f(rgb, 1), composed, PROJ_B / z - PROJ_A);
+    let depth = select(PROJ_B / z - PROJ_A, PROJ_B - z * PROJ_A, ORTHO);
+    return Out(vec4f(rgb, 1), composed, depth);
 }";
 
 fn pipeline(
@@ -236,6 +237,10 @@ fn camera(r: &mut Renderer) {
 impl Scene {
     fn new(r: &mut Renderer) -> Self {
         camera(r);
+        Self::with_camera(r)
+    }
+
+    fn with_camera(r: &mut Renderer) -> Self {
         r.ensure_postfx_targets();
         // The ordinary DoF output never needs COPY_SRC.
         let (w, h) = r.pipeline_size();
@@ -282,6 +287,7 @@ impl Scene {
         });
         let proj = r.current_proj_matrix;
         let code = SCENE
+            .replace("ORTHO", if proj[3][3] > 0.5 { "true" } else { "false" })
             .replace("PROJ_A", &format!("({:?})", proj[2][2]))
             .replace("PROJ_B", &format!("({:?})", proj[3][2]));
         Self {
@@ -427,6 +433,34 @@ fn check_discs<const W: usize, const H: usize>(r: &mut Renderer, scene: &Scene) 
             assert_eq!(rings, 0, "radial profile {profile:?}");
             assert!(peak < 1.6 * mean);
             assert_eq!(peaks(&profile, mean * 0.14), 1);
+        }
+    }
+}
+
+#[test]
+fn mid_blur_bar_occludes_brighter_far_background() {
+    let Some(mut eng) = engine(256, 720, false) else {
+        return;
+    };
+    let r = &mut eng.renderer;
+    let scene = Scene::new(r);
+    // At 11.125 m the radius is 7.22 px. Even the centre of this
+    // 32 px bar is within reach of the background's 28.8 px disc.
+    let bar = [0.25, 0.5, 1., 11.125];
+    scene.upload(r, |x, _| {
+        if (112..144).contains(&x) {
+            bar
+        } else {
+            [16., 8., 4., 60.]
+        }
+    });
+    let image = resolve(r, true, 0.04);
+    // The first and last pixel centres tested are 7.5 px inside the bar.
+    for row in image.chunks_exact(256) {
+        for pixel in &row[119..137] {
+            for c in 0..3 {
+                assert!((pixel[c] - bar[c]).abs() <= 0.03 * bar[c], "bar {pixel:?}");
+            }
         }
     }
 }
@@ -751,27 +785,65 @@ fn variance(v: &[f32]) -> f32 {
     v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / v.len() as f32
 }
 
+fn bokeh_probe(r: &Renderer) -> gpu::RenderPipeline {
+    let passes = r.bokeh.passes.get_or_init(|| Passes::new(&r.device));
+    let probe = "
+        @fragment fn fs(v:Vertex)->@location(0) vec4f {
+            return vec4f(coc(distance_at(v.pos.xy)) / u.circle.w);
+        }";
+    pipeline(
+        r,
+        &[SHADER, probe].concat(),
+        &passes.composite.layout,
+        false,
+    )
+}
+
+#[test]
+fn orthographic_coc_matches_scene_depth_and_taa_key() {
+    let Some(mut eng) = engine(160, 64, false) else {
+        return;
+    };
+    let r = &mut eng.renderer;
+    let shader = bokeh_probe(r);
+    // Use exactly representable NDC depths even in the half-float history.
+    r.set_camera_clip_planes(1., 65.);
+    let depths = [5., 8., 10., 12., 25.];
+    let [raw, key] = [false, true].map(|taa| {
+        r.set_taa_enabled(taa);
+        r.begin_mode_3d(0., 0., 0., 0., 0., -1., 0., 1., 0., 20., 1.);
+        assert_eq!(
+            r.current_proj_matrix[3][3], 1.,
+            "expected orthographic projection"
+        );
+        let scene = Scene::with_camera(r);
+        scene.upload(r, |x, _| [1., 1., 1., depths[x as usize / 32]]);
+        resolve(r, true, 0.04);
+        let image = probe(r, &shader, true);
+        std::array::from_fn::<_, 5, _>(|i| image[32 * 160 + i * 32 + 16][0])
+    });
+    for ((z, raw), key) in depths.into_iter().zip(raw).zip(key) {
+        let off = (z - 10.).signum() * ((z - 10.).abs() - 0.01).max(0.);
+        let expected = (0.1 * off / z).clamp(-0.04, 0.04);
+        assert!(
+            (raw - expected).abs() < 0.00004,
+            "z={z} raw={raw} expected={expected}"
+        );
+        assert_eq!(key, raw, "z={z}");
+    }
+}
+
 #[test]
 fn mask_jitter_sweep() {
     let Some(mut eng) = engine(256, 256, false) else {
         return;
     };
     let r = &mut eng.renderer;
-    let passes = r.bokeh.passes.get_or_init(|| Passes::new(&r.device));
-    let new_probe = "
-        @fragment fn fs(v:Vertex)->@location(0) vec4f {
-            return vec4f(coc(distance_at(vec2i(v.pos.xy))) / u.circle.w);
-        }";
+    let new = bokeh_probe(r);
     let old_probe = "
         @fragment fn fs(v:VsOut)->@location(0) vec4f {
             return vec4f(circle(view_distance(v.uv)));
         }";
-    let new = pipeline(
-        r,
-        &[SHADER, new_probe].concat(),
-        &passes.composite.layout,
-        false,
-    );
     let old = pipeline(
         r,
         &[crate::renderer::DOF_SHADER_WGSL, old_probe].concat(),
