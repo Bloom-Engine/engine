@@ -120,6 +120,53 @@ impl Renderer {
         idx
     }
 
+    /// Rewrite a texture registered from RGBA8 (`register_texture_kind_with_color_space`) with new
+    /// texels of the same size, every mip level built again as it was built at load, in place: the
+    /// texture, its bind group and its id stay, so what samples it shows the new texels from the
+    /// next pass that reads it. False (and nothing written) for another size or an unknown slot.
+    pub fn update_texture_rgba8(
+        &mut self,
+        idx: u32,
+        width: u32,
+        height: u32,
+        data: &[u8],
+        is_normal_map: bool,
+        srgb_rgb: bool,
+    ) -> bool {
+        let i = idx as usize;
+        if self.texture_sizes.get(i).copied() != Some((width, height))
+            || data.len() as u64 != u64::from(width) * u64::from(height) * 4
+        {
+            return false;
+        }
+        let chain = build_rgba_mip_chain(width, height, data, is_normal_map, srgb_rgb, None);
+        let levels = self.textures[i].mip_level_count().min(chain.mip_count);
+        for level in 0..levels {
+            let (w, h) = ((width >> level).max(1), (height >> level).max(1));
+            let start = chain.offsets[level as usize];
+            self.queue.write_texture(
+                gpu::TexelCopyTextureInfo {
+                    texture: &self.textures[i],
+                    mip_level: level,
+                    origin: gpu::Origin3d::ZERO,
+                    aspect: gpu::TextureAspect::All,
+                },
+                &chain.data[start..start + (w * h * 4) as usize],
+                gpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+                gpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        true
+    }
+
     /// Replace an existing no-mips texture in-place.
     /// Write rows `y..y + rows` of a registered RGBA8 texture (no mips) in place.
     pub fn write_texture_rows(&mut self, idx: u32, width: u32, y: u32, rows: u32, data: &[u8]) {
@@ -496,6 +543,33 @@ impl Renderer {
     /// would render the stale cached geometry.
     pub fn evict_model_cache(&mut self, handle_bits: u64) {
         self.morph.forget_model(handle_bits);
+        if let Some(state) = self
+            .cor
+            .as_mut()
+            .and_then(|s| s.forget(handle_bits).then_some(s))
+        {
+            let system = &mut self.material_system;
+            for cmd in system
+                .commands
+                .iter_mut()
+                .chain(&mut system.translucent_commands)
+            {
+                if cmd.mesh_handle == handle_bits {
+                    cmd.skin = None;
+                }
+            }
+            for slot in &mut self.pt_skin_bgs {
+                if slot
+                    .as_ref()
+                    .is_some_and(|b| b.cor_handle == Some(handle_bits))
+                {
+                    *slot = None;
+                }
+            }
+            if state.models.is_empty() {
+                self.cor = Default::default();
+            }
+        }
         self.skin_lod.forget_model(handle_bits);
         self.model_joints.remove(&handle_bits);
         if let Some(Some(meshes)) = self.model_gpu_cache.remove(&handle_bits) {

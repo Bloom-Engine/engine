@@ -8,31 +8,39 @@ use std::{collections::HashMap, sync::Arc};
 pub(super) fn scene_pipelines(
     device: &gpu::Device,
     source: &str,
+    shader: &super::cor_pipeline::Shader,
+    layout: &super::cor_pipeline::Layout,
     desc: &gpu::RenderPipelineDescriptor<'_>,
 ) -> ((LeafPipelines, LeafPipelines), [LeafPipelines; 2]) {
-    let ordinary = super::surface_profile::variants(device, desc, LeafPipelines::lazy);
+    let variants = |desc: &gpu::RenderPipelineDescriptor<'_>| {
+        super::surface_profile::variants(device, desc, |d, variant| {
+            LeafPipelines::skinnable(d, shader, layout, variant)
+        })
+    };
+    let ordinary = variants(desc);
     let mut fade = desc.clone();
     fade.label = Some("skin_fade");
     fade.primitive.cull_mode = None;
-    let shader;
+    let fade_shader;
     if super::scene_shading_reduced() && super::scene_pass::depth_prepass_draws_default() {
-        shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
+        fade_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("skin_fade"),
             source: gpu::ShaderSource::Wgsl(super::mobile_shading::fade_shader(source).into()),
         });
-        fade.fragment.as_mut().unwrap().module = &shader;
+        fade.fragment.as_mut().unwrap().module = &fade_shader;
     }
-    let (lean, full) = super::surface_profile::variants(device, &fade, LeafPipelines::lazy);
+    let (lean, full) = variants(&fade);
     (ordinary, [lean, full])
 }
 
 pub(super) struct CachedLod {
     thresholds: Vec<f32>,
+    cor_min_ppm: Option<f32>,
     first: usize,
     placements: Vec<SkinLodPlacement>,
     sources: Vec<usize>,
     // Keep culling stable even when the base geometry was never uploaded.
-    omitted_base: Vec<(Box3, Vec<Box3>, Box3)>,
+    omitted_base: Vec<(Box3, Vec<Box3>, Box3, Vec<super::bounds::CenterBox>)>,
 }
 
 #[cfg(feature = "models3d")]
@@ -40,9 +48,27 @@ impl CachedLod {
     pub(super) fn new(lod: &crate::models::SkinLod, first: u32) -> Self {
         Self {
             thresholds: lod.thresholds.clone(),
+            cor_min_ppm: None,
             first: (first as usize).min(lod.thresholds.len()),
             placements: Vec::new(),
             sources: Vec::new(),
+            omitted_base: Vec::new(),
+        }
+    }
+
+    pub(super) fn cor_only(meshes: &[&crate::models::MeshData]) -> Self {
+        // Use one switch for the whole figure, even if several skins specify a limit.
+        let cor_min_ppm = meshes
+            .iter()
+            .filter(|m| m.vertices.cor.is_some())
+            .filter_map(|m| m.vertices.cor_min_ppm)
+            .reduce(f32::max);
+        Self {
+            thresholds: Vec::new(),
+            cor_min_ppm,
+            first: 0,
+            placements: vec![SkinLodPlacement::Always; meshes.len()],
+            sources: (0..meshes.len()).collect(),
             omitted_base: Vec::new(),
         }
     }
@@ -75,12 +101,12 @@ impl CachedLod {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Selection {
     model: Option<Arc<CachedLod>>,
     level: usize,
     fade: Option<Fade>,
-    rays: bool,
+    pub(super) rays: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -124,6 +150,26 @@ impl Fade {
 }
 
 impl Selection {
+    pub(super) fn cor(&self, mesh: &GpuMesh) -> bool {
+        mesh.cor.as_ref().is_some_and(|c| {
+            if self.model.as_ref().is_some_and(|m| m.thresholds.is_empty()) {
+                self.level == 0
+            } else {
+                self.level < c.levels
+            }
+        })
+    }
+
+    pub(super) fn raster_cor(&self, index: usize, mesh: &GpuMesh) -> bool {
+        // Only the outgoing replacement keeps its old method through the fade.
+        if self.fade.is_some_and(|fade| {
+            self.model.as_ref().unwrap().placements[index] == SkinLodPlacement::Only(fade.outgoing)
+        }) {
+            return mesh.cor.is_some();
+        }
+        self.cor(mesh)
+    }
+
     pub(super) fn raster(&self, index: usize) -> Option<Raster> {
         let Some(model) = &self.model else {
             return Some(Raster::SOLID);
@@ -152,27 +198,28 @@ impl Selection {
     pub(super) fn base_bounds<'a>(
         &'a self,
         meshes: &'a [GpuMesh],
-    ) -> impl Iterator<Item = (Box3, &'a [Box3], Box3)> {
+    ) -> impl Iterator<Item = (Box3, &'a [Box3], Box3, &'a [super::bounds::CenterBox])> {
         let uploaded = meshes
             .iter()
             .enumerate()
-            .filter(|(i, _)| {
-                self.model
-                    .as_ref()
-                    .is_none_or(|m| m.placements[*i].visible(0))
+            .filter(|(i, mesh)| {
+                mesh.cor.is_some()
+                    || self
+                        .model
+                        .as_ref()
+                        .is_none_or(|m| m.placements[*i].visible(0))
             })
             .map(|(_, m)| {
                 (
                     (m.local_min, m.local_max),
                     m.joint_bounds.as_slice(),
                     m.rigid_bounds,
+                    m.cor_bounds.as_slice(),
                 )
             });
-        let omitted = self
-            .model
-            .iter()
-            .flat_map(|m| &m.omitted_base)
-            .map(|(rest, joints, rigid)| (*rest, joints.as_slice(), *rigid));
+        let omitted = self.model.iter().flat_map(|m| &m.omitted_base).map(
+            |(rest, joints, rigid, centers)| (*rest, joints.as_slice(), *rigid, centers.as_slice()),
+        );
         uploaded.chain(omitted)
     }
 }
@@ -235,7 +282,11 @@ fn choose(thresholds: &[f32], ppm: f32, now: f64, previous: Option<History>) -> 
         .map_or(0, |(i, _)| i + 1)
 }
 
+// 1080 pixels high, 60 degree vertical field of view, 8 metres away.
+const DEFAULT_COR_MIN_PPM: f32 = 117.0;
+
 pub(super) struct SkinLods {
+    cor_min_ppm: f32,
     // Standalone renderers have no engine clock.
     pub(super) start: crate::Instant,
     bias: f32,
@@ -251,6 +302,7 @@ impl Default for SkinLods {
     fn default() -> Self {
         Self {
             start: crate::Instant::now(),
+            cor_min_ppm: DEFAULT_COR_MIN_PPM,
             bias: 1.0,
             force: -1,
             first: 0,
@@ -287,6 +339,15 @@ impl SkinLods {
 }
 
 impl Renderer {
+    /// Default for opted-in figures without skin levels. Zero keeps CoR at any distance.
+    pub fn set_skin_cor_min_pixels_per_metre(&mut self, value: f32) {
+        self.skin_lod.cor_min_ppm = if value.is_finite() && value >= 0. {
+            value
+        } else {
+            DEFAULT_COR_MIN_PPM
+        };
+    }
+
     /// Scale apparent pixels per metre. Values below one switch sooner.
     pub fn set_skin_lod_bias(&mut self, bias: f32) {
         self.skin_lod.bias = if bias.is_finite() { bias.max(0.0) } else { 1.0 };
@@ -360,7 +421,8 @@ impl Renderer {
         let ordinal = lod.draws.entry((handle, pose)).or_default();
         let key = (handle, pose, *ordinal);
         *ordinal += 1;
-        if lod.force >= 0 {
+        let cor_only = model.thresholds.is_empty();
+        if !cor_only && lod.force >= 0 {
             // Only this figure should start fresh when automatic selection resumes.
             lod.figures.remove(&key);
             return Selection {
@@ -371,13 +433,20 @@ impl Renderer {
             };
         }
         let previous = lod.figures.get(&key).copied();
-        let level = choose(&model.thresholds, ppm, lod.time, previous).max(model.first);
+        // A figure without replacements switches methods without fading geometry.
+        let limit = [model.cor_min_ppm.unwrap_or(lod.cor_min_ppm)];
+        let thresholds = if cor_only {
+            &limit[..]
+        } else {
+            &model.thresholds
+        };
+        let level = choose(thresholds, ppm, lod.time, previous).max(model.first);
         let state = transition(previous, level, lod.time);
         lod.figures.insert(key, state);
         Selection {
             model: Some(model),
             level,
-            fade: state.fade(),
+            fade: if cor_only { None } else { state.fade() },
             rays,
         }
     }

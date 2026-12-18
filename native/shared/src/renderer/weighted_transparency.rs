@@ -235,15 +235,19 @@ impl Renderer {
             self.froxel.is_some(),
             self.shadow_map.virtual_map.requested(),
         ));
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let shader = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Scene),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_weighted_transparency_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
-            });
-        let scene_layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+            },
+        );
+        let scene_layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("scene_weighted_transparency_pipeline_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -252,7 +256,8 @@ impl Renderer {
                     Some(&self.joint_layout),
                 ],
                 immediate_size: 0,
-            });
+            },
+        );
         let accumulation_blend = gpu::BlendState {
             color: gpu::BlendComponent {
                 src_factor: gpu::BlendFactor::One,
@@ -278,8 +283,10 @@ impl Renderer {
             },
         };
         let create_accumulation_pipeline = |label: &'static str, cull_mode: Option<gpu::Face>| {
-            MeshPipelines::lazy(
+            MeshPipelines::skinnable(
                 &self.device,
+                &shader,
+                &scene_layout,
                 &gpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(&scene_layout),

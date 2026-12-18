@@ -28,10 +28,27 @@ type Init<P> = Box<dyn FnOnce() -> P + Send>;
 #[cfg(target_arch = "wasm32")]
 type Init<P> = Box<dyn FnOnce() -> P>;
 
+type Override<'a> = (&'a gpu::RenderPipeline, Option<&'a gpu::ShaderModule>);
+#[cfg(not(target_arch = "wasm32"))]
+type Recipe<P> = Box<dyn Fn(Option<Override<'_>>) -> P + Send>;
+#[cfg(target_arch = "wasm32")]
+type Recipe<P> = Box<dyn Fn(Option<Override<'_>>) -> P>;
+
+enum Builder<P> {
+    Once(Mutex<Option<Init<P>>>),
+    Skin(Box<SkinBuilder<P>>),
+}
+
+// Only opted-in render pipelines keep a second pipeline and a reusable recipe.
+struct SkinBuilder<P> {
+    build: Mutex<Recipe<P>>,
+    pipeline: OnceLock<P>,
+}
+
 struct Inner<P> {
     label: String,
     cell: OnceLock<P>,
-    init: Mutex<Option<Init<P>>>,
+    init: Builder<P>,
 }
 
 /// A pipeline built on first use. Derefs to the wgpu pipeline; cloning shares it.
@@ -47,11 +64,11 @@ pub type LazyRenderPipeline = Lazy<gpu::RenderPipeline>;
 pub type LazyComputePipeline = Lazy<gpu::ComputePipeline>;
 
 impl<P> Lazy<P> {
-    fn from_init(label: String, init: Init<P>) -> Self {
+    pub(super) fn from_init(label: String, init: Init<P>) -> Self {
         Lazy(Arc::new(Inner {
             label,
             cell: OnceLock::new(),
-            init: Mutex::new(Some(init)),
+            init: Builder::Once(Mutex::new(Some(init))),
         }))
     }
 
@@ -62,39 +79,46 @@ impl<P> Lazy<P> {
         Lazy(Arc::new(Inner {
             label: String::new(),
             cell,
-            init: Mutex::new(None),
+            init: Builder::Once(Mutex::new(None)),
         }))
     }
 
     /// The pipeline, compiling it on this thread unless it is built or being built.
     pub fn get(&self) -> &P {
-        self.0.cell.get_or_init(|| {
-            let init = self
-                .0
-                .init
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-                .expect("lazy pipeline initializer already taken");
-            let started = crate::Instant::now();
-            let pipeline = init();
-            let first_use = std::thread::current().name() != Some("bloom-pipeline-warm");
-            counts::note(started.elapsed(), first_use);
-            if log_enabled() {
-                let t = started;
-                let thread = std::thread::current();
-                eprintln!(
-                    "bloom: pipeline {} compiled in {:.1} ms, {}",
-                    self.0.label,
-                    t.elapsed().as_secs_f64() * 1000.0,
-                    match thread.name() {
-                        Some("bloom-pipeline-warm") => "a prewarm thread",
-                        _ => "first use (the thread waited)",
-                    }
-                );
+        self.0.cell.get_or_init(|| match &self.0.init {
+            Builder::Skin(skin) => {
+                let build = skin.build.lock().unwrap_or_else(|e| e.into_inner());
+                self.compile(|| build(None))
             }
-            pipeline
+            Builder::Once(init) => {
+                let build = init
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .expect("lazy pipeline initializer already taken");
+                self.compile(build)
+            }
         })
+    }
+
+    fn compile(&self, build: impl FnOnce() -> P) -> P {
+        let started = crate::Instant::now();
+        let pipeline = build();
+        let first_use = std::thread::current().name() != Some("bloom-pipeline-warm");
+        counts::note(started.elapsed(), first_use);
+        if log_enabled() {
+            let thread = std::thread::current();
+            eprintln!(
+                "bloom: pipeline {} compiled in {:.1} ms, {}",
+                self.0.label,
+                started.elapsed().as_secs_f64() * 1000.0,
+                match thread.name() {
+                    Some("bloom-pipeline-warm") => "a prewarm thread",
+                    _ => "first use (the thread waited)",
+                }
+            );
+        }
+        pipeline
     }
 
     pub fn is_built(&self) -> bool {
@@ -220,6 +244,57 @@ struct OwnedFragment {
 impl LazyRenderPipeline {
     /// Records `desc` and compiles it on first use (see the module docs).
     pub fn new(device: &gpu::Device, desc: &gpu::RenderPipelineDescriptor<'_>) -> Self {
+        Self::record(device, desc, None)
+    }
+
+    pub(crate) fn skinnable(
+        device: &gpu::Device,
+        shader: &super::cor_pipeline::Shader,
+        layout: &super::cor_pipeline::Layout,
+        desc: &gpu::RenderPipelineDescriptor<'_>,
+    ) -> Self {
+        match shader.vertex {
+            Some(vertex) => Self::record(device, desc, Some((vertex, layout.count))),
+            None => Self::new(device, desc),
+        }
+    }
+
+    pub(super) fn has_skin_recipe(&self) -> bool {
+        matches!(self.0.init, Builder::Skin(_))
+    }
+
+    #[cfg(test)]
+    pub(super) fn cor_built(&self) -> bool {
+        matches!(&self.0.init, Builder::Skin(s) if s.pipeline.get().is_some())
+    }
+
+    pub(crate) fn for_skin(&self, cor: bool) -> &gpu::RenderPipeline {
+        if cor {
+            self.specialized(self.get(), None)
+        } else {
+            self.get()
+        }
+    }
+
+    pub(super) fn specialized(
+        &self,
+        plain: &gpu::RenderPipeline,
+        shader: Option<&gpu::ShaderModule>,
+    ) -> &gpu::RenderPipeline {
+        let Builder::Skin(skin) = &self.0.init else {
+            unreachable!("no skinned vertex stage")
+        };
+        skin.pipeline.get_or_init(|| {
+            let build = skin.build.lock().unwrap_or_else(|e| e.into_inner());
+            self.compile(|| build(Some((plain, shader))))
+        })
+    }
+
+    fn record(
+        device: &gpu::Device,
+        desc: &gpu::RenderPipelineDescriptor<'_>,
+        skin: Option<(super::cor_pipeline::Vertex, u32)>,
+    ) -> Self {
         let device = device.clone();
         let label = desc.label.map(str::to_owned);
         let layout = desc.layout.cloned();
@@ -248,66 +323,101 @@ impl LazyRenderPipeline {
         let multiview_mask = desc.multiview_mask;
         let cache = desc.cache.cloned();
         let name = label.clone().unwrap_or_else(|| "(unlabeled)".to_owned());
-        Lazy::from_init(
-            name,
-            Box::new(move || {
-                let vs_constants: Vec<(&str, f64)> = vs_compilation
-                    .constants
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), *v))
-                    .collect();
-                let vertex_buffers: Vec<gpu::VertexBufferLayout<'_>> = buffers
-                    .iter()
-                    .map(|b| gpu::VertexBufferLayout {
-                        array_stride: b.array_stride,
-                        step_mode: b.step_mode,
-                        attributes: &b.attributes,
-                    })
-                    .collect();
-                let fs_constants: Vec<(&str, f64)> = fragment
-                    .as_ref()
-                    .map(|f| {
-                        f.compilation
-                            .constants
-                            .iter()
-                            .map(|(k, v)| (k.as_str(), *v))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                create_checked(&device, label.as_deref(), || {
-                    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
-                        label: label.as_deref(),
-                        layout: layout.as_ref(),
-                        vertex: gpu::VertexState {
-                            module: &vs_module,
-                            entry_point: vs_entry.as_deref(),
-                            compilation_options: gpu::PipelineCompilationOptions {
-                                constants: &vs_constants,
-                                zero_initialize_workgroup_memory: vs_compilation
-                                    .zero_initialize_workgroup_memory,
-                            },
-                            buffers: &vertex_buffers,
-                        },
-                        primitive,
-                        depth_stencil: depth_stencil.clone(),
-                        multisample,
-                        fragment: fragment.as_ref().map(|f| gpu::FragmentState {
-                            module: &f.module,
-                            entry_point: f.entry_point.as_deref(),
-                            compilation_options: gpu::PipelineCompilationOptions {
-                                constants: &fs_constants,
-                                zero_initialize_workgroup_memory: f
-                                    .compilation
-                                    .zero_initialize_workgroup_memory,
-                            },
-                            targets: &f.targets,
-                        }),
-                        multiview_mask,
-                        cache: cache.as_ref(),
-                    })
+        let build = move |variant: Option<Override<'_>>| {
+            let extended;
+            let generated;
+            let (vs_module, layout) = if let Some((plain, material)) = variant {
+                let (vertex, count) = skin.unwrap();
+                extended = super::cor_pipeline::extended(&device, plain, count, material.is_some());
+                let module = if let Some(module) = material {
+                    module
+                } else {
+                    generated = vertex.module(&device);
+                    &generated
+                };
+                (module, Some(&extended))
+            } else {
+                (&vs_module, layout.as_ref())
+            };
+            let vs_constants: Vec<(&str, f64)> = vs_compilation
+                .constants
+                .iter()
+                .map(|(k, v)| (k.as_str(), *v))
+                .collect();
+            let mut vertex_buffers: Vec<gpu::VertexBufferLayout<'_>> = buffers
+                .iter()
+                .map(|b| gpu::VertexBufferLayout {
+                    array_stride: b.array_stride,
+                    step_mode: b.step_mode,
+                    attributes: &b.attributes,
                 })
-            }),
-        )
+                .collect();
+            // The material's lazy descriptor may describe its packed sibling.
+            if variant.is_some()
+                && vertex_buffers.first().is_some_and(|b| {
+                    b.array_stride
+                        == std::mem::size_of::<super::vertex_formats::StaticVertex3D>() as u64
+                })
+            {
+                vertex_buffers[0] = super::Vertex3D::desc();
+                vertex_buffers.pop();
+            }
+            let fs_constants: Vec<(&str, f64)> = fragment
+                .as_ref()
+                .map(|f| {
+                    f.compilation
+                        .constants
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), *v))
+                        .collect()
+                })
+                .unwrap_or_default();
+            create_checked(&device, label.as_deref(), || {
+                device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+                    label: label.as_deref(),
+                    layout,
+                    vertex: gpu::VertexState {
+                        module: vs_module,
+                        entry_point: vs_entry.as_deref(),
+                        compilation_options: gpu::PipelineCompilationOptions {
+                            constants: &vs_constants,
+                            zero_initialize_workgroup_memory: vs_compilation
+                                .zero_initialize_workgroup_memory,
+                        },
+                        buffers: &vertex_buffers,
+                    },
+                    primitive,
+                    depth_stencil: depth_stencil.clone(),
+                    multisample,
+                    fragment: fragment.as_ref().map(|f| gpu::FragmentState {
+                        module: &f.module,
+                        entry_point: f.entry_point.as_deref(),
+                        compilation_options: gpu::PipelineCompilationOptions {
+                            constants: &fs_constants,
+                            zero_initialize_workgroup_memory: f
+                                .compilation
+                                .zero_initialize_workgroup_memory,
+                        },
+                        targets: &f.targets,
+                    }),
+                    multiview_mask,
+                    cache: cache.as_ref(),
+                })
+            })
+        };
+        if skin.is_none() {
+            return Lazy::from_init(name, Box::new(move || build(None)));
+        }
+        #[cfg(test)]
+        super::cor_skin::count(4);
+        Lazy(Arc::new(Inner {
+            label: name,
+            cell: OnceLock::new(),
+            init: Builder::Skin(Box::new(SkinBuilder {
+                build: Mutex::new(Box::new(build)),
+                pipeline: OnceLock::new(),
+            })),
+        }))
     }
 }
 

@@ -63,7 +63,7 @@ export { setSkyRebakeThreshold, setShadowLightHold } from './core/light_threshol
 // Skinned meshes in the ray scene (core/ray_skin.ts).
 export { setRaySkinCut, setRaySkinTurns } from './core/ray_skin';
 export { setVolumetricClouds, setVolumetricCloudLight, setVolumetricCloudQuality } from './core/clouds';
-export { setSkinLodBias, setSkinLodForce, setSkinLodFirst } from './core/skin_lod';
+export { setSkinCorMinPixelsPerMetre, setSkinLodBias, setSkinLodForce, setSkinLodFirst } from './core/skin_lod';
 // Whether the ray scene is kept, and how fast new meshes join it (core/ray_scene.ts).
 export { setRayScene, setBlasBuildTriangleBudget, getBlasPending } from './core/ray_scene';
 // The platform upscaler, MetalFX on Apple (core/upscaler.ts).
@@ -95,7 +95,7 @@ export {
 } from './audio/index';
 
 export {
-  loadTexture, createTextureRgba8, unloadTexture, drawTexture, drawTexturePro, drawTextureRec,
+  loadTexture, createTextureRgba8, updateTextureRgba8, unloadTexture, drawTexture, drawTexturePro, drawTextureRec,
   getTextureWidth, getTextureHeight, loadImage,
   imageResize, imageCrop, imageFlipH, imageFlipV, loadTextureFromImage,
   genTextureMipmaps, setTextureFilter, FILTER_LINEAR, FILTER_NEAREST,
@@ -113,7 +113,8 @@ export {
   setVirtualGeometryErrorPixels, virtualGeometryStat, setVirtualGeometryProxyError,
   drawCube, drawCubeWires, drawSphere, drawSphereWires, setDrawShadowCasting, setDrawLocalShadowCasting, setDrawDissolve,
   drawCylinder, drawPlane, drawGrid, drawRay, genMeshCube, genMeshHeightmap,
-  loadShader, compileMaterial, drawMeshWithMaterial,
+  loadShader, compileMaterial, drawMeshWithMaterial, drawModelWithMaterial,
+  beginMaterialFigure, endMaterialFigure,
   compileRefractiveMaterial, compileTransparentMaterial, compileAdditiveMaterial,
   compileMaterialCutout,
   compileMaterialInstanced, createInstanceBuffer, createInstanceBufferLod,

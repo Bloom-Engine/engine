@@ -26,12 +26,13 @@ pub(super) fn sorted_interleaving_enabled() -> bool {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum SortedPipelineKey {
     Imported {
+        cor: bool,
         double_sided: bool,
         layered: bool,
         secondary_uv: bool,
         layout: VertexLayout,
     },
-    Custom(material_system::MaterialHandle, VertexLayout),
+    Custom(material_system::MaterialHandle, VertexLayout, bool),
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -97,7 +98,7 @@ impl material_system::MaterialSystem {
     pub(crate) fn dispatch_translucent_command<'pass>(
         &'pass self,
         pass: &mut gpu::RenderPass<'pass>,
-        command: &material_system::MaterialDrawCommand,
+        command: &'pass material_system::MaterialDrawCommand,
         mesh: MeshDrawRef<'pass>,
         reactive_compatible: bool,
         bind_material_state: bool,
@@ -112,9 +113,9 @@ impl material_system::MaterialSystem {
             let Some(pipeline) = material.reactive_pipeline.as_ref() else {
                 return false;
             };
-            pipeline.get(mesh.layout)
+            pipeline.draw(mesh.layout, command.skin_module())
         } else {
-            material.pipeline.get(mesh.layout)
+            material.pipeline.draw(mesh.layout, command.skin_module())
         };
         if bind_material_state {
             pass.set_pipeline(pipeline);
@@ -127,8 +128,8 @@ impl material_system::MaterialSystem {
                 }
             }
         }
-        self.bind_per_draw(pass, command.draw_slot);
-        pass.set_vertex_buffer(0, mesh.vertex.slice(..));
+        self.bind_per_draw(pass, command);
+        pass.set_vertex_buffer(0, command.material_vertex(mesh.vertex).slice(..));
         super::vertex_formats::bind_skin_zero(
             pass,
             mesh.layout,
@@ -160,7 +161,11 @@ impl material_system::MaterialSystem {
         let mut last_material = None;
         for command in &self.translucent_commands {
             if let Some(mesh) = mesh_fetch(command.mesh_handle, command.mesh_idx) {
-                let key = (command.material, mesh.layout);
+                let key = (
+                    command.material,
+                    mesh.layout,
+                    command.skin_module().is_some(),
+                );
                 let bind_material_state = last_material != Some(key);
                 if self.dispatch_translucent_command(pass, command, mesh, true, bind_material_state)
                 {
@@ -314,15 +319,22 @@ impl Renderer {
                 current_pipeline_key = None;
                 continue;
             }
-            self.bind_joint_page(
+            let cor = self.draw_cor(draw.stable_id);
+            self.bind_skin(
                 pass,
-                3,
                 self.cached_draw_joint_offset(draw.stable_id),
+                cor,
                 &mut joint_page,
             );
             let secondary_uv = draw.secondary_uv.is_some();
             let layout = draw.mesh.layout;
-            let pipeline_key = (draw.layered, secondary_uv, draw.double_sided, layout);
+            let pipeline_key = (
+                draw.layered,
+                secondary_uv,
+                draw.double_sided,
+                layout,
+                cor.is_some(),
+            );
             if current_pipeline_key != Some(pipeline_key) {
                 let pipeline = if draw.layered {
                     self.scene_layered_pbr_resources
@@ -340,7 +352,7 @@ impl Renderer {
                 } else {
                     single_sided.get(layout)
                 };
-                pass.set_pipeline(pipeline);
+                pass.set_pipeline(pipeline.for_skin(cor.is_some()));
                 current_pipeline_key = Some(pipeline_key);
             }
             pass.set_bind_group(0, draw.uniforms, &[]);
@@ -431,7 +443,9 @@ impl Renderer {
                     continue;
                 }
                 let layout = draw.mesh.layout;
+                let cor = self.draw_cor(draw.stable_id);
                 let key = SortedPipelineKey::Imported {
+                    cor: cor.is_some(),
                     double_sided: draw.double_sided,
                     layered: draw.layered,
                     secondary_uv: draw.secondary_uv.is_some(),
@@ -454,16 +468,16 @@ impl Renderer {
                     } else {
                         imported_pipelines.0.get(layout)
                     };
-                    pass.set_pipeline(pipeline);
+                    pass.set_pipeline(pipeline.for_skin(cor.is_some()));
                     pass.set_bind_group(1, &self.lighting_bind_group, &[]);
                     pass.set_bind_group(3, &self.joint_bind_group, &[]);
                     joint_page = 0;
                     current_pipeline = Some(key);
                 }
-                self.bind_joint_page(
+                self.bind_skin(
                     pass,
-                    3,
                     self.cached_draw_joint_offset(draw.stable_id),
+                    cor,
                     &mut joint_page,
                 );
                 pass.set_bind_group(0, draw.uniforms, &[]);
@@ -492,7 +506,11 @@ impl Renderer {
                     continue;
                 };
                 let mesh = self.gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
-                let key = SortedPipelineKey::Custom(command.material, mesh.layout);
+                let key = SortedPipelineKey::Custom(
+                    command.material,
+                    mesh.layout,
+                    command.skin_module().is_some(),
+                );
                 let bind_material_state = current_pipeline != Some(key);
                 if self.material_system.dispatch_translucent_command(
                     pass,

@@ -720,7 +720,7 @@ impl SceneLayeredPbrResources {
         secondary_uv: bool,
         prepassed: bool,
         layout: VertexLayout,
-    ) -> &gpu::RenderPipeline {
+    ) -> &LazyRenderPipeline {
         match (secondary_uv, prepassed) {
             (false, false) => &self.opaque,
             (false, true) => &self.opaque_prepassed,
@@ -737,7 +737,7 @@ impl SceneLayeredPbrResources {
         reactive: bool,
         weighted: bool,
         layout: VertexLayout,
-    ) -> &gpu::RenderPipeline {
+    ) -> &LazyRenderPipeline {
         let pipelines = match (weighted, reactive, secondary_uv, double_sided) {
             (false, false, false, false) => &self.transparent,
             (false, false, false, true) => &self.transparent_double_sided,
@@ -905,15 +905,15 @@ fn scene_main_targets() -> Vec<Option<gpu::ColorTargetState>> {
 }
 
 struct LayeredPipelineModules<'a> {
-    scalar: &'a gpu::ShaderModule,
-    scalar_prepassed: &'a gpu::ShaderModule,
-    uv1: &'a gpu::ShaderModule,
-    uv1_prepassed: &'a gpu::ShaderModule,
+    scalar: &'a cor_pipeline::Shader,
+    scalar_prepassed: &'a cor_pipeline::Shader,
+    uv1: &'a cor_pipeline::Shader,
+    uv1_prepassed: &'a cor_pipeline::Shader,
 }
 
 fn create_layered_opaque_pipeline(
     device: &gpu::Device,
-    layout: &gpu::PipelineLayout,
+    layout: &cor_pipeline::Layout,
     modules: &LayeredPipelineModules<'_>,
     secondary_uv: bool,
     prepassed: bool,
@@ -941,9 +941,9 @@ fn create_layered_opaque_pipeline(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn opaque_material_pipeline(
     device: &gpu::Device,
-    layout: &gpu::PipelineLayout,
-    vertex: &gpu::ShaderModule,
-    fragment: &gpu::ShaderModule,
+    layout: &cor_pipeline::Layout,
+    vertex: &cor_pipeline::Shader,
+    fragment: &cor_pipeline::Shader,
     sidecar: Option<gpu::VertexBufferLayout<'_>>,
     prepassed: bool,
     cull_mode: Option<gpu::Face>,
@@ -953,8 +953,10 @@ pub(super) fn opaque_material_pipeline(
     let mut buffers = vec![Vertex3D::desc()];
     buffers.extend(sidecar);
     let targets = super::skin_scattering::main_targets(&scene_main_targets(), writes_skin_light);
-    MeshPipelines::lazy(
+    MeshPipelines::skinnable(
         device,
+        vertex,
+        layout,
         &gpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -1000,8 +1002,8 @@ pub(super) fn opaque_material_pipeline(
 #[allow(clippy::too_many_arguments)]
 fn create_layered_transparent_pipeline(
     device: &gpu::Device,
-    layout: &gpu::PipelineLayout,
-    shader: &gpu::ShaderModule,
+    layout: &cor_pipeline::Layout,
+    shader: &cor_pipeline::Shader,
     entry_point: &'static str,
     targets: &[Option<gpu::ColorTargetState>],
     secondary_uv: bool,
@@ -1009,8 +1011,10 @@ fn create_layered_transparent_pipeline(
     label: &'static str,
 ) -> MeshPipelines {
     let buffers = scene_vertex_buffers(secondary_uv);
-    MeshPipelines::lazy(
+    MeshPipelines::skinnable(
         device,
+        shader,
+        layout,
         &gpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -1059,6 +1063,18 @@ impl Renderer {
             >= self.scene_layered_pbr_sampled_texture_requirement()
     }
 
+    pub(super) fn refresh_layered_pipelines(&mut self) {
+        if let Some(old) = self.scene_layered_pbr_resources.take() {
+            self.ensure_scene_layered_pbr_resources();
+            if old.reactive.is_some() {
+                self.ensure_scene_layered_pbr_reactive_resources();
+            }
+            if old.weighted.is_some() {
+                self.ensure_scene_layered_pbr_weighted_resources();
+            }
+        }
+    }
+
     pub(crate) fn ensure_scene_layered_pbr_resources(&mut self) -> bool {
         if self.scene_layered_pbr_resources.is_some() {
             return true;
@@ -1077,9 +1093,9 @@ impl Renderer {
             return false;
         }
         let material_layout = create_layered_material_layout(&self.device);
-        let pipeline_layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let pipeline_layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("scene_layered_pbr_pipeline_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -1088,7 +1104,8 @@ impl Renderer {
                     Some(&self.joint_layout),
                 ],
                 immediate_size: 0,
-            });
+            },
+        );
         let source = |secondary_uv| {
             let source = specialized_scene_shader_source_from(
                 scene_layered_shader_source(SCENE_SHADER, secondary_uv).into(),
@@ -1105,30 +1122,46 @@ impl Renderer {
         let uv1_source = source(true);
         let scalar_prepassed_source = strip_prepassed_discard(&scalar_source);
         let uv1_prepassed_source = strip_prepassed_discard(&uv1_source);
-        let scalar = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let scalar = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(false)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_shader"),
                 source: gpu::ShaderSource::Wgsl(scalar_source.into()),
-            });
-        let scalar_prepassed = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+            },
+        );
+        let scalar_prepassed = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(false)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_prepassed_shader"),
                 source: gpu::ShaderSource::Wgsl(scalar_prepassed_source.into()),
-            });
-        let uv1 = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+            },
+        );
+        let uv1 = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(true)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(uv1_source.into()),
-            });
-        let uv1_prepassed = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+            },
+        );
+        let uv1_prepassed = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(true)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_uv1_prepassed_shader"),
                 source: gpu::ShaderSource::Wgsl(uv1_prepassed_source.into()),
-            });
+            },
+        );
         let modules = LayeredPipelineModules {
             scalar: &scalar,
             scalar_prepassed: &scalar_prepassed,
@@ -1491,15 +1524,15 @@ impl Renderer {
     }
 }
 
-fn layered_pipeline_layout(renderer: &Renderer, label: &'static str) -> gpu::PipelineLayout {
+fn layered_pipeline_layout(renderer: &Renderer, label: &'static str) -> cor_pipeline::Layout {
     let material_layout = &renderer
         .scene_layered_pbr_resources
         .as_ref()
         .expect("layered resources are initialized")
         .material_layout;
-    renderer
-        .device
-        .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+    cor_pipeline::layout(
+        &renderer.device,
+        &gpu::PipelineLayoutDescriptor {
             label: Some(label),
             bind_group_layouts: &[
                 Some(&renderer.uniform_3d_layout),
@@ -1508,7 +1541,8 @@ fn layered_pipeline_layout(renderer: &Renderer, label: &'static str) -> gpu::Pip
                 Some(&renderer.joint_layout),
             ],
             immediate_size: 0,
-        })
+        },
+    )
 }
 
 impl Renderer {
@@ -1528,18 +1562,26 @@ impl Renderer {
             );
             temporal_reactive::scene_transparent_reactive_shader_source(&source)
         };
-        let scalar = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let scalar = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(false)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_reactive_shader"),
                 source: gpu::ShaderSource::Wgsl(source(false).into()),
-            });
-        let uv1 = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+            },
+        );
+        let uv1 = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(true)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_reactive_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(source(true).into()),
-            });
+            },
+        );
         let targets = [
             Some(gpu::ColorTargetState {
                 format: HDR_FORMAT,
@@ -1619,18 +1661,26 @@ impl Renderer {
             );
             scene_weighted_transparency_shader_source(&source)
         };
-        let scalar = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let scalar = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(false)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_weighted_shader"),
                 source: gpu::ShaderSource::Wgsl(source(false).into()),
-            });
-        let uv1 = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+            },
+        );
+        let uv1 = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(true)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_weighted_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(source(true).into()),
-            });
+            },
+        );
         let accumulation_blend = gpu::BlendState {
             color: gpu::BlendComponent {
                 src_factor: gpu::BlendFactor::One,

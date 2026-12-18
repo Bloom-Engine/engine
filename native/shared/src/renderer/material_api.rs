@@ -304,6 +304,11 @@ impl Renderer {
     /// Drain pending hot-reload events and rebuild affected pipelines.
     /// Failures retain the previous live pipeline.
     pub fn poll_material_hot_reload(&mut self) {
+        if !self.material_system.commands.is_empty()
+            || !self.material_system.translucent_commands.is_empty()
+        {
+            return;
+        }
         let pending = self.material_hot_reload.drain_pending();
         for (handle, desc) in pending {
             let source = match std::fs::read_to_string(&desc.path) {
@@ -337,6 +342,7 @@ impl Renderer {
                     {
                         if let Some(slot) = self.material_system.pipelines.get_mut(old_idx) {
                             *slot = Some(pipeline);
+                            self.material_system.reload_caster(&self.device, handle);
                         }
                     }
                     eprintln!("[hot_reload] reloaded {:?} (handle {handle})", desc.path);
@@ -369,7 +375,13 @@ impl Renderer {
             mat4_scale(IDENTITY_MAT4, [scale, scale, scale]),
         );
         let mvp = mat4_multiply(self.current_vp_matrix, model);
-        self.material_system.submit_draw(
+        let Ok(skin) = self.material_figure(material, mesh_handle, mesh_idx, &model, 0) else {
+            return;
+        };
+        let offset = skin
+            .as_ref()
+            .map_or(0, |d| joint_pages::joint_offset_in_page(d.offset) as u32);
+        if let Some(cmd) = self.material_system.submit_draw(
             &self.device,
             &self.joint_buffer,
             material,
@@ -379,8 +391,10 @@ impl Renderer {
             model,
             mvp,
             tint,
-            [0, 0, 0, 0],
-        );
+            [offset, 0, 0, 0],
+        ) {
+            cmd.skin = skin;
+        }
     }
 
     /// [`Self::submit_material_draw`] for one of a cross-fading pair: the
@@ -397,7 +411,14 @@ impl Renderer {
             return;
         };
         let mvp = self.current_vp_matrix;
-        self.material_system.submit_draw(
+        let Ok(skin) = self.material_figure(material, mesh_handle, mesh_idx, &IDENTITY_MAT4, 0)
+        else {
+            return;
+        };
+        let offset = skin
+            .as_ref()
+            .map_or(0, |d| joint_pages::joint_offset_in_page(d.offset) as u32);
+        if let Some(cmd) = self.material_system.submit_draw(
             &self.device,
             &self.joint_buffer,
             material,
@@ -407,8 +428,10 @@ impl Renderer {
             IDENTITY_MAT4,
             mvp,
             [1.0; 4],
-            [0, 0, dissolve.to_bits(), 0],
-        );
+            [offset, 0, dissolve.to_bits(), 0],
+        ) {
+            cmd.skin = skin;
+        }
     }
 
     /// EN-001 — submit an instanced material draw.
@@ -446,7 +469,19 @@ impl Renderer {
         };
         let model = IDENTITY_MAT4;
         let mvp = self.current_vp_matrix;
-        self.material_system.submit_draw_instanced(
+        let Ok(skin) = self.material_figure(
+            material,
+            mesh_handle,
+            mesh_idx,
+            &IDENTITY_MAT4,
+            instance_buffer,
+        ) else {
+            return;
+        };
+        let offset = skin
+            .as_ref()
+            .map_or(0, |d| joint_pages::joint_offset_in_page(d.offset) as u32);
+        if let Some(cmd) = self.material_system.submit_draw_instanced(
             &self.device,
             &self.joint_buffer,
             material,
@@ -458,9 +493,11 @@ impl Renderer {
             model,
             mvp,
             [1.0, 1.0, 1.0, 1.0],
-            [0, 0, 0, 0],
+            [offset, 0, 0, 0],
             keep,
-        );
+        ) {
+            cmd.skin = skin;
+        }
     }
 
     /// Upload instances a worker packed (`material_instancing::pack_instances`).

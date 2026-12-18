@@ -1262,6 +1262,15 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_skin_cor_min_pixels_per_metre(value: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_skin_cor_min_pixels_per_metre", move || {
+                engine()
+                    .renderer
+                    .set_skin_cor_min_pixels_per_metre(value as f32);
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_skin_lod_bias(bias: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_skin_lod_bias", move || {
                 engine().renderer.set_skin_lod_bias(bias as f32);

@@ -683,6 +683,13 @@ pub fn bloom_set_ray_skin_turns(from: f64, every: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_skin_cor_min_pixels_per_metre(value: f64) -> f64 {
+    engine()
+        .renderer
+        .set_skin_cor_min_pixels_per_metre(value as f32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_skin_lod_bias(bias: f64) -> f64 {
     engine().renderer.set_skin_lod_bias(bias as f32);
     1.0

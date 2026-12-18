@@ -4,6 +4,7 @@ import { Color, Rect, Texture } from '../core/types';
 // FFI declarations
 declare function bloom_load_texture(path: number): number;
 declare function bloom_load_texture_rgba8_scratch(width: number, height: number, kind: number): number;
+declare function bloom_update_texture_rgba8_scratch(handle: number, width: number, height: number, kind: number): number;
 declare function bloom_mesh_scratch_reset(): void;
 declare function bloom_mesh_scratch_push_u32(value: number): void;
 declare function bloom_unload_texture(handle: number): void;
@@ -78,6 +79,33 @@ export function createTextureRgba8(
   }
   const id = bloom_load_texture_rgba8_scratch(width, height, kind);
   return { handle: id, width, height };
+}
+
+/**
+ * Rewrite the pixels of a texture made by `createTextureRgba8`, in place: same size and the same
+ * `kind` it was made with (every mip level is built again as at creation). The handle stays, and
+ * whatever draws with it (a material that samples it too) shows the new pixels in the same frame, if
+ * this is called before the draw. Meant for small textures a game changes every frame (a 64 x 64
+ * trample or wind map): each pixel is one scalar FFI call, as for `createTextureRgba8`. Returns false
+ * for another size, an unknown kind or a texture not made this way.
+ */
+export function updateTextureRgba8(
+  texture: Texture,
+  rgba: any,
+  kind: number = TEXTURE_KIND_COLOR,
+): boolean {
+  const texelCount = Math.max(0, Math.floor(texture.width) * Math.floor(texture.height));
+  bloom_mesh_scratch_reset();
+  for (let i = 0; i < texelCount; i++) {
+    const offset = i * 4;
+    bloom_mesh_scratch_push_u32((
+      (rgba[offset] & 255)
+      | ((rgba[offset + 1] & 255) << 8)
+      | ((rgba[offset + 2] & 255) << 16)
+      | ((rgba[offset + 3] & 255) << 24)) >>> 0,
+    );
+  }
+  return bloom_update_texture_rgba8_scratch(texture.handle, texture.width, texture.height, kind) !== 0;
 }
 
 export function unloadTexture(texture: Texture): void {

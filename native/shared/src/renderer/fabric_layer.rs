@@ -1139,9 +1139,9 @@ impl Renderer {
             Level2::Between => blended(&source),
             _ => source,
         };
-        let layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("fabric_material_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -1150,18 +1150,23 @@ impl Renderer {
                     Some(&self.joint_layout),
                 ],
                 immediate_size: 0,
-            });
+            },
+        );
         let code = if prepassed {
             layered_pbr_scene::strip_prepassed_discard(&source)
         } else {
             source.clone()
         };
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let shader = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Fabric(way == Level2::Between)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("fabric_material_shader"),
                 source: gpu::ShaderSource::Wgsl(code.into()),
-            });
+            },
+        );
         layered_pbr_scene::opaque_material_pipeline(
             &self.device,
             &layout,
@@ -1183,7 +1188,7 @@ impl Renderer {
 
 /// A level 2 `source` that mixes level 1 in, by the draw's `misc.z`: it comes to the fragment as
 /// `sheet`, which is a plant's and no skinned draw sets.
-fn blended(source: &str) -> String {
+pub(super) fn blended(source: &str) -> String {
     let source = replace_once(
         source,
         "const FABRIC_BLEND: bool = false;",
@@ -1592,6 +1597,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cor_fabric_passes_the_weave_blend_to_the_fragment() {
+        assert!((fine_at(2.35) - 0.5).abs() < 1e-6);
+        for blend in [false, true] {
+            let code = cor_pipeline::Vertex::Fabric(blend).source();
+            assert_eq!(code.contains("o.sheet = u.misc.z;"), blend);
+            assert_eq!(code.contains("fabric_fine = in.sheet;"), blend);
+        }
+    }
+
+    #[test]
     fn the_fabric_uniform_matches_the_shader() {
         use std::mem::{align_of, offset_of, size_of};
         let source = fabric_shader_source(SCENE_SHADER, false, 2);
@@ -1940,5 +1955,15 @@ mod tests {
         assert_eq!(checked("wool", &flat, &maps), Err(FabricError::Tile));
         let short = FabricMaps { size: 8, ..maps };
         assert_eq!(checked("wool", &wool, &short), Err(FabricError::Maps));
+    }
+}
+
+impl FabricLayer {
+    pub(super) fn reset_pipelines(&mut self) {
+        if let Some(forms) = &mut self.pipelines {
+            for form in forms {
+                form.take();
+            }
+        }
     }
 }

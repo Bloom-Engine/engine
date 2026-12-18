@@ -42,6 +42,44 @@ pub fn bloom_mesh_scratch_push_u32(v: f64) {
     engine().models.mesh_scratch_push_u32(v as u32);
 }
 
+/// Rewrite a texture made by `bloom_load_texture_rgba8_scratch` with the RGBA8 in the scratch (same
+/// size and kind), in place: 1 when written.
+#[wasm_bindgen]
+pub fn bloom_update_texture_rgba8_scratch(handle: f64, width: f64, height: f64, kind: f64) -> f64 {
+    let width = width as u32;
+    let height = height as u32;
+    let Some(texel_count) = width.checked_mul(height).map(|count| count as usize) else {
+        return 0.0;
+    };
+    let bytes = {
+        let eng = engine();
+        if width == 0 || height == 0 || eng.models.scratch_u32s().len() < texel_count {
+            return 0.0;
+        }
+        let bytes = eng.models.scratch_u32s()[..texel_count]
+            .iter()
+            .flat_map(|texel| texel.to_le_bytes())
+            .collect::<Vec<_>>();
+        eng.models.mesh_scratch_reset();
+        bytes
+    };
+    let eng = engine();
+    let renderer_ptr = &mut eng.renderer as *mut bloom_shared::renderer::Renderer;
+    let written = eng.textures.update_texture_rgba8(
+        unsafe { &mut *renderer_ptr },
+        handle,
+        width,
+        height,
+        &bytes,
+        kind as u32,
+    );
+    if written {
+        1.0
+    } else {
+        0.0
+    }
+}
+
 /// Upload one packed little-endian RGBA8 texel per scratch entry. This is the
 /// Web mirror of the native compatibility-texture path; the scalar scratch
 /// ABI avoids passing a typed-array pointer between two WASM modules.

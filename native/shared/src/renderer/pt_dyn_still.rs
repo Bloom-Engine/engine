@@ -7,6 +7,7 @@
 //! - the joint matrices the mesh's vertices point at: the model's palette, which a skinned draw
 //!   copies into `Still::pose` when it is drawn (the frame's joint data is gone by the time the
 //!   rays are built);
+//! - the skinning method, which can change when only the camera moves,
 //! - the model matrix (the rare vertices with no weight);
 //! - the source vertices: the cached mesh's buffer, or an instance's own morphed copy when its
 //!   morph weights are not all zero (`morph.rs`). A morphed copy changes with the weights, which
@@ -35,6 +36,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What a window was last skinned from.
 pub(super) struct StillKey {
+    cor: bool,
     pose: Vec<[[f32; 4]; 4]>,
     model: [[f32; 4]; 4],
     source: gpu::Buffer,
@@ -47,6 +49,7 @@ pub(super) struct StillKey {
 
 /// What a window is to be skinned from this frame (`pose`: start and length in `pose_frame`).
 pub(super) struct Inputs<'a> {
+    pub(super) cor: bool,
     pub(super) pose: (u32, u32),
     pub(super) model: &'a [[f32; 4]; 4],
     pub(super) source: &'a gpu::Buffer,
@@ -99,6 +102,8 @@ fn differs(last: &StillKey, now: &Inputs<'_>, pose: &[[[f32; 4]; 4]]) -> &'stati
         "written"
     } else if last.v_base != now.v_base || last.v_count != now.v_count {
         "window"
+    } else if last.cor != now.cor {
+        "skinning"
     } else if last.model != *now.model {
         "model"
     } else if last.pose.as_slice() != pose {
@@ -125,7 +130,8 @@ pub(super) fn unchanged(last: &StillKey, now: &Inputs<'_>, pose: &[[[f32; 4]; 4]
 /// The window still holds what it was skinned into: same source, megabuffer, place and size, and
 /// no rewrite of the megabuffers since. What a cut window needs to be kept at its last pose.
 fn same_window(last: &StillKey, now: &Inputs<'_>) -> bool {
-    last.written == now.written
+    last.cor == now.cor
+        && last.written == now.written
         && last.v_base == now.v_base
         && last.v_count == now.v_count
         && last.source == *now.source
@@ -403,6 +409,7 @@ impl Still {
                 keys[at] = None;
             } else {
                 let key = keys[at].get_or_insert_with(|| StillKey {
+                    cor: now.cor,
                     pose: Vec::new(),
                     model: *now.model,
                     source: now.source.clone(),
@@ -413,6 +420,7 @@ impl Still {
                 });
                 key.pose.clear();
                 key.pose.extend_from_slice(pose);
+                key.cor = now.cor;
                 key.model = *now.model;
                 key.source = now.source.clone();
                 key.geometry = now.geometry.clone();
