@@ -412,6 +412,17 @@ See `scripts/export_mixamo_glb.py` for full documentation.
 Set `skins[i].extras.bloomCenterOfRotation` to the boolean `true` in glTF to opt in a skin.
 Omit the flag or set it to `false` to keep ordinary linear blend skinning.
 
+By default only level 0, the finest level, uses CoR. A figure without
+`extras.skin_lod` has just that level. Set `skins[i].extras.bloomCenterOfRotationLevels`
+to an integer N of at least 1 to use CoR on the N finest levels. For example, 2
+selects levels 0 and 1. An invalid count falls back to 1. Shared base primitives
+keep their centres across switches. Skipping uploads does not renumber levels.
+
+Coarser replacement meshes and `_ray_proxy` primitives use LBS. The cooker and
+loader skip their centres, and the renderer allocates no centre buffer for them.
+During a cross-fade each level uses its own skinning method. Rays keep the finest
+uploaded level unless a ray proxy replaces it.
+
 ```sh
 bloom-cook cor character.glb character-cor.glb
 ```
@@ -419,7 +430,7 @@ bloom-cook cor character.glb character-cor.glb
 Add `--all-skins` to set the flag on every skin. The cooker writes
 `_BLOOM_COR_CENTER` on each selected skinned primitive, one bind-space
 `VEC3` of 32-bit floats per source vertex. It computes centres across material
-boundaries within each mesh. Separate LOD and ray proxy meshes get their own centres.
+boundaries within each selected mesh.
 The cooker accepts an embedded first buffer and additional inline data URIs.
 It rejects external buffers and non-regular output paths.
 For multi-joint vertices with negligible similarity, the cooker lists their indices
@@ -452,7 +463,8 @@ joint scales selects LBS for that vertex. Scale and orthogonality checks use a
 relative tolerance of 0.0001. Current and previous poses qualify independently.
 Uniform placement scales such as 0.01 are supported.
 
-Raster, shadows and the ray skin dispatch evaluate the pose inline. For a
+Raster, shadows and the ray skin dispatch evaluate the pose inline.
+`drawModelWithMaterial` shares one pose across its per-mesh calls for a CoR figure. For a
 multi-material figure, wrap the draws in `beginMaterialFigure(model)` and
 `endMaterialFigure(model)`. The first skinned `drawModel` or weighted material
 draw that reaches `world_position_from_skinned` takes the pose for the entire

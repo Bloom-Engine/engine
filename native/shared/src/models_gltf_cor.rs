@@ -1,5 +1,5 @@
 //! Keep centres in file vertex order until each placement has its final vertices.
-use super::{bake, primitive, skeleton, MeshData, ModelPrimitiveSource};
+use super::{bake, primitive, skeleton, skin_lod, MeshData, ModelPrimitiveSource};
 use crate::models_cor::{self, Centers, Mesh, Vertex};
 use gltf::Semantic;
 use std::borrow::Cow;
@@ -11,31 +11,44 @@ thread_local! {
     pub(super) static FALLBACKS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
 }
 
-fn enabled(skin: &gltf::Skin<'_>) -> bool {
-    let Some(raw) = skin.extras() else {
-        return false;
-    };
-    if !raw.get().contains("bloomCenterOfRotation") && !raw.get().contains('\\') {
-        return false;
-    }
-    let Ok(extras) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
-        return false;
-    };
-    match extras.get("bloomCenterOfRotation") {
-        Some(serde_json::Value::Bool(flag)) => *flag,
-        None => false,
-        _ => {
+fn level_count(skin: &gltf::Skin<'_>, all: bool) -> usize {
+    let extras = skin
+        .extras()
+        .as_ref()
+        .filter(|raw| raw.get().contains("bloomCenterOfRotation") || raw.get().contains('\\'))
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
+        .unwrap_or_default();
+    if !all && extras["bloomCenterOfRotation"] != true {
+        if extras
+            .get("bloomCenterOfRotation")
+            .is_some_and(|v| !v.is_boolean())
+        {
             log::warn!(
                 "skin {}: bloomCenterOfRotation must be a boolean",
                 skin.index()
             );
-            false
         }
+        return 0;
+    }
+    match extras.get("bloomCenterOfRotationLevels") {
+        None => 1,
+        Some(value) => match value.as_u64() {
+            Some(n) if n > 0 => usize::try_from(n).unwrap_or(usize::MAX),
+            _ => {
+                log::warn!(
+                    "skin {}: bloomCenterOfRotationLevels must be a positive integer",
+                    skin.index()
+                );
+                1
+            }
+        },
     }
 }
 
 fn skinned(p: &gltf::Primitive<'_>) -> bool {
-    p.get(&Semantic::Joints(0)).is_some() && p.get(&Semantic::Weights(0)).is_some()
+    p.material().name() != Some(crate::renderer::RAY_PROXY_MATERIAL)
+        && p.get(&Semantic::Joints(0)).is_some()
+        && p.get(&Semantic::Weights(0)).is_some()
 }
 
 fn indices<'a, 'b, F>(
@@ -118,6 +131,9 @@ fn compute(
             }
         }
     }
+    if ranges.is_empty() {
+        return Some(Vec::new());
+    }
     let solved = if cook {
         Arc::new(models_cor::solve(&input))
     } else {
@@ -158,14 +174,9 @@ fn compute(
 
 /// Solve in source order so the cooker can append attributes without rewriting geometry.
 pub fn cook_cor(gltf: &gltf::Gltf, bin: &[u8], all: bool) -> Result<Vec<CorPrimitive>, String> {
-    let selected: HashSet<_> = gltf
-        .nodes()
-        .filter_map(|node| {
-            let skin = node.skin()?;
-            (all || enabled(&skin)).then_some(node.mesh()?.index())
-        })
-        .collect();
-    if selected.is_empty() {
+    let levels = skin_lod::levels(gltf, None).ok_or("invalid extras.skin_lod")?;
+    let selected = Skins::new(gltf, &levels, all);
+    if selected.0.is_empty() {
         return Ok(Vec::new());
     }
     if !matches!(
@@ -177,7 +188,7 @@ pub fn cook_cor(gltf: &gltf::Gltf, bin: &[u8], all: bool) -> Result<Vec<CorPrimi
     let buffers = super::take_buffers(&mut gltf.clone(), Some(bin), None, None, true)
         .ok_or("CoR cooking requires embedded or inline buffers")?;
     let mut result = Vec::new();
-    for mesh in gltf.meshes().filter(|m| selected.contains(&m.index())) {
+    for mesh in gltf.meshes().filter(|m| selected.uses_mesh(m.index())) {
         let streams = compute(&mesh, &buffers, true, &AtomicBool::new(false))
             .ok_or_else(|| format!("invalid skin data in mesh {}", mesh.index()))?;
         result.extend(streams);
@@ -253,19 +264,31 @@ fn streams(
     Some(streams)
 }
 
-pub(super) struct Skins(HashSet<usize>);
+// A mesh can be placed with more than one skin.
+pub(super) struct Skins(HashMap<usize, HashSet<usize>>);
 
 impl Skins {
-    pub(super) fn new(gltf: &gltf::Gltf) -> Self {
-        Self(gltf.skins().filter(enabled).map(|s| s.index()).collect())
+    pub(super) fn new(gltf: &gltf::Gltf, levels: &skin_lod::Levels, all: bool) -> Self {
+        let counts: Vec<_> = gltf.skins().map(|s| level_count(&s, all)).collect();
+        let mut selected = HashMap::<usize, HashSet<usize>>::new();
+        if counts.iter().any(|&count| count > 0) {
+            for node in gltf.nodes() {
+                let (Some(mesh), Some(skin)) = (node.mesh(), node.skin()) else {
+                    continue;
+                };
+                if levels.mesh_level(mesh.index()) < counts[skin.index()] {
+                    selected
+                        .entry(mesh.index())
+                        .or_default()
+                        .insert(skin.index());
+                }
+            }
+        }
+        Self(selected)
     }
 
-    pub(super) fn uses_mesh(&self, gltf: &gltf::Gltf, mesh: usize) -> bool {
-        !self.0.is_empty()
-            && gltf.nodes().any(|n| {
-                n.mesh().is_some_and(|m| m.index() == mesh)
-                    && n.skin().is_some_and(|s| self.0.contains(&s.index()))
-            })
+    pub(super) fn uses_mesh(&self, mesh: usize) -> bool {
+        self.0.contains_key(&mesh)
     }
 
     pub(super) fn attach(
@@ -278,8 +301,7 @@ impl Skins {
         scale: f32,
         cancel: &AtomicBool,
     ) -> Option<()> {
-        let flags = &self.0;
-        if flags.is_empty() {
+        if self.0.is_empty() {
             return Some(());
         }
         let nodes: Vec<_> = gltf.nodes().map(|n| n.skin().map(|s| s.index())).collect();
@@ -298,6 +320,9 @@ impl Skins {
         }
         for mesh in gltf.meshes() {
             let m = mesh.index();
+            let Some(flags) = self.0.get(&m) else {
+                continue;
+            };
             let instances = &by_mesh[m];
             if !instances.iter().any(|(_, _, s)| flags.contains(s)) {
                 continue;

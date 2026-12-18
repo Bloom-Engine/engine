@@ -14040,14 +14040,17 @@ impl Renderer {
                 let strands =
                     strand_rows.map(|rows| strand_light::StrandMesh::new(&self.device, rows));
                 let cor = mesh.vertices.cor.as_ref().and_then(|_| {
-                    let stream = cor_skin::upload(&self.device, &mesh.vertices)?;
-                    if self.cor.is_none() {
-                        self.cor = Some(Default::default());
-                        if !self.material_system.centers_enabled {
-                            self.enable_center_pipelines();
-                        }
+                    if profile_name.as_deref() == Some(RAY_PROXY_MATERIAL) {
+                        return None;
                     }
-                    self.cor.as_mut().unwrap().models.insert(handle_bits);
+                    let stream = cor_skin::upload(&self.device, &mesh.vertices)?;
+                    self.cor
+                        .get_or_insert_with(Default::default)
+                        .models
+                        .insert(handle_bits);
+                    if !self.material_system.centers_enabled {
+                        self.enable_center_pipelines();
+                    }
                     Some(stream)
                 });
                 GpuMesh {

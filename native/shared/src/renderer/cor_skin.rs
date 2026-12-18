@@ -166,6 +166,12 @@ impl Renderer {
             return;
         }
         for &(handle, start, end) in &state.figures {
+            let Some(Some(meshes)) = self.model_gpu_cache.get_mut(&handle) else {
+                continue;
+            };
+            if !meshes.iter().any(|mesh| mesh.cor.is_some()) {
+                continue;
+            }
             let page = start / JOINTS_PER_PAGE;
             let rotations = state.pages.entry(page).or_insert_with(|| {
                 self.device.create_buffer(&gpu::BufferDescriptor {
@@ -195,9 +201,6 @@ impl Renderer {
                     bytemuck::cast_slice(scratch),
                 );
             }
-            let Some(Some(meshes)) = self.model_gpu_cache.get_mut(&handle) else {
-                continue;
-            };
             let layout = state
                 .layout
                 .get_or_insert_with(|| joint_layout(&self.device, true));
@@ -396,31 +399,28 @@ impl Renderer {
         &mut self,
         material: u32,
         handle: u64,
-        indices: std::ops::Range<usize>,
+        index: usize,
         model: &Matrix,
         instances: u32,
-        whole: bool,
     ) -> Result<Option<(Figure, Option<model_cache::Box3>)>, ()> {
         if !self.has_centers(handle) {
             return Ok(None);
         }
         let meshes = self.model_gpu_cache[&handle].as_ref().unwrap();
         let count = meshes.len();
-        let parts = meshes.get(indices.clone()).ok_or(())?;
+        let mesh = meshes.get(index).ok_or(())?;
         let scope = self.cor.as_mut().unwrap().scopes.entry(handle).or_default();
         // An ordinary ascending primitive loop is one figure too.
         if !scope.explicit {
             scope.tile = None;
-            if whole
-                || !scope.last.is_some_and(|(last, buffer, placement)| {
-                    last < indices.start && buffer == instances && placement == *model
-                })
-            {
+            if !scope.last.is_some_and(|(last, buffer, placement)| {
+                last < index && buffer == instances && placement == *model
+            }) {
                 scope.pose = None;
             }
-            scope.last = (!whole).then_some((indices.start, instances, *model));
+            scope.last = Some((index, instances, *model));
         }
-        if parts.iter().all(|m| m.joint_bounds.is_empty()) {
+        if mesh.joint_bounds.is_empty() {
             return Ok(None);
         }
         let pipeline = self

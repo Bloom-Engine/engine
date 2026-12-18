@@ -547,3 +547,44 @@ fn draw_dissolve_clamps_script_numbers_before_narrowing() {
         assert_eq!(r.immediate_dissolve, expected);
     }
 }
+
+#[test]
+fn cor_skin_lod_fade_shares_pose_and_switches_shadow_at_midpoint() {
+    let Some(mut r) = renderer() else { return };
+    r.hw_rt_enabled = true;
+    r.ray_scene_allowed = true;
+    r.ssgi_enabled = true;
+    for n in [1, 2] {
+        let bytes = crate::models::edit_skin_lod_glb(Some(true), |doc| {
+            doc["skins"][0]["extras"] = serde_json::json!({"bloomCenterOfRotation":true});
+            if n == 2 {
+                doc["skins"][0]["extras"]["bloomCenterOfRotationLevels"] = 2.into();
+            }
+        });
+        let model = load_gltf_staged(&bytes).unwrap().model;
+        let h = n as u64;
+        assert!(r.cache_model_data(h, &model));
+        let meshes = r.model_gpu_cache[&h].as_ref().unwrap();
+        assert!(meshes[1].cor.is_some());
+        assert_eq!(meshes[6].cor.is_some(), n == 2);
+        assert!(meshes[7].cor.is_none());
+        let start = 2. * n as f64;
+        r.begin_skin_lod_frame(start);
+        let base = draw(&mut r, h, 12, 2.);
+        for (dt, t) in [(0., 0.), (0.0625, 0.25), (0.125, 0.5), (0.1875, 0.75)] {
+            r.begin_skin_lod_frame(start + 1. + dt);
+            assert_eq!(draw(&mut r, h, 12, 7.), [0, 1, 2, 3, 4, 5, 6, 8]);
+            assert_eq!(rays(&r), base);
+            for cmd in &r.model_draw_commands {
+                let (d, casts) = match cmd.mesh_idx {
+                    0 | 3 | 8 => (0., true),
+                    6 => (1. - t, t >= 0.5),
+                    _ => (-t, t < 0.5),
+                };
+                assert_eq!(cmd.cor, cmd.mesh_idx < 6 || (cmd.mesh_idx == 6 && n == 2));
+                assert_eq!(uniform(&r, cmd.uniform_slot).fade, [d, 0., 0., 0.]);
+                assert_eq!(cmd.cast_shadow, casts);
+            }
+        }
+    }
+}

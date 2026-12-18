@@ -152,17 +152,27 @@ impl Renderer {
         let mut lod = CachedLod::new(&model.skin_lod, self.skin_lod.first);
         let mut meshes = Vec::new();
         let mut transforms = Vec::new();
+        let mut skipped_centers = false;
         for index in indices {
             let mesh = model.meshes[index].as_ref();
             if lod.include(index, model.skin_lod.placements[index], mesh) {
                 meshes.push(mesh);
                 transforms.push(model.mesh_transform(index));
+            } else {
+                skipped_centers |= mesh.vertices.cor.is_some();
             }
         }
         if meshes.is_empty() {
             return false;
         }
         self.upload_model_meshes(handle, &meshes, &transforms, true);
+        // Keep one pose per figure even when only linear levels are resident.
+        if skipped_centers {
+            self.cor
+                .get_or_insert_with(Default::default)
+                .models
+                .insert(handle);
+        }
         self.skin_lod
             .models
             .insert(handle, std::sync::Arc::new(lod));

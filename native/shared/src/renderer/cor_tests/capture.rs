@@ -134,13 +134,13 @@ pub(super) struct Ray {
 }
 
 pub(super) fn ray(r: &Renderer, cor: bool, count: u32) -> Ray {
-    let (layout, pipeline) = pt_dynamic_skin::skin_pipeline(&r.device, cor);
     let cmd = &r.model_draw_commands[0];
     let index = r
         .pt_dynamic_draws
         .first()
         .map_or(cmd.mesh_idx, |d| d.mesh_idx);
     let m = &r.model_gpu_cache[&handle(cor)].as_ref().unwrap()[index];
+    let (layout, pipeline) = pt_dynamic_skin::skin_pipeline(&r.device, m.cor.is_some());
     let src = r
         .morph
         .vertex_buffer(handle(cor), cmd.joint_offset, index)
@@ -611,7 +611,7 @@ fn cor_mixed_frame_and_material_helper() {
 }
 
 #[test]
-fn cor_lod_and_proxy_use_their_own_centers() {
+fn cor_widened_levels_keep_centers_but_ray_proxies_are_linear() {
     use crate::models::{ModelData, SkinLod, SkinLodPlacement::Only};
     let Some(mut r) = renderer(false) else { return };
     let mut proxy = cylinder(16, 9);
@@ -666,13 +666,18 @@ fn cor_lod_and_proxy_use_their_own_centers() {
                     &r.gpu_driven,
                 );
             }
-            let expected = reference(&model.meshes[index], 1, 170., true);
+            let uploaded = &r.model_gpu_cache[&handle(true)].as_ref().unwrap()[index];
+            assert_eq!(uploaded.cor.is_some(), !use_proxy);
+            let expected = reference(&model.meshes[index], 1, 170., !use_proxy);
             let ray = ray_vertices(&r, true, expected.len() as u32);
             compare(
                 &ray.iter().map(|v| v.position).collect::<Vec<_>>(),
                 &expected,
             );
-            let middle = ray[ray.len() / 2 - if use_proxy { 8 } else { 24 }];
+            if use_proxy {
+                continue;
+            }
+            let middle = ray[ray.len() / 2 - 24];
             let rot = rotation(1, 85.);
             compare(&[middle.normal], &[transform(&rot, [1., 0., 0.])]);
             compare(
@@ -780,7 +785,9 @@ fn cor_material_figure_shares_mixed_pose_and_page() {
     r.set_joint_matrices(&b);
     r.stage_morph_weights(11, &[0.]);
     for _ in 0..2 {
-        r.submit_material_draw(mat, 7, usize::MAX, [0.; 3], 1., [1.; 4]);
+        for i in 0..3 {
+            r.submit_material_draw(mat, 7, i, [0.; 3], 1., [1.; 4]);
+        }
     }
     assert_eq!(&r.frame_joint_data_prev[1024..], &[a, b].concat());
     assert_eq!(&r.frame_joint_data[1024..], &[a, b].concat());
@@ -1104,7 +1111,9 @@ fn cor_rigid_accessory_keeps_packed_layout_and_bounds() {
     let mat = r.compile_material(SKIN_MATERIAL).unwrap();
     r.begin_frame();
     r.set_joint_matrices(&[IDENTITY_MAT4; 2]);
-    r.submit_material_draw(mat, 3, usize::MAX, [2., 0., 0.], 1., [1.; 4]);
+    for i in 0..3 {
+        r.submit_material_draw(mat, 3, i, [2., 0., 0.], 1., [1.; 4]);
+    }
     r.flush_joint_matrices();
     let commands = &r.material_system.commands;
     assert!(commands[0].skin.is_none());
@@ -1211,4 +1220,45 @@ fn cor_masked_shadow_discards_transparent_half() {
             at(48)
         );
     }
+}
+
+#[test]
+fn cor_omitted_fine_level_keeps_material_pose_without_center_buffers() {
+    let Some(mut r) = renderer(false) else { return };
+    let bytes = crate::models::edit_skin_lod_glb(Some(true), |doc| {
+        doc["skins"][0]["extras"] = serde_json::json!({"bloomCenterOfRotation":true});
+        doc["nodes"][0]["extras"]["skin_lod"][0]["replaces"] = serde_json::json!([[0, 0], [0, 1]]);
+        doc["meshes"].as_array_mut().unwrap().truncate(3);
+    });
+    let model = crate::models::load_gltf_staged(&bytes).unwrap().model;
+    r.set_skin_lod_first(1);
+    assert!(r.cache_model_data(7, &model));
+    assert!(r.model_gpu_cache[&7]
+        .as_ref()
+        .unwrap()
+        .iter()
+        .all(|m| m.cor.is_none()));
+    let mat = r.compile_material(SKIN_MATERIAL).unwrap();
+    r.begin_frame();
+    for _ in 0..2 {
+        r.set_joint_matrices(&[IDENTITY_MAT4]);
+    }
+    for _ in 0..2 {
+        for i in 0..model.meshes.len() {
+            r.submit_material_draw(mat, 7, i, [0.; 3], 1., [1.; 4]);
+        }
+    }
+    assert!(r.pending_skin_groups.is_empty());
+    r.flush_joint_matrices();
+    assert!(r.cor.as_ref().unwrap().pages.is_empty());
+    let slots = &r.material_system.per_draw_scratch;
+    assert_eq!(
+        slots
+            .iter()
+            .map(|s| s.uniforms.skin_info[0])
+            .collect::<Vec<_>>(),
+        [0, 0, 1, 1]
+    );
+    cache(&mut r, &cylinder(8, 5), true);
+    assert!(r.material_system.centers_enabled);
 }

@@ -20,7 +20,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
-struct Levels {
+pub(super) struct Levels {
     thresholds: Vec<f32>,
     meshes: HashMap<u32, usize>,
     replaces: HashSet<(u32, u32)>,
@@ -95,11 +95,7 @@ impl Levels {
     }
 }
 
-pub(super) fn placements(
-    gltf: &gltf::Gltf,
-    sources: &[Option<ModelPrimitiveSource>],
-    label: Option<&str>,
-) -> Option<SkinLod> {
+pub(super) fn levels(gltf: &gltf::Gltf, label: Option<&str>) -> Option<Levels> {
     let mut levels = Levels::default();
     let count = gltf.meshes().count();
     if let Some(scene) = gltf.default_scene().or_else(|| gltf.scenes().next()) {
@@ -110,6 +106,21 @@ pub(super) fn placements(
             }
         }
     }
+    Some(levels)
+}
+
+impl Levels {
+    pub(super) fn mesh_level(&self, mesh: usize) -> usize {
+        self.meshes.get(&(mesh as u32)).copied().unwrap_or(0)
+    }
+}
+
+pub(super) fn placements(
+    mut levels: Levels,
+    gltf: &gltf::Gltf,
+    sources: &[Option<ModelPrimitiveSource>],
+    label: Option<&str>,
+) -> Option<SkinLod> {
     if levels.thresholds.is_empty() {
         return Some(SkinLod::default());
     }

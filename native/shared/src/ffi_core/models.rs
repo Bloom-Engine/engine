@@ -788,7 +788,7 @@ macro_rules! __bloom_ffi_models {
                 eng.renderer.submit_material_draw(
                     material as u32,
                     handle_bits,
-                    if mesh_idx == -1.0 { usize::MAX } else { mesh_idx as usize },
+                    mesh_idx as usize,
                     [x as f32, y as f32, z as f32],
                     scale as f32,
                     [(r / 255.0) as f32, (g / 255.0) as f32, (b / 255.0) as f32, (a / 255.0) as f32],

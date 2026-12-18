@@ -57,6 +57,14 @@ fn cook(data: &[u8], all: bool) -> Result<(Vec<u8>, usize), String> {
     if !changed && count == 0 {
         return Ok((data.to_vec(), 0));
     }
+    // A recook can narrow the set of levels that carry centres.
+    for mesh in root["meshes"].as_array_mut().into_iter().flatten() {
+        for p in mesh["primitives"].as_array_mut().into_iter().flatten() {
+            if let Some(attrs) = p["attributes"].as_object_mut() {
+                attrs.remove("_BLOOM_COR_CENTER");
+            }
+        }
+    }
     let mut out = bin.to_vec();
     out.resize(out.len().next_multiple_of(4), 0);
     for stream in streams {
@@ -126,6 +134,44 @@ mod tests {
             "scenes":[{"nodes":[0,1,2]}]
         });
         assemble_glb(&root, &bin, b"\x04\0\0\0TESTabcd").unwrap()
+    }
+
+    #[test]
+    fn cor_only_cooks_the_requested_levels_and_skips_proxies() {
+        for (flag, levels, expected) in [(true, None, 1), (true, Some(2), 2), (false, Some(2), 2)] {
+            let bytes = fixture(flag);
+            let (mut doc, bin, other) = split_glb(&bytes).unwrap();
+            let part = doc["meshes"][0]["primitives"][0].clone();
+            doc["materials"] = json!([{"name":"_ray_proxy"}]);
+            doc["meshes"][0]["primitives"][1]["material"] = json!(0);
+            doc["meshes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"primitives":[part]}));
+            doc["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"mesh":1,"skin":0}));
+            doc["scenes"][0]["nodes"] = json!([0, 1, 2, 3]);
+            doc["nodes"][2]["extras"]["skin_lod"] = json!([
+                {"mesh":1,"from_m":5,"picture_px":100,"vfov_deg":90,"replaces":[[0,0]]}
+            ]);
+            if let Some(n) = levels {
+                doc["skins"][0]["extras"]["bloomCenterOfRotationLevels"] = json!(n);
+            }
+            let (out, count) = cook(&assemble_glb(&doc, bin, &other).unwrap(), !flag).unwrap();
+            assert_eq!(count, expected);
+            let (root, _, _) = split_glb(&out).unwrap();
+            let model = load_gltf_staged(&out).unwrap().model;
+            for (i, (m, p, enabled)) in [(0, 0, true), (0, 1, false), (1, 0, expected == 2)]
+                .into_iter()
+                .enumerate()
+            {
+                let attrs = &root["meshes"][m]["primitives"][p]["attributes"];
+                assert_eq!(attrs.get("_BLOOM_COR_CENTER").is_some(), enabled);
+                assert_eq!(model.meshes[i].vertices.cor.is_some(), enabled);
+            }
+        }
     }
 
     #[test]

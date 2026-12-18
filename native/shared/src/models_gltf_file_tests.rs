@@ -872,3 +872,48 @@ fn cor_external_buffer_changes_invalidate_centers() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn cor_levels_gate_stored_and_computed_centers() {
+    use serde_json::json;
+    for (levels, count) in [
+        (None, 1),
+        (Some(json!(2)), 2),
+        (Some(json!(0)), 1),
+        (Some(json!(1.5)), 1),
+        (Some(json!("2")), 1),
+    ] {
+        let bytes = edit_skin_lod_glb(Some(true), |doc| {
+            let extras = &mut doc["skins"][0]["extras"];
+            *extras = json!({"bloomCenterOfRotation":true});
+            if let Some(n) = levels {
+                extras["bloomCenterOfRotationLevels"] = n;
+            }
+            // A stream left by an earlier cook must not opt in a coarse level.
+            let p = &mut doc["meshes"][2]["primitives"][0]["attributes"];
+            p["_BLOOM_COR_CENTER"] = p["POSITION"].clone();
+        });
+        cor::FALLBACKS.set(0);
+        for model in loaded(&bytes) {
+            for (i, mesh) in model.meshes.iter().enumerate() {
+                assert_eq!(
+                    mesh.vertices.cor.is_some(),
+                    i < 6 || (i == 6 && count == 2),
+                    "mesh {i}"
+                );
+            }
+        }
+        assert_eq!(cor::FALLBACKS.get(), 2 * count);
+    }
+    let bytes = edit_skin_lod_glb(None, |doc| {
+        doc["skins"][0]["extras"] = json!({"bloomCenterOfRotation":true});
+        doc["materials"][2]["name"] = json!("_ray_proxy");
+    });
+    cor::FALLBACKS.set(0);
+    for model in loaded(&bytes) {
+        assert!(model.meshes[0].vertices.cor.is_some());
+        assert!(model.meshes[6].vertices.cor.is_none());
+        assert!(model.meshes[7].vertices.cor.is_some());
+    }
+    assert_eq!(cor::FALLBACKS.get(), 4);
+}

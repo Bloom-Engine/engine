@@ -1176,14 +1176,15 @@ export function drawMeshWithMaterial(
 }
 
 /// Draw every primitive of a multi-mesh GLB with the same material.
-/// Send the whole figure so its primitives share one queued pose.
+/// Convenience wrapper around `drawMeshWithMaterial` that loops
+/// 0..mesh.meshCount internally.
 export function drawModelWithMaterial(
   material: number, mesh: Model,
   position: Vec3, scale: number, tint: Color,
 ): void {
-  if (mesh.meshCount > 0) {
+  for (let i = 0; i < mesh.meshCount; i = i + 1) {
     bloom_draw_material(
-      material, mesh.handle, -1,
+      material, mesh.handle, i,
       position.x, position.y, position.z, scale,
       tint.r, tint.g, tint.b, tint.a,
     );

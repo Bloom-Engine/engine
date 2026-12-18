@@ -367,57 +367,34 @@ impl Renderer {
         scale: f32,
         tint: [f32; 4],
     ) {
-        let indices = if mesh_idx == usize::MAX {
-            // The whole-model FFI call is one pose, including any linear primitives.
-            let count = self
-                .model_gpu_cache
-                .get(&mesh_handle)
-                .and_then(Option::as_ref)
-                .map_or(0, Vec::len);
-            0..count
-        } else {
-            let Some(i) = self.skin_lod.cached_index(mesh_handle, mesh_idx) else {
-                return;
-            };
-            i..i.saturating_add(1)
-        };
-        if indices.is_empty() {
+        let Some(mesh_idx) = self.skin_lod.cached_index(mesh_handle, mesh_idx) else {
             return;
-        }
+        };
         let model = mat4_multiply(
             mat4_translate(IDENTITY_MAT4, position),
             mat4_scale(IDENTITY_MAT4, [scale, scale, scale]),
         );
         let mvp = mat4_multiply(self.current_vp_matrix, model);
-        let Ok(figure) = self.material_figure(
-            material,
-            mesh_handle,
-            indices.clone(),
-            &model,
-            0,
-            mesh_idx == usize::MAX,
-        ) else {
+        let Ok(figure) = self.material_figure(material, mesh_handle, mesh_idx, &model, 0) else {
             return;
         };
-        for mesh_idx in indices {
-            let skin = self.material_skin(material, mesh_handle, mesh_idx, figure);
-            let offset = skin
-                .as_ref()
-                .map_or(0, |d| joint_pages::joint_offset_in_page(d.offset) as u32);
-            if let Some(cmd) = self.material_system.submit_draw(
-                &self.device,
-                &self.joint_buffer,
-                material,
-                mesh_handle,
-                mesh_idx,
-                mvp,
-                model,
-                mvp,
-                tint,
-                [offset, 0, 0, 0],
-            ) {
-                cmd.skin = skin;
-            }
+        let skin = self.material_skin(material, mesh_handle, mesh_idx, figure);
+        let offset = skin
+            .as_ref()
+            .map_or(0, |d| joint_pages::joint_offset_in_page(d.offset) as u32);
+        if let Some(cmd) = self.material_system.submit_draw(
+            &self.device,
+            &self.joint_buffer,
+            material,
+            mesh_handle,
+            mesh_idx,
+            mvp,
+            model,
+            mvp,
+            tint,
+            [offset, 0, 0, 0],
+        ) {
+            cmd.skin = skin;
         }
     }
 
@@ -435,14 +412,8 @@ impl Renderer {
             return;
         };
         let mvp = self.current_vp_matrix;
-        let Ok(figure) = self.material_figure(
-            material,
-            mesh_handle,
-            mesh_idx..mesh_idx.saturating_add(1),
-            &IDENTITY_MAT4,
-            0,
-            false,
-        ) else {
+        let Ok(figure) = self.material_figure(material, mesh_handle, mesh_idx, &IDENTITY_MAT4, 0)
+        else {
             return;
         };
         let skin = self.material_skin(material, mesh_handle, mesh_idx, figure);
@@ -503,10 +474,9 @@ impl Renderer {
         let Ok(figure) = self.material_figure(
             material,
             mesh_handle,
-            mesh_idx..mesh_idx.saturating_add(1),
+            mesh_idx,
             &IDENTITY_MAT4,
             instance_buffer,
-            false,
         ) else {
             return;
         };

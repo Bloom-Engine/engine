@@ -853,7 +853,7 @@ fn cor_sync_and_staged_keep_the_same_lod_centers() {
     let staged = crate::models::load_gltf_staged(&bytes).unwrap().model;
     assert_eq!(staged.meshes.len(), 9);
     for (i, a) in staged.meshes.iter().enumerate() {
-        if i == 8 {
+        if i >= 6 {
             assert!(a.vertices.cor.is_none());
         } else {
             let c = a.vertices.cor.as_ref().unwrap();
