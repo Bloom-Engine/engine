@@ -77,7 +77,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     }
     lit += bounce_irradiance(in.world_pos, n) * light_diffuse;
     let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);
-    let direct_shadow = mix(0.03, 1.0, shadow_factor);
+    let direct_shadow = mix(lighting.point_light_count.y, 1.0, shadow_factor);   // (set_sun_shadow_floor)
     let legacy_dir = normalize(lighting.light_dir.xyz);
     if (alpha_cutoff > 0.0 && strand_strength == 0.0) {
         // A cut-out: Lambert on the sun's side, a leaf's transmission from the other (as core.rs).
