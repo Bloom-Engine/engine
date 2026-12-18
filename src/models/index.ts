@@ -463,23 +463,27 @@ export function setDrawLocalShadowCasting(on: boolean): boolean {
 }
 
 /**
- * Set the dissolve for all following `drawModel`, `drawModelRotated` and static
- * `drawModelTransform` calls until changed or reset to 0 (solid) at frame start.
- * Bloom clamps finite values to [-1, 1] and rounds to the nearest 1/32,
- * as it does for scene nodes. Non-finite values become 0.
+ * Dissolve subsequent skinned `drawModel` and `drawModelRotated` calls until
+ * changed or reset to 0 (solid) at frame start. Bloom clamps finite values
+ * to [-1, 1] and rounds to the nearest 1/32. Non-finite values become 0.
  *
- * As d falls from 1 to 0, draw the incoming level with d and the outgoing
- * level with d - 1. Together they cover every shared pixel exactly once.
- * The pattern moves each frame so the temporal filter can blend the levels.
+ * As d falls from 1 to 0, round once so the two skinned models cover each
+ * shared pixel exactly once. Rounding separately can leave gaps at ties.
  *
- *   setDrawDissolve(d);      drawModelRotated(near, p, s, yaw, tint);
- *   setDrawDissolve(d - 1);  drawModelRotated(far, p, s, yaw, tint);
+ *   const q = Math.round(d * 32) / 32;
+ *   setDrawDissolve(q);
+ *   drawModel(incoming, position, scale, tint);
+ *   setDrawDissolve(q - 1);
+ *   drawModel(outgoing, position, scale, tint);
  *   setDrawDissolve(0);
  *
- * Static draws use `misc.x` and keep their full shadows. Skinned draws use
- * `fade.y` alongside the automatic level fade in `fade.x`. Either can discard
- * a pixel. Skinned sun and lamp shadows disappear at -1 and 1 after rounding.
- * Rays ignore both fades.
+ * Static draws, including `drawModelTransform`, carry the value in `misc.x`.
+ * The usual desktop opaque depth prepass can keep them fully visible even
+ * at -1 or 1. Static shadows stay whole.
+ *
+ * Skinned draws use `fade.y` alongside the automatic level fade in `fade.x`.
+ * Either can discard a pixel. Skinned sun and lamp shadows disappear at -1
+ * and 1 after rounding. Rays ignore both fades.
  *
  * Returns false when the renderer did not apply it.
  */

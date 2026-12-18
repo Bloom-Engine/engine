@@ -7,12 +7,21 @@ use std::{collections::HashMap, sync::Arc};
 // The prepass shows both sides. Keep them visible when a fade writes its own depth.
 pub(super) fn scene_pipelines(
     device: &gpu::Device,
+    source: &str,
     desc: &gpu::RenderPipelineDescriptor<'_>,
 ) -> ((LeafPipelines, LeafPipelines), [LeafPipelines; 2]) {
     let ordinary = super::surface_profile::variants(device, desc, LeafPipelines::lazy);
     let mut fade = desc.clone();
     fade.label = Some("skin_fade");
     fade.primitive.cull_mode = None;
+    let shader;
+    if super::scene_shading_reduced() && super::scene_pass::depth_prepass_draws_default() {
+        shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
+            label: Some("skin_fade"),
+            source: gpu::ShaderSource::Wgsl(super::mobile_shading::fade_shader(source).into()),
+        });
+        fade.fragment.as_mut().unwrap().module = &shader;
+    }
     let (lean, full) = super::surface_profile::variants(device, &fade, LeafPipelines::lazy);
     (ordinary, [lean, full])
 }
@@ -179,7 +188,7 @@ struct History {
 const HOLD: f64 = 0.5;
 const FADE: f64 = 0.25;
 
-fn transition(previous: Option<History>, level: usize, now: f64, forced: bool) -> History {
+fn transition(previous: Option<History>, level: usize, now: f64) -> History {
     let (switched_at, outgoing) = match previous {
         None => (None, None),
         Some(last) if last.level == level => (last.switched_at, last.outgoing),
@@ -189,7 +198,7 @@ fn transition(previous: Option<History>, level: usize, now: f64, forced: bool) -
     History {
         level,
         switched_at,
-        outgoing: if forced { None } else { outgoing },
+        outgoing,
         seen: now,
     }
 }
@@ -278,10 +287,6 @@ impl Renderer {
 
     /// Pin raster and shadows to an uploaded level. Negative restores distance selection.
     pub fn set_skin_lod_force(&mut self, force: i32) {
-        // Resuming automatic selection starts at the current distance.
-        if self.skin_lod.force >= 0 && force < 0 {
-            self.skin_lod.figures.clear();
-        }
         self.skin_lod.force = force;
     }
 
@@ -348,15 +353,19 @@ impl Renderer {
         let ordinal = lod.draws.entry((handle, pose)).or_default();
         let key = (handle, pose, *ordinal);
         *ordinal += 1;
-        let previous = lod.figures.get(&key).copied();
-        let now = lod.time;
-        let level = if lod.force >= 0 {
-            (lod.force as usize).min(model.thresholds.len())
-        } else {
-            choose(&model.thresholds, ppm, now, previous)
+        if lod.force >= 0 {
+            // Only this figure should start fresh when automatic selection resumes.
+            lod.figures.remove(&key);
+            return Selection {
+                level: (lod.force as usize).clamp(model.first, model.thresholds.len()),
+                model: Some(model),
+                fade: None,
+                rays,
+            };
         }
-        .max(model.first);
-        let state = transition(previous, level, now, lod.force >= 0);
+        let previous = lod.figures.get(&key).copied();
+        let level = choose(&model.thresholds, ppm, lod.time, previous).max(model.first);
+        let state = transition(previous, level, lod.time);
         lod.figures.insert(key, state);
         Selection {
             model: Some(model),
@@ -409,20 +418,15 @@ fn skin_lod_fade_schedule() {
             }
         );
     }
-    let first = transition(None, 0, 0.0, false);
+    let first = transition(None, 0, 0.0);
     assert!(first.fade().is_none());
-    let switch = transition(Some(first), 1, 1.0, false);
-    let middle = transition(Some(switch), 1, 1.125, false);
+    let switch = transition(Some(first), 1, 1.0);
+    let middle = transition(Some(switch), 1, 1.125);
     assert_eq!(middle.fade().unwrap().t, 0.5);
-    assert!(transition(Some(middle), 1, 1.25, false).fade().is_none());
-    let interrupted = transition(Some(middle), 2, 1.125, false);
+    assert!(transition(Some(middle), 1, 1.25).fade().is_none());
+    let interrupted = transition(Some(middle), 2, 1.125);
     let fade = interrupted.fade().unwrap();
     assert_eq!((fade.outgoing, fade.t), (1, 0.0));
-    for forced in [1, 2] {
-        assert!(transition(Some(middle), forced, 1.125, true)
-            .fade()
-            .is_none());
-    }
 }
 
 #[cfg(test)]

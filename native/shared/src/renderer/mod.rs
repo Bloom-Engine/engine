@@ -499,6 +499,7 @@ struct CachedModelDraw {
     /// skinning pipeline as a dynamic caster; planar reflections skip it.
     skinned: bool,
     fading: bool,
+    blend_placement: weighted_transparency::BlendPlacement,
     /// Base slot of this draw's pose in the frame joint buffer (mirrors
     /// uniform misc.x, kept here for the shadow pass's ShadowUniforms).
     joint_offset: f32,
@@ -3873,6 +3874,7 @@ impl Renderer {
         });
         let (scene_passes, skin_fade_pipelines) = skin_lod::scene_pipelines(
             &device,
+            &gpu_scene_shader_source,
             &gpu::RenderPipelineDescriptor {
                 label: Some("scene_pipeline"),
                 layout: Some(&scene_pipeline_layout),

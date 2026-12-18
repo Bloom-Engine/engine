@@ -101,26 +101,79 @@ fn skin_lod_midpoint_covers_the_same_pixels_as_both_endpoints() {
     );
 
     // Capture the pair separately so depth testing cannot hide overlapping pixels.
-    let d = 0.375;
-    let incoming = replay(&mut eng, d);
-    let outgoing = replay(&mut eng, d - 1.);
-    let mut visible = 0;
-    for ((pixel, a), b) in middle
-        .chunks_exact(4)
-        .zip(incoming.chunks_exact(4))
-        .zip(outgoing.chunks_exact(4))
-    {
-        if matches(pixel, &[0; 3]) {
-            assert!(matches(a, pixel) && matches(b, pixel));
-            continue;
+    // Independent rounding at this tie would leave a gap of 1/32.
+    for d in [0.375, 31.0_f32 / 64.] {
+        let q = (d * 32.).round() / 32.;
+        let incoming = replay(&mut eng, q);
+        let outgoing = replay(&mut eng, q - 1.);
+        let mut visible = 0;
+        for ((pixel, a), b) in middle
+            .chunks_exact(4)
+            .zip(incoming.chunks_exact(4))
+            .zip(outgoing.chunks_exact(4))
+        {
+            if matches(pixel, &[0; 3]) {
+                assert!(matches(a, pixel) && matches(b, pixel));
+                continue;
+            }
+            let kept = matches(a, pixel);
+            assert_eq!(matches(b, pixel), !kept, "pair {a:?}, {b:?} at {pixel:?}");
+            assert!(matches(if kept { b } else { a }, &[0; 3]));
+            visible += kept as usize;
         }
-        let kept = matches(a, pixel);
-        assert_eq!(matches(b, pixel), !kept, "pair {a:?}, {b:?} at {pixel:?}");
-        assert!(matches(if kept { b } else { a }, &[0; 3]));
-        visible += kept as usize;
+        assert!(
+            visible.abs_diff((total as f32 * (1. - q)) as usize) < total / 20,
+            "{visible}/{total}"
+        );
     }
-    assert!(
-        visible.abs_diff(total * 5 / 8) < total / 20,
-        "{visible}/{total}"
-    );
+}
+
+#[test]
+fn skin_lod_fading_mask_keeps_edge_rejection() {
+    let Some(mut eng) = try_engine() else { return };
+    let handle = eng.models.gen_mesh_cube(2., 2., 0.01);
+    let mut card = (*eng.models.get(handle).unwrap().meshes[0]).clone();
+    card.indices.truncate(6);
+    card.alpha_mode = bloom_shared::models::MaterialAlphaMode::Mask;
+    card.alpha_cutoff = 0.5;
+    let mut vertices = card.vertices.to_vertices();
+    for v in &mut vertices {
+        v.weights = [1., 0., 0., 0.];
+    }
+    card.vertices = vertices.into();
+    let r = &mut eng.renderer;
+    assert!(r.cache_model_if_static(handle.to_bits(), &[card]));
+    r.set_auto_exposure(false);
+    r.set_bloom_enabled(false);
+    r.set_ssao_enabled(false);
+    r.set_ssgi_enabled(false);
+    r.set_ssr_enabled(false);
+    let capture = |eng: &mut EngineState, threshold, d| {
+        eng.set_quality_fixed_timestep(Some(0.125));
+        render(eng, 2, |eng| {
+            let r = &mut eng.renderer;
+            r.set_clear_color(0., 0., 0., 255.);
+            r.begin_mode_3d(0., 0., 4., 0., 0., 0., 0., 1., 0., 60., 0.);
+            r.set_ambient_light(255., 255., 255., 1.);
+            r.set_cutout_edge_fade(threshold, threshold);
+            r.set_immediate_dissolve(d);
+            let (s, c) = 1.25_f32.sin_cos();
+            r.set_joint_matrices_scaled(7, &[IDENTITY_MAT4], 1., [0.; 3], s, c);
+            r.draw_model_cached_skinned(handle.to_bits(), [0.; 3], 1., [1.; 4]);
+        })
+        .2
+    };
+    let visible = capture(&mut eng, 0., 0.);
+    let edge = capture(&mut eng, 0.8, 0.);
+    let fading = capture(&mut eng, 0.8, 0.5);
+    if visible == edge && bloom_shared::renderer::scene_shading_reduced() {
+        // Reduced shading without a prepass uses a plain alpha test throughout.
+        assert!(fading == capture(&mut eng, 0., 0.5));
+    } else {
+        assert!(visible != edge, "edge fade did not hide the card");
+        assert!(
+            edge == fading,
+            "the rejected card reappeared during the fade"
+        );
+    }
 }

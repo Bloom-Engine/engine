@@ -179,15 +179,7 @@ pub fn render_under(
     sun: f64,
     sky: f64,
 ) -> Vec<f32> {
-    let dir = std::env::temp_dir().join(format!(
-        "bloom-skin-scattering-{}-{tag}",
-        std::process::id()
-    ));
-    let frames = 6;
-    for f in 0..frames {
-        eng.begin_frame();
-        let r = &mut eng.renderer;
-        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+    capture_hdr(eng, tag, |r, _| {
         r.begin_mode_3d(0.0, 0.0, eye_z, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, fov, 0.0);
         r.set_directional_light(-0.70710678, 0.0, 0.70710678, 255.0, 255.0, 255.0, sun);
         r.set_ambient_light(255.0, 255.0, 255.0, sky);
@@ -203,6 +195,24 @@ pub fn render_under(
         if let Some(leaf) = leaf {
             r.draw_model_cached(leaf, [0.0; 3], 1.0, [0.5, 0.5, 0.5, 1.0]);
         }
+    })
+}
+
+fn capture_hdr(
+    eng: &mut EngineState,
+    tag: &str,
+    mut draw: impl FnMut(&mut Renderer, u32),
+) -> Vec<f32> {
+    let dir = std::env::temp_dir().join(format!(
+        "bloom-skin-scattering-{}-{tag}",
+        std::process::id()
+    ));
+    let frames = 6;
+    for f in 0..frames {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        draw(r, f);
         if f + 1 == frames {
             r.screenshot_requested = true;
             r.pending_quality_capture_dir = Some(dir.to_string_lossy().into_owned());
@@ -493,4 +503,60 @@ fn a_leaf_far_toward_the_sun_prints_no_step_on_skin_beside_a_sheet() {
     }
     // (the leaf is in the tile: without it this test would say nothing)
     assert!(seen_leaf, "the leaf did not reach the tile");
+}
+
+#[test]
+fn fading_cloth_blocks_skin_scattering_under_an_orthographic_camera() {
+    use bloom_shared::models::SkinLodPlacement::{Always, Only};
+    use std::sync::Arc;
+    let Some(mut eng) = engine() else { return };
+    eng.set_quality_fixed_timestep(Some(0.125));
+    assert!(eng
+        .renderer
+        .set_skin_material_profile("flat_test_skin", [0.5, 0.2, 0.1]));
+    assert!(eng
+        .renderer
+        .set_skin_scattering([3.67, 1.37, 0.68], [0.8, 0.52, 0.42]));
+    let handle = eng.models.gen_mesh_cube(1., 1., 1.);
+    let model = eng.models.models.get_mut(handle).unwrap();
+    let slab = |name, position, size, colour| {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, position, size, colour);
+        Arc::new(mesh(name, vertices, indices))
+    };
+    let skin = slab(
+        Some("flat_test_skin"),
+        [0., 0., -0.01],
+        [0.2, 0.2, 0.02],
+        1.,
+    );
+    let cloth = slab(None, [-0.01, 0., 0.0085], [0.02, 0.8, 0.001], 0.6);
+    model.meshes = vec![skin, cloth.clone(), cloth];
+    model.skin_lod.thresholds = vec![100.];
+    model.skin_lod.placements = vec![Always, Only(0), Only(1)];
+    assert!(eng.renderer.cache_model_data(handle.to_bits(), model));
+    let capture = |eng: &mut EngineState, spread, tag| {
+        eng.renderer.forget_animation(7);
+        eng.renderer.set_skin_scattering_spread(spread);
+        capture_hdr(eng, tag, |r, frame| {
+            r.begin_mode_3d(0., 0., 0.8, 0., 0., 0., 0., 1., 0., 0.06, 1.);
+            r.set_directional_light(-0.70710678, 0., 0.70710678, 255., 255., 255., 3.);
+            r.set_ambient_light(255., 255., 255., 0.);
+            r.set_character_shadows(1, 20.);
+            r.set_skin_lod_bias(if frame < 4 { 1. } else { 0. });
+            r.set_joint_matrices_scaled(7, &[IDENTITY], 1., [0.; 3], 0., 1.);
+            r.draw_model_cached_skinned(handle.to_bits(), [0.; 3], 1., [0.8, 0.52, 0.42, 1.]);
+        })
+    };
+    let plain = capture(&mut eng, false, "ortho-plain");
+    let spread = capture(&mut eng, true, "ortho-spread");
+    let changed = |xs: std::ops::Range<u32>| {
+        (SIZE / 4..3 * SIZE / 4)
+            .flat_map(|y| xs.clone().map(move |x| ((y * SIZE + x) * 3) as usize))
+            .filter(|&i| plain[i..i + 3] != spread[i..i + 3])
+            .count()
+    };
+    // The sheet casts one shadow edge onto exposed skin and one underneath itself.
+    assert!(changed(150..180) > 100);
+    assert_eq!(changed(50..120), 0);
 }

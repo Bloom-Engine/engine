@@ -231,6 +231,8 @@ impl Renderer {
         self.character_tile_pipelines = Some([false, true].map(|prepassed| {
             let code = if prepassed {
                 layered_pbr_scene::strip_prepassed_discard(&source)
+            } else if scene_shading_reduced() && scene_pass::depth_prepass_draws_default() {
+                mobile_shading::fade_shader(&source)
             } else {
                 source.clone()
             };

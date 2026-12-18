@@ -472,3 +472,78 @@ fn skin_lod_streams_only_raster_and_ray_placements() {
         assert_eq!(requested, [rays, false, true]);
     }
 }
+
+#[test]
+fn skin_lod_force_only_resets_the_forced_figure() {
+    let Some(mut r) = renderer() else { return };
+    let model = load_gltf_staged(&skin_lod_glb(Some(true))).unwrap().model;
+    assert!(r.cache_model_data(1, &model));
+    let pose = Some(PoseKey::Animation(12));
+    for (time, distance, expected) in [(0., 2., None), (1., 20., Some(0.)), (1.125, 2., Some(0.5))]
+    {
+        r.begin_frame_at(time);
+        r.begin_mode_3d(0., 0., 0., 0., 0., -1., 0., 1., 0., 90., 0.);
+        let first = r.select_skin_lod(1, [0., 0., -distance], pose, false);
+        assert_eq!(first.fade.map(|f| f.t), expected);
+        if time == 1.125 {
+            let second = r.select_skin_lod(1, [0., 0., -2.], pose, false);
+            assert_eq!(second.level, 0);
+            assert!(second.fade.is_none());
+        } else {
+            r.set_skin_lod_force(1);
+            let second = r.select_skin_lod(1, [0., 0., -2.], pose, false);
+            assert_eq!(second.level, 1);
+            r.set_skin_lod_force(-1);
+        }
+    }
+}
+
+#[test]
+fn skin_lod_weighted_route_counts_visible_placements() {
+    use crate::{models::MaterialAlphaMode, scene::SceneGraph};
+    let Some(mut r) = renderer() else { return };
+    let mut model = load_gltf_staged(&skin_lod_glb(Some(true))).unwrap().model;
+    Arc::make_mut(&mut model.meshes[7]).alpha_mode = MaterialAlphaMode::Blend;
+    assert!(r.cache_model_data(1, &model));
+    let scene = SceneGraph::new();
+    r.set_transparency_composition_mode(1);
+    for (time, distance) in [(0., 7.), (1., 20.), (1.125, 20.)] {
+        r.begin_frame_at(time);
+        r.begin_mode_3d(0., 0., 0., 0., 0., -1., 0., 1., 0., 90., 0.);
+        let submit = |r: &mut Renderer, distance: f32| {
+            let pos = [0., 0., -distance];
+            r.set_joint_matrices_scaled(12, &[IDENTITY_MAT4], 1., pos, 0., 1.);
+            r.draw_model_cached_skinned(1, pos, 1., [1.; 4]);
+        };
+        submit(&mut r, distance);
+        assert_eq!(r.model_draw_commands.len(), if time == 0. { 4 } else { 5 });
+        for _ in 0..62 {
+            submit(&mut r, 7.);
+        }
+        assert!(!r.select_transparency_routes(&scene).0);
+        for d in [1., -1.] {
+            r.set_immediate_dissolve(d);
+            submit(&mut r, 7.);
+            assert!(!r.select_transparency_routes(&scene).0);
+        }
+        r.set_immediate_dissolve(0.);
+        submit(&mut r, 7.);
+        assert!(r.select_transparency_routes(&scene).0);
+        r.flush_joint_matrices();
+    }
+}
+
+#[test]
+fn draw_dissolve_clamps_script_numbers_before_narrowing() {
+    let Some(mut r) = renderer() else { return };
+    for (input, expected) in [
+        (1e100, 1.),
+        (-1e100, -1.),
+        (f64::INFINITY, 0.),
+        (f64::NEG_INFINITY, 0.),
+        (f64::NAN, 0.),
+    ] {
+        r.set_immediate_dissolve(input);
+        assert_eq!(r.immediate_dissolve, expected);
+    }
+}

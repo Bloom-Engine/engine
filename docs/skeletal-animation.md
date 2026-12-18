@@ -443,21 +443,22 @@ Rays use the finest uploaded level and ignore both fades. Culling always uses th
 
 ### Dissolving a figure
 
-Call `setDrawDissolve(d)` to set the dissolve for all subsequent `drawModel`, `drawModelRotated` and static `drawModelTransform` calls. It applies to every mesh, including figures without detail levels, until you change it or the next frame starts. Zero is solid and is the default at the start of each frame. Bloom clamps finite values to [-1, 1] and rounds to the nearest 1/32, just as it does for scene nodes. Non-finite values become zero.
+Call `setDrawDissolve(d)` before `drawModel` or `drawModelRotated` to dissolve a skinned figure, including one without detail levels. The setting persists until you change it or the next frame starts at zero (solid). Bloom clamps finite values to [-1, 1] and rounds to the nearest 1/32. Non-finite values become zero.
 
-To cross-fade two levels, decrease `d` from 1 to 0. Draw the incoming level with `d` and the outgoing level with `d - 1`. Their complementary patterns cover each shared pixel exactly once. Reset the dissolve before drawing other models at full coverage.
+To cross-fade two skinned models, decrease `d` from 1 to 0. Round once before constructing the pair so each shared pixel is drawn exactly once. Rounding the two values separately can leave gaps at halfway points such as `31 / 64`.
 
 ```ts
-setDrawDissolve(d);
+const q = Math.round(d * 32) / 32;
+setDrawDissolve(q);
 drawModel(incoming, position, scale, tint);
-setDrawDissolve(d - 1);
+setDrawDissolve(q - 1);
 drawModel(outgoing, position, scale, tint);
 setDrawDissolve(0);
 ```
 
 For skinned draws, `Uniforms3D.fade.x` holds the automatic level cross-fade and `fade.y` holds the game's signed dissolve. Both use the same noise sample at each pixel. Either can discard the pixel, so the two levels cover each surviving pixel exactly once. Sun cascades and lamp shadow cubes keep the selected level's full shadow while `abs(fade.y) < 1` and drop it at either endpoint, -1 or 1.
 
-Static draws carry the dissolve in `misc.x`. Their shadows stay whole at every value.
+Static draws, including `drawModelTransform`, carry the same setting in `misc.x`. Only paths that run the dissolve test discard pixels. On the usual desktop path, a solid opaque depth prepass can leave a static mesh fully visible even at -1 or 1. Static shadows stay whole at every value.
 
 ## Morph targets
 

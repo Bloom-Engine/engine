@@ -4,6 +4,7 @@
 //! shadow_pass.rs).
 
 use super::skin_lod::PoseKey;
+use super::weighted_transparency::BlendPlacement;
 use super::*;
 use crate::gpu;
 
@@ -413,6 +414,7 @@ impl Renderer {
                 tint,
                 skinned: false,
                 fading: false,
+                blend_placement: BlendPlacement::Single,
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
@@ -641,6 +643,7 @@ impl Renderer {
                 tint,
                 skinned: false,
                 fading: false,
+                blend_placement: BlendPlacement::Single,
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
@@ -739,6 +742,7 @@ impl Renderer {
                 tint,
                 skinned: false,
                 fading: false,
+                blend_placement: BlendPlacement::Single,
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
@@ -822,6 +826,7 @@ impl Renderer {
                 tint,
                 skinned: false,
                 fading: false,
+                blend_placement: BlendPlacement::Single,
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
@@ -941,6 +946,7 @@ impl Renderer {
         };
 
         let vp = self.current_vp_matrix;
+        let figure = self.next_model_uniform_slot;
         for mesh_idx in 0..mesh_count {
             // The ray scene keeps a stable set of placements across raster switches.
             if selection.ray(mesh_idx) {
@@ -1008,6 +1014,11 @@ impl Renderer {
                 model: model_matrix,
                 tint,
                 skinned: true,
+                blend_placement: BlendPlacement::skinned(
+                    figure,
+                    raster.dissolve,
+                    self.immediate_dissolve,
+                ),
                 fading: raster.dissolve != 0.0 || self.immediate_dissolve != 0.0,
                 joint_offset,
                 bounds_override,

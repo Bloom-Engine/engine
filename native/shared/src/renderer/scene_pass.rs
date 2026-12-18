@@ -641,7 +641,27 @@ impl Renderer {
                         max_models
                     };
                     let mut joint_page = 0;
-                    for cmd in self.model_draw_commands.iter().take(cached_take) {
+                    // Fading cloth writes depth here. Hide the skin behind it before storing skin light.
+                    let commands = self.model_draw_commands.iter().take(cached_take);
+                    let occluder = |cmd: &CachedModelDraw| {
+                        skin_scattering
+                            && cmd.fading
+                            && self
+                                .model_gpu_cache
+                                .get(&cmd.cache_handle)
+                                .and_then(Option::as_ref)
+                                .and_then(|meshes| meshes.get(cmd.mesh_idx))
+                                .is_some_and(|mesh| {
+                                    mesh.skin_mask.is_none()
+                                        || mesh.fabric.as_ref().and_then(|f| f.drawn()).is_some()
+                                })
+                    };
+                    let early = commands
+                        .clone()
+                        .take(if skin_scattering { cached_take } else { 0 })
+                        .filter(|cmd| occluder(cmd));
+                    let rest = commands.filter(|cmd| !occluder(cmd));
+                    for cmd in early.chain(rest) {
                         if let Some(Some(meshes)) = self.model_gpu_cache.get(&cmd.cache_handle) {
                             if cmd.mesh_idx < meshes.len() {
                                 let mesh = &meshes[cmd.mesh_idx];

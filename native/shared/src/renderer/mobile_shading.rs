@@ -57,6 +57,16 @@ pub(super) fn scene_shader(source: &'static str) -> Cow<'static, str> {
     with_mobile_shading(source).into()
 }
 
+// A fading mask writes its own depth. Reuse the prepass test for identical coverage.
+pub(super) fn fade_shader(source: &str) -> String {
+    let (before, rest) = source
+        .split_once("//PREPASS_STRIP_BEGIN")
+        .expect("cutout start");
+    let (_, after) = rest.split_once("//PREPASS_STRIP_END").expect("cutout end");
+    let before = before.replace("@fragment\nfn fs_depth_prepass(", "fn test_fade_coverage(");
+    format!("{before}test_fade_coverage(in);{after}")
+}
+
 /// `source` with each shading: full, mobile, low tier. For tests that hold an edit to all three.
 #[cfg(test)]
 pub(super) fn every_scene_shader(source: &str) -> [String; 3] {
@@ -117,6 +127,33 @@ mod tests {
     use super::super::shaders::SCENE_SHADER;
     use super::*;
     use crate::gpu;
+
+    #[test]
+    fn reduced_fades_use_prepass_mips_and_edge_rejection() {
+        for source in every_scene_shader(SCENE_SHADER).into_iter().skip(1) {
+            for source in [crate::character_shadows::scene_shader(&source), source] {
+                let fade = fade_shader(&source);
+                let test = fade
+                    .split_once("fn test_fade_coverage(")
+                    .unwrap()
+                    .1
+                    .split_once("\n}")
+                    .unwrap()
+                    .0;
+                for check in ["dissolved(", "mask_coverage_survives(", "cutout_edge_on("] {
+                    assert!(test.contains(check));
+                }
+                assert!(fade.contains("test_fade_coverage(in);"));
+                let module = gpu::naga::front::wgsl::parse_str(&fade).unwrap();
+                gpu::naga::valid::Validator::new(
+                    gpu::naga::valid::ValidationFlags::all(),
+                    gpu::naga::valid::Capabilities::all(),
+                )
+                .validate(&module)
+                .unwrap();
+            }
+        }
+    }
 
     #[test]
     fn mobile_scene_shader_validates_and_replaces_the_full_shading() {
