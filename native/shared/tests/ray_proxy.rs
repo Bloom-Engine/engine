@@ -84,8 +84,10 @@ fn mesh(name: &str, color: [f32; 4], x0: f32, cells: u32) -> MeshData {
 
 /// `frames` frames of the model `handle`, posed anew each frame; the last picture, and the meshes
 /// built and refitted for the ray scene over them.
+/// The last frame's picture, and the skinned meshes in the ray scene summed over the frames: this
+/// engine's own count (the process-wide build totals also took the other tests' builds).
 fn draw(eng: &mut EngineState, handle: u64, frames: u32) -> (Vec<u8>, u64) {
-    let _ = bloom_shared::gpu::build_totals();
+    let mut meshes = 0;
     let mut picture = None;
     for f in 0..frames {
         eng.begin_frame();
@@ -103,15 +105,12 @@ fn draw(eng: &mut EngineState, handle: u64, frames: u32) -> (Vec<u8>, u64) {
         r.draw_model_cached_skinned(handle, [0.0; 3], 1.0, [1.0; 4]);
         r.screenshot_requested = f + 1 == frames;
         eng.end_frame();
+        meshes += eng.renderer.ray_scene_skinned_meshes() as u64;
         if f + 1 == frames {
             picture = eng.renderer.screenshot_data.take();
         }
     }
-    let totals = bloom_shared::gpu::build_totals();
-    (
-        picture.expect("a headless picture").2,
-        totals.meshes_built + totals.meshes_refitted,
-    )
+    (picture.expect("a headless picture").2, meshes)
 }
 
 #[test]
@@ -144,7 +143,7 @@ fn only_the_ray_scene_draws_a_proxy_and_the_figure_leaves_it() {
     let (picture, meshes) = draw(&mut eng, WITHOUT_PROXY, 30);
     let (proxied, proxy_meshes) = draw(&mut eng, WITH_PROXY, 30);
     eprintln!(
-        "ray scene meshes over 30 frames: {meshes} without the proxy, {proxy_meshes} with it; red \
+        "ray scene skinned meshes over 30 frames: {meshes} without the proxy, {proxy_meshes} with it; red \
          pixels {} without, {} with",
         red(&picture),
         red(&proxied)
@@ -155,10 +154,16 @@ fn only_the_ray_scene_draws_a_proxy_and_the_figure_leaves_it() {
         eprintln!("skip: no ray scene here (no hardware ray queries)");
         return;
     }
-    assert!(
-        proxy_meshes * 3 < meshes * 2,
-        "with the proxy the ray scene still built or refitted {proxy_meshes} meshes ({meshes} \
-         without it): the figure did not leave it"
+    // Without the proxy the figure and its quad are in the ray scene every frame, with it the proxy
+    // alone.
+    assert_eq!(
+        meshes, 60,
+        "without the proxy: {meshes} ray-scene meshes over 30 frames"
+    );
+    assert_eq!(
+        proxy_meshes, 30,
+        "with the proxy the ray scene held {proxy_meshes} meshes over 30 frames ({meshes} without it): \
+         the figure did not leave it"
     );
 }
 

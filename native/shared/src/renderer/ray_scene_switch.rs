@@ -23,6 +23,12 @@ impl Renderer {
         self.hw_rt_enabled
     }
 
+    /// The skinned meshes in this frame's ray scene (its dynamic windows), this renderer's own: a
+    /// count no other engine in the process and no frame timing can move (tests).
+    pub fn ray_scene_skinned_meshes(&self) -> usize {
+        self.pt_dyn_windows.len()
+    }
+
     /// Whether the ray scene is traced this frame: a ray-query device, the game allows it, and SSGI
     /// (whose traced GI and probes read it) or the path tracer is on. The frame plan rebuilds the
     /// acceleration structures under the same condition (graph/frame_plan.rs, `accel_rebuild`).
