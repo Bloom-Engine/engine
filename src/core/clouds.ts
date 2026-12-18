@@ -1,0 +1,28 @@
+// The volumetric cloud layer (re-exported by ../index). Engine side: native/shared/src/renderer/volumetric_clouds.rs.
+
+declare function bloom_set_volumetric_clouds(enabled: number, base: number, top: number, coverage: number, density: number): number;
+declare function bloom_set_volumetric_cloud_light(ambient: number, sun: number, range: number): number;
+
+/**
+ * Volumetric clouds: a layer of cumulus from `base` to `top` metres, marched at a quarter of the
+ * render resolution (one of those pixels in sixteen each frame, carried over the others) and blended
+ * over everything behind it. A negative `base` follows the cloud deck's height (`setCloudShadows`),
+ * `top` then being the layer's thickness. `coverage` is the share of the sky covered, 0 to 1;
+ * negative follows the weather (`setWeather`). `density` is the extinction per metre inside a dense
+ * cloud, about 0.02 (thin) to 0.1 (solid). The cover seen from above is the cloud deck's own field,
+ * so the shadows `setCloudShadows` casts on the ground lie under these clouds. While on, the sky's
+ * flat cloud deck is not drawn; a game drawing its own sky should leave its own clouds out. Off by
+ * default. Desktop only (stored and ignored on mobile and web). Returns false where not applied.
+ */
+export function setVolumetricClouds(enabled: boolean, base: number = -1, top: number = 900, coverage: number = -1, density: number = 0.04): boolean {
+  return bloom_set_volumetric_clouds(enabled ? 1 : 0, base, top, coverage, density) !== 0;
+}
+
+/**
+ * How the volumetric clouds are lit: multipliers of the scene's ambient light and of its sun (1 = as
+ * the ground gets them), and how far the march reaches in metres (2,000 to 80,000; far clouds fade
+ * out over its second half).
+ */
+export function setVolumetricCloudLight(ambient: number = 1, sun: number = 1, range: number = 30000): boolean {
+  return bloom_set_volumetric_cloud_light(ambient, sun, range) !== 0;
+}

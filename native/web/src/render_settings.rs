@@ -46,6 +46,31 @@ pub fn bloom_set_volumetric_fog(
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_volumetric_clouds(
+    enabled: f64,
+    base: f64,
+    top: f64,
+    coverage: f64,
+    density: f64,
+) -> f64 {
+    // Stored; the pass itself is desktop only (renderer/volumetric_clouds.rs).
+    engine().renderer.set_volumetric_clouds(
+        enabled != 0.0,
+        base as f32,
+        top as f32,
+        coverage as f32,
+        density as f32,
+    );
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_volumetric_cloud_light(ambient: f64, sun: f64, range: f64) -> f64 {
+    engine()
+        .renderer
+        .set_volumetric_cloud_light(ambient as f32, sun as f32, range as f32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_volumetric_fog_light(
     r: f64,
     g: f64,
