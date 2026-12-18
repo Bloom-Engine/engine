@@ -76,9 +76,12 @@ impl<P> Lazy<P> {
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
                 .expect("lazy pipeline initializer already taken");
-            let started = log_enabled().then(crate::Instant::now);
+            let started = crate::Instant::now();
             let pipeline = init();
-            if let Some(t) = started {
+            let first_use = std::thread::current().name() != Some("bloom-pipeline-warm");
+            counts::note(started.elapsed(), first_use);
+            if log_enabled() {
+                let t = started;
                 let thread = std::thread::current();
                 eprintln!(
                     "bloom: pipeline {} compiled in {:.1} ms, {}",
@@ -721,6 +724,33 @@ impl super::Renderer {
             }
         }
         prewarm(&mut self.prewarming, wanted);
+    }
+}
+
+/// How many pipelines were compiled, how many of them on first use (the thread that drew waited for
+/// it), and the longest such wait (`BLOOM_MEM_STATS`, app_services/memory_figures.rs).
+pub(crate) mod counts {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    static COMPILED: AtomicU64 = AtomicU64::new(0);
+    static FIRST_USE: AtomicU64 = AtomicU64::new(0);
+    static WORST_FIRST_USE_US: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn note(took: std::time::Duration, first_use: bool) {
+        COMPILED.fetch_add(1, Relaxed);
+        if first_use {
+            FIRST_USE.fetch_add(1, Relaxed);
+            WORST_FIRST_USE_US.fetch_max(took.as_micros() as u64, Relaxed);
+        }
+    }
+
+    /// (compiled, on first use, the longest first-use wait in ms)
+    pub(crate) fn now() -> (u64, u64, f64) {
+        (
+            COMPILED.load(Relaxed),
+            FIRST_USE.load(Relaxed),
+            WORST_FIRST_USE_US.load(Relaxed) as f64 / 1000.0,
+        )
     }
 }
 
