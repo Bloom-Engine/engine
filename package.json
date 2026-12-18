@@ -588,6 +588,35 @@
           "returns": "void"
         },
         {
+          "name": "bloom_draw_text_wrapped",
+          "params": [
+            "f64",
+            "string",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_measure_text_wrapped",
+          "params": [
+            "f64",
+            "string",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_text_line_breaks",
           "params": [
             "string"

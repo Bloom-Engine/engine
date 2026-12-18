@@ -269,6 +269,10 @@ function buildFfiImports() {
   imports.bloom_measure_text_ex = (font, text, size, spacing) =>
     bloom.bloom_measure_text_ex_str(font, String(text), size, spacing);
   imports.bloom_text_line_breaks = (text) => bloom.bloom_text_line_breaks_str(String(text));
+  imports.bloom_draw_text_wrapped = (font, text, x, y, size, spacing, maxWidth, lineHeight, r, g, b, a) =>
+    bloom.bloom_draw_text_wrapped_str(font, String(text), x, y, size, spacing, maxWidth, lineHeight, r, g, b, a);
+  imports.bloom_measure_text_wrapped = (font, text, size, spacing, maxWidth) =>
+    bloom.bloom_measure_text_wrapped_str(font, String(text), size, spacing, maxWidth);
 
   // --- Materials & post-FX: shader source strings route to _str variants ---
   const materialVariants = [

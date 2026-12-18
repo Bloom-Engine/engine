@@ -81,6 +81,7 @@ export {
 
 export {
   drawText, measureText, loadFont, loadFontEx, unloadFont, drawTextEx, measureTextEx, lineBreaks,
+  drawTextWrapped, drawTextWrappedEx, measureTextWrapped, measureTextWrappedEx,
 } from './text/index';
 
 export {
