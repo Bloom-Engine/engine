@@ -1712,6 +1712,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_material_figure",
+          "params": ["f64", "f64"],
+          "returns": "void"
+        },
+        {
           "name": "bloom_draw_material",
           "params": [
             "f64",
