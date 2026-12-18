@@ -218,7 +218,10 @@ fn sun_depth(pos: vec3<f32>, cov: f32) -> f32 {
     let thick = p.slab.y - p.slab.x;
     var od = 0.0;
     var t = 0.0;
-    var dt = thick * 0.03;
+    // From 8 m, doubling (8 to 256 m, half a kilometre in all): the first step decides how bright
+    // the sunlit skin of a cloud is, and a long one (it was 3 % of the layer, 36 m in a 1200 m
+    // layer) put every sample a few optical depths deep: the sun never reached the clouds.
+    var dt = 8.0;
     for (var i = 0; i < 6; i = i + 1) {
         let s = pos + p.sun_dir.xyz * (t + dt * 0.5);
         od += density_at(s, cov, false) * dt;
