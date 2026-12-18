@@ -9,7 +9,7 @@
 //! Two passes, recorded right after the scene compose (before the lit fog):
 //!
 //! 1. **march** (compute, half width by half height): per pixel a ray through the slab, up to 96
-//!    steps placed by a per-frame offset, each lit by six steps toward the sun (with the
+//!    steps placed by a per-frame offset, each lit by seven steps toward the sun (with the
 //!    multiple-scattering approximation of a second, slower extinction) and by the sky's ambient.
 //!    The ray stops at the scene's farthest depth in its 2x2 block, so clouds behind a hill are not
 //!    marched. Each frame one of these pixels in sixteen is marched, in turn (Bayer order over
@@ -59,9 +59,9 @@ pub(super) struct Settings {
 }
 
 /// The clouds' work per frame. `High`: a march target of half the render resolution each way, one
-/// pixel in 4x4 marched a frame, 48 to 96 long steps and six toward the sun. `Low` (phones, the TV,
+/// pixel in 4x4 marched a frame, 48 to 96 long steps and seven toward the sun. `Low` (phones, the TV,
 /// the web): the same half-resolution target, one pixel in 8x8 a frame and two thirds of the long
-/// steps (the six toward the sun stay: fewer reached too short a way and lit every cloud through):
+/// steps (the seven toward the sun stay: fewer reached too short a way and lit every cloud through):
 /// about a sixth of the march's work. (A quarter-resolution target, a sixteenth of the work, drew
 /// clouds too soft for the edges' antialiasing to keep them crisp.)
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -88,8 +88,8 @@ impl Quality {
     /// (march target divisor, log2 of the turn block's side, share of the steps, sun steps)
     pub(super) fn plan(self) -> (u32, u32, f32, f32) {
         match self {
-            Quality::High => (2, 2, 1.0, 6.0),
-            Quality::Low => (2, 3, 0.67, 6.0),
+            Quality::High => (2, 2, 1.0, 7.0),
+            Quality::Low => (2, 3, 0.67, 7.0),
         }
     }
 }
@@ -268,17 +268,19 @@ fn hg(cos_t: f32, g: f32) -> f32 {
 }
 
 // Optical depth from `pos` toward the sun through the cloud above it. The deck's cover is taken as
-// `cov` all along the way (it changes over kilometres; the six steps span a few hundred metres),
-// which spares six evaluations of its field per step.
+// `cov` all along the way (it changes over kilometres; the seven steps span a kilometre),
+// which spares seven evaluations of its field per step.
 fn sun_depth(pos: vec3<f32>, cov: f32) -> f32 {
     let thick = p.slab.y - p.slab.x;
     var od = 0.0;
     var t = 0.0;
-    // From 8 m, doubling (8 to 256 m, half a kilometre in all): the first step decides how bright
+    // From 8 m, doubling (8 to 512 m, a kilometre in all): the first step decides how bright
     // the sunlit skin of a cloud is (a long one, 3 % of the layer, put every sample a few optical
     // depths deep and the sun never reached the clouds). Longer reaches, with one sample standing
     // for hundreds of metres, found some neighbouring cloud from nearly every point and put every
-    // cloud in full shadow.
+    // cloud in full shadow. The last, 512 m, reaches through a tower to its top: with half a
+    // kilometre a base under a kilometre of cloud saw half its optical depth and stayed as bright
+    // as a thin cloud's (base against sunlit top 0.54 seen from the ground; 0.48 with it).
     var dt = 8.0;
     for (var i = 0; i < i32(p.tier.z); i = i + 1) {
         let s = pos + p.sun_dir.xyz * (t + dt * 0.5);
@@ -504,8 +506,10 @@ fn march_pixel(px: vec2<u32>) {
             // sky, and a cloud's base and shaded side were as bright as its top.
             let od_sun = sun_depth(pos, cov);
             let sky_seen = 1.0 / (1.0 + 0.1125 * od_sun);
+            // The game's ambient stands for the same light all around and fades in the same way:
+            // taken whole at every depth, it lit a cloud's inside and base as its skin.
             var src = (sky_up * sky_seen * h + sky_down * (1.0 - h)) * p.lin.z / 3.14159265
-                + p.ambient.rgb * mix(0.5, 1.0, h);
+                + p.ambient.rgb * mix(0.5, 1.0, h) * sky_seen;
             if (p.sun_dir.w > 0.0) {
                 src += p.sun_color.rgb * sun_scatter(od_sun, cos_t, sigma);
             }
