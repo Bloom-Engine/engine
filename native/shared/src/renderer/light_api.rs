@@ -530,8 +530,12 @@ impl Renderer {
         self.lighting_uniforms.dir_light_count = [0.0, shadows_flag, ssr_share, filter_4tap];
         // y: the sun's shadow floor (set_sun_shadow_floor); z: the environment's diffuse
         // intensity, negative to follow its intensity (set_env_diffuse_intensity)
-        self.lighting_uniforms.point_light_count =
-            [0.0, self.shadow_map.sun_floor, self.env_diffuse_intensity, 0.0];
+        self.lighting_uniforms.point_light_count = [
+            0.0,
+            self.shadow_map.sun_floor,
+            self.env_diffuse_intensity,
+            0.0,
+        ];
         // y: the diffuse coupling switched off, for the in-run cost comparison (issue 671).
         let coupling_off = if self.diffuse_coupling_off { 1.0 } else { 0.0 };
         self.lighting_uniforms.spot_light_count = [0.0, coupling_off, 0.0, 0.0];

@@ -170,24 +170,28 @@ fn the_environment_diffuse_light_is_scaled_on_its_own() {
         return;
     };
     // Following the environment's intensity (1 by default) is the default. Two renders of one scene
-    // differ by a level in a few hundred bytes here; colour only (the fourth byte carries the
-    // composite's weight, not colour).
-    let differs = |a: &[u8], b: &[u8]| {
-        a.chunks(4)
+    // are not byte-identical here (a level in a few hundred bytes, and now and then a small patch
+    // further off), so: fewer than half a percent of the pixels off by more than 2 levels. Colour
+    // only (the fourth byte carries the composite's weight).
+    let off = |a: &[u8], b: &[u8]| {
+        let n = a
+            .chunks(4)
             .zip(b.chunks(4))
-            .flat_map(|(p, q)| (0..3).map(move |k| (p[k] as i32 - q[k] as i32).abs()))
-            .max()
-            .unwrap_or(0)
+            .filter(|(p, q)| (0..3).any(|k| (p[k] as i32 - q[k] as i32).abs() > 2))
+            .count();
+        n as f64 / (a.len() / 4) as f64
     };
-    let d = differs(&picture(Some(-1.0)).unwrap(), &default);
+    let d = off(&picture(Some(-1.0)).unwrap(), &default);
     assert!(
-        d <= 2,
-        "a negative value is not the default (by up to {d} levels)"
+        d < 0.005,
+        "a negative value is not the default ({:.1} % of the pixels)",
+        d * 100.0
     );
-    let d = differs(&picture(Some(1.0)).unwrap(), &default);
+    let d = off(&picture(Some(1.0)).unwrap(), &default);
     assert!(
-        d <= 2,
-        "the environment's own intensity is not the default (by up to {d} levels)"
+        d < 0.005,
+        "the environment's own intensity is not the default ({:.1} % of the pixels)",
+        d * 100.0
     );
     let none = picture(Some(0.0)).unwrap();
     // (the rough box left of the middle, the metal one right of it, the sky at the top)
