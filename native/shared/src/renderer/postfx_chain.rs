@@ -734,7 +734,9 @@ impl Renderer {
             );
             pass.draw(0..3, 0..1);
         }
-        // The lit fog (volumetric_fog.rs) blends into what was just composed.
+        // The clouds (volumetric_clouds.rs), then the lit fog (volumetric_fog.rs), blend into what
+        // was just composed.
+        self.record_volumetric_clouds(encoder, profiler);
         self.record_volumetric_fog(encoder, profiler);
     }
 
