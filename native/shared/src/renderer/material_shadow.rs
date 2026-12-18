@@ -80,13 +80,25 @@ pub(crate) struct ShadowRecipe {
 }
 
 impl ShadowRecipe {
-    /// The fragment entry point of a shader with these `tokens`.
-    pub(crate) fn fragment_for(tokens: &[&str], cutout: bool) -> Option<&'static str> {
-        if tokens.windows(2).any(|pair| pair == ["fn", "fs_shadow"]) {
-            Some("fs_shadow")
-        } else {
-            (cutout || tokens.contains(&"discard")).then_some("fs_main")
+    pub(super) fn entries(tokens: &[&str], cutout: bool) -> (Option<&'static str>, bool) {
+        let mut fragment = cutout.then_some("fs_main");
+        let mut helper = false;
+        let mut previous = "";
+        for &token in tokens {
+            match token {
+                "discard" if fragment.is_none() => fragment = Some("fs_main"),
+                "fs_shadow" if previous == "fn" => fragment = Some("fs_shadow"),
+                "world_position_from_skinned" if previous != "fn" => helper = true,
+                _ => {}
+            }
+            previous = token;
         }
+        (fragment, helper)
+    }
+
+    #[cfg(test)]
+    fn fragment_for(tokens: &[&str], cutout: bool) -> Option<&'static str> {
+        Self::entries(tokens, cutout).0
     }
 
     fn pipeline(&self, device: &gpu::Device) -> MeshPipelinePair {
@@ -248,6 +260,12 @@ impl MaterialSystem {
         true
     }
 
+    pub(super) fn reload_caster(&mut self, device: &gpu::Device, material: MaterialHandle) {
+        if let Some(old) = self.shadows.casters.remove(&material) {
+            self.set_shadow_cast(device, material, Some(old.cast));
+        }
+    }
+
     fn create_cascade_views(&self, device: &gpu::Device) -> CascadeViews {
         let buffers: [gpu::Buffer; NUM_CASCADES] = std::array::from_fn(|_| {
             device.create_buffer(&gpu::BufferDescriptor {
@@ -284,7 +302,14 @@ impl MaterialSystem {
         commands.iter().filter_map(move |command| {
             let mut instance = command.instance?;
             let caster = self.shadows.casters.get(&command.material)?;
-            if !caster.cast.drawn_in(cascade, stage) {
+            let posed = self.cor_draws.contains_key(&command.draw_slot);
+            // Animated casters invalidate every cascade that they reach.
+            let visible = if posed {
+                cascade < caster.cast.cascades && stage == CasterStage::Moving
+            } else {
+                caster.cast.drawn_in(cascade, stage)
+            };
+            if !visible {
                 return None;
             }
             instance.keep *= caster.cast.share;
@@ -327,7 +352,11 @@ impl MaterialSystem {
             let Some((_, lmin, lmax)) = meshes(command.mesh_handle, command.mesh_idx) else {
                 continue;
             };
-            if !self.draw_reaches(&instance, planes, (lmin, lmax)) {
+            if !self.draw_reaches(
+                &instance,
+                planes,
+                self.instance_bounds(command, (lmin, lmax)),
+            ) {
                 continue;
             }
             any += 1;
@@ -359,7 +388,11 @@ impl MaterialSystem {
         self.shadow_draws(cascade, CasterStage::Moving)
             .any(|(command, instance, _)| {
                 meshes(command.mesh_handle, command.mesh_idx).is_some_and(|(_, lmin, lmax)| {
-                    self.draw_reaches(&instance, planes, (lmin, lmax))
+                    self.draw_reaches(
+                        &instance,
+                        planes,
+                        self.instance_bounds(command, (lmin, lmax)),
+                    )
                 })
             })
     }
@@ -390,7 +423,8 @@ impl MaterialSystem {
             let Some((mesh, lmin, lmax)) = meshes(command.mesh_handle, command.mesh_idx) else {
                 continue;
             };
-            if !self.draw_reaches(&instance, &planes, (lmin, lmax)) {
+            let bounds = self.instance_bounds(command, (lmin, lmax));
+            if !self.draw_reaches(&instance, &planes, bounds) {
                 continue;
             }
             if bound.is_none() {
@@ -407,19 +441,19 @@ impl MaterialSystem {
                 != Some((
                     command.material,
                     mesh.layout,
-                    self.cor_draws.contains_key(&command.draw_slot),
+                    self.skin_module(command.draw_slot).is_some(),
                 ))
             {
                 pass.set_pipeline(
                     caster
                         .pipeline
-                        .draw(mesh.layout, self.cor_draws.contains_key(&command.draw_slot)),
+                        .draw(mesh.layout, self.skin_module(command.draw_slot)),
                 );
                 pass.set_bind_group(2, self.per_material_bg_for(command.material), &[]);
                 bound = Some((
                     command.material,
                     mesh.layout,
-                    self.cor_draws.contains_key(&command.draw_slot),
+                    self.skin_module(command.draw_slot).is_some(),
                 ));
             }
             self.bind_per_draw(pass, command.draw_slot);
@@ -439,7 +473,7 @@ impl MaterialSystem {
                 range,
                 Some(&planes),
                 Some(eye),
-                (lmin, lmax),
+                bounds,
             );
             triangles += u64::from(instances) * u64::from(mesh.index_count / 3);
         }

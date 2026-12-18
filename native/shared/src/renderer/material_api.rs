@@ -304,6 +304,11 @@ impl Renderer {
     /// Drain pending hot-reload events and rebuild affected pipelines.
     /// Failures retain the previous live pipeline.
     pub fn poll_material_hot_reload(&mut self) {
+        if !self.material_system.commands.is_empty()
+            || !self.material_system.translucent_commands.is_empty()
+        {
+            return;
+        }
         let pending = self.material_hot_reload.drain_pending();
         for (handle, desc) in pending {
             let source = match std::fs::read_to_string(&desc.path) {
@@ -337,6 +342,7 @@ impl Renderer {
                     {
                         if let Some(slot) = self.material_system.pipelines.get_mut(old_idx) {
                             *slot = Some(pipeline);
+                            self.material_system.reload_caster(&self.device, handle);
                         }
                     }
                     eprintln!("[hot_reload] reloaded {:?} (handle {handle})", desc.path);
@@ -361,29 +367,51 @@ impl Renderer {
         scale: f32,
         tint: [f32; 4],
     ) {
-        let Some(mesh_idx) = self.skin_lod.cached_index(mesh_handle, mesh_idx) else {
-            return;
+        let indices = if mesh_idx == usize::MAX {
+            // The whole-model FFI call is one pose, including any linear primitives.
+            let count = self
+                .model_gpu_cache
+                .get(&mesh_handle)
+                .and_then(Option::as_ref)
+                .map_or(0, Vec::len);
+            0..count
+        } else {
+            let Some(i) = self.skin_lod.cached_index(mesh_handle, mesh_idx) else {
+                return;
+            };
+            i..i.saturating_add(1)
         };
+        if indices.is_empty() {
+            return;
+        }
         let model = mat4_multiply(
             mat4_translate(IDENTITY_MAT4, position),
             mat4_scale(IDENTITY_MAT4, [scale, scale, scale]),
         );
         let mvp = mat4_multiply(self.current_vp_matrix, model);
-        let Some(offset) = self.cor_material(material, mesh_handle, mesh_idx, &model) else {
+        if self.cor.models.contains(&mesh_handle)
+            && indices.end > self.model_gpu_cache[&mesh_handle].as_ref().unwrap().len()
+        {
+            return;
+        }
+        let Ok(figure) = self.material_figure(material, mesh_handle, &model) else {
             return;
         };
-        self.material_system.submit_draw(
-            &self.device,
-            &self.joint_buffer,
-            material,
-            mesh_handle,
-            mesh_idx,
-            mvp,
-            model,
-            mvp,
-            tint,
-            [offset, 0, 0, 0],
-        );
+        for mesh_idx in indices {
+            let offset = self.record_material_skin(material, mesh_handle, mesh_idx, figure);
+            self.material_system.submit_draw(
+                &self.device,
+                &self.joint_buffer,
+                material,
+                mesh_handle,
+                mesh_idx,
+                mvp,
+                model,
+                mvp,
+                tint,
+                [offset, 0, 0, 0],
+            );
+        }
     }
 
     /// [`Self::submit_material_draw`] for one of a cross-fading pair: the

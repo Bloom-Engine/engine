@@ -1,40 +1,139 @@
-//! Keep the ordinary modules and layouts. Only a CoR draw asks for their siblings.
-use super::{cor_shader, lazy_pipeline::Lazy};
+//! Only a flagged draw regenerates the vertex stage. The ordinary fragment stays intact.
+use super::{cor_shader::Kind, *};
 use crate::gpu;
 use std::ops::Deref;
 
-pub(crate) struct Variants<T> {
-    plain: T,
-    pub(super) cor: Lazy<T>,
+#[derive(Clone, Copy)]
+pub(crate) enum Vertex {
+    Scene,
+    Layered(bool),
+    Refractive(bool),
+    LayeredRefractive(bool),
+    Fabric,
+    Skin,
+    Light,
+    Hair,
+    Shadow,
+    Transmitted(bool),
+    Material(bool),
 }
-pub(crate) type Shader = Variants<gpu::ShaderModule>;
-pub(crate) type Layout = Variants<gpu::PipelineLayout>;
 
-impl<T> Deref for Variants<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
+impl Vertex {
+    pub(super) fn module(self, device: &gpu::Device) -> gpu::ShaderModule {
+        use Vertex::*;
+        let (source, kind) = match self {
+            Scene => (SCENE_SHADER.to_owned(), Kind::Scene),
+            Layered(uv) => (
+                layered_pbr_scene::scene_layered_shader_source(SCENE_SHADER, uv),
+                Kind::Scene,
+            ),
+            Refractive(uv) => (
+                shaders::scene_refractive_shader_source(
+                    SCENE_SHADER,
+                    cfg!(fold_scene_inputs),
+                    false,
+                    uv,
+                ),
+                Kind::Scene,
+            ),
+            LayeredRefractive(uv) => (
+                layered_pbr_refraction::scene_layered_refractive_shader_source(
+                    SCENE_SHADER,
+                    cfg!(fold_scene_inputs),
+                    false,
+                    uv,
+                    false,
+                ),
+                Kind::Scene,
+            ),
+            Fabric => (
+                fabric_layer::fabric_shader_source(SCENE_SHADER, false, 0),
+                Kind::Scene,
+            ),
+            Skin => (skin_profile::skin_shader_source(SCENE_SHADER), Kind::Scene),
+            Light => (strand_light::light_shader(SCENE_SHADER), Kind::Scene),
+            Hair => (strand_light::hair_shader(SCENE_SHADER), Kind::Scene),
+            Shadow => (
+                crate::shadows::SHADOW_SHADER_SKINNED.to_owned(),
+                Kind::Shadow,
+            ),
+            Transmitted(uv) => (
+                transmitted_shadows::transmitted_shadow_caster_shader_source(uv),
+                Kind::Transmitted,
+            ),
+            Material(_) => unreachable!("materials supply their own vertex module"),
+        };
+        device.create_shader_module(gpu::ShaderModuleDescriptor {
+            label: Some("cor_vertex"),
+            source: gpu::ShaderSource::Wgsl(cor_shader::specialize(&source, kind).into()),
+        })
+    }
+}
+
+pub(crate) struct Shader {
+    plain: gpu::ShaderModule,
+    pub(super) vertex: Vertex,
+}
+
+pub(crate) struct Layout {
+    plain: gpu::PipelineLayout,
+    pub(super) count: u32,
+}
+
+impl Deref for Shader {
+    type Target = gpu::ShaderModule;
+    fn deref(&self) -> &Self::Target {
         &self.plain
     }
 }
 
-pub(crate) fn shader(device: &gpu::Device, desc: gpu::ShaderModuleDescriptor<'_>) -> Shader {
-    let source = match &desc.source {
-        gpu::ShaderSource::Wgsl(source) => source.to_string(),
-        #[allow(unreachable_patterns)]
-        _ => unreachable!("skinning requires WGSL"),
-    };
-    let plain = device.create_shader_module(desc);
-    let device = device.clone();
-    let cor = Lazy::from_init(
-        "cor_shader".into(),
-        Box::new(move || {
-            device.create_shader_module(gpu::ShaderModuleDescriptor {
-                label: Some("cor_shader"),
-                source: gpu::ShaderSource::Wgsl(cor_shader::specialize(&source).into()),
-            })
-        }),
-    );
-    Shader { plain, cor }
+impl Deref for Layout {
+    type Target = gpu::PipelineLayout;
+    fn deref(&self) -> &Self::Target {
+        &self.plain
+    }
+}
+
+pub(crate) fn shader(
+    device: &gpu::Device,
+    vertex: Vertex,
+    desc: gpu::ShaderModuleDescriptor<'_>,
+) -> Shader {
+    Shader {
+        plain: device.create_shader_module(desc),
+        vertex,
+    }
+}
+pub(crate) fn layout(device: &gpu::Device, desc: &gpu::PipelineLayoutDescriptor<'_>) -> Layout {
+    Layout {
+        plain: device.create_pipeline_layout(desc),
+        count: desc.bind_group_layouts.len() as u32,
+    }
+}
+
+pub(super) fn extended(
+    device: &gpu::Device,
+    plain: &gpu::RenderPipeline,
+    count: u32,
+    material: bool,
+) -> gpu::PipelineLayout {
+    let index = if count == 2 { 1 } else { 3 };
+    let groups: Vec<_> = (0..count)
+        .map(|i| {
+            if i != index {
+                plain.get_bind_group_layout(i)
+            } else if material {
+                material_pipeline::draw_layout(device, true)
+            } else {
+                joint_pages::joint_layout(device, true)
+            }
+        })
+        .collect();
+    device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        label: Some("cor_layout"),
+        bind_group_layouts: &groups.iter().map(Some).collect::<Vec<_>>(),
+        immediate_size: 0,
+    })
 }
 
 pub(super) fn storage(binding: u32, visibility: gpu::ShaderStages) -> gpu::BindGroupLayoutEntry {
@@ -48,35 +147,4 @@ pub(super) fn storage(binding: u32, visibility: gpu::ShaderStages) -> gpu::BindG
         },
         count: None,
     }
-}
-
-pub(crate) fn layout(device: &gpu::Device, desc: &gpu::PipelineLayoutDescriptor<'_>) -> Layout {
-    make_layout(device, desc, false)
-}
-
-pub(super) fn make_layout(
-    device: &gpu::Device,
-    desc: &gpu::PipelineLayoutDescriptor<'_>,
-    material: bool,
-) -> Layout {
-    let plain = device.create_pipeline_layout(desc);
-    let mut groups: Vec<_> = desc.bind_group_layouts.iter().map(|g| g.cloned()).collect();
-    let device = device.clone();
-    let cor = Lazy::from_init(
-        "cor_layout".into(),
-        Box::new(move || {
-            let index = if groups.len() == 2 { 1 } else { 3 };
-            groups[index] = Some(if material {
-                super::material_pipeline::draw_layout(&device, true)
-            } else {
-                super::joint_pages::joint_layout(&device, true)
-            });
-            device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-                label: Some("cor_layout"),
-                bind_group_layouts: &groups.iter().map(Option::as_ref).collect::<Vec<_>>(),
-                immediate_size: 0,
-            })
-        }),
-    );
-    Layout { plain, cor }
 }

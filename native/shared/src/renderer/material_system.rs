@@ -1770,15 +1770,15 @@ impl MaterialSystem {
                 continue;
             }
             if let Some((mesh, lmin, lmax)) = mesh_fetch(cmd.mesh_handle, cmd.mesh_idx) {
-                let cor = self.cor_draws.contains_key(&cmd.draw_slot);
-                let key = (cmd.material, mesh.layout, cor);
+                let shader = self.skin_module(cmd.draw_slot);
+                let key = (cmd.material, mesh.layout, shader.is_some());
                 if bound != Some(key) {
                     let pipeline = if use_reflection_pipeline {
                         mat.reflection_pipeline.as_ref().unwrap_or(&mat.pipeline)
                     } else {
                         &mat.pipeline
                     };
-                    pass.set_pipeline(pipeline.draw(mesh.layout, cor));
+                    pass.set_pipeline(pipeline.draw(mesh.layout, shader));
                     pass.set_bind_group(0, &self.per_frame_bg, &[]);
                     pass.set_bind_group(1, per_view_bg, &[]);
                     pass.set_bind_group(2, self.per_material_bg_for(cmd.material), &[]);
@@ -1804,7 +1804,7 @@ impl MaterialSystem {
                     instance_range,
                     planes,
                     lod_eye,
-                    (lmin, lmax),
+                    self.instance_bounds(cmd, (lmin, lmax)),
                 );
             }
         }
@@ -1969,8 +1969,8 @@ impl MaterialSystem {
         let mut last_material = None;
         for cmd in &self.translucent_commands {
             if let Some(mesh) = mesh_fetch(cmd.mesh_handle, cmd.mesh_idx) {
-                let cor = self.cor_draws.contains_key(&cmd.draw_slot);
-                let key = (cmd.material, mesh.layout, cor);
+                let shader = self.skin_module(cmd.draw_slot);
+                let key = (cmd.material, mesh.layout, shader.is_some());
                 let bind_material_state = last_material != Some(key);
                 if self.dispatch_translucent_command(pass, cmd, mesh, false, bind_material_state) {
                     last_material = Some(key);

@@ -21,19 +21,23 @@ fn cor_skin(vertex: u32, v: vec3<f32>, indices: vec4<u32>, weights: vec4<f32>,
             history: u32, m0: mat4x4<f32>, m1: mat4x4<f32>, m2: mat4x4<f32>, m3: mat4x4<f32>) -> CorResult {
     let c = cor_centers[vertex];
     if (c.w == 0.0) { return CorResult(); }
-    var reference = vec4<f32>(0.0);
+    // Seams can list the same influences in a different order.
+    var best = 0u;
+    for (var k = 1u; k < 4u; k++) {
+        if (weights[k] > weights[best] || (weights[k] == weights[best] && indices[k] < indices[best])) {
+            best = k;
+        }
+    }
+    let anchor = cor_joints[indices[best]].pose[history];
+    let reference = anchor.rotation;
+    let scale = anchor.scale.x;
     var sum = vec4<f32>(0.0);
-    var scale = 0.0;
     for (var k = 0u; k < 4u; k++) {
         let w = weights[k];
         if (w <= 0.0) { continue; }
         let joint = cor_joints[indices[k]].pose[history];
         let s = joint.scale.x;
-        if (s == 0.0) { return CorResult(); }
-        if (scale == 0.0) {
-            reference = joint.rotation;
-            scale = s;
-        } else if (abs(s - scale) > 0.0001 * scale) {
+        if (s == 0.0 || abs(s - scale) > 0.0001 * scale) {
             return CorResult();
         }
         let sign_w = select(w, -w, dot(reference, joint.rotation) < 0.0);

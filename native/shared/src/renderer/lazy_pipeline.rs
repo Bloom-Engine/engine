@@ -28,11 +28,22 @@ type Init<P> = Box<dyn FnOnce() -> P + Send>;
 #[cfg(target_arch = "wasm32")]
 type Init<P> = Box<dyn FnOnce() -> P>;
 
+type Override<'a> = (&'a gpu::RenderPipeline, Option<&'a gpu::ShaderModule>);
+#[cfg(not(target_arch = "wasm32"))]
+type Recipe<P> = Box<dyn Fn(Option<Override<'_>>) -> P + Send>;
+#[cfg(target_arch = "wasm32")]
+type Recipe<P> = Box<dyn Fn(Option<Override<'_>>) -> P>;
+
+enum Builder<P> {
+    Once(Init<P>),
+    Skin(Recipe<P>),
+}
+
 struct Inner<P> {
     label: String,
     cell: OnceLock<P>,
-    init: Mutex<Option<Init<P>>>,
-    cor: Option<Lazy<P>>,
+    init: Mutex<Option<Builder<P>>>,
+    cor: OnceLock<Box<P>>,
 }
 
 /// A pipeline built on first use. Derefs to the wgpu pipeline; cloning shares it.
@@ -52,8 +63,8 @@ impl<P> Lazy<P> {
         Lazy(Arc::new(Inner {
             label,
             cell: OnceLock::new(),
-            cor: None,
-            init: Mutex::new(Some(init)),
+            cor: OnceLock::new(),
+            init: Mutex::new(Some(Builder::Once(init))),
         }))
     }
 
@@ -64,7 +75,7 @@ impl<P> Lazy<P> {
         Lazy(Arc::new(Inner {
             label: String::new(),
             cell,
-            cor: None,
+            cor: OnceLock::new(),
             init: Mutex::new(None),
         }))
     }
@@ -72,15 +83,18 @@ impl<P> Lazy<P> {
     /// The pipeline, compiling it on this thread unless it is built or being built.
     pub fn get(&self) -> &P {
         self.0.cell.get_or_init(|| {
-            let init = self
-                .0
-                .init
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-                .expect("lazy pipeline initializer already taken");
+            let mut init = self.0.init.lock().unwrap_or_else(|e| e.into_inner());
             let started = log_enabled().then(crate::Instant::now);
-            let pipeline = init();
+            let pipeline = match init.as_ref() {
+                Some(Builder::Skin(build)) => build(None),
+                _ => {
+                    let Some(Builder::Once(build)) = init.take() else {
+                        unreachable!()
+                    };
+                    drop(init);
+                    build()
+                }
+            };
             if let Some(t) = started {
                 let thread = std::thread::current();
                 eprintln!(
@@ -229,26 +243,45 @@ impl LazyRenderPipeline {
         layout: &super::cor_pipeline::Layout,
         desc: &gpu::RenderPipelineDescriptor<'_>,
     ) -> Self {
-        Self::record(device, desc, Some((shader.cor.clone(), layout.cor.clone())))
+        Self::record(device, desc, Some((shader.vertex, layout.count)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_skin_recipe(&self) -> bool {
+        matches!(self.0.init.lock().unwrap().as_ref(), Some(Builder::Skin(_)))
     }
 
     #[cfg(test)]
     pub(super) fn cor_built(&self) -> bool {
-        self.0.cor.as_ref().is_some_and(|p| p.is_built())
+        self.0.cor.get().is_some()
     }
 
     pub(crate) fn for_skin(&self, cor: bool) -> &gpu::RenderPipeline {
         if cor {
-            self.0.cor.as_ref().expect("missing CoR pipeline").get()
+            self.specialized(self.get(), None)
         } else {
             self.get()
         }
     }
 
+    pub(super) fn specialized(
+        &self,
+        plain: &gpu::RenderPipeline,
+        shader: Option<&gpu::ShaderModule>,
+    ) -> &gpu::RenderPipeline {
+        self.0.cor.get_or_init(|| {
+            let init = self.0.init.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(Builder::Skin(build)) = init.as_ref() else {
+                unreachable!("no skinned vertex stage")
+            };
+            Box::new(build(Some((plain, shader))))
+        })
+    }
+
     fn record(
         device: &gpu::Device,
         desc: &gpu::RenderPipelineDescriptor<'_>,
-        sibling: Option<(Lazy<gpu::ShaderModule>, Lazy<gpu::PipelineLayout>)>,
+        skin: Option<(super::cor_pipeline::Vertex, u32)>,
     ) -> Self {
         let device = device.clone();
         let label = desc.label.map(str::to_owned);
@@ -278,11 +311,19 @@ impl LazyRenderPipeline {
         let multiview_mask = desc.multiview_mask;
         let cache = desc.cache.cloned();
         let name = label.clone().unwrap_or_else(|| "(unlabeled)".to_owned());
-        let skinnable = sibling.is_some();
-        let build = move |cor: bool| {
-            let (vs_module, layout) = if cor {
-                let (shader, layout) = sibling.as_ref().unwrap();
-                (shader.get(), Some(layout.get()))
+        let build = move |variant: Option<Override<'_>>| {
+            let extended;
+            let generated;
+            let (vs_module, layout) = if let Some((plain, material)) = variant {
+                let (vertex, count) = skin.unwrap();
+                extended = super::cor_pipeline::extended(&device, plain, count, material.is_some());
+                let module = if let Some(module) = material {
+                    module
+                } else {
+                    generated = vertex.module(&device);
+                    &generated
+                };
+                (module, Some(&extended))
             } else {
                 (&vs_module, layout.as_ref())
             };
@@ -291,7 +332,7 @@ impl LazyRenderPipeline {
                 .iter()
                 .map(|(k, v)| (k.as_str(), *v))
                 .collect();
-            let vertex_buffers: Vec<gpu::VertexBufferLayout<'_>> = buffers
+            let mut vertex_buffers: Vec<gpu::VertexBufferLayout<'_>> = buffers
                 .iter()
                 .map(|b| gpu::VertexBufferLayout {
                     array_stride: b.array_stride,
@@ -299,6 +340,16 @@ impl LazyRenderPipeline {
                     attributes: &b.attributes,
                 })
                 .collect();
+            // The material's lazy descriptor may describe its packed sibling.
+            if variant.is_some()
+                && vertex_buffers.first().is_some_and(|b| {
+                    b.array_stride
+                        == std::mem::size_of::<super::vertex_formats::StaticVertex3D>() as u64
+                })
+            {
+                vertex_buffers[0] = super::Vertex3D::desc();
+                vertex_buffers.pop();
+            }
             let fs_constants: Vec<(&str, f64)> = fragment
                 .as_ref()
                 .map(|f| {
@@ -342,17 +393,15 @@ impl LazyRenderPipeline {
                 })
             })
         };
-        if !skinnable {
-            return Lazy::from_init(name, Box::new(move || build(false)));
+        if skin.is_none() {
+            return Lazy::from_init(name, Box::new(move || build(None)));
         }
-        let build = Arc::new(build);
-        let other = build.clone();
-        let mut pipeline = Lazy::from_init(name.clone(), Box::new(move || build(false)));
-        Arc::get_mut(&mut pipeline.0).unwrap().cor = Some(Lazy::from_init(
-            format!("{name}_cor"),
-            Box::new(move || other(true)),
-        ));
-        pipeline
+        Lazy(Arc::new(Inner {
+            label: name,
+            cell: OnceLock::new(),
+            cor: OnceLock::new(),
+            init: Mutex::new(Some(Builder::Skin(Box::new(build)))),
+        }))
     }
 }
 

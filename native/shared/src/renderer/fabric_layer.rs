@@ -1159,6 +1159,7 @@ impl Renderer {
         };
         let shader = cor_pipeline::shader(
             &self.device,
+            cor_pipeline::Vertex::Fabric,
             gpu::ShaderModuleDescriptor {
                 label: Some("fabric_material_shader"),
                 source: gpu::ShaderSource::Wgsl(code.into()),

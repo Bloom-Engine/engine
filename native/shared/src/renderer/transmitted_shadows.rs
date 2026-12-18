@@ -585,6 +585,7 @@ fn create_transmitted_shadow_caster_pipeline(
 ) -> MeshPipelines {
     let shader = cor_pipeline::shader(
         device,
+        cor_pipeline::Vertex::Transmitted(secondary_uv),
         gpu::ShaderModuleDescriptor {
             label: Some(if secondary_uv {
                 "transmitted_shadow_caster_uv1_shader"

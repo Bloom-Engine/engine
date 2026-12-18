@@ -274,7 +274,7 @@ fn load_model(
     }
     // SAFETY: an asset file, not rewritten while one model loads from it.
     let (data, meta) = unsafe { crate::file_map::read_with_metadata(path) }.ok()?;
-    let staged = crate::models::load_gltf_staged_referenced(&data, path)?;
+    let staged = crate::models::load_referenced_cancel(&data, path, &progress.cancelled)?;
     progress
         .images
         .store(staged.textures.len() as u32, Ordering::Relaxed);
@@ -889,7 +889,7 @@ impl AsyncModels {
         &mut self,
         bits: u64,
         models: &mut ModelManager,
-        renderer: &Renderer,
+        renderer: &mut Renderer,
         scene: &mut SceneGraph,
     ) {
         let Some(pending) = self.pending.remove(&bits) else {
@@ -907,7 +907,7 @@ impl AsyncModels {
         if models.models.fill(handle, model) {
             self.attach_deferred(handle, pending.deferred, models, scene);
         }
-        // the loads of the same file that waited: they share this import
+        // Followers share the completed import even if the source has changed.
         let followers: Vec<u64> = self
             .order
             .iter()
@@ -918,8 +918,9 @@ impl AsyncModels {
             .collect();
         for follower in followers {
             let follower_handle = f64::from_bits(follower);
-            let Some(shared) = models.share_source(&pending.path, pending.source) else {
-                break; // (the model just remembered is alive, so it is shared)
+            let Some(shared) = models.get(handle).cloned() else {
+                self.fail(follower, models, renderer);
+                continue;
             };
             let Some(waiting) = self.pending.remove(&follower) else {
                 continue;

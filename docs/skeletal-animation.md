@@ -420,8 +420,18 @@ Add `--all-skins` to set the flag on every skin. The cooker writes
 `_BLOOM_COR_CENTER` on each selected skinned primitive, one bind-space
 `VEC3` of 32-bit floats per source vertex. It computes centres across material
 boundaries within each mesh. Separate LOD and ray proxy meshes get their own centres.
+The cooker accepts an embedded first buffer and additional inline data URIs.
+It rejects external buffers and non-regular output paths.
 For multi-joint vertices with negligible similarity, the cooker lists their indices
 in the accessor's `extras.bloomCorLinear` so import can restore the linear fallback.
+
+The solver processes at most 65,536 triangles per batch. A joint pair references
+a triangle and two weight slots with one 32-bit index. For dense pairs it groups
+triangle weights into cells of width 1/128 and integrates a sixth-order Taylor
+polynomial of the Gaussian using each cell’s moments. The relative kernel error
+is below 0.000086, giving a centre error below 0.000087 times the mesh diameter
+before floating-point rounding. The solver recomputes ambiguous fallback decisions
+exactly. See `models_cor/dense.rs` for the bound.
 
 Native import reads the attribute or computes and caches missing or invalid centres.
 Native and WebGPU evaluate the same CoR function in each supported shader.
@@ -432,8 +442,8 @@ current and previous joint matrices. Ordinary meshes keep their LBS pipelines.
 
 Morph targets move the bind-space vertex and leave its centre fixed. The shader
 blends the transformed centres linearly, then adds the rotated vertex offset
-scaled by the common joint scale. It aligns the joint quaternions to the first
-positive weight before blending. The same rotation turns normals and tangents
+scaled by the common joint scale. It aligns the quaternions to the joint with
+the greatest weight, breaking ties by lowest joint index. The same rotation turns normals and tangents
 and preserves tangent handedness. Motion vectors use the previous morph and
 pose for the previous position.
 

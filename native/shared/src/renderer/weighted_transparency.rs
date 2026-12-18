@@ -190,6 +190,7 @@ impl Renderer {
         ));
         let shader = cor_pipeline::shader(
             &self.device,
+            cor_pipeline::Vertex::Scene,
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_weighted_transparency_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),

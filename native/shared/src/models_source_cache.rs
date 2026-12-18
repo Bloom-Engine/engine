@@ -38,7 +38,7 @@ pub struct SourceModelCache {
 /// several GB/s). It only has to notice a file that changed on disk, not
 /// resist an adversary. SipHash (`DefaultHasher`) ran at about 1.5 GB/s, so
 /// it cost about 60 ms per 100 MB model, on every load and every repeat.
-fn fingerprint(file_data: &[u8]) -> u64 {
+pub(super) fn fingerprint(file_data: &[u8]) -> u64 {
     const K: [u64; 4] = [
         0x9e37_79b9_7f4a_7c15,
         0xc2b2_ae3d_27d4_eb4f,
@@ -137,6 +137,14 @@ impl SourceModelCache {
             self.entries.remove(&key);
             return None;
         };
+        if let Some(inputs) = meshes.first()?.vertices.external_buffers.as_ref() {
+            let base = source_path.parent()?;
+            for (name, expected) in inputs.iter() {
+                if fingerprint(&std::fs::read(base.join(name)).ok()?) != *expected {
+                    return None;
+                }
+            }
+        }
         Some(ModelData {
             meshes,
             mesh_transforms: entry.mesh_transforms.clone(),
@@ -156,12 +164,6 @@ impl SourceModelCache {
 
     /// As [`remember`](Self::remember), of a file identified already.
     pub(crate) fn remember_id(&mut self, source_path: &Path, id: SourceId, model: &ModelData) {
-        // A changed external buffer can invalidate centres without touching the document.
-        #[cfg(feature = "models3d")]
-        if model.meshes.iter().any(|mesh| mesh.vertices.cor.is_some()) {
-            self.entries.remove(&source_path.display().to_string());
-            return;
-        }
         self.entries.insert(
             source_path.display().to_string(),
             Entry {

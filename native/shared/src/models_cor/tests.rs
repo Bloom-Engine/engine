@@ -182,6 +182,105 @@ fn humanoid_300k() {
     for (i, parent) in parents.into_iter().enumerate() {
         cylinder(&mut mesh, 60, 100, parent, i as u16 + 1, true);
     }
+    measure(mesh);
+}
+
+fn adversary(n: u32, wide: bool) -> Mesh {
+    let mut mesh = Mesh::default();
+    for i in 0..n {
+        let w = (i + 1) as f32 / (n + 1) as f32;
+        let x = i as f32;
+        let mut v = vertex([x.cos(), x.sin(), w], 0, 1, w);
+        if wide {
+            // Mix the partitions so all 66 pairs receive queries.
+            let block = i / 3000;
+            let mut permutation = [0u16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+            let mut seed = block;
+            for k in (1..12).rev() {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                permutation.swap(k, (seed >> 8) as usize % (k + 1));
+            }
+            let j = 4 * (i % 3) as usize;
+            v.influences = [
+                (permutation[j], 0.5 * w),
+                (permutation[j + 1], 0.5 * (1. - w)),
+                (permutation[j + 2], 0.3),
+                (permutation[j + 3], 0.2),
+            ];
+        }
+        mesh.vertices.push(v);
+        let next = |delta| {
+            if wide {
+                i / 3000 * 3000 + (i + delta) % 3000
+            } else {
+                (i + delta) % n
+            }
+        };
+        mesh.triangles
+            .extend([[i, next(1), next(2)], [i, next(4), next(2)]]);
+    }
+    mesh
+}
+
+#[test]
+#[ignore = "release solver timing"]
+fn twelve_joints_300k() {
+    let mesh = adversary(300000, true);
+    let mut keys = std::collections::HashSet::new();
+    for v in &mesh.vertices {
+        pairs(&canonical(v), |key, _, _| {
+            keys.insert(key);
+        });
+    }
+    assert_eq!(keys.len(), 66);
+    measure(mesh);
+}
+
+#[test]
+#[ignore = "release solver timing"]
+fn dense_pair_300k() {
+    measure(adversary(300000, false));
+}
+
+#[test]
+fn dense_matches_exhaustive_within_diameter_bound() {
+    for third in [false, true] {
+        let mut mesh = adversary(300, false);
+        if third {
+            for (i, v) in mesh.vertices.iter_mut().enumerate() {
+                v.influences[2] = (2, 0.2 + 0.1 * (i as f32).sin());
+            }
+        }
+        let expected = oracle(&mesh);
+        let got = solve_with_threads(&mesh, 3);
+        assert_eq!(got.linear, expected.linear);
+        assert_eq!(got, solve_with_threads(&mesh, 1));
+        // A one-grid budget forces the three pairs through separate groups.
+        let w: Vec<_> = mesh.vertices.iter().map(canonical).collect();
+        let (sums, _) = pass(&mesh, &w, &w, 2, &AtomicBool::new(false), GRID_CELLS).unwrap();
+        for (sum, p) in sums.iter().zip(&got.positions) {
+            for i in 0..3 {
+                assert!((sum[i] / sum[3] - f64::from(p[i])).abs() < 1e-6);
+            }
+        }
+        for (p, q) in got.positions.iter().zip(expected.positions) {
+            let distance = (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f32>().sqrt();
+            assert!(distance <= 3. * 0.000087, "{distance}");
+        }
+    }
+}
+
+#[test]
+fn cancelled_solve_has_no_result() {
+    let mesh = adversary(300, false);
+    let cancel = AtomicBool::new(true);
+    assert!(solve_cancel(&mesh, 2, &cancel).is_none());
+    let w: Vec<_> = mesh.vertices.iter().map(canonical).collect();
+    assert!(pass(&mesh, &w, &w, 2, &cancel, GRID_CELLS).is_none());
+    assert!(exact(&[Sample(0)], &[], 0.5, 0.5, &cancel).is_none());
+}
+
+fn measure(mesh: Mesh) {
     assert_eq!(mesh.vertices.len(), 300_000);
     let start = std::time::Instant::now();
     let result = solve(&mesh);

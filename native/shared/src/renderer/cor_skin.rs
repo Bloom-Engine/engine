@@ -103,6 +103,7 @@ pub(super) fn upload(
 
 #[derive(Default)]
 pub(super) struct State {
+    pub models: std::collections::HashSet<u64>,
     pub figures: Vec<(u64, usize, usize)>,
     pub pages: HashMap<usize, gpu::Buffer>,
     layout: Option<gpu::BindGroupLayout>,
@@ -237,7 +238,14 @@ impl Renderer {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Figure {
+    offset: f32,
+    bounds: Option<model_cache::Box3>,
+}
+
 pub(super) struct MaterialDraw {
+    pub shader: Option<gpu::ShaderModule>,
     pub handle: u64,
     index: usize,
     pub offset: f32,
@@ -260,51 +268,75 @@ impl material_system::MaterialSystem {
 }
 
 impl Renderer {
-    pub(super) fn cor_material(
+    pub(super) fn material_figure(
         &mut self,
         material: u32,
         handle: u64,
-        index: usize,
         model: &Matrix,
-    ) -> Option<u32> {
-        let pipeline = self
+    ) -> Result<Option<Figure>, ()> {
+        if !self.cor.models.contains(&handle) {
+            return Ok(None);
+        }
+        let Some(Some(pipeline)) = self
             .material_system
             .pipelines
-            .get(material.checked_sub(1)? as usize)?
-            .as_ref()?;
-        if !pipeline.uses_skin_helper {
-            return Some(0);
+            .get_mut(material.wrapping_sub(1) as usize)
+        else {
+            return Err(());
+        };
+        if !pipeline.prepare_skin(&self.device) {
+            return Ok(None);
         }
-        let meshes = self.model_gpu_cache.get(&handle)?.as_ref()?;
-        if meshes.get(index)?.cor.is_none() {
-            return Some(0);
-        }
-        let count = meshes.len();
-        let offset = if self.pending_skin_groups.is_empty() {
-            self.cor
+        let count = self.model_gpu_cache[&handle].as_ref().unwrap().len();
+        let offset = match self.take_staged_skin_offset() {
+            model_draw::StagedSkin::At(offset) => {
+                self.morph_draw(handle, offset, count, &Default::default());
+                offset
+            }
+            model_draw::StagedSkin::Nothing => self
+                .cor
                 .figures
                 .iter()
                 .rev()
                 .find(|f| f.0 == handle)
-                .map_or(0.0, |f| f.1 as f32)
-        } else {
-            let model_draw::StagedSkin::At(offset) = self.take_staged_skin_offset() else {
-                return None;
-            };
-            self.morph_draw(handle, offset, count, &Default::default());
-            self.cor
-                .figures
-                .push((handle, offset as usize, self.frame_joint_data.len()));
-            offset
+                .map_or(0., |f| f.1 as f32),
+            model_draw::StagedSkin::Dropped => return Err(()),
         };
-        if !self.cor.figures.iter().any(|f| f.0 == handle) {
-            self.cor.figures.push((handle, 0, 0));
-        }
-        let bounds = self.skinned_bounds(handle, model, offset as usize, &Default::default());
+        let start = offset as usize;
+        self.cor
+            .figures
+            .push((handle, start, self.frame_joint_data.len()));
+        let bounds = self.skinned_bounds(handle, model, start, &Default::default());
+        Ok(Some(Figure { offset, bounds }))
+    }
+
+    pub(super) fn record_material_skin(
+        &mut self,
+        material: u32,
+        handle: u64,
+        index: usize,
+        figure: Option<Figure>,
+    ) -> u32 {
+        let Some(Figure { offset, bounds }) = figure else {
+            return 0;
+        };
+        let shader = if self.model_gpu_cache[&handle].as_ref().unwrap()[index]
+            .cor
+            .is_some()
+        {
+            self.material_system.pipelines[(material - 1) as usize]
+                .as_ref()
+                .unwrap()
+                .skin_module
+                .clone()
+        } else {
+            None
+        };
         let slot = self.material_system.per_draw_scratch.len();
         self.material_system.cor_draws.insert(
             slot,
             MaterialDraw {
+                shader,
                 handle,
                 index,
                 offset,
@@ -313,7 +345,22 @@ impl Renderer {
                 vertex: None,
             },
         );
-        Some(joint_offset_in_page(offset) as u32)
+        joint_offset_in_page(offset) as u32
+    }
+
+    pub(super) fn cor_material(
+        &mut self,
+        material: u32,
+        handle: u64,
+        index: usize,
+        model: &Matrix,
+    ) -> Option<u32> {
+        if !self.cor.models.contains(&handle) {
+            return Some(0);
+        }
+        self.model_gpu_cache.get(&handle)?.as_ref()?.get(index)?;
+        let figure = self.material_figure(material, handle, model).ok()?;
+        Some(self.record_material_skin(material, handle, index, figure))
     }
 
     // The per-draw pool may have grown since submission.
@@ -332,39 +379,71 @@ impl Renderer {
             let Some(Some(meshes)) = self.model_gpu_cache.get(&draw.handle) else {
                 continue;
             };
-            let centers = &meshes[draw.index].cor.as_ref().unwrap().centers;
+
             draw.vertex = self
                 .morph
                 .vertex_buffer(draw.handle, draw.offset, draw.index)
                 .cloned();
-            draw.group = Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
-                label: Some("cor_material"),
-                layout: &layout,
-                entries: &[
-                    gpu::BindGroupEntry {
-                        binding: 0,
-                        resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
-                            buffer: self.material_system.per_draw_pool.as_ref().unwrap(),
-                            offset: 0,
-                            size: std::num::NonZeroU64::new(std::mem::size_of::<
-                                material_system::PerDrawUniforms,
-                            >() as u64),
-                        }),
-                    },
-                    gpu::BindGroupEntry {
-                        binding: 1,
-                        resource: joints.as_entire_binding(),
-                    },
+            let mut entries = vec![
+                gpu::BindGroupEntry {
+                    binding: 0,
+                    resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
+                        buffer: self.material_system.per_draw_pool.as_ref().unwrap(),
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(std::mem::size_of::<
+                            material_system::PerDrawUniforms,
+                        >() as u64),
+                    }),
+                },
+                gpu::BindGroupEntry {
+                    binding: 1,
+                    resource: joints.as_entire_binding(),
+                },
+            ];
+            let selected = if let Some(mesh) = &meshes[draw.index].cor {
+                entries.extend([
                     gpu::BindGroupEntry {
                         binding: 3,
-                        resource: centers.as_entire_binding(),
+                        resource: mesh.centers.as_entire_binding(),
                     },
                     gpu::BindGroupEntry {
                         binding: 4,
                         resource: self.cor.pages[&page].as_entire_binding(),
                     },
-                ],
+                ]);
+                &layout
+            } else {
+                &self.material_system.layouts.per_draw
+            };
+            draw.group = Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
+                label: Some("cor_material"),
+                layout: selected,
+                entries: &entries,
             }));
         }
+    }
+}
+
+impl material_system::MaterialSystem {
+    pub(super) fn skin_module(&self, slot: usize) -> Option<&gpu::ShaderModule> {
+        self.cor_draws.get(&slot)?.shader.as_ref()
+    }
+
+    pub(super) fn instance_bounds(
+        &self,
+        cmd: &material_system::MaterialDrawCommand,
+        rest: model_cache::Box3,
+    ) -> model_cache::Box3 {
+        let Some(draw) = self.cor_draws.get(&cmd.draw_slot) else {
+            return rest;
+        };
+        // Instance tiles rotate about the origin. Include off-centre poses.
+        let Some((lo, hi)) = draw.bounds.filter(|(lo, hi)| {
+            (0..3).all(|i| lo[i].is_finite() && hi[i].is_finite() && lo[i] <= hi[i])
+        }) else {
+            return ([1.; 3], [-1.; 3]);
+        };
+        let radius: [f32; 3] = std::array::from_fn(|i| lo[i].abs().max(hi[i].abs()));
+        (radius.map(|x| -x), radius)
     }
 }

@@ -124,6 +124,50 @@ mod tests {
     }
 
     #[test]
+    fn inline_indices_are_not_sequential() {
+        let data = fixture(true);
+        let (mut root, bin, other) = split_glb(&data).unwrap();
+        root["buffers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"byteLength":3,"uri":"data:application/octet-stream;base64,AAAA"}));
+        root["bufferViews"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"buffer":1,"byteLength":3}));
+        root["accessors"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"bufferView":4,"count":3,"type":"SCALAR","componentType":5121}));
+        root["meshes"][0]["primitives"][0]["indices"] = json!(4);
+        let input = assemble_glb(&root, bin, &other).unwrap();
+        let (out, _) = cook(&input, false).unwrap();
+        let (_, bytes, _) = split_glb(&out).unwrap();
+        assert_eq!(&bytes[bin.len()..bin.len() + 4], &7f32.to_le_bytes());
+        root["buffers"][1]["uri"] = json!("indices.bin");
+        assert!(cook(&assemble_glb(&root, bin, &other).unwrap(), false).is_err());
+    }
+
+    #[test]
+    fn rejects_non_file_destinations() {
+        let dir = std::env::temp_dir().join(format!("bloom-cor-dir-{}", std::process::id()));
+        let assets = dir.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        let input = assets.join("source.glb");
+        std::fs::write(&input, fixture(true)).unwrap();
+        assert!(command(&input, &assets, &[]).is_err());
+        assert!(input.is_file());
+        #[cfg(unix)]
+        {
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&input, &link).unwrap();
+            assert!(crate::geometry_cook::write_atomically(&link, b"x").is_err());
+            assert!(link.is_symlink());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn unflagged_is_byte_identical() {
         let source = fixture(false);
         assert_eq!(cook(&source, false).unwrap(), (source, 0));

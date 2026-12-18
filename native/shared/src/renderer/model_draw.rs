@@ -77,7 +77,7 @@ impl Renderer {
             if lo[0] > hi[0] {
                 continue;
             }
-            if (joints.is_empty() && !meshes.iter().any(|m| m.cor.is_some()))
+            if (joints.is_empty() && !self.cor.models.contains(&handle_bits))
                 || joints.len() > palette.len()
             {
                 return None;
@@ -890,12 +890,7 @@ impl Renderer {
 
         // Linear blends stay inside the joint union. CoR also needs room for the rotated offset.
         let jstart = (joint_offset.max(0.0) as usize).min(self.frame_joint_data.len());
-        if self.model_gpu_cache[&handle_bits]
-            .as_ref()
-            .unwrap()
-            .iter()
-            .any(|m| m.cor.is_some())
-        {
+        if self.cor.models.contains(&handle_bits) {
             self.cor
                 .figures
                 .push((handle_bits, jstart, self.frame_joint_data.len()));

@@ -96,7 +96,9 @@ impl MeshData {
             color_sum: self.vertices.color_sum(),
             uv_density: crate::renderer::texture_streaming::uv_density(&whole, &self.indices),
         };
+        let external = self.vertices.external_buffers.take();
         self.vertices = super::VertexStore::on_gpu(Arc::new(geometry));
+        self.vertices.external_buffers = external;
         self.indices = Vec::new();
     }
 }

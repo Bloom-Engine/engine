@@ -732,6 +732,15 @@ fn mode_code(mode: gltf::mesh::Mode) -> u32 {
 }
 
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!("{} is not a regular file", path.display()))
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{}: {e}", path.display()))
+        }
+        _ => {}
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("create {}: {error}", parent.display()))?;
@@ -758,7 +767,7 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> 
             .map_err(|error| format!("flush {}: {error}", temporary.display()))?;
         match std::fs::rename(&temporary, path) {
             Ok(()) => Ok(()),
-            Err(first_error) if path.exists() => {
+            Err(first_error) if path.symlink_metadata().is_ok_and(|m| m.is_file()) => {
                 // Unix replaces atomically in the first branch. Windows does
                 // not replace an existing destination, so preserve the old
                 // artifact as a rollback target while installing the fully

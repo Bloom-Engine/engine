@@ -109,14 +109,15 @@ impl material_system::MaterialSystem {
         let Some(Some(material)) = self.pipelines.get(index) else {
             return false;
         };
-        let cor = self.cor_draws.contains_key(&command.draw_slot);
         let pipeline = if reactive_compatible {
             let Some(pipeline) = material.reactive_pipeline.as_ref() else {
                 return false;
             };
-            pipeline.draw(mesh.layout, cor)
+            pipeline.draw(mesh.layout, self.skin_module(command.draw_slot))
         } else {
-            material.pipeline.draw(mesh.layout, cor)
+            material
+                .pipeline
+                .draw(mesh.layout, self.skin_module(command.draw_slot))
         };
         if bind_material_state {
             pass.set_pipeline(pipeline);
@@ -165,7 +166,7 @@ impl material_system::MaterialSystem {
                 let key = (
                     command.material,
                     mesh.layout,
-                    self.cor_draws.contains_key(&command.draw_slot),
+                    self.skin_module(command.draw_slot).is_some(),
                 );
                 let bind_material_state = last_material != Some(key);
                 if self.dispatch_translucent_command(pass, command, mesh, true, bind_material_state)
@@ -511,8 +512,8 @@ impl Renderer {
                     command.material,
                     mesh.layout,
                     self.material_system
-                        .cor_draws
-                        .contains_key(&command.draw_slot),
+                        .skin_module(command.draw_slot)
+                        .is_some(),
                 );
                 let bind_material_state = current_pipeline != Some(key);
                 if self.material_system.dispatch_translucent_command(

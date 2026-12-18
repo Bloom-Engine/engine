@@ -313,6 +313,7 @@ impl Renderer {
         let uv1_source = iridescence_metadata_shader_source(SCENE_SHADER, true);
         let scalar_shader = cor_pipeline::shader(
             &self.device,
+            cor_pipeline::Vertex::Layered(false),
             gpu::ShaderModuleDescriptor {
                 label: Some("iridescence_ssr_metadata_shader"),
                 source: gpu::ShaderSource::Wgsl(scalar_source.into()),
@@ -320,6 +321,7 @@ impl Renderer {
         );
         let uv1_shader = cor_pipeline::shader(
             &self.device,
+            cor_pipeline::Vertex::Layered(true),
             gpu::ShaderModuleDescriptor {
                 label: Some("iridescence_ssr_metadata_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(uv1_source.into()),

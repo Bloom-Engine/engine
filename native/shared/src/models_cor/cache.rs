@@ -1,6 +1,6 @@
 //! A bad or unwritable cache must never prevent loading a model.
 
-use super::{solve, Centers, Mesh, SIGMA};
+use super::{solve_cancel, AtomicBool, Centers, Mesh, SIGMA};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::fs;
@@ -10,16 +10,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 type Key = [u8; 32];
-const REVISION: &[u8] = b"Bloom CoR v1";
+const REVISION: &[u8] = b"Bloom CoR v2";
 const MAGIC: &[u8; 8] = b"BLCOR001";
 const HEADER: usize = 8 + 8 + 32 + 32;
 
+#[cfg(test)]
 fn key(mesh: &Mesh) -> Key {
+    cache_key(mesh, &AtomicBool::new(false)).unwrap()
+}
+
+fn cache_key(mesh: &Mesh, cancel: &AtomicBool) -> Option<Key> {
     let mut hash = Sha256::new();
     hash.update(REVISION);
     hash.update(SIGMA.to_le_bytes());
     hash.update((mesh.vertices.len() as u64).to_le_bytes());
     for v in &mesh.vertices {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         for x in v.position {
             hash.update(x.to_le_bytes());
         }
@@ -29,10 +37,15 @@ fn key(mesh: &Mesh) -> Key {
         }
     }
     hash.update((mesh.triangles.len() as u64).to_le_bytes());
-    for i in mesh.triangles.iter().flatten() {
-        hash.update(i.to_le_bytes());
+    for tri in &mesh.triangles {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        for i in tri {
+            hash.update(i.to_le_bytes());
+        }
     }
-    hash.finalize().into()
+    Some(hash.finalize().into())
 }
 
 fn read(path: &Path, key: &Key, count: usize) -> Option<Centers> {
@@ -97,10 +110,22 @@ fn write(path: &Path, key: &Key, centers: &Centers) -> io::Result<()> {
 struct Memory(VecDeque<(Key, Arc<Centers>)>);
 
 impl Memory {
+    #[cfg(test)]
     fn get(&mut self, mesh: &Mesh, dir: Option<&Path>) -> Arc<Centers> {
-        let id = key(mesh);
+        self.lookup(mesh, dir, &AtomicBool::new(false)).unwrap()
+    }
+    fn lookup(
+        &mut self,
+        mesh: &Mesh,
+        dir: Option<&Path>,
+        cancel: &AtomicBool,
+    ) -> Option<Arc<Centers>> {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let id = cache_key(mesh, cancel)?;
         if let Some((_, hit)) = self.0.iter().find(|(k, _)| *k == id) {
-            return Arc::clone(hit);
+            return Some(Arc::clone(hit));
         }
         let path = dir.map(|dir| {
             let name: String = id.iter().map(|b| format!("{b:02x}")).collect();
@@ -110,26 +135,30 @@ impl Memory {
             .as_ref()
             .and_then(|p| read(p, &id, mesh.vertices.len()))
         {
-            return Arc::new(hit);
+            return Some(Arc::new(hit));
         }
-        let centers = Arc::new(solve(mesh));
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let centers = Arc::new(solve_cancel(mesh, threads, cancel)?);
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         if !path.is_some_and(|p| write(&p, &id, &centers).is_ok()) {
             // Keep a small working set on devices without writable storage.
             self.0.truncate(3);
             self.0.push_front((id, Arc::clone(&centers)));
         }
-        centers
+        Some(centers)
     }
 }
 
-pub(crate) fn load(mesh: &Mesh) -> Arc<Centers> {
+pub(crate) fn load(mesh: &Mesh, cancel: &AtomicBool) -> Option<Arc<Centers>> {
     // Each cold solve uses all cores. Queue concurrent misses before building another index.
     static CACHE: Mutex<Memory> = Mutex::new(Memory(VecDeque::new()));
-    let dir = crate::sdf_cache::cache_dir().map(|p| p.with_file_name("cor").join("v1"));
+    let dir = crate::sdf_cache::cache_dir().map(|p| p.with_file_name("cor").join("v2"));
     CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(mesh, dir.as_deref())
+        .lookup(mesh, dir.as_deref(), cancel)
 }
 
 #[cfg(test)]

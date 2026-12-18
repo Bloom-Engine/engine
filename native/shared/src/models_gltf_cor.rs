@@ -4,7 +4,7 @@ use crate::models_cor::{self, Centers, Mesh, Vertex};
 use gltf::Semantic;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{atomic::AtomicBool, Arc};
 
 #[cfg(test)]
 thread_local! {
@@ -15,6 +15,9 @@ fn enabled(skin: &gltf::Skin<'_>) -> bool {
     let Some(raw) = skin.extras() else {
         return false;
     };
+    if !raw.get().contains("bloomCenterOfRotation") && !raw.get().contains('\\') {
+        return false;
+    }
     let Ok(extras) = serde_json::from_str::<serde_json::Value>(raw.get()) else {
         return false;
     };
@@ -39,15 +42,16 @@ fn indices<'a, 'b, F>(
     p: &gltf::Primitive<'a>,
     reader: &gltf::mesh::Reader<'a, 'b, F>,
     count: usize,
-) -> Vec<u32>
+) -> Option<Vec<u32>>
 where
     F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'b [u8]>,
 {
-    let listed = reader
-        .read_indices()
-        .map(|v| v.into_u32().collect())
-        .unwrap_or_else(|| (0..count as u32).collect());
-    primitive::triangles(p.mode(), listed).unwrap_or_default()
+    let listed = if p.indices().is_some() {
+        reader.read_indices()?.into_u32().collect()
+    } else {
+        (0..count as u32).collect()
+    };
+    Some(primitive::triangles(p.mode(), listed).unwrap_or_default())
 }
 
 fn multiple<T: PartialEq>(joints: [T; 4], weights: [f32; 4]) -> bool {
@@ -70,7 +74,12 @@ pub struct CorPrimitive {
 
 // Work in the file's bind units and skin-local numbering. A uniform scale
 // and a renaming of joints commute with the integration.
-fn compute(mesh: &gltf::Mesh<'_>, buffers: &[Cow<[u8]>], cook: bool) -> Option<Vec<CorPrimitive>> {
+fn compute(
+    mesh: &gltf::Mesh<'_>,
+    buffers: &[Cow<[u8]>],
+    cook: bool,
+    cancel: &AtomicBool,
+) -> Option<Vec<CorPrimitive>> {
     let mut input = Mesh::default();
     let mut ranges = Vec::new();
     for p in mesh.primitives().filter(skinned) {
@@ -87,6 +96,9 @@ fn compute(mesh: &gltf::Mesh<'_>, buffers: &[Cow<[u8]>], cook: bool) -> Option<V
         u32::try_from(end).ok()?;
         ranges.push((p.index(), start..end));
         for (i, position) in positions.enumerate() {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
             if !position.iter().all(|x| x.is_finite()) {
                 return None;
             }
@@ -95,7 +107,10 @@ fn compute(mesh: &gltf::Mesh<'_>, buffers: &[Cow<[u8]>], cook: bool) -> Option<V
                 influences: std::array::from_fn(|k| (joints[i][k], weights[i][k])),
             });
         }
-        for tri in indices(&p, &reader, n).chunks_exact(3) {
+        for tri in indices(&p, &reader, n)?.chunks_exact(3) {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
             if tri.iter().all(|&i| (i as usize) < n) {
                 input
                     .triangles
@@ -108,7 +123,7 @@ fn compute(mesh: &gltf::Mesh<'_>, buffers: &[Cow<[u8]>], cook: bool) -> Option<V
     } else {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            models_cor::cache::load(&input)
+            models_cor::cache::load(&input, cancel)?
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -150,10 +165,20 @@ pub fn cook_cor(gltf: &gltf::Gltf, bin: &[u8], all: bool) -> Result<Vec<CorPrimi
             (all || enabled(&skin)).then_some(node.mesh()?.index())
         })
         .collect();
-    let buffers = [Cow::Borrowed(bin)];
+    if selected.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !matches!(
+        gltf.buffers().next().map(|b| b.source()),
+        Some(gltf::buffer::Source::Bin)
+    ) {
+        return Err("CoR output requires an embedded first buffer".into());
+    }
+    let buffers = super::take_buffers(&mut gltf.clone(), Some(bin), None, None, true)
+        .ok_or("CoR cooking requires embedded or inline buffers")?;
     let mut result = Vec::new();
     for mesh in gltf.meshes().filter(|m| selected.contains(&m.index())) {
-        let streams = compute(&mesh, &buffers, true)
+        let streams = compute(&mesh, &buffers, true, &AtomicBool::new(false))
             .ok_or_else(|| format!("invalid skin data in mesh {}", mesh.index()))?;
         result.extend(streams);
     }
@@ -198,7 +223,11 @@ fn stored(mesh: usize, p: &gltf::Primitive<'_>, buffers: &[Cow<[u8]>]) -> Option
     })
 }
 
-fn streams(mesh: &gltf::Mesh<'_>, buffers: &[Cow<[u8]>]) -> Option<HashMap<usize, CorPrimitive>> {
+fn streams(
+    mesh: &gltf::Mesh<'_>,
+    buffers: &[Cow<[u8]>],
+    cancel: &AtomicBool,
+) -> Option<HashMap<usize, CorPrimitive>> {
     let mut streams = HashMap::new();
     let mut missing = false;
     for p in mesh.primitives().filter(skinned) {
@@ -212,7 +241,7 @@ fn streams(mesh: &gltf::Mesh<'_>, buffers: &[Cow<[u8]>]) -> Option<HashMap<usize
         // Missing primitives still integrate over neighbours with stored centres.
         #[cfg(test)]
         FALLBACKS.with(|n| n.set(n.get() + 1));
-        let fallback = || compute(mesh, buffers, false);
+        let fallback = || compute(mesh, buffers, false, cancel);
         #[cfg(not(target_arch = "wasm32"))]
         let solved = std::thread::scope(|scope| scope.spawn(fallback).join().unwrap())?;
         #[cfg(target_arch = "wasm32")]
@@ -247,6 +276,7 @@ impl Skins {
         sources: &[Option<ModelPrimitiveSource>],
         meshes: &mut [Arc<MeshData>],
         scale: f32,
+        cancel: &AtomicBool,
     ) -> Option<()> {
         let flags = &self.0;
         if flags.is_empty() {
@@ -272,7 +302,7 @@ impl Skins {
             if !instances.iter().any(|(_, _, s)| flags.contains(s)) {
                 continue;
             }
-            let streams = streams(&mesh, buffers)?;
+            let streams = streams(&mesh, buffers, cancel)?;
             let mut expanded = HashMap::new();
             for &(i, primitive, skin) in instances {
                 let Some(stream) = streams.get(&primitive) else {
@@ -308,6 +338,21 @@ impl Skins {
                 expanded.insert(primitive, centers);
             }
         }
+        // Cache hits must also match bytes stored outside the document.
+        let mut external = Vec::new();
+        for b in gltf.buffers() {
+            if let gltf::buffer::Source::Uri(uri) = b.source() {
+                if !uri.starts_with("data:") {
+                    external.push((
+                        uri.to_owned(),
+                        crate::models::source_cache::fingerprint(&buffers[b.index()]),
+                    ));
+                }
+            }
+        }
+        if !external.is_empty() {
+            Arc::make_mut(meshes.first_mut()?).vertices.external_buffers = Some(Arc::new(external));
+        }
         Some(())
     }
 }
@@ -328,7 +373,7 @@ fn expand(
     }
     let order = if p.get(&Semantic::Normals).is_none() {
         let reader = p.reader(|b| buffers.get(b.index()).map(|v| v.as_ref()));
-        indices(p, &reader, n)
+        indices(p, &reader, n)?
             .chunks_exact(3)
             .filter(|t| t.iter().all(|&i| (i as usize) < n))
             .flatten()

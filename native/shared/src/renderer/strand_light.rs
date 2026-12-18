@@ -636,17 +636,26 @@ impl Renderer {
             self.froxel.is_some(),
             self.shadow_map.virtual_map.requested(),
         );
-        let module = |label, source: String| {
+        let module = |label, source: String, vertex| {
             cor_pipeline::shader(
                 device,
+                vertex,
                 gpu::ShaderModuleDescriptor {
                     label: Some(label),
                     source: gpu::ShaderSource::Wgsl(source.into()),
                 },
             )
         };
-        let light = module("strand_light_shader", light_shader(&scene));
-        let hair = module("strand_hair_shader", hair_shader(SCENE_SHADER));
+        let light = module(
+            "strand_light_shader",
+            light_shader(&scene),
+            cor_pipeline::Vertex::Light,
+        );
+        let hair = module(
+            "strand_hair_shader",
+            hair_shader(SCENE_SHADER),
+            cor_pipeline::Vertex::Hair,
+        );
         let pipeline_layout = |group_1| {
             cor_pipeline::layout(
                 device,

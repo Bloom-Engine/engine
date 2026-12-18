@@ -940,6 +940,7 @@ impl ShadowMap {
         // joint-matrix buffer. Depth-only, same bias as the opaque path.
         let skinned_shader = cor_pipeline::shader(
             device,
+            cor_pipeline::Vertex::Shadow,
             gpu::ShaderModuleDescriptor {
                 label: Some("shadow_shader_skinned"),
                 source: gpu::ShaderSource::Wgsl(SHADOW_SHADER_SKINNED.into()),

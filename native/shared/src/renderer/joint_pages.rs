@@ -120,7 +120,7 @@ pub(super) fn joint_layout(device: &gpu::Device, cor: bool) -> gpu::BindGroupLay
         },
         count: None,
     };
-    let mut entries = vec![
+    let plain = [
         palette(0),
         palette(1),
         gpu::BindGroupLayoutEntry {
@@ -134,11 +134,16 @@ pub(super) fn joint_layout(device: &gpu::Device, cor: bool) -> gpu::BindGroupLay
             count: None,
         },
     ];
-    if cor {
-        entries.extend([3, 4].map(|i| super::cor_pipeline::storage(i, gpu::ShaderStages::VERTEX)));
-    }
+    let mut extended;
+    let entries = if cor {
+        extended = plain.to_vec();
+        extended.extend([3, 4].map(|i| super::cor_pipeline::storage(i, gpu::ShaderStages::VERTEX)));
+        extended.as_slice()
+    } else {
+        plain.as_slice()
+    };
     device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
-        entries: &entries,
+        entries,
         label: Some("joint_layout"),
     })
 }
@@ -287,8 +292,10 @@ impl Renderer {
 
     /// Upload the frame's palette, page by page, and reset the staging state.
     pub(super) fn flush_joint_matrices(&mut self) {
-        // Morph jobs of the draws recorded this frame run first: the passes
-        // below draw from their buffers.
+        // Later views share the first view's morph buffers and palette.
+        if self.split.active && self.split.index > 0 {
+            return;
+        }
         self.encode_morph_pass();
         // Accumulator = all skinned poses staged by skinned drawModel
         // calls this frame, packed consecutively. Each draw carries the
@@ -345,7 +352,9 @@ impl Renderer {
             self.queue
                 .write_buffer(&extra.prev_buffer, 0, bytemuck::cast_slice(prev));
         }
-        self.flush_cor();
+        if !self.cor.figures.is_empty() {
+            self.flush_cor();
+        }
         self.frame_joint_data.clear();
         self.frame_joint_data_prev.clear();
         // Any leftover staged poses are stale (no draw consumed them).

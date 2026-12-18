@@ -802,6 +802,7 @@ fn import_gltf_with_textures(
     if meshes.is_empty() {
         return None;
     }
+    let cancel = &std::sync::atomic::AtomicBool::new(false);
     cor_skins.attach(
         &gltf,
         &buffer_data,
@@ -809,6 +810,7 @@ fn import_gltf_with_textures(
         &mesh_sources,
         &mut meshes,
         skin_vertex_scale,
+        cancel,
     )?;
     let skin_lod = skin_lod::placements(&gltf, &mesh_sources, source_label)?;
     let (mut bbox_min, mut bbox_max) = model_bounds(&meshes, &mesh_transforms, &skin_lod);
@@ -839,7 +841,13 @@ pub(crate) fn decode_image_rgba(bytes: &[u8], name: &str) -> Option<(Vec<u8>, u3
 }
 
 pub fn load_gltf_staged(data: &[u8]) -> Option<crate::staging::StagedModel> {
-    load_gltf_staged_impl(data, None, None, None)
+    load_gltf_staged_impl(
+        data,
+        None,
+        None,
+        None,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
 }
 
 /// As [`load_gltf_staged_from_source_path`], but the images that live in a
@@ -851,6 +859,18 @@ pub fn load_gltf_staged_referenced(
     data: &[u8],
     source_path: &std::path::Path,
 ) -> Option<crate::staging::StagedModel> {
+    load_referenced_cancel(
+        data,
+        source_path,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+}
+
+pub(crate) fn load_referenced_cancel(
+    data: &[u8],
+    source_path: &std::path::Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<crate::staging::StagedModel> {
     let base_dir = source_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));
@@ -859,6 +879,7 @@ pub fn load_gltf_staged_referenced(
         Some(base_dir),
         Some(&source_path.display().to_string()),
         Some(source_path),
+        cancel,
     )
 }
 
@@ -876,6 +897,7 @@ pub fn load_gltf_staged_from_source_path(
         Some(base_dir),
         Some(&source_path.display().to_string()),
         None,
+        &std::sync::atomic::AtomicBool::new(false),
     )
 }
 
@@ -884,6 +906,7 @@ fn load_gltf_staged_impl(
     base_dir: Option<&std::path::Path>,
     source_label: Option<&str>,
     reference_images_of: Option<&std::path::Path>,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Option<crate::staging::StagedModel> {
     use crate::staging::{StagedModel, StagedTexture};
 
@@ -1333,6 +1356,7 @@ fn load_gltf_staged_impl(
         &mesh_sources,
         &mut meshes,
         skin_vertex_scale,
+        cancel,
     )?;
     let skin_lod = skin_lod::placements(&gltf, &mesh_sources, source_label)?;
     let (bbox_min, bbox_max) = model_bounds(&meshes, &mesh_transforms, &skin_lod);
@@ -1529,7 +1553,15 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
     if meshes.is_empty() {
         return None;
     }
-    cor::Skins::new(&gltf).attach(&gltf, &buffer_data, &bones, &mesh_sources, &mut meshes, 1.0)?;
+    cor::Skins::new(&gltf).attach(
+        &gltf,
+        &buffer_data,
+        &bones,
+        &mesh_sources,
+        &mut meshes,
+        1.0,
+        &std::sync::atomic::AtomicBool::new(false),
+    )?;
     let skin_lod = skin_lod::placements(&gltf, &mesh_sources, None)?;
     let (bbox_min, bbox_max) = model_bounds(&meshes, &mesh_transforms, &skin_lod);
     Some(ModelData {

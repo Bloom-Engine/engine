@@ -496,16 +496,21 @@ impl Renderer {
     /// would render the stale cached geometry.
     pub fn evict_model_cache(&mut self, handle_bits: u64) {
         self.morph.forget_model(handle_bits);
-        self.material_system
-            .cor_draws
-            .retain(|_, d| d.handle != handle_bits);
-        self.cor.figures.retain(|f| f.0 != handle_bits);
-        for slot in &mut self.pt_skin_bgs {
-            if slot
-                .as_ref()
-                .is_some_and(|b| b.cor_handle == Some(handle_bits))
-            {
-                *slot = None;
+        if self.cor.models.remove(&handle_bits) {
+            self.material_system
+                .cor_draws
+                .retain(|_, d| d.handle != handle_bits);
+            self.cor.figures.retain(|f| f.0 != handle_bits);
+            for slot in &mut self.pt_skin_bgs {
+                if slot
+                    .as_ref()
+                    .is_some_and(|b| b.cor_handle == Some(handle_bits))
+                {
+                    *slot = None;
+                }
+            }
+            if self.cor.models.is_empty() {
+                self.cor = Default::default();
             }
         }
         self.skin_lod.forget_model(handle_bits);

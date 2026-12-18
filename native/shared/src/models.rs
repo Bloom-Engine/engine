@@ -634,6 +634,7 @@ pub use gpu_only::{set_cpu_geometry_kept, warn_gone, GpuOnlyGeometry};
 mod source_cache;
 pub(crate) use source_cache::SourceId;
 
+#[derive(Clone)]
 pub struct ModelData {
     /// Ordered drawable placements. Repeated glTF nodes clone the `Arc`, not
     /// the immutable primitive payload, so CPU geometry scales with unique
@@ -738,8 +739,6 @@ pub use texture_cap::{capped_texture_size, max_model_texture_size, set_max_model
 #[cfg(feature = "models3d")]
 #[path = "models_gltf.rs"]
 mod gltf_load;
-#[cfg(feature = "models3d")]
-pub(crate) use gltf_load::decode_image_rgba;
 #[cfg(all(test, feature = "models3d"))]
 pub(crate) use gltf_load::file_tests::{edit_skin_lod_glb, skin_lod_glb};
 #[cfg(feature = "models3d")]
@@ -748,6 +747,8 @@ pub use gltf_load::{
     load_gltf_staged_from_source_path, load_gltf_staged_referenced,
     material_has_own_specular_or_ior, parse_gltf_document, require_source_geometry_hash,
 };
+#[cfg(feature = "models3d")]
+pub(crate) use gltf_load::{decode_image_rgba, load_referenced_cancel};
 
 pub struct ModelAnimation {
     /// EN-055 — the parsed clip data (skeleton, keyframe tracks, rest

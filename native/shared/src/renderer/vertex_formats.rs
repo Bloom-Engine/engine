@@ -454,7 +454,6 @@ pub struct MeshPipelinePair {
     eager_layout: VertexLayout,
     eager: gpu::RenderPipeline,
     lazy: LazyRenderPipeline,
-    skin: LazyRenderPipeline,
 }
 
 impl MeshPipelinePair {
@@ -487,21 +486,33 @@ impl MeshPipelinePair {
         let mut lazy_desc = desc.clone();
         lazy_desc.label = lazy_label.as_deref();
         lazy_desc.vertex.buffers = &lazy_buffers;
-        let lazy = LazyRenderPipeline::new(device, &lazy_desc);
+        let lazy = if matches!(shader.vertex, super::cor_pipeline::Vertex::Material(false)) {
+            LazyRenderPipeline::new(device, &lazy_desc)
+        } else {
+            LazyRenderPipeline::skinnable(device, shader, layout, &lazy_desc)
+        };
         Self {
-            skin: LazyRenderPipeline::skinnable(device, shader, layout, desc),
             eager_layout,
             eager,
             lazy,
         }
     }
 
-    pub(crate) fn draw(&self, layout: VertexLayout, cor: bool) -> &gpu::RenderPipeline {
-        if cor {
-            self.skin.for_skin(true)
+    pub(crate) fn draw(
+        &self,
+        layout: VertexLayout,
+        shader: Option<&gpu::ShaderModule>,
+    ) -> &gpu::RenderPipeline {
+        if let Some(module) = shader {
+            self.lazy.specialized(&self.eager, Some(module))
         } else {
             self.get(layout)
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_skin_recipe(&self) -> bool {
+        self.lazy.has_skin_recipe()
     }
 
     pub fn get(&self, layout: VertexLayout) -> &gpu::RenderPipeline {

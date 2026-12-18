@@ -104,7 +104,7 @@ impl Renderer {
             self.model_refractive.insert(handle_bits);
         }
 
-        let gpu_meshes = self.upload_placements(meshes, mesh_transforms, is_skinned);
+        let gpu_meshes = self.upload_placements(handle_bits, meshes, mesh_transforms, is_skinned);
         self.model_gpu_cache.insert(handle_bits, Some(gpu_meshes));
         self.register_model_morphs(handle_bits, meshes);
     }

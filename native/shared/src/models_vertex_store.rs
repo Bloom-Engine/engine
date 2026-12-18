@@ -60,6 +60,7 @@ pub struct VertexStore {
     positions: Vec<[f32; 3]>,
     #[cfg(feature = "models3d")]
     pub cor: Option<Arc<crate::models_cor::Centers>>,
+    pub(super) external_buffers: Option<Arc<Vec<(String, u64)>>>,
     normals: Column<[f32; 3]>,
     colors: Column<[f32; 4]>,
     uvs: Column<[f32; 2]>,
@@ -82,6 +83,7 @@ impl VertexStore {
         Self {
             #[cfg(feature = "models3d")]
             cor: None,
+            external_buffers: None,
             positions: vertices.iter().map(|v| v.position).collect(),
             normals: column(vertices, |v| v.normal),
             colors: column(vertices, |v| v.color),

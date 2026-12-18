@@ -59,7 +59,7 @@ pub(super) fn skin_pipeline(
     cor: bool,
 ) -> (gpu::BindGroupLayout, gpu::ComputePipeline) {
     let source = if cor {
-        super::cor_shader::specialize(shaders::PT_SKIN_WGSL).into()
+        super::cor_shader::specialize(shaders::PT_SKIN_WGSL, super::cor_shader::Kind::Ray).into()
     } else {
         shaders::PT_SKIN_WGSL.into()
     };
@@ -78,18 +78,23 @@ pub(super) fn skin_pipeline(
         },
         count: None,
     };
-    let mut entries = vec![
+    let plain = [
         entry(0, gpu::BufferBindingType::Uniform),
         super::cor_pipeline::storage(1, stage),
         entry(2, gpu::BufferBindingType::Storage { read_only: false }),
         entry(3, gpu::BufferBindingType::Uniform),
     ];
-    if cor {
-        entries.extend([4, 5].map(|i| super::cor_pipeline::storage(i, stage)));
-    }
+    let mut extended;
+    let entries = if cor {
+        extended = plain.to_vec();
+        extended.extend([4, 5].map(|i| super::cor_pipeline::storage(i, stage)));
+        extended.as_slice()
+    } else {
+        plain.as_slice()
+    };
     let layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("pt_skin_layout"),
-        entries: &entries,
+        entries,
     });
     let pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
         label: Some("pt_skin_pl"),
@@ -120,7 +125,7 @@ impl Renderer {
         cor: Option<&super::cor_skin::Mesh>,
     ) -> gpu::BindGroup {
         let page = super::joint_pages::joint_page_of(offset);
-        let mut entries = vec![
+        let plain = [
             gpu::BindGroupEntry {
                 binding: 0,
                 resource: params.as_entire_binding(),
@@ -142,8 +147,10 @@ impl Renderer {
                 resource: self.joint_page_buffer(page).as_entire_binding(),
             },
         ];
-        if let Some(cor) = cor {
-            entries.extend([
+        let mut extended;
+        let entries = if let Some(cor) = cor {
+            extended = plain.to_vec();
+            extended.extend([
                 gpu::BindGroupEntry {
                     binding: 4,
                     resource: cor.centers.as_entire_binding(),
@@ -153,11 +160,14 @@ impl Renderer {
                     resource: self.cor.pages[&page].as_entire_binding(),
                 },
             ]);
-        }
+            extended.as_slice()
+        } else {
+            plain.as_slice()
+        };
         self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("pt_skin_bg"),
             layout,
-            entries: &entries,
+            entries,
         })
     }
 

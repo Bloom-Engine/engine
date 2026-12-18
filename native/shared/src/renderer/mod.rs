@@ -3525,6 +3525,7 @@ impl Renderer {
         let gpu_scene_shader_source = scene_shader_source.to_string();
         let scene_shader = cor_pipeline::shader(
             &device,
+            cor_pipeline::Vertex::Scene,
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_shader"),
                 source: gpu::ShaderSource::Wgsl(scene_shader_source),
@@ -11734,6 +11735,7 @@ impl Renderer {
         );
         let shader = cor_pipeline::shader(
             &self.device,
+            cor_pipeline::Vertex::Refractive(false),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_refractive_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
@@ -11880,6 +11882,7 @@ impl Renderer {
         );
         let shader = cor_pipeline::shader(
             &self.device,
+            cor_pipeline::Vertex::Refractive(true),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_refractive_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
@@ -13958,6 +13961,7 @@ impl Renderer {
     #[cfg(feature = "models3d")]
     fn upload_placements(
         &mut self,
+        handle_bits: u64,
         meshes: &[&crate::models::MeshData],
         mesh_transforms: &[[[f32; 4]; 4]],
         is_skinned: bool,
@@ -14272,8 +14276,12 @@ impl Renderer {
                 }
                 let strands =
                     strand_rows.map(|rows| strand_light::StrandMesh::new(&self.device, rows));
+                let cor = cor_skin::upload(&self.device, &mesh.vertices);
+                if cor.is_some() {
+                    self.cor.models.insert(handle_bits);
+                }
                 GpuMesh {
-                    cor: cor_skin::upload(&self.device, &mesh.vertices),
+                    cor,
                     cor_bounds,
                     profile_name,
                     strands,

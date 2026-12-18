@@ -184,6 +184,10 @@ fn ray_points(r: &Renderer, cor: bool, count: u32) -> Vec<Point> {
 
 fn ray_vertices(r: &Renderer, cor: bool, count: u32) -> Vec<Vertex3D> {
     let ray = ray(r, cor, count);
+    read_window(r, &ray, count)
+}
+
+fn read_window(r: &Renderer, ray: &Ray, count: u32) -> Vec<Vertex3D> {
     let mut encoder = r.device.create_command_encoder(&Default::default());
     {
         let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
@@ -215,7 +219,14 @@ pub(super) fn base(shadow: bool, cor: bool) -> String {
         SCENE_SHADER
     };
     if cor {
-        cor_shader::specialize(source)
+        cor_shader::specialize(
+            source,
+            if shadow {
+                cor_shader::Kind::Shadow
+            } else {
+                cor_shader::Kind::Scene
+            },
+        )
     } else {
         source.to_owned()
     }
@@ -507,6 +518,12 @@ fn cor_morph_release_on_a_second_page_and_antipodes() {
             .map(|p| p.map(|x| x * 0.01))
             .collect::<Vec<_>>();
         compare(&now, &expected);
+        r.split.active = true;
+        r.split.index = 1;
+        r.flush_joint_matrices();
+        compare(&points(&r, false, true, count as u32)[0], &expected);
+        r.split.active = false;
+        r.split.index = 0;
         compare(&prev, prior.as_ref().unwrap_or(&expected));
         compare(&points(&r, true, true, count as u32)[0], &expected);
         compare(&ray_points(&r, true, count as u32), &expected);
@@ -586,6 +603,7 @@ fn cor_mixed_frame_and_material_helper() {
     assert_eq!(draw.offset, 7.);
     r.evict_model_cache(2);
     assert!(r.material_system.cor_draws.is_empty());
+    assert!(r.cor.pages.is_empty() && r.cor.models.is_empty());
 }
 
 #[test]
@@ -660,5 +678,223 @@ fn cor_lod_and_proxy_use_their_own_centers() {
             assert_eq!(middle.tangent[3], -1.);
         }
         r.evict_model_cache(handle(true));
+    }
+}
+
+#[test]
+fn cor_seam_reference_and_ray_fallback_tangents() {
+    let Some(mut r) = renderer(false) else { return };
+    let mut fixture = cylinder(8, 5);
+    let centers = fixture.vertices.cor.clone();
+    let mut verts = fixture.vertices.to_vertices();
+    let count = verts.len() as u32;
+    let mut seam = verts[16];
+    seam.weights = [1. / 3., 1. / 3., 1. / 3., 0.];
+    for (i, joints) in [[0., 1., 2., 0.], [1., 2., 0., 0.]].into_iter().enumerate() {
+        seam.joints = joints;
+        verts[16 + i] = seam;
+    }
+    verts[0].weights = [0.; 4];
+    let rigid = verts[0].tangent;
+    fixture.vertices = verts.into();
+    fixture.vertices.cor = centers;
+    let centers = Arc::get_mut(fixture.vertices.cor.as_mut().unwrap()).unwrap();
+    centers.positions[17] = centers.positions[16];
+    cache(&mut r, &fixture, true);
+    let mut pose = [IDENTITY_MAT4, rotation(1, 120.), rotation(1, -120.)];
+    let submit = |r: &mut Renderer, pose: &[Matrix]| {
+        r.begin_frame();
+        r.set_joint_matrices(pose);
+        r.draw_model_cached_skinned(handle(true), [0.; 3], 1., [1.; 4]);
+        r.flush_joint_matrices();
+    };
+    submit(&mut r, &pose);
+    let window = ray(&r, true, count);
+    let first = read_window(&r, &window, count);
+    compare(&[first[16].position], &[first[17].position]);
+    assert_eq!(first[0].tangent, rigid);
+    pose[1] = mat4_scale(rotation(1, 90.), [1., 2., 1.]);
+    pose[2] = IDENTITY_MAT4;
+    submit(&mut r, &pose);
+    let second = read_window(&r, &window, count);
+    let expected = [1. / 5f32.sqrt(), 0., 2. / 5f32.sqrt()];
+    compare(&[second[16].tangent[..3].try_into().unwrap()], &[expected]);
+    assert_eq!(second[16].tangent[3], -1.);
+}
+
+const SKIN_MATERIAL: &str = r#"
+#include "material_abi.wgsl"
+@vertex fn vs_main(v:VertexInput)->@builtin(position) vec4<f32>{
+    return view.view_proj * world_position_from_skinned(v.position,v,true);
+}
+@fragment fn fs_main()->OpaqueOut {return OpaqueOut();}
+"#;
+
+#[test]
+fn cor_material_figure_shares_mixed_pose_and_page() {
+    let Some(mut r) = renderer(false) else { return };
+    let mut mesh = cylinder(8, 5);
+    let count = mesh.vertices.len();
+    let mut builder = crate::morph_targets::MorphTargetsBuilder::new(count);
+    builder.add_target(0, Some(&vec![[0.125, 0., 0.]; count]), None, None, |_, d| d);
+    mesh.morph = Some(Arc::new(
+        builder.build(Arc::new(vec!["width".into()])).unwrap(),
+    ));
+    let mut plain = mesh.clone();
+    plain.vertices.cor = None;
+    r.cache_model_if_static(7, &[plain, mesh.clone(), mesh]);
+    let mat = r.compile_material(SKIN_MATERIAL).unwrap();
+    r.begin_frame();
+    let pad = [IDENTITY_MAT4; 1024];
+    r.place_staged_joint_group(&pad, &pad).unwrap();
+    let a = [mat4_translate(IDENTITY_MAT4, [7., 0., 0.]); 2];
+    let b = [rotation(1, 90.); 2];
+    r.set_joint_matrices(&a);
+    r.stage_morph_weights(10, &[1.]);
+    r.set_joint_matrices(&b);
+    r.stage_morph_weights(11, &[0.]);
+    for _ in 0..2 {
+        r.submit_material_draw(mat, 7, usize::MAX, [0.; 3], 1., [1.; 4]);
+    }
+    assert_eq!(&r.frame_joint_data_prev[1024..], &[a, b].concat());
+    assert_eq!(&r.frame_joint_data[1024..], &[a, b].concat());
+    assert_eq!(r.cor.figures.len(), 2);
+    r.flush_joint_matrices();
+    for index in 0..3 {
+        assert!(r.morph.vertex_buffer(7, 1024., index).is_some());
+        assert!(r.morph.vertex_buffer(7, 1026., index).is_none());
+    }
+    let system = &r.material_system;
+    for i in 0..6 {
+        let draw = &system.cor_draws[&i];
+        assert_eq!(draw.offset, 1024. + 2. * (i / 3) as f32);
+        assert!(draw.group.is_some());
+        assert_eq!(draw.shader.is_some(), i % 3 != 0);
+        assert_eq!(
+            system.per_draw_scratch[i].uniforms.skin_info[0],
+            (i / 3 * 2) as u32
+        );
+    }
+    let (lo, hi) = system.instance_bounds(&system.commands[1], ([-1.; 3], [1.; 3]));
+    assert!(lo[0] < -7. && hi[0] > 7.);
+}
+
+#[test]
+fn cor_reload_waits_for_next_frame() {
+    use material_pipeline::{Bucket, FragmentProfile};
+    let Some(mut r) = renderer(false) else { return };
+    let mesh = cylinder(8, 5);
+    cache(&mut r, &mesh, true);
+    let path = std::env::temp_dir().join(format!("bloom-cor-reload-{}.wgsl", std::process::id()));
+    std::fs::write(&path, SKIN_MATERIAL).unwrap();
+    let mat = r
+        .compile_material_from_file(&path, FragmentProfile::Opaque, Bucket::Opaque, false)
+        .unwrap();
+    let submit = |r: &mut Renderer| {
+        r.set_joint_matrices(&[IDENTITY_MAT4; 2]);
+        r.submit_material_draw(mat, handle(true), 0, [0.; 3], 1., [1.; 4]);
+    };
+    r.begin_frame();
+    submit(&mut r);
+    std::fs::write(
+        &path,
+        SKIN_MATERIAL.replace(
+            "world_position_from_skinned(v.position,v,true)",
+            "vec4<f32>(v.position,1.0)",
+        ),
+    )
+    .unwrap();
+    r.material_hot_reload.test_inject_event(path.clone());
+    r.poll_material_hot_reload();
+    assert!(r.material_system.pipelines[mat as usize - 1]
+        .as_ref()
+        .unwrap()
+        .skin_module
+        .is_some());
+    r.flush_joint_matrices();
+    r.begin_frame();
+    r.poll_material_hot_reload();
+    submit(&mut r);
+    assert!(r.material_system.cor_draws.is_empty());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn cor_posed_tile_reaches_the_light() {
+    let Some(mut r) = renderer(false) else { return };
+    let mat = r.compile_material_instanced(SKIN_MATERIAL).unwrap();
+    assert!(r.set_material_casts_shadow(mat, 2, 1., false));
+    let instances =
+        r.create_instance_buffer(&[0., 0., 0., 0., 1., 1., 1., 1., 1.].repeat(512), 512);
+    cache(&mut r, &cylinder(8, 5), true);
+    r.begin_frame();
+    r.set_joint_matrices(&[mat4_translate(IDENTITY_MAT4, [7., 0., 0.]); 2]);
+    r.submit_material_draw_instanced(mat, handle(true), 0, instances, 512);
+    r.flush_joint_matrices();
+    let planes = [[1., 0., 0., -5.]; 6];
+    let fetch = material_shadow::cached_meshes(&r.model_gpu_cache, &r.gpu_driven);
+    let system = &r.material_system;
+    let cmd = &system.commands[0];
+    let (_, lo, hi) = fetch(handle(true), 0).unwrap();
+    let tile = system.instance_buffers[instances as usize - 1]
+        .as_ref()
+        .unwrap()
+        .tiles[0];
+    let outside = |(a, b)| crate::scene::aabb_outside_frustum(&planes, a, b);
+    assert!(outside(tile.world_bounds(lo, hi)));
+    let (a, b) = system.instance_bounds(cmd, (lo, hi));
+    assert!(!outside(tile.world_bounds(a, b)));
+    assert!(system.moving_shadow_casters(1, &planes, fetch));
+    assert_eq!(system.cached_shadow_casters(1, &planes, 0, fetch).1, 0);
+}
+
+#[test]
+fn cor_opt_out_builds_only_ordinary_materials() {
+    let Some(mut r) = renderer(false) else { return };
+    let source = SKIN_MATERIAL.replace(
+        "world_position_from_skinned(v.position,v,true)",
+        "vec4<f32>(v.position,1.0)",
+    );
+    let plain = r.compile_material(&source).unwrap();
+    let helper = r.compile_material(SKIN_MATERIAL).unwrap();
+    let fixture = cylinder(8, 5);
+    cache(&mut r, &fixture, false);
+    r.begin_frame();
+    r.submit_material_draw(helper, handle(false), 0, [0.; 3], 1., [1.; 4]);
+    assert_eq!(r.cor.models.capacity(), 0);
+    assert_eq!(r.cor.pages.capacity(), 0);
+    assert_eq!(r.cor.figures.capacity(), 0);
+    assert_eq!(r.material_system.cor_draws.capacity(), 0);
+    assert!(r.material_system.pipelines[helper as usize - 1]
+        .as_ref()
+        .unwrap()
+        .skin_module
+        .is_none());
+    cache(&mut r, &fixture, true);
+    r.submit_material_draw(plain, handle(true), 0, [0.; 3], 1., [1.; 4]);
+    assert_eq!(r.material_system.cor_draws.capacity(), 0);
+    let mat = r.material_system.pipelines[plain as usize - 1]
+        .as_ref()
+        .unwrap();
+    assert!(mat.skin_module.is_none());
+    assert!(!mat.pipeline.has_skin_recipe());
+}
+
+#[test]
+fn cor_vertex_recipes_compile() {
+    use cor_pipeline::Vertex as V;
+    let Some(r) = renderer(false) else { return };
+    for recipe in [V::Scene, V::Fabric, V::Skin, V::Light, V::Hair, V::Shadow] {
+        let _ = recipe.module(&r.device);
+    }
+    for uv in [false, true] {
+        for recipe in [
+            V::Layered(uv),
+            V::Refractive(uv),
+            V::LayeredRefractive(uv),
+            V::Transmitted(uv),
+        ] {
+            let _ = recipe.module(&r.device);
+        }
     }
 }

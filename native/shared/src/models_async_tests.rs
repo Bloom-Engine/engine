@@ -879,3 +879,27 @@ fn cor_sync_and_staged_keep_the_same_lod_centers() {
         assert_eq!(a.vertices.cor, b.vertices.cor);
     }
 }
+
+#[test]
+fn cor_followers_and_repeated_load_share_one_import() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("no GPU for CoR async test");
+        return;
+    };
+    let bytes = crate::models::edit_skin_lod_glb(Some(true), |doc| {
+        doc["skins"][0]["extras"] = serde_json::json!({"bloomCenterOfRotation":true});
+    });
+    let path = std::env::temp_dir().join(format!("cor-follow-{}.glb", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let a = request(&mut eng, &path);
+    let b = request(&mut eng, &path);
+    wait(&mut eng, a);
+    assert!(eng.async_models.is_ready(&eng.models, b));
+    let c = request(&mut eng, &path);
+    let first = &eng.models.get(a).unwrap().meshes[0];
+    assert!(first.vertices.cor.is_some());
+    for id in [b, c] {
+        assert!(Arc::ptr_eq(first, &eng.models.get(id).unwrap().meshes[0]));
+    }
+    std::fs::remove_file(path).unwrap();
+}

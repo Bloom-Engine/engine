@@ -510,7 +510,7 @@ pub fn bloom_draw_material(
     eng.renderer.submit_material_draw(
         material as u32,
         handle_bits,
-        mesh_idx as usize,
+        if mesh_idx == -1.0 { usize::MAX } else { mesh_idx as usize },
         [x as f32, y as f32, z as f32],
         scale as f32,
         [

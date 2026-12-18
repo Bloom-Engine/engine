@@ -861,7 +861,9 @@ fn cor_external_buffer_changes_invalidate_centers() {
     let original = load(&buffer);
     let mut cache = source_cache::SourceModelCache::default();
     cache.remember(&path, &json, &original);
+    assert!(cache.share(&path, &json).is_some());
     buffer[12..16].copy_from_slice(&(-2_f32).to_le_bytes());
+    std::fs::write(dir.join("mesh.bin"), &buffer).unwrap();
     assert!(cache.share(&path, &json).is_none());
     let changed = load(&buffer);
     assert_ne!(

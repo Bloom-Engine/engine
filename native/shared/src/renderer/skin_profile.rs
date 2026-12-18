@@ -176,6 +176,7 @@ impl Renderer {
             };
             let shader = cor_pipeline::shader(
                 &self.device,
+                cor_pipeline::Vertex::Skin,
                 gpu::ShaderModuleDescriptor {
                     label: Some("skin_material_shader"),
                     source: gpu::ShaderSource::Wgsl(code.into()),
@@ -242,6 +243,7 @@ impl Renderer {
             };
             let shader = cor_pipeline::shader(
                 &self.device,
+                cor_pipeline::Vertex::Scene,
                 gpu::ShaderModuleDescriptor {
                     label: Some("character_tile_shader"),
                     source: gpu::ShaderSource::Wgsl(code.into()),
@@ -283,7 +285,7 @@ fn replace_once(source: &str, from: &str, to: &str) -> String {
 /// non-uniform scale that length depends on the normal's direction, which is
 /// accepted for characters) and
 /// the profile's direct BRDF in place of the ordinary one.
-fn skin_shader_source(base: &str) -> String {
+pub(super) fn skin_shader_source(base: &str) -> String {
     const EDITS: [(&str, &str); 6] = [
         ("struct VertexInputScene {", "struct VertexInputScene {\n    @location(7) skin_weight: vec2<f32>,"),
         ("struct VertexOutputScene {", "struct VertexOutputScene {\n    @location(7) skin_weight: vec2<f32>,"),
