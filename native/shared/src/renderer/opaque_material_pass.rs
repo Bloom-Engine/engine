@@ -88,13 +88,11 @@ impl Renderer {
         !self.material_system.commands.is_empty() && !self.dbg_skip("material_pass")
     }
 
-    /// Whether the main HDR pass draws the opaque materials. The planar reflection probes are drawn
-    /// after that pass, so a material in it samples the probe of the frame before. A frame with
-    /// nothing but materials has always sampled this frame's probe, from the pass of their own, and
-    /// keeps that pass while there is a probe. `beside_scene`: there are models or nodes too.
-    pub(super) fn main_pass_draws_opaque_materials(&self, beside_scene: bool) -> bool {
+    /// Whether the main HDR pass draws the opaque materials: whenever there are any. (The planar
+    /// probes used to be drawn after it, so a frame with only materials kept a pass of their own
+    /// after the probes while a probe existed; the probes now come first, issue 640.)
+    pub(super) fn main_pass_draws_opaque_materials(&self) -> bool {
         self.has_opaque_material_draws()
-            && (beside_scene || self.planar_probes.iter().all(Option::is_none))
     }
 
     /// Draw the queued opaque material commands into an open pass that has

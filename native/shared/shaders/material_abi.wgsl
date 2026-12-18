@@ -182,8 +182,11 @@ fn bloom_bound_material_lobe_mask() -> u32 {
 // unconditional sampling is safe.
 //
 // The RT is `Rgba16Float` HDR (matches the engine's pipeline) and
-// holds the previous frame's mirror-camera render of the world
-// minus excluded materials. Sample with screen-space UV — the
+// holds this frame's mirror-camera render of the world minus excluded
+// materials (the probes are drawn before every material pass). A
+// material that should appear IN a reflection must place its vertices
+// with `view.view_proj * draw.model`: `draw.mvp` is the main camera's,
+// whatever view the material is drawn for. Sample with screen-space UV — the
 // reflection texture is camera-aligned. Typical water shader pattern:
 //
 //   let screen_uv = clip_position.xy / vec2<f32>(frame.screen_resolution);
