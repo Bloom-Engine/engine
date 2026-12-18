@@ -64,14 +64,30 @@ pub(crate) struct ShadowDrawEntry {
 
 impl ShadowDrawEntry {
     pub(super) fn kind(&self) -> u8 {
-        if self.cor.is_some() {
-            3
-        } else if self.skinned {
-            2
+        if self.skinned {
+            2 + u8::from(self.cor.is_some()) + 2 * u8::from(self.cutout_idx >= 0)
         } else {
             u8::from(self.cutout_idx >= 0)
         }
     }
+    pub(super) fn bind_caster<'a>(
+        &'a self,
+        pass: &mut gpu::RenderPass<'a>,
+        pages: joint_pages::JointPageBindGroups<'a>,
+        cutouts: &[&'a gpu::BindGroup],
+    ) {
+        if self.skinned {
+            pass.set_bind_group(1, self.joints(pages), &[]);
+        }
+        if self.cutout_idx >= 0 {
+            pass.set_bind_group(
+                if self.skinned { 2 } else { 1 },
+                cutouts[self.cutout_idx as usize],
+                &[],
+            );
+        }
+    }
+
     pub(super) fn joints<'a>(
         &'a self,
         pages: joint_pages::JointPageBindGroups<'a>,
@@ -86,7 +102,7 @@ impl ShadowDrawEntry {
 /// redrawn from its new direction (0.15 degrees).
 const STAGGER_LIGHT_HOLD_COS: f64 = 0.999_996_573;
 
-/// The shadow pipeline of a caster of `kind` (0 opaque, 1 cutout, 2 linear, 3 CoR) whose vertex buffer
+/// The shadow pipeline of a caster of `kind` (0 opaque, 1 cutout, 2 linear, 3 CoR, 4 and 5 masked) whose vertex buffer
 /// holds `layout`. Skinned casters are always 96-byte.
 fn caster_pipeline(
     sm: &crate::shadows::ShadowMap,
@@ -95,6 +111,7 @@ fn caster_pipeline(
 ) -> &gpu::RenderPipeline {
     match kind {
         1 => sm.pipeline_cutout.get(layout),
+        4 | 5 => sm.pipeline_skinned_cutout.for_skin(kind == 5),
         2 | 3 => {
             debug_assert_eq!(layout, VertexLayout::Full96);
             sm.pipeline_skinned.for_skin(kind == 3)
@@ -652,7 +669,7 @@ impl Renderer {
                             }
                             None => -1,
                         };
-                        if cmd.skinned {
+                        if cmd.skinned && !mesh.joint_bounds.is_empty() {
                             // Sentinel bounds (min > max) when the submit-time
                             // AABB was empty → uncullable, never lost.
                             let (wmin, wmax) = cmd
@@ -778,8 +795,9 @@ impl Renderer {
                         let mesh = &meshes[cmd.mesh_idx];
                         let draw = self.gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
                         let vb_idx = shadow_vbs.len();
-                        let skin = self.material_system.cor_draws.get(&cmd.draw_slot);
-                        shadow_vbs.push(self.material_system.material_vertex(cmd, draw.vertex));
+                        let skin = cmd.skin.as_ref();
+                        shadow_vbs
+                            .push(skin.and_then(|s| s.vertex.as_ref()).unwrap_or(draw.vertex));
                         shadow_ibs.push(draw.index);
                         // MASK-material meshes (leaf cards) keep their dappled
                         // alpha-tested shadows, same as the other two paths.
@@ -1285,15 +1303,11 @@ impl Renderer {
                             &tiles.caster_bind_group,
                             &[(base + slot * stride) as u32],
                         );
-                        if kind == 1 {
-                            tile_pass.set_bind_group(1, cutout_bgs[entry.cutout_idx as usize], &[]);
-                        } else if kind >= 2 {
-                            tile_pass.set_bind_group(
-                                1,
-                                entry.joints(self.joint_page_bind_groups()),
-                                &[],
-                            );
-                        }
+                        entry.bind_caster(
+                            &mut tile_pass,
+                            self.joint_page_bind_groups(),
+                            &cutout_bgs,
+                        );
                         tile_pass.set_vertex_buffer(0, shadow_vbs[entry.vb_idx].slice(..));
                         bind_skin_zero(
                             &mut tile_pass,
@@ -1338,6 +1352,7 @@ impl Renderer {
                 pipeline: &self.shadow_map.pipeline,
                 pipeline_cutout: &self.shadow_map.pipeline_cutout,
                 pipeline_skinned: &self.shadow_map.pipeline_skinned,
+                pipeline_skinned_cutout: &self.shadow_map.pipeline_skinned_cutout,
                 skin_zero: self.gpu_driven.skin_zero(),
                 joint_pages: joint_pages::JointPageBindGroups {
                     first: &self.joint_bind_group,

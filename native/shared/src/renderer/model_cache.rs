@@ -21,6 +21,10 @@ pub(super) fn rest_bounds(
     if !skinned {
         return (rest, Vec::new(), empty, Vec::new());
     }
+    // Only rigid meshes can release their positions.
+    if mesh.gpu_only().is_some() {
+        return (rest, Vec::new(), rest, Vec::new());
+    }
     let (mut joints, mut rigid) = super::bounds::skinned_joint_bounds(&mesh.vertices);
     if let Some(targets) = mesh
         .morph

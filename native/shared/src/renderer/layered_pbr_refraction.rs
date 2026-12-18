@@ -404,6 +404,18 @@ impl Renderer {
         )
     }
 
+    pub(super) fn refresh_layered_refraction(&mut self) {
+        if let Some(old) = self.scene_layered_refractive_resources.take() {
+            self.ensure_scene_layered_refraction_resources();
+            if old.uv1.is_some() {
+                self.ensure_scene_layered_refraction_uv1_resources();
+            }
+            if old.reactive.is_some() {
+                self.ensure_scene_layered_refraction_reactive_resources();
+            }
+        }
+    }
+
     fn ensure_scene_layered_refraction_resources(&mut self) -> bool {
         if self.scene_layered_refractive_resources.is_some() {
             return true;
@@ -430,7 +442,9 @@ impl Renderer {
         );
         let shader = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::LayeredRefractive(false),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::LayeredRefractive(false)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_refractive_shader"),
                 source: gpu::ShaderSource::Wgsl(
@@ -493,7 +507,9 @@ impl Renderer {
         );
         let shader = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::LayeredRefractive(true),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::LayeredRefractive(true)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_refractive_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(self.layered_refractive_source(true, false).into()),
@@ -540,7 +556,9 @@ impl Renderer {
         );
         let shader = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::LayeredRefractive(false),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::LayeredRefractive(false)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_refractive_reactive_shader"),
                 source: gpu::ShaderSource::Wgsl(self.layered_refractive_source(false, true).into()),
@@ -597,7 +615,9 @@ impl Renderer {
         );
         let shader = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::LayeredRefractive(true),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::LayeredRefractive(true)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_refractive_reactive_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(self.layered_refractive_source(true, true).into()),

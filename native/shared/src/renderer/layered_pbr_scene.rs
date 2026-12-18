@@ -1063,6 +1063,18 @@ impl Renderer {
             >= self.scene_layered_pbr_sampled_texture_requirement()
     }
 
+    pub(super) fn refresh_layered_pipelines(&mut self) {
+        if let Some(old) = self.scene_layered_pbr_resources.take() {
+            self.ensure_scene_layered_pbr_resources();
+            if old.reactive.is_some() {
+                self.ensure_scene_layered_pbr_reactive_resources();
+            }
+            if old.weighted.is_some() {
+                self.ensure_scene_layered_pbr_weighted_resources();
+            }
+        }
+    }
+
     pub(crate) fn ensure_scene_layered_pbr_resources(&mut self) -> bool {
         if self.scene_layered_pbr_resources.is_some() {
             return true;
@@ -1112,7 +1124,9 @@ impl Renderer {
         let uv1_prepassed_source = strip_prepassed_discard(&uv1_source);
         let scalar = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Layered(false),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(false)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_shader"),
                 source: gpu::ShaderSource::Wgsl(scalar_source.into()),
@@ -1120,7 +1134,9 @@ impl Renderer {
         );
         let scalar_prepassed = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Layered(false),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(false)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_prepassed_shader"),
                 source: gpu::ShaderSource::Wgsl(scalar_prepassed_source.into()),
@@ -1128,7 +1144,9 @@ impl Renderer {
         );
         let uv1 = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Layered(true),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(true)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(uv1_source.into()),
@@ -1136,7 +1154,9 @@ impl Renderer {
         );
         let uv1_prepassed = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Layered(true),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(true)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_uv1_prepassed_shader"),
                 source: gpu::ShaderSource::Wgsl(uv1_prepassed_source.into()),
@@ -1544,7 +1564,9 @@ impl Renderer {
         };
         let scalar = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Layered(false),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(false)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_reactive_shader"),
                 source: gpu::ShaderSource::Wgsl(source(false).into()),
@@ -1552,7 +1574,9 @@ impl Renderer {
         );
         let uv1 = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Layered(true),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(true)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_reactive_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(source(true).into()),
@@ -1639,7 +1663,9 @@ impl Renderer {
         };
         let scalar = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Layered(false),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(false)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_weighted_shader"),
                 source: gpu::ShaderSource::Wgsl(source(false).into()),
@@ -1647,7 +1673,9 @@ impl Renderer {
         );
         let uv1 = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Layered(true),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Layered(true)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_layered_pbr_weighted_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(source(true).into()),

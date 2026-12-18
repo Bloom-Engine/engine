@@ -31,7 +31,7 @@ fn scene(source: &mut String) {
         "tan4l * in.weights.w;",
         "
         if (posed.position.w > 0.0) {
-            nrm4 = vec4<f32>(cor_rotate(posed.rotation, nrm4l.xyz), 0.0);
+            nrm4 = vec4<f32>(posed.scale * cor_rotate(posed.rotation, nrm4l.xyz), 0.0);
             tan4 = vec4<f32>(cor_rotate(posed.rotation, tan4l.xyz), 0.0);
         }",
     );
@@ -43,6 +43,7 @@ pub(crate) enum Kind {
     Shadow,
     Transmitted,
     Ray,
+    MaterialPose,
 }
 
 fn declarations(group: u32, binding: u32) -> String {
@@ -57,6 +58,8 @@ fn declarations(group: u32, binding: u32) -> String {
 
 // The ABI can be constructed by a material. Leave its fields alone.
 pub(super) fn material(base: &str) -> Option<String> {
+    #[cfg(test)]
+    super::cor_skin::count(5);
     use super::material_pipeline::wgsl_tokens;
     let module = naga::front::wgsl::parse_str(base).ok()?;
     let entry = module.entry_points.iter().find(|e| e.name == "vs_main")?;
@@ -140,9 +143,11 @@ pub(super) fn material(base: &str) -> Option<String> {
 }
 
 pub(super) fn specialize(base: &str, kind: Kind) -> String {
+    #[cfg(test)]
+    super::cor_skin::count(5);
     let mut source = base.to_owned();
     let (group, binding) = match kind {
-        Kind::Ray => {
+        Kind::Ray | Kind::MaterialPose => {
             source = source
                 .replace(
                     "var wp: vec3<f32>;",
@@ -183,6 +188,23 @@ pub(super) fn specialize(base: &str, kind: Kind) -> String {
                     wt = cor_rotate(posed.rotation, t.xyz);
                 }",
             );
+            if matches!(kind, Kind::MaterialPose) {
+                // Leave unweighted vertices for the material's own model transform.
+                let start = source.find("let l2 = dot(wt,wt);").unwrap();
+                let end = source.rfind('}').unwrap();
+                source.replace_range(
+                    start..end,
+                    "
+                    for (var k = 0u; k < 24u; k++) { dst_v[d+k] = src_v[s+k]; }
+                    let sum = dot(w,vec4<f32>(1.0));
+                    if (sum > 0.01) {
+                        dst_v[d] = wp.x / sum;
+                        dst_v[d+1u] = wp.y / sum;
+                        dst_v[d+2u] = wp.z / sum;
+                    }
+                ",
+                );
+            }
             (0, 4)
         }
         Kind::Scene => {
@@ -253,6 +275,9 @@ fn cor_shader_variants_validate() {
         check(&layered_pbr_scene::strip_prepassed_discard(&fabric));
     }
     validate(crate::shadows::SHADOW_SHADER_SKINNED, Kind::Shadow);
+    let masked = crate::shadows::skinned_cutout_shader();
+    assert!(masked.contains("in.uv, in.color.a") && masked.contains("discard;"));
+    validate(&masked, Kind::Shadow);
     validate(shaders::PT_SKIN_WGSL, Kind::Ray);
     for extra in ["", ", @builtin(vertex_index) id: u32"] {
         let abi = include_str!("../../shaders/material_abi.wgsl");
@@ -262,6 +287,11 @@ fn cor_shader_variants_validate() {
         }}"
         )).expect("valid custom shader");
     }
+    let profile = skin_profile::skin_shader_source(SCENE_SHADER);
+    check(&profile);
+    let code = specialize(&profile, Kind::Scene);
+    assert!(code.contains("nrm4 = vec4<f32>(posed.scale * cor_rotate("));
+    assert!(code.contains("in.skin_weight.y / max(length(nrm4.xyz)"));
     check(&strand_light::light_shader(SCENE_SHADER));
     check(&strand_light::hair_shader(SCENE_SHADER));
     for uv in [true, false] {

@@ -13,9 +13,9 @@ pub(crate) enum Vertex {
     Skin,
     Light,
     Hair,
-    Shadow,
+    Shadow(bool),
     Transmitted(bool),
-    Material(bool),
+    Material,
 }
 
 impl Vertex {
@@ -53,7 +53,8 @@ impl Vertex {
             Skin => (skin_profile::skin_shader_source(SCENE_SHADER), Kind::Scene),
             Light => (strand_light::light_shader(SCENE_SHADER), Kind::Scene),
             Hair => (strand_light::hair_shader(SCENE_SHADER), Kind::Scene),
-            Shadow => (
+            Shadow(true) => (crate::shadows::skinned_cutout_shader(), Kind::Shadow),
+            Shadow(false) => (
                 crate::shadows::SHADOW_SHADER_SKINNED.to_owned(),
                 Kind::Shadow,
             ),
@@ -61,7 +62,7 @@ impl Vertex {
                 transmitted_shadows::transmitted_shadow_caster_shader_source(uv),
                 Kind::Transmitted,
             ),
-            Material(_) => unreachable!("materials supply their own vertex module"),
+            Material => unreachable!("materials supply their own vertex module"),
         };
         device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("cor_vertex"),
@@ -72,7 +73,7 @@ impl Vertex {
 
 pub(crate) struct Shader {
     plain: gpu::ShaderModule,
-    pub(super) vertex: Vertex,
+    pub(super) vertex: Option<Vertex>,
 }
 
 pub(crate) struct Layout {
@@ -96,7 +97,7 @@ impl Deref for Layout {
 
 pub(crate) fn shader(
     device: &gpu::Device,
-    vertex: Vertex,
+    vertex: Option<Vertex>,
     desc: gpu::ShaderModuleDescriptor<'_>,
 ) -> Shader {
     Shader {
@@ -117,7 +118,7 @@ pub(super) fn extended(
     count: u32,
     material: bool,
 ) -> gpu::PipelineLayout {
-    let index = if count == 2 { 1 } else { 3 };
+    let index = if count <= 3 { 1 } else { 3 };
     let groups: Vec<_> = (0..count)
         .map(|i| {
             if i != index {

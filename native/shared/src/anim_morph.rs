@@ -200,6 +200,34 @@ pub fn evaluate_single(clip: &AnimationData, time: f32, mixer: &mut crate::model
     mixer.morph.clip = sample_clip(clip, time, n).0;
 }
 
+/// Keep the joint and morph queues in step on both native and web.
+pub fn sample_and_stage(
+    models: &mut ModelManager,
+    renderer: &mut crate::renderer::Renderer,
+    handle: f64,
+    clip: usize,
+    time: f32,
+    scale: f32,
+    position: [f32; 3],
+    angle: f32,
+) {
+    models.update_model_animation(handle, clip, time);
+    let Some(anim) = models.get_animation(handle) else {
+        return;
+    };
+    if !anim.joint_matrices.is_empty() {
+        renderer.set_joint_matrices_scaled(
+            handle.to_bits(),
+            &anim.joint_matrices,
+            scale,
+            position,
+            angle.sin(),
+            angle.cos(),
+        );
+        stage_weights(models, renderer, handle);
+    }
+}
+
 /// After an animation update has staged the instance's pose: stage its
 /// morph weights with it (`Renderer::stage_morph_weights`). Every FFI that
 /// poses an instance calls this right after `set_joint_matrices_*`.
@@ -281,7 +309,7 @@ impl ModelManager {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::models::{AnimationData, ModelAnimation};
     use std::sync::Arc;
@@ -305,6 +333,10 @@ mod tests {
             values,
             step: false,
         }
+    }
+
+    pub(crate) fn sampled_instance() -> (ModelManager, f64) {
+        manager(vec![clip("width", ramp(vec![0], 0., 0.5), 1.)])
     }
 
     fn manager(clips: Vec<AnimationData>) -> (ModelManager, f64) {

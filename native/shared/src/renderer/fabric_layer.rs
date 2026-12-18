@@ -1159,7 +1159,9 @@ impl Renderer {
         };
         let shader = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Fabric,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Fabric),
             gpu::ShaderModuleDescriptor {
                 label: Some("fabric_material_shader"),
                 source: gpu::ShaderSource::Wgsl(code.into()),
@@ -1943,5 +1945,15 @@ mod tests {
         assert_eq!(checked("wool", &flat, &maps), Err(FabricError::Tile));
         let short = FabricMaps { size: 8, ..maps };
         assert_eq!(checked("wool", &wool, &short), Err(FabricError::Maps));
+    }
+}
+
+impl FabricLayer {
+    pub(super) fn reset_pipelines(&mut self) {
+        if let Some(forms) = &mut self.pipelines {
+            for form in forms {
+                form.take();
+            }
+        }
     }
 }

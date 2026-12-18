@@ -35,15 +35,20 @@ type Recipe<P> = Box<dyn Fn(Option<Override<'_>>) -> P + Send>;
 type Recipe<P> = Box<dyn Fn(Option<Override<'_>>) -> P>;
 
 enum Builder<P> {
-    Once(Init<P>),
-    Skin(Recipe<P>),
+    Once(Mutex<Option<Init<P>>>),
+    Skin(Box<SkinBuilder<P>>),
+}
+
+// Only opted-in render pipelines keep a second pipeline and a reusable recipe.
+struct SkinBuilder<P> {
+    build: Mutex<Recipe<P>>,
+    pipeline: OnceLock<P>,
 }
 
 struct Inner<P> {
     label: String,
     cell: OnceLock<P>,
-    init: Mutex<Option<Builder<P>>>,
-    cor: OnceLock<Box<P>>,
+    init: Builder<P>,
 }
 
 /// A pipeline built on first use. Derefs to the wgpu pipeline; cloning shares it.
@@ -63,8 +68,7 @@ impl<P> Lazy<P> {
         Lazy(Arc::new(Inner {
             label,
             cell: OnceLock::new(),
-            cor: OnceLock::new(),
-            init: Mutex::new(Some(Builder::Once(init))),
+            init: Builder::Once(Mutex::new(Some(init))),
         }))
     }
 
@@ -75,23 +79,22 @@ impl<P> Lazy<P> {
         Lazy(Arc::new(Inner {
             label: String::new(),
             cell,
-            cor: OnceLock::new(),
-            init: Mutex::new(None),
+            init: Builder::Once(Mutex::new(None)),
         }))
     }
 
     /// The pipeline, compiling it on this thread unless it is built or being built.
     pub fn get(&self) -> &P {
         self.0.cell.get_or_init(|| {
-            let mut init = self.0.init.lock().unwrap_or_else(|e| e.into_inner());
             let started = log_enabled().then(crate::Instant::now);
-            let pipeline = match init.as_ref() {
-                Some(Builder::Skin(build)) => build(None),
-                _ => {
-                    let Some(Builder::Once(build)) = init.take() else {
-                        unreachable!()
-                    };
-                    drop(init);
+            let pipeline = match &self.0.init {
+                Builder::Skin(skin) => skin.build.lock().unwrap_or_else(|e| e.into_inner())(None),
+                Builder::Once(init) => {
+                    let build = init
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                        .unwrap();
                     build()
                 }
             };
@@ -243,17 +246,19 @@ impl LazyRenderPipeline {
         layout: &super::cor_pipeline::Layout,
         desc: &gpu::RenderPipelineDescriptor<'_>,
     ) -> Self {
-        Self::record(device, desc, Some((shader.vertex, layout.count)))
+        match shader.vertex {
+            Some(vertex) => Self::record(device, desc, Some((vertex, layout.count))),
+            None => Self::new(device, desc),
+        }
     }
 
-    #[cfg(test)]
     pub(super) fn has_skin_recipe(&self) -> bool {
-        matches!(self.0.init.lock().unwrap().as_ref(), Some(Builder::Skin(_)))
+        matches!(self.0.init, Builder::Skin(_))
     }
 
     #[cfg(test)]
     pub(super) fn cor_built(&self) -> bool {
-        self.0.cor.get().is_some()
+        matches!(&self.0.init, Builder::Skin(s) if s.pipeline.get().is_some())
     }
 
     pub(crate) fn for_skin(&self, cor: bool) -> &gpu::RenderPipeline {
@@ -269,12 +274,12 @@ impl LazyRenderPipeline {
         plain: &gpu::RenderPipeline,
         shader: Option<&gpu::ShaderModule>,
     ) -> &gpu::RenderPipeline {
-        self.0.cor.get_or_init(|| {
-            let init = self.0.init.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(Builder::Skin(build)) = init.as_ref() else {
-                unreachable!("no skinned vertex stage")
-            };
-            Box::new(build(Some((plain, shader))))
+        let Builder::Skin(skin) = &self.0.init else {
+            unreachable!("no skinned vertex stage")
+        };
+        skin.pipeline.get_or_init(|| {
+            let build = skin.build.lock().unwrap_or_else(|e| e.into_inner());
+            build(Some((plain, shader)))
         })
     }
 
@@ -396,11 +401,15 @@ impl LazyRenderPipeline {
         if skin.is_none() {
             return Lazy::from_init(name, Box::new(move || build(None)));
         }
+        #[cfg(test)]
+        super::cor_skin::count(4);
         Lazy(Arc::new(Inner {
             label: name,
             cell: OnceLock::new(),
-            cor: OnceLock::new(),
-            init: Mutex::new(Some(Builder::Skin(Box::new(build)))),
+            init: Builder::Skin(Box::new(SkinBuilder {
+                build: Mutex::new(Box::new(build)),
+                pipeline: OnceLock::new(),
+            })),
         }))
     }
 }

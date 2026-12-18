@@ -155,16 +155,46 @@ pub(crate) fn load(mesh: &Mesh, cancel: &AtomicBool) -> Option<Arc<Centers>> {
     // Each cold solve uses all cores. Queue concurrent misses before building another index.
     static CACHE: Mutex<Memory> = Mutex::new(Memory(VecDeque::new()));
     let dir = crate::sdf_cache::cache_dir().map(|p| p.with_file_name("cor").join("v2"));
-    CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .lookup(mesh, dir.as_deref(), cancel)
+    admit(&CACHE, cancel)?.lookup(mesh, dir.as_deref(), cancel)
+}
+
+fn admit<'a>(
+    cache: &'a Mutex<Memory>,
+    cancel: &AtomicBool,
+) -> Option<std::sync::MutexGuard<'a, Memory>> {
+    use std::sync::TryLockError;
+    while !cancel.load(Ordering::Relaxed) {
+        match cache.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(err)) => return Some(err.into_inner()),
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models_cor::Vertex;
+
+    #[test]
+    fn cancelled_waiter_leaves_while_solver_is_busy() {
+        let cache = Mutex::new(Memory::default());
+        let busy = cache.lock().unwrap();
+        let cancel = AtomicBool::new(false);
+        let (send, recv) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| send.send(admit(&cache, &cancel).is_none()).unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            cancel.store(true, Ordering::Relaxed);
+            let result = recv.recv_timeout(std::time::Duration::from_secs(2));
+            drop(busy);
+            assert_eq!(result, Ok(true));
+        });
+    }
 
     #[test]
     fn validates_inputs_and_payload_and_handles_unwritable_cache() {

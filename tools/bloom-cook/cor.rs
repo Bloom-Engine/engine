@@ -11,15 +11,20 @@ pub fn command(input: &Path, output: &Path, flags: &[String]) -> Result<usize, S
         _ => return Err("usage: bloom-cook cor <in.glb> <out.glb> [--all-skins]".into()),
     };
     // The source stays as it was: a failed or interrupted cook must never cost the original.
-    if same_file(input, output) {
-        return Err(format!(
-            "{}: the output must be a new file, not the input",
-            output.display()
-        ));
-    }
+    let check = || {
+        if same_file(input, output) {
+            Err(format!(
+                "{}: the output must be a new file, not the input",
+                output.display()
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
     let data = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
     let (out, count) = cook(&data, all)?;
-    crate::geometry_cook::write_atomically(output, &out)?;
+    crate::geometry_cook::write_checked(output, &out, check)?;
     Ok(count)
 }
 
@@ -91,7 +96,7 @@ mod tests {
     use super::*;
     use bloom_shared::models::load_gltf_staged;
 
-    fn fixture(flag: bool) -> Vec<u8> {
+    pub(super) fn fixture(flag: bool) -> Vec<u8> {
         let mut bin = Vec::new();
         for x in [0_f32, 6.] {
             for v in [x, 0., 0., x + 3., 0., 0., x, 3., 0.] {
@@ -229,6 +234,21 @@ mod tests {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn missing_parent_cannot_hide_input() {
+        let dir = std::env::temp_dir().join(format!("bloom-cor-parent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("hero.glb");
+        let bytes = super::tests::fixture(false);
+        std::fs::write(&input, &bytes).unwrap();
+        let alias = dir.join("missing/../hero.glb");
+        assert!(command(&input, &alias, &["--all-skins".into()])
+            .unwrap_err()
+            .contains("input"));
+        assert_eq!(std::fs::read(input).unwrap(), bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn refuses_to_write_over_its_input() {

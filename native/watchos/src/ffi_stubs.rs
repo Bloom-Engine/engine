@@ -296,6 +296,7 @@
 #[no_mangle] pub extern "C" fn bloom_clear_all_post_passes() -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_material_figure(_handle: f64, _begin: f64) {}
 #[no_mangle] pub extern "C" fn bloom_draw_material(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64, _p7: f64, _p8: f64, _p9: f64, _p10: f64) {
 }
 #[no_mangle] pub extern "C" fn bloom_prefetch_model(_p0: i64) -> f64 { 0.0 }

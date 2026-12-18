@@ -622,6 +622,7 @@ pub(crate) struct PassInputs<'a> {
     pub pipeline: &'a super::vertex_formats::MeshPipelines,
     pub pipeline_cutout: &'a super::vertex_formats::MeshPipelines,
     pub pipeline_skinned: &'a super::lazy_pipeline::LazyRenderPipeline,
+    pub pipeline_skinned_cutout: &'a super::lazy_pipeline::LazyRenderPipeline,
     /// The zero joints/weights stream of static casters.
     pub skin_zero: &'a gpu::Buffer,
     /// A skinned caster binds the page its joints are in.
@@ -671,6 +672,7 @@ fn with_proxies<'a>(
         pipeline: inputs.pipeline,
         pipeline_cutout: inputs.pipeline_cutout,
         pipeline_skinned: inputs.pipeline_skinned,
+        pipeline_skinned_cutout: inputs.pipeline_skinned_cutout,
         skin_zero: inputs.skin_zero,
         joint_pages: inputs.joint_pages,
         camera_pos: inputs.camera_pos,
@@ -1100,17 +1102,14 @@ impl LocalLightShadows {
                 if current_kind != Some((kind, entry.layout)) {
                     pass.set_pipeline(match kind {
                         1 => inputs.pipeline_cutout.get(entry.layout),
+                        4 | 5 => inputs.pipeline_skinned_cutout.for_skin(kind == 5),
                         2 | 3 => inputs.pipeline_skinned.for_skin(kind == 3),
                         _ => inputs.pipeline.get(entry.layout),
                     });
                     current_kind = Some((kind, entry.layout));
                 }
                 pass.set_bind_group(0, &gpu.draw_bind_group, &[(base + slot * stride) as u32]);
-                if kind == 1 {
-                    pass.set_bind_group(1, inputs.cutout_bgs[entry.cutout_idx as usize], &[]);
-                } else if kind >= 2 {
-                    pass.set_bind_group(1, entry.joints(inputs.joint_pages), &[]);
-                }
+                entry.bind_caster(&mut pass, inputs.joint_pages, inputs.cutout_bgs);
                 pass.set_vertex_buffer(0, inputs.vbs[entry.vb_idx].slice(..));
                 super::vertex_formats::bind_skin_zero(&mut pass, entry.layout, 1, inputs.skin_zero);
                 pass.set_index_buffer(

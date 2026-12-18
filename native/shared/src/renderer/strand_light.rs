@@ -128,6 +128,10 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl StrandLight {
+    pub(super) fn reset_pipelines(&mut self) {
+        self.pipelines = None;
+        self.map = None;
+    }
     pub(super) fn new() -> Self {
         let spacing = std::env::var("BLOOM_STRAND_LIGHT")
             .ok()
@@ -639,7 +643,7 @@ impl Renderer {
         let module = |label, source: String, vertex| {
             cor_pipeline::shader(
                 device,
-                vertex,
+                self.material_system.centers_enabled.then_some(vertex),
                 gpu::ShaderModuleDescriptor {
                     label: Some(label),
                     source: gpu::ShaderSource::Wgsl(source.into()),

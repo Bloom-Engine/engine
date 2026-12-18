@@ -582,10 +582,11 @@ fn create_transmitted_shadow_caster_pipeline(
     device: &gpu::Device,
     layout: &cor_pipeline::Layout,
     secondary_uv: bool,
+    enabled: bool,
 ) -> MeshPipelines {
     let shader = cor_pipeline::shader(
         device,
-        cor_pipeline::Vertex::Transmitted(secondary_uv),
+        enabled.then_some(cor_pipeline::Vertex::Transmitted(secondary_uv)),
         gpu::ShaderModuleDescriptor {
             label: Some(if secondary_uv {
                 "transmitted_shadow_caster_uv1_shader"
@@ -686,6 +687,7 @@ impl TransmittedShadowResources {
         shadow_map: &crate::shadows::ShadowMap,
         material_layout: &gpu::BindGroupLayout,
         joint_layout: &gpu::BindGroupLayout,
+        enabled: bool,
     ) -> Self {
         let make_color = |cascade: usize| {
             device.create_texture(&gpu::TextureDescriptor {
@@ -803,8 +805,12 @@ impl TransmittedShadowResources {
                 immediate_size: 0,
             },
         );
-        let caster_pipeline =
-            create_transmitted_shadow_caster_pipeline(device, &caster_pipeline_layout, false);
+        let caster_pipeline = create_transmitted_shadow_caster_pipeline(
+            device,
+            &caster_pipeline_layout,
+            false,
+            enabled,
+        );
 
         let resolve_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("transmitted_shadow_resolve_layout"),
@@ -908,12 +914,25 @@ impl TransmittedShadowResources {
         self.resolve_bind_group = None;
     }
 
+    pub(super) fn enable_centers(&mut self, device: &gpu::Device) {
+        self.caster_pipeline = create_transmitted_shadow_caster_pipeline(
+            device,
+            &self.caster_pipeline_layout,
+            false,
+            true,
+        );
+        if self.caster_uv1_pipeline.take().is_some() {
+            self.ensure_uv1_pipeline(device);
+        }
+    }
+
     fn ensure_uv1_pipeline(&mut self, device: &gpu::Device) -> bool {
         if self.caster_uv1_pipeline.is_none() {
             self.caster_uv1_pipeline = Some(create_transmitted_shadow_caster_pipeline(
                 device,
                 &self.caster_pipeline_layout,
                 true,
+                self.caster_pipeline.full.has_skin_recipe(),
             ));
             return true;
         }
@@ -1016,6 +1035,7 @@ impl Renderer {
             &self.shadow_map,
             material_layout,
             &self.joint_layout,
+            self.material_system.centers_enabled,
         ));
         self.created_pipelines(2);
         log::info!(

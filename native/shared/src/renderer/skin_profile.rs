@@ -130,6 +130,13 @@ impl Renderer {
         }
     }
 
+    pub(super) fn refresh_skin_profiles(&mut self) {
+        if self.skin_profiles.pipelines.is_some() {
+            self.skin_profiles.pipelines = Some(self.create_skin_pipelines(false));
+            self.rebuild_skin_scattering_pipelines();
+        }
+    }
+
     fn create_skin_pipelines(&self, scattering: bool) -> [MeshPipelines; 2] {
         let base = specialized_scene_shader_source_from(
             mobile_shading::scene_shader(SCENE_SHADER),
@@ -176,7 +183,9 @@ impl Renderer {
             };
             let shader = cor_pipeline::shader(
                 &self.device,
-                cor_pipeline::Vertex::Skin,
+                self.material_system
+                    .centers_enabled
+                    .then_some(cor_pipeline::Vertex::Skin),
                 gpu::ShaderModuleDescriptor {
                     label: Some("skin_material_shader"),
                     source: gpu::ShaderSource::Wgsl(code.into()),
@@ -243,7 +252,9 @@ impl Renderer {
             };
             let shader = cor_pipeline::shader(
                 &self.device,
-                cor_pipeline::Vertex::Scene,
+                self.material_system
+                    .centers_enabled
+                    .then_some(cor_pipeline::Vertex::Scene),
                 gpu::ShaderModuleDescriptor {
                     label: Some("character_tile_shader"),
                     source: gpu::ShaderSource::Wgsl(code.into()),

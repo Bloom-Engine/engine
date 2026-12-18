@@ -486,7 +486,7 @@ impl MeshPipelinePair {
         let mut lazy_desc = desc.clone();
         lazy_desc.label = lazy_label.as_deref();
         lazy_desc.vertex.buffers = &lazy_buffers;
-        let lazy = if matches!(shader.vertex, super::cor_pipeline::Vertex::Material(false)) {
+        let lazy = if shader.vertex.is_none() {
             LazyRenderPipeline::new(device, &lazy_desc)
         } else {
             LazyRenderPipeline::skinnable(device, shader, layout, &lazy_desc)

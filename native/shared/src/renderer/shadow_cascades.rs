@@ -129,15 +129,7 @@ pub(super) fn record(
                             cur_kind = Some((kind, entry.layout));
                         }
                         shadow_pass.set_bind_group(0, static_bind_group, &[offset]);
-                        if kind == 1 {
-                            shadow_pass.set_bind_group(
-                                1,
-                                draw.cutout_bgs[entry.cutout_idx as usize],
-                                &[],
-                            );
-                        } else if kind >= 2 {
-                            shadow_pass.set_bind_group(1, entry.joints(draw.joint_pages), &[]);
-                        }
+                        entry.bind_caster(&mut shadow_pass, draw.joint_pages, &draw.cutout_bgs);
                         shadow_pass.set_vertex_buffer(0, draw.vbs[entry.vb_idx].slice(..));
                         bind_skin_zero(
                             &mut shadow_pass,
@@ -297,17 +289,7 @@ pub(super) fn record(
                         cur_kind = Some((kind, entry.layout));
                     }
                     shadow_pass.set_bind_group(0, &sm.uniform_bind_group, &[offset]);
-                    if kind == 1 {
-                        shadow_pass.set_bind_group(
-                            1,
-                            draw.cutout_bgs[entry.cutout_idx as usize],
-                            &[],
-                        );
-                    } else if kind >= 2 {
-                        // Joint matrices for skinning the animated
-                        // characters in the immediate-mode batch.
-                        shadow_pass.set_bind_group(1, entry.joints(draw.joint_pages), &[]);
-                    }
+                    entry.bind_caster(&mut shadow_pass, draw.joint_pages, &draw.cutout_bgs);
                     shadow_pass.set_vertex_buffer(0, draw.vbs[entry.vb_idx].slice(..));
                     bind_skin_zero(
                         &mut shadow_pass,

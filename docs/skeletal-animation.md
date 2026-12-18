@@ -452,9 +452,20 @@ joint scales selects LBS for that vertex. Scale and orthogonality checks use a
 relative tolerance of 0.0001. Current and previous poses qualify independently.
 Uniform placement scales such as 0.01 are supported.
 
-Raster, shadows, custom materials using `world_position_from_skinned`, and the
-ray skin dispatch evaluate the pose inline. Level selection and proxy substitution
-are unchanged. Culling includes transformed joint centre boxes expanded by the
+Raster, shadows and the ray skin dispatch evaluate the pose inline. For a
+multi-material figure, wrap the draws in `beginMaterialFigure(model)` and
+`endMaterialFigure(model)`. The first skinned `drawModel` or weighted material
+draw that reaches `world_position_from_skinned` takes the pose for the entire
+scope, including instanced draws and world tiles. All instances in a batch share the same pose.
+
+The renderer discards ordinary shader source after compilation. A material
+compiled before the first opted-in mesh reaches the renderer gets posed
+positions from a compute pass and an identity joint palette. Pass
+`vertex.position` directly to the helper in these materials. Compile after
+caching an opted-in mesh for inline skinning if the shader edits the bind
+position before calling the helper or reads joint matrices itself.
+
+Level selection and proxy substitution are unchanged. Culling includes transformed joint centre boxes expanded by the
 largest scaled vertex offset and morph displacement, plus the linear and rigid bounds.
 
 ## Distance levels for skinned figures

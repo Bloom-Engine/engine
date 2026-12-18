@@ -54,6 +54,7 @@ mod instance_emission;
 use card_capture_pass::CardCaptureDraw;
 mod color_grade;
 pub(crate) mod cor_pipeline;
+mod cor_scene;
 mod cor_shader;
 mod cor_skin;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
@@ -602,7 +603,7 @@ pub struct Renderer {
     joint_layout: gpu::BindGroupLayout,
     joint_bind_group: gpu::BindGroup,
     /// Palette pages past the first 1024 joints (`joint_pages.rs`).
-    cor: cor_skin::State,
+    cor: Option<Box<cor_skin::State>>,
     joint_extra_pages: Vec<joint_pages::JointPage>,
     /// How many joints of the first page the last upload wrote; the buffer
     /// holds zeros past them.
@@ -3505,36 +3506,12 @@ impl Renderer {
         // SH-055 diag — "ibl" in BLOOM_SKIP swaps the split-sum IBL chain
         // (equirect env samples, BRDF LUT, multi-scatter math) for a flat
         // ambient, to measure its per-fragment cost. Markers in core.rs.
-        let scene_shader_source = specialized_scene_shader_source_from(
-            mobile_shading::scene_shader(SCENE_SHADER),
+        let (scene_shader, scene_shader_prepassed, gpu_scene_shader_source) = cor_scene::shaders(
+            &device,
             froxel.is_some(),
             shadow_map.virtual_map.requested(),
+            false,
         );
-        // SH-055 — a second module for the PREPASSED pipeline with the cutout
-        // `discard` stripped (between the //PREPASS_STRIP markers in core.rs).
-        // The prepassed pipeline runs depth_write=false + Equal against the
-        // prepass's exact depths, so the discard is semantically redundant
-        // there — but its mere presence in the shader disables Adreno
-        // LRZ/early-Z for the draw, which defeated EN-044's whole point on
-        // mobile: every overlapping canopy card shaded the full lighting
-        // shader (~250 ms/frame measured on a Pixel 4a at render scale 0.5).
-        let scene_shader_prepassed_source =
-            layered_pbr_scene::strip_prepassed_discard(&scene_shader_source);
-        // #28 derives the indirect scene shader from this exact post-froxel /
-        // post-diagnostic source so both paths execute identical lighting.
-        let gpu_scene_shader_source = scene_shader_source.to_string();
-        let scene_shader = cor_pipeline::shader(
-            &device,
-            cor_pipeline::Vertex::Scene,
-            gpu::ShaderModuleDescriptor {
-                label: Some("scene_shader"),
-                source: gpu::ShaderSource::Wgsl(scene_shader_source),
-            },
-        );
-        let scene_shader_prepassed = device.create_shader_module(gpu::ShaderModuleDescriptor {
-            label: Some("scene_shader_prepassed"),
-            source: gpu::ShaderSource::Wgsl(scene_shader_prepassed_source.into()),
-        });
         // Scene material layout:
         //   0: base_color texture      4: metallic_roughness texture
         //   1: base_color sampler      5: metallic_roughness sampler
@@ -3880,260 +3857,28 @@ impl Renderer {
             ],
         });
 
-        let scene_pipeline_layout = cor_pipeline::layout(
+        let cor_scene::Pipelines {
+            scene_pipeline_layout,
+            scene_pipeline,
+            scene_pipeline_full,
+            scene_transparent_pipeline,
+            scene_transparent_pipeline_full,
+            scene_transparent_double_sided_pipeline,
+            scene_transparent_double_sided_pipeline_full,
+            scene_depth_pipeline,
+            scene_depth_opaque_pipeline,
+            scene_pipeline_prepassed,
+            scene_pipeline_prepassed_full,
+            scene_node_pipeline_prepassed,
+        } = cor_scene::pipelines(
             &device,
-            &gpu::PipelineLayoutDescriptor {
-                label: Some("scene_pipeline_layout"),
-                bind_group_layouts: &[
-                    Some(&uniform_3d_layout),
-                    Some(&lighting_layout),
-                    Some(&scene_material_layout),
-                    Some(&joint_layout),
-                ],
-                immediate_size: 0,
-            },
-        );
-        let (scene_pipeline, scene_pipeline_full) = surface_profile::variants(
-            &device,
-            &gpu::RenderPipelineDescriptor {
-                label: Some("scene_pipeline"),
-                layout: Some(&scene_pipeline_layout),
-                vertex: gpu::VertexState {
-                    module: &scene_shader,
-                    entry_point: Some("vs_main_scene"),
-                    buffers: &[Vertex3D::desc()],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(gpu::FragmentState {
-                    module: &scene_shader,
-                    entry_point: Some("fs_main_scene"),
-                    // SH-055 — `lean_mrt` (Android): see pipeline_3d's comment above.
-                    #[cfg(lean_mrt)]
-                    targets: &[
-                        Some(gpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: Some(gpu::BlendState::ALPHA_BLENDING),
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        None,
-                        Some(gpu::ColorTargetState {
-                            format: VELOCITY_FORMAT,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        None,
-                    ],
-                    #[cfg(not(lean_mrt))]
-                    targets: &skin_scattering::main_pass_targets(Some(
-                        gpu::BlendState::ALPHA_BLENDING,
-                    )),
-                    compilation_options: Default::default(),
-                }),
-                primitive: gpu::PrimitiveState {
-                    topology: gpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: gpu::FrontFace::Ccw,
-                    cull_mode: Some(gpu::Face::Back),
-                    polygon_mode: gpu::PolygonMode::Fill,
-                    unclipped_depth: false,
-                    conservative: false,
-                },
-                depth_stencil: Some(gpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(gpu::CompareFunction::Less),
-                    stencil: gpu::StencilState::default(),
-                    bias: gpu::DepthBiasState::default(),
-                }),
-                multisample: gpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            },
-            |d, desc| {
-                vertex_formats::LeafPipelines::skinnable(
-                    d,
-                    &scene_shader,
-                    &scene_pipeline_layout,
-                    desc,
-                )
-            },
-        );
-
-        let create_scene_transparent_pipeline =
-            |label: &'static str, cull_mode: Option<gpu::Face>| {
-                surface_profile::variants(
-                    &device,
-                    &gpu::RenderPipelineDescriptor {
-                        label: Some(label),
-                        layout: Some(&scene_pipeline_layout),
-                        vertex: gpu::VertexState {
-                            module: &scene_shader,
-                            entry_point: Some("vs_main_scene"),
-                            buffers: &[Vertex3D::desc()],
-                            compilation_options: Default::default(),
-                        },
-                        fragment: Some(gpu::FragmentState {
-                            module: &scene_shader,
-                            entry_point: Some("fs_transparent_scene"),
-                            targets: &[Some(gpu::ColorTargetState {
-                                format: HDR_FORMAT,
-                                blend: Some(gpu::BlendState::ALPHA_BLENDING),
-                                write_mask: gpu::ColorWrites::ALL,
-                            })],
-                            compilation_options: Default::default(),
-                        }),
-                        primitive: gpu::PrimitiveState {
-                            topology: gpu::PrimitiveTopology::TriangleList,
-                            strip_index_format: None,
-                            front_face: gpu::FrontFace::Ccw,
-                            cull_mode,
-                            polygon_mode: gpu::PolygonMode::Fill,
-                            unclipped_depth: false,
-                            conservative: false,
-                        },
-                        depth_stencil: Some(gpu::DepthStencilState {
-                            format: DEPTH_FORMAT,
-                            depth_write_enabled: Some(false),
-                            depth_compare: Some(gpu::CompareFunction::LessEqual),
-                            stencil: gpu::StencilState::default(),
-                            bias: gpu::DepthBiasState::default(),
-                        }),
-                        multisample: gpu::MultisampleState::default(),
-                        multiview_mask: None,
-                        cache: None,
-                    },
-                    |d, desc| {
-                        MeshPipelines::skinnable(d, &scene_shader, &scene_pipeline_layout, desc)
-                    },
-                )
-            };
-        let (scene_transparent_pipeline, scene_transparent_pipeline_full) =
-            create_scene_transparent_pipeline("scene_transparent_pipeline", Some(gpu::Face::Back));
-        let (scene_transparent_double_sided_pipeline, scene_transparent_double_sided_pipeline_full) =
-            create_scene_transparent_pipeline("scene_transparent_double_sided_pipeline", None);
-
-        // EN-044 — depth prepass pipeline. Identical layout and vertex stage to
-        // scene_pipeline (the wind must displace the same way, or the depths would
-        // not match); no colour targets, and a fragment stage that only honours the
-        // alpha cutout. Cheap: one depth write per fragment, no MRT, no lighting.
-        let scene_depth_pipeline = scene_pass::create_scene_depth_pipeline(
-            &device,
-            &scene_pipeline_layout,
+            &uniform_3d_layout,
+            &lighting_layout,
+            &scene_material_layout,
+            &joint_layout,
             &scene_shader,
-            "scene_depth_prepass_pipeline",
-            false,
-            None,
-            true,
+            &scene_shader_prepassed,
         );
-        // The same for meshes with no cutout: see fs_depth_prepass_opaque.
-        let scene_depth_opaque_pipeline = scene_pass::create_scene_depth_pipeline(
-            &device,
-            &scene_pipeline_layout,
-            &scene_shader,
-            "scene_depth_prepass_opaque_pipeline",
-            false,
-            None,
-            false,
-        );
-
-        // EN-044 — the cached-model pipeline for the PREPASSED path.
-        //
-        // depth_write is OFF, and that is the entire point. A fragment shader that
-        // can `discard` (alpha-cutout foliage) combined with depth WRITES forces the
-        // hardware into late-Z: it cannot know whether to write depth until the
-        // shader has run, so it runs the shader for every fragment, occluded or not.
-        // That is why simply priming depth changed nothing — the prepass cost 1.4 ms
-        // and saved zero.
-        //
-        // Take the writes away (the prepass already stored the exact depth) and the
-        // hardware is free to early-Z *test*, which throws out the occluded leaves
-        // before the 5-target MRT shader ever runs. `Equal` because the visible
-        // surface's depth is bit-identical to what the prepass wrote — same vertex
-        // stage, same uniforms, same wind.
-        //
-        // scene_pipeline (Less, write) stays for the retained scene-graph nodes
-        // the prepass does not draw (SceneNode::depth_prepassed).
-        //
-        // The retained scene nodes take the back-face-culled variant, like
-        // scene_pipeline: their prepass culls the same faces.
-        let create_scene_pipeline_prepassed =
-            |label: &'static str, cull_mode: Option<gpu::Face>| {
-                surface_profile::variants(
-                    &device,
-                    &gpu::RenderPipelineDescriptor {
-                        label: Some(label),
-                        layout: Some(&scene_pipeline_layout),
-                        vertex: gpu::VertexState {
-                            // Original module for the vertex stage — EN-044's prepass/main
-                            // depth bit-exactness must not depend on the fragment strip.
-                            module: &scene_shader,
-                            entry_point: Some("vs_main_scene"),
-                            buffers: &[Vertex3D::desc()],
-                            compilation_options: Default::default(),
-                        },
-                        fragment: Some(gpu::FragmentState {
-                            // SH-055 — discard-free variant so Adreno keeps LRZ/early-Z
-                            // (see scene_shader_prepassed above). Depth is Equal-tested
-                            // against the prepass, so cutout shape is preserved exactly.
-                            module: &scene_shader_prepassed,
-                            entry_point: Some("fs_main_scene"),
-                            // SH-055 — `lean_mrt` (Android): see pipeline_3d's comment above.
-                            #[cfg(lean_mrt)]
-                            targets: &[
-                                Some(gpu::ColorTargetState {
-                                    format: HDR_FORMAT,
-                                    blend: Some(gpu::BlendState::ALPHA_BLENDING),
-                                    write_mask: gpu::ColorWrites::ALL,
-                                }),
-                                None,
-                                Some(gpu::ColorTargetState {
-                                    format: VELOCITY_FORMAT,
-                                    blend: None,
-                                    write_mask: gpu::ColorWrites::ALL,
-                                }),
-                                None,
-                            ],
-                            #[cfg(not(lean_mrt))]
-                            targets: &skin_scattering::main_pass_targets(Some(
-                                gpu::BlendState::ALPHA_BLENDING,
-                            )),
-                            compilation_options: Default::default(),
-                        }),
-                        primitive: gpu::PrimitiveState {
-                            topology: gpu::PrimitiveTopology::TriangleList,
-                            strip_index_format: None,
-                            front_face: gpu::FrontFace::Ccw,
-                            cull_mode,
-                            polygon_mode: gpu::PolygonMode::Fill,
-                            unclipped_depth: false,
-                            conservative: false,
-                        },
-                        depth_stencil: Some(gpu::DepthStencilState {
-                            format: DEPTH_FORMAT,
-                            depth_write_enabled: Some(false),
-                            depth_compare: Some(gpu::CompareFunction::Equal),
-                            stencil: gpu::StencilState::default(),
-                            bias: gpu::DepthBiasState::default(),
-                        }),
-                        multisample: gpu::MultisampleState::default(),
-                        multiview_mask: None,
-                        cache: None,
-                    },
-                    |d, desc| {
-                        vertex_formats::LeafPipelines::skinnable(
-                            d,
-                            &scene_shader,
-                            &scene_pipeline_layout,
-                            desc,
-                        )
-                    },
-                )
-            };
-        let (scene_pipeline_prepassed, scene_pipeline_prepassed_full) =
-            create_scene_pipeline_prepassed("scene_pipeline_prepassed", None);
-        let scene_node_pipeline_prepassed =
-            create_scene_pipeline_prepassed("scene_node_pipeline_prepassed", Some(gpu::Face::Back))
-                .1;
 
         // Default flat-normal 1×1 texture for meshes that have tangents
         // but no normal map. RGB encodes tangent-space (0, 0, 1), while
@@ -11735,7 +11480,9 @@ impl Renderer {
         );
         let shader = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Refractive(false),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Refractive(false)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_refractive_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
@@ -11882,7 +11629,9 @@ impl Renderer {
         );
         let shader = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Refractive(true),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Refractive(true)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_refractive_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
@@ -12616,13 +12365,16 @@ impl Renderer {
     }
 
     pub fn end_frame(&mut self) {
+        self.flush_joint_matrices();
+        self.end_frame_after_skin();
+    }
+
+    fn end_frame_after_skin(&mut self) {
         self.select_surface_passes();
         self.prewarm_pipelines(false);
         if !self.material_per_view_bg_live {
             self.refresh_material_per_view_bg();
         }
-        // Flush pending joint matrices to GPU right before rendering
-        self.flush_joint_matrices();
         // One pooled upload for every cached-model draw's uniforms.
         self.flush_model_uniforms();
         self.material_system.flush_per_draw(&self.queue);
@@ -14276,10 +14028,17 @@ impl Renderer {
                 }
                 let strands =
                     strand_rows.map(|rows| strand_light::StrandMesh::new(&self.device, rows));
-                let cor = cor_skin::upload(&self.device, &mesh.vertices);
-                if cor.is_some() {
-                    self.cor.models.insert(handle_bits);
-                }
+                let cor = mesh.vertices.cor.as_ref().and_then(|_| {
+                    let stream = cor_skin::upload(&self.device, &mesh.vertices)?;
+                    if self.cor.is_none() {
+                        self.cor = Some(Default::default());
+                        if !self.material_system.centers_enabled {
+                            self.enable_center_pipelines();
+                        }
+                    }
+                    self.cor.as_mut().unwrap().models.insert(handle_bits);
+                    Some(stream)
+                });
                 GpuMesh {
                     cor,
                     cor_bounds,

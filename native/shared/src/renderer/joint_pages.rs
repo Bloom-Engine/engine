@@ -296,6 +296,10 @@ impl Renderer {
         if self.split.active && self.split.index > 0 {
             return;
         }
+        #[cfg(test)]
+        if let Some(state) = &mut self.cor {
+            state.flushes += 1;
+        }
         self.encode_morph_pass();
         // Accumulator = all skinned poses staged by skinned drawModel
         // calls this frame, packed consecutively. Each draw carries the
@@ -352,7 +356,7 @@ impl Renderer {
             self.queue
                 .write_buffer(&extra.prev_buffer, 0, bytemuck::cast_slice(prev));
         }
-        if !self.cor.figures.is_empty() {
+        if self.cor.is_some() {
             self.flush_cor();
         }
         self.frame_joint_data.clear();

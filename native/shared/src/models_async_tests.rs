@@ -903,3 +903,71 @@ fn cor_followers_and_repeated_load_share_one_import() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn cor_external_cache_and_late_follower_verify_on_loader() {
+    let Some(mut eng) = try_engine() else { return };
+    let dir = scratch("cor-external");
+    std::fs::create_dir_all(&dir).unwrap();
+    let bytes = crate::models::edit_skin_lod_glb(None, |doc| {
+        doc["skins"][0]["extras"] = serde_json::json!({"bloomCenterOfRotation":true});
+        let p = &mut doc["meshes"][0]["primitives"][0]["attributes"];
+        p["_BLOOM_COR_CENTER"] = p["POSITION"].clone();
+    });
+    let glb = gltf::Glb::from_slice(&bytes).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(&glb.json).unwrap();
+    doc["buffers"][0]["uri"] = "mesh.bin".into();
+    let path = dir.join("hero.gltf");
+    let bin = dir.join("mesh.bin");
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let mut data = glb.bin.unwrap().into_owned();
+    std::fs::write(&bin, &data).unwrap();
+    let first = request(&mut eng, &path);
+    // Pause after the worker finishes, before committing its result.
+    let done = eng
+        .async_models
+        .loader
+        .as_ref()
+        .unwrap()
+        .done
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let Loaded::Model(Some((source, model, textures))) = done.result else {
+        panic!()
+    };
+    assert!(textures.is_empty());
+    eng.async_models
+        .pending
+        .get_mut(&first.to_bits())
+        .unwrap()
+        .state = State::Committing {
+        model,
+        textures,
+        slots: vec![],
+        shares: Default::default(),
+        total: 0,
+        made: 0,
+        waiting: false,
+    };
+    let view = doc["accessors"][3]["bufferView"].as_u64().unwrap() as usize;
+    let offset = doc["bufferViews"][view]["byteOffset"].as_u64().unwrap() as usize + 12;
+    data[offset..offset + 4].copy_from_slice(&7f32.to_le_bytes());
+    std::fs::write(&bin, data).unwrap();
+    let late = request(&mut eng, &path);
+    assert_eq!(eng.async_models.pending[&late.to_bits()].source, source);
+    wait(&mut eng, first);
+    wait(&mut eng, late);
+    let mesh = |eng: &EngineState, h| eng.models.get(h).unwrap().meshes[0].clone();
+    assert_ne!(
+        mesh(&eng, first).vertices.cor,
+        mesh(&eng, late).vertices.cor
+    );
+    let hit = request(&mut eng, &path);
+    assert!(
+        eng.async_models.is_pending(hit),
+        "even a hit must verify on a worker"
+    );
+    wait(&mut eng, hit);
+    assert!(Arc::ptr_eq(&mesh(&eng, hit), &mesh(&eng, late)));
+    std::fs::remove_dir_all(dir).unwrap();
+}

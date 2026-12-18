@@ -302,7 +302,7 @@ impl MaterialSystem {
         commands.iter().filter_map(move |command| {
             let mut instance = command.instance?;
             let caster = self.shadows.casters.get(&command.material)?;
-            let posed = self.cor_draws.contains_key(&command.draw_slot);
+            let posed = command.skin.is_some();
             // Animated casters invalidate every cascade that they reach.
             let visible = if posed {
                 cascade < caster.cast.cascades && stage == CasterStage::Moving
@@ -441,23 +441,19 @@ impl MaterialSystem {
                 != Some((
                     command.material,
                     mesh.layout,
-                    self.skin_module(command.draw_slot).is_some(),
+                    command.skin_module().is_some(),
                 ))
             {
-                pass.set_pipeline(
-                    caster
-                        .pipeline
-                        .draw(mesh.layout, self.skin_module(command.draw_slot)),
-                );
+                pass.set_pipeline(caster.pipeline.draw(mesh.layout, command.skin_module()));
                 pass.set_bind_group(2, self.per_material_bg_for(command.material), &[]);
                 bound = Some((
                     command.material,
                     mesh.layout,
-                    self.skin_module(command.draw_slot).is_some(),
+                    command.skin_module().is_some(),
                 ));
             }
-            self.bind_per_draw(pass, command.draw_slot);
-            pass.set_vertex_buffer(0, self.material_vertex(command, mesh.vertex).slice(..));
+            self.bind_per_draw(pass, command);
+            pass.set_vertex_buffer(0, command.material_vertex(mesh.vertex).slice(..));
             let range = self.bind_instance_buffer(pass, &Some(instance));
             vertex_formats::bind_skin_zero(
                 pass,

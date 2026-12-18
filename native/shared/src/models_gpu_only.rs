@@ -71,6 +71,10 @@ impl MeshData {
         if !self.releasable() {
             return;
         }
+        self.upload_rigid(renderer);
+    }
+
+    pub(crate) fn upload_rigid(&mut self, renderer: &Renderer) {
         let (device, queue) = (&renderer.device, &renderer.queue);
         crate::upload_gate::relieve(device, queue);
         // Every use a scene node's own buffers have (`SceneGraph::prepare`).

@@ -98,7 +98,7 @@ impl material_system::MaterialSystem {
     pub(crate) fn dispatch_translucent_command<'pass>(
         &'pass self,
         pass: &mut gpu::RenderPass<'pass>,
-        command: &material_system::MaterialDrawCommand,
+        command: &'pass material_system::MaterialDrawCommand,
         mesh: MeshDrawRef<'pass>,
         reactive_compatible: bool,
         bind_material_state: bool,
@@ -113,11 +113,9 @@ impl material_system::MaterialSystem {
             let Some(pipeline) = material.reactive_pipeline.as_ref() else {
                 return false;
             };
-            pipeline.draw(mesh.layout, self.skin_module(command.draw_slot))
+            pipeline.draw(mesh.layout, command.skin_module())
         } else {
-            material
-                .pipeline
-                .draw(mesh.layout, self.skin_module(command.draw_slot))
+            material.pipeline.draw(mesh.layout, command.skin_module())
         };
         if bind_material_state {
             pass.set_pipeline(pipeline);
@@ -130,8 +128,8 @@ impl material_system::MaterialSystem {
                 }
             }
         }
-        self.bind_per_draw(pass, command.draw_slot);
-        pass.set_vertex_buffer(0, self.material_vertex(command, mesh.vertex).slice(..));
+        self.bind_per_draw(pass, command);
+        pass.set_vertex_buffer(0, command.material_vertex(mesh.vertex).slice(..));
         super::vertex_formats::bind_skin_zero(
             pass,
             mesh.layout,
@@ -166,7 +164,7 @@ impl material_system::MaterialSystem {
                 let key = (
                     command.material,
                     mesh.layout,
-                    self.skin_module(command.draw_slot).is_some(),
+                    command.skin_module().is_some(),
                 );
                 let bind_material_state = last_material != Some(key);
                 if self.dispatch_translucent_command(pass, command, mesh, true, bind_material_state)
@@ -511,9 +509,7 @@ impl Renderer {
                 let key = SortedPipelineKey::Custom(
                     command.material,
                     mesh.layout,
-                    self.material_system
-                        .skin_module(command.draw_slot)
-                        .is_some(),
+                    command.skin_module().is_some(),
                 );
                 let bind_material_state = current_pipeline != Some(key);
                 if self.material_system.dispatch_translucent_command(

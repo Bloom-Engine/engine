@@ -58,8 +58,15 @@ pub(super) fn skin_pipeline(
     device: &gpu::Device,
     cor: bool,
 ) -> (gpu::BindGroupLayout, gpu::ComputePipeline) {
-    let source = if cor {
-        super::cor_shader::specialize(shaders::PT_SKIN_WGSL, super::cor_shader::Kind::Ray).into()
+    build_skin_pipeline(device, cor.then_some(super::cor_shader::Kind::Ray))
+}
+
+pub(super) fn build_skin_pipeline(
+    device: &gpu::Device,
+    kind: Option<super::cor_shader::Kind>,
+) -> (gpu::BindGroupLayout, gpu::ComputePipeline) {
+    let source = if let Some(kind) = kind {
+        super::cor_shader::specialize(shaders::PT_SKIN_WGSL, kind).into()
     } else {
         shaders::PT_SKIN_WGSL.into()
     };
@@ -85,7 +92,7 @@ pub(super) fn skin_pipeline(
         entry(3, gpu::BufferBindingType::Uniform),
     ];
     let mut extended;
-    let entries = if cor {
+    let entries = if kind.is_some() {
         extended = plain.to_vec();
         extended.extend([4, 5].map(|i| super::cor_pipeline::storage(i, stage)));
         extended.as_slice()
@@ -157,7 +164,7 @@ impl Renderer {
                 },
                 gpu::BindGroupEntry {
                     binding: 5,
-                    resource: self.cor.pages[&page].as_entire_binding(),
+                    resource: self.cor.as_ref().unwrap().pages[&page].as_entire_binding(),
                 },
             ]);
             extended.as_slice()
@@ -365,8 +372,8 @@ impl Renderer {
                 continue;
             }
             let page = super::joint_pages::joint_page_of(w.joint_offset);
-            if cor.is_some() && self.cor.ray.is_none() {
-                self.cor.ray = Some(skin_pipeline(&self.device, true));
+            if cor.is_some() && self.cor.as_ref().unwrap().ray.is_none() {
+                self.cor.as_mut().unwrap().ray = Some(skin_pipeline(&self.device, true));
             }
             let joints = self.joint_page_buffer(page);
             let cor_handle = cor.map(|_| w.cache_handle);
@@ -380,7 +387,7 @@ impl Renderer {
             });
             if !kept {
                 let layout = if cor.is_some() {
-                    &self.cor.ray.as_ref().unwrap().0
+                    &self.cor.as_ref().unwrap().ray.as_ref().unwrap().0
                 } else {
                     self.pt_skin_layout.as_ref().unwrap()
                 };
@@ -416,7 +423,7 @@ impl Renderer {
             let cor = cached.cor_handle.is_some();
             if active != Some(cor) {
                 pass.set_pipeline(if cor {
-                    &self.cor.ray.as_ref().unwrap().1
+                    &self.cor.as_ref().unwrap().ray.as_ref().unwrap().1
                 } else {
                     self.pt_skin_pipeline.as_ref().unwrap()
                 });

@@ -28,7 +28,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use crate::gpu;
-use crate::models::{ModelData, ModelManager, SourceId};
+use crate::models::{dependencies, unchanged, Dependencies, ModelData, ModelManager, SourceId};
 use crate::renderer::shared_textures::{ModelShares, SharedTextureKey};
 use crate::renderer::texture_store::{block_format_supported, build_rgba_mip_chain, RgbaMipChain};
 use crate::renderer::texture_streaming::{prepare_compressed, PreparedCompressed, StreamSource};
@@ -200,6 +200,7 @@ struct Job {
 }
 
 enum Work {
+    Verify(Dependencies),
     /// Read the file and prepare its images. `shared`: textures held now.
     Model {
         shared: Arc<HashSet<SharedTextureKey>>,
@@ -225,6 +226,7 @@ struct Done {
 }
 
 enum Loaded {
+    Verified(Option<Dependencies>),
     /// The file read (as identified when it was opened) and its images. (The model is boxed: it is
     /// large, and it goes on boxed into `State::Committing`.)
     Model(Option<(SourceId, Box<ModelData>, Vec<Tex>)>),
@@ -237,6 +239,10 @@ enum Loaded {
 fn run_job(job: Job) -> Done {
     let handle = job.handle;
     let result = match job.work {
+        Work::Verify(inputs) => Loaded::Verified(
+            (!job.progress.cancelled.load(Ordering::Relaxed) && unchanged(&job.path, &inputs))
+                .then_some(inputs),
+        ),
         Work::Model { shared } => Loaded::Model(
             load_model(
                 &job.path,
@@ -640,9 +646,14 @@ impl AsyncModels {
             return 0.0;
         };
         let source = SourceId::of_file(&meta);
-        if let Some(shared) = models.share_source(path, source) {
-            return models.models.alloc(shared);
-        }
+        let verify = if let Some(shared) = models.source_candidate(path, source) {
+            let Some(inputs) = dependencies(&shared) else {
+                return models.models.alloc(shared);
+            };
+            Some(inputs)
+        } else {
+            None
+        };
         if !self.started {
             self.started = true;
             self.loader = Loader::start();
@@ -671,7 +682,8 @@ impl AsyncModels {
         let state = match leader {
             Some(leader) => State::Following { leader },
             None => {
-                self.submit(bits, path, renderer, &progress, read_model(renderer));
+                let work = verify.map_or_else(|| read_model(renderer), Work::Verify);
+                self.submit(bits, path, renderer, &progress, work);
                 State::Reading
             }
         };
@@ -798,6 +810,30 @@ impl AsyncModels {
                 continue; // cancelled: what was prepared is dropped
             };
             match done.result {
+                Loaded::Verified(inputs) => {
+                    // Hold only fingerprints across the wait. The last handle may have gone.
+                    let shared = inputs.and_then(|checked| {
+                        models
+                            .source_candidate(&pending.path, pending.source)
+                            .filter(|m| {
+                                dependencies(m).is_some_and(|live| Arc::ptr_eq(&live, &checked))
+                            })
+                    });
+                    if let Some(shared) = shared {
+                        let pending = self.pending.remove(&done.handle).unwrap();
+                        self.order.retain(|&h| h != done.handle);
+                        self.publish(done.handle, pending, shared, models, renderer, scene);
+                    } else {
+                        let (path, progress) = (pending.path.clone(), pending.progress.clone());
+                        self.submit(
+                            done.handle,
+                            &path,
+                            renderer,
+                            &progress,
+                            read_model(renderer),
+                        );
+                    }
+                }
                 Loaded::Model(Some((source, model, textures))) => {
                     pending.source = source;
                     let count = textures.len();
@@ -892,22 +928,37 @@ impl AsyncModels {
         renderer: &mut Renderer,
         scene: &mut SceneGraph,
     ) {
-        let Some(pending) = self.pending.remove(&bits) else {
+        let Some(mut pending) = self.pending.remove(&bits) else {
             return;
         };
         self.order.retain(|&h| h != bits);
-        let State::Committing { model, slots, .. } = pending.state else {
+        let State::Committing { model, slots, .. } =
+            std::mem::replace(&mut pending.state, State::Reading)
+        else {
             return;
         };
         let mut model = *model;
         remap_textures(&mut model, &slots);
         model.release_cpu_geometry(renderer);
         models.remember_source(&pending.path, pending.source, &model);
+        self.publish(bits, pending, model, models, renderer, scene);
+    }
+
+    fn publish(
+        &mut self,
+        bits: u64,
+        pending: Pending,
+        model: ModelData,
+        models: &mut ModelManager,
+        renderer: &mut Renderer,
+        scene: &mut SceneGraph,
+    ) {
+        let inputs = dependencies(&model);
         let handle = f64::from_bits(bits);
         if models.models.fill(handle, model) {
             self.attach_deferred(handle, pending.deferred, models, scene);
         }
-        // Followers share the completed import even if the source has changed.
+        // A follower may have arrived after the worker read an older buffer.
         let followers: Vec<u64> = self
             .order
             .iter()
@@ -917,6 +968,19 @@ impl AsyncModels {
             })
             .collect();
         for follower in followers {
+            if let Some(inputs) = &inputs {
+                let waiting = self.pending.get_mut(&follower).unwrap();
+                waiting.state = State::Reading;
+                let progress = waiting.progress.clone();
+                self.submit(
+                    follower,
+                    &pending.path,
+                    renderer,
+                    &progress,
+                    Work::Verify(inputs.clone()),
+                );
+                continue;
+            }
             let follower_handle = f64::from_bits(follower);
             let Some(shared) = models.get(handle).cloned() else {
                 self.fail(follower, models, renderer);

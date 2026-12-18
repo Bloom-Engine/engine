@@ -489,6 +489,19 @@ pub fn bloom_clear_all_post_passes() -> f64 {
 }
 
 #[wasm_bindgen]
+pub fn bloom_material_figure(handle: f64, begin: f64) {
+    let eng = engine();
+    if begin != 0.0 {
+        if let Some(model) = eng.models.get(handle) {
+            eng.renderer.cache_model_data(handle.to_bits(), model);
+        }
+        eng.renderer.begin_material_figure(handle.to_bits());
+    } else {
+        eng.renderer.end_material_figure(handle.to_bits());
+    }
+}
+
+#[wasm_bindgen]
 pub fn bloom_draw_material(
     material: f64,
     mesh_handle: f64,
@@ -566,26 +579,17 @@ pub fn bloom_update_model_animation(
     // bind pose) AND its arity disagreed with the manifest, shifting every
     // argument. The engine takes a single Y angle and reconstructs sin/cos
     // itself with full precision and correct signs.
-    let rot_y_f = rot_y as f32;
-    let rot_sin = rot_y_f.sin();
-    let rot_cos = rot_y_f.cos();
     let eng = engine();
-    eng.models
-        .update_model_animation(handle, anim_index as usize, time as f32);
-    if let Some(anim) = eng.models.get_animation(handle) {
-        if !anim.joint_matrices.is_empty() {
-            // PT-7: the anim handle keys the prev-palette pairing for
-            // skinned motion vectors.
-            eng.renderer.set_joint_matrices_scaled(
-                handle.to_bits(),
-                &anim.joint_matrices,
-                scale as f32,
-                [px as f32, py as f32, pz as f32],
-                rot_sin,
-                rot_cos,
-            );
-        }
-    }
+    bloom_shared::anim_morph::sample_and_stage(
+        &mut eng.models,
+        &mut eng.renderer,
+        handle,
+        anim_index as usize,
+        time as f32,
+        scale as f32,
+        [px as f32, py as f32, pz as f32],
+        rot_y as f32,
+    );
 }
 
 #[wasm_bindgen]

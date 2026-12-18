@@ -410,7 +410,9 @@ impl Renderer {
         ));
         let shader = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Scene,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Scene),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_transparent_reactive_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
@@ -517,7 +519,9 @@ impl Renderer {
         );
         let shader = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Refractive(false),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Refractive(false)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_refractive_reactive_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
@@ -650,7 +654,9 @@ impl Renderer {
         );
         let shader = cor_pipeline::shader(
             &self.device,
-            cor_pipeline::Vertex::Refractive(true),
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Refractive(true)),
             gpu::ShaderModuleDescriptor {
                 label: Some("scene_refractive_reactive_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),

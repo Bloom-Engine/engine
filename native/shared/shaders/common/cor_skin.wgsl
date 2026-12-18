@@ -9,6 +9,7 @@ struct CorPair {
 struct CorResult {
     position: vec4<f32>,
     rotation: vec4<f32>,
+    scale: f32,
 };
 
 fn cor_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
@@ -47,5 +48,5 @@ fn cor_skin(vertex: u32, v: vec3<f32>, indices: vec4<u32>, weights: vec4<f32>,
     let q = normalize(sum);
     let center = m0 * c * weights.x + m1 * c * weights.y
                + m2 * c * weights.z + m3 * c * weights.w;
-    return CorResult(vec4<f32>(center.xyz + scale * cor_rotate(q, v - c.xyz), 1.0), q);
+    return CorResult(vec4<f32>(center.xyz + scale * cor_rotate(q, v - c.xyz), 1.0), q, scale);
 }

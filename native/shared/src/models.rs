@@ -632,7 +632,7 @@ pub use gpu_only::{set_cpu_geometry_kept, warn_gone, GpuOnlyGeometry};
 
 #[path = "models_source_cache.rs"]
 mod source_cache;
-pub(crate) use source_cache::SourceId;
+pub(crate) use source_cache::{dependencies, unchanged, Dependencies, SourceId};
 
 #[derive(Clone)]
 pub struct ModelData {
@@ -935,14 +935,13 @@ impl ModelManager {
         self.models.get(handle)
     }
 
-    /// The earlier import of `source_path` (see `load_model_with_textures_from_source_path`),
-    /// if the file is unchanged and its meshes are alive.
-    pub(crate) fn share_source(
+    /// External buffers still need checking on the loader.
+    pub(crate) fn source_candidate(
         &mut self,
         source_path: &std::path::Path,
         id: SourceId,
     ) -> Option<ModelData> {
-        self.source_cache.share_id(source_path, id)
+        self.source_cache.candidate(source_path, id)
     }
 
     /// Remember `model` as the import of `source_path`, for later loads of the file to share.
