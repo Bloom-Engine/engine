@@ -285,12 +285,7 @@ impl Renderer {
                                 }
                                 let draw =
                                     self.gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
-                                let draw = self.morph.morph_vertex(
-                                    draw,
-                                    cmd.skinned,
-                                    cmd.joint_offset,
-                                    cmd.mesh_idx,
-                                );
+                                let draw = self.morph.morph_vertex(draw, cmd);
                                 if current_layout != Some(draw.layout) {
                                     pass.set_pipeline(depth_pipelines.get(draw.layout));
                                     current_layout = Some(draw.layout);
@@ -695,12 +690,7 @@ impl Renderer {
                                         0,
                                     )
                                 };
-                                let draw = self.morph.morph_vertex(
-                                    draw,
-                                    cmd.skinned,
-                                    cmd.joint_offset,
-                                    cmd.mesh_idx,
-                                );
+                                let draw = self.morph.morph_vertex(draw, cmd);
                                 // (a character's own surfaces take the tiles' lookup; the
                                 // rest of the scene keeps the cascades and never runs it)
                                 let tiled = cmd.skinned && character_tiles.is_some();
@@ -1001,12 +991,7 @@ impl Renderer {
                     0,
                 )
             };
-            let mesh_draw = self.morph.morph_vertex(
-                mesh_draw,
-                command.skinned,
-                command.joint_offset,
-                command.mesh_idx,
-            );
+            let mesh_draw = self.morph.morph_vertex(mesh_draw, command);
             draws.push(ImportedRefractiveDrawRef {
                 view_depth: pivot[3],
                 stable_id,

@@ -93,6 +93,7 @@ impl PreparedCookedScene {
                 mesh_cast_shadows: shadows,
                 mesh_sources: sources,
                 mesh_joints: Vec::new(),
+                skin_lod: Default::default(),
                 source_geometry_sha256: Some(archive.source_geometry_sha256),
                 bbox_min: archive.bbox_min,
                 bbox_max: archive.bbox_max,

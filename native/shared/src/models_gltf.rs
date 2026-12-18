@@ -5,6 +5,9 @@
 //! and web-without-3D builds drop the parsers and their deps entirely.
 //! The always-compiled half of the model system (structs, mixer-driven
 //! animation update, procedural mesh gen) stays in `models.rs`.
+//!
+//! For skinned figures, node `extras.skin_lod` lists progressively coarser meshes.
+//! See [the level format](skin_lod) for the fields and replacement rules.
 
 use super::*;
 use std::borrow::Cow;
@@ -41,6 +44,8 @@ mod report;
 pub use bake::require_source_geometry_hash;
 #[path = "models_gltf_skeleton.rs"]
 mod skeleton;
+#[path = "models_gltf_skin_lod.rs"]
+mod skin_lod;
 #[path = "models_gltf_texture_io.rs"]
 mod texture_io;
 #[path = "models_gltf_texture_semantics.rs"]
@@ -232,7 +237,6 @@ pub(super) fn load_gltf_with_textures(
     base_dir: Option<&std::path::Path>,
     source_label: Option<&str>,
 ) -> Option<ModelData> {
-    // a load that fails after taking shared textures lets them go again
     renderer.shared_import_begin();
     let model = import_gltf_with_textures(data, renderer, base_dir, source_label);
     renderer.shared_import_end(model.is_some());
@@ -786,7 +790,8 @@ fn import_gltf_with_textures(
     if meshes.is_empty() {
         return None;
     }
-    let (mut bbox_min, mut bbox_max) = model_bounds(&meshes, &mesh_transforms);
+    let skin_lod = skin_lod::placements(&gltf, &mesh_sources, source_label)?;
+    let (mut bbox_min, mut bbox_max) = model_bounds(&meshes, &mesh_transforms, &skin_lod);
     for axis in 0..3 {
         bbox_min[axis] = bbox_min[axis].min(released_bounds.0[axis]);
         bbox_max[axis] = bbox_max[axis].max(released_bounds.1[axis]);
@@ -795,7 +800,7 @@ fn import_gltf_with_textures(
         meshes,
         mesh_transforms,
         mesh_cast_shadows,
-        // (before `mesh_sources` moves)
+        skin_lod,
         mesh_joints: skeleton::mesh_joints(&gltf, &buffer_data, &mesh_sources),
         mesh_sources,
         source_geometry_sha256,
@@ -1296,13 +1301,14 @@ fn load_gltf_staged_impl(
     if meshes.is_empty() {
         return None;
     }
-    let (bbox_min, bbox_max) = model_bounds(&meshes, &mesh_transforms);
+    let skin_lod = skin_lod::placements(&gltf, &mesh_sources, source_label)?;
+    let (bbox_min, bbox_max) = model_bounds(&meshes, &mesh_transforms, &skin_lod);
     Some(StagedModel {
         model: ModelData {
             meshes,
             mesh_transforms,
             mesh_cast_shadows,
-            // (before `mesh_sources` moves)
+            skin_lod,
             mesh_joints: skeleton::mesh_joints(&gltf, &buffer_data, &mesh_sources),
             mesh_sources,
             source_geometry_sha256,
@@ -1490,12 +1496,13 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
     if meshes.is_empty() {
         return None;
     }
-    let (bbox_min, bbox_max) = model_bounds(&meshes, &mesh_transforms);
+    let skin_lod = skin_lod::placements(&gltf, &mesh_sources, None)?;
+    let (bbox_min, bbox_max) = model_bounds(&meshes, &mesh_transforms, &skin_lod);
     Some(ModelData {
         meshes,
         mesh_transforms,
         mesh_cast_shadows,
-        // (before `mesh_sources` moves)
+        skin_lod,
         mesh_joints: skeleton::mesh_joints(&gltf, &buffer_data, &mesh_sources),
         mesh_sources,
         source_geometry_sha256,
@@ -1803,7 +1810,7 @@ fn specular_glossiness_texture_selection(
 mod alpha_mode_tests;
 #[cfg(test)]
 #[path = "models_gltf_file_tests.rs"]
-mod file_tests;
+pub(super) mod file_tests;
 
 /// Reference: Khronos glTF sample specGloss→metallicRoughness
 /// converter (https://github.com/KhronosGroup/glTF/pull/1355).

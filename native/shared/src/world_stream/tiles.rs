@@ -512,11 +512,7 @@ impl WorldStream {
                         .sum::<u64>();
                     let handle = models.models.alloc(part.model);
                     if let Some(model) = models.models.get(handle) {
-                        renderer.cache_model_if_static_with_transforms(
-                            handle.to_bits(),
-                            &model.meshes,
-                            &model.mesh_transforms,
-                        );
+                        renderer.cache_model_data(handle.to_bits(), model);
                     }
                     entry.models.push((part.class, handle, mesh_count));
                     return Step::More;
@@ -1021,11 +1017,7 @@ impl WorldStream {
                         continue;
                     }
                     if let Some(model) = models.get(handle) {
-                        renderer.cache_model_if_static_with_transforms(
-                            handle.to_bits(),
-                            &model.meshes,
-                            &model.mesh_transforms,
-                        );
+                        renderer.cache_model_data(handle.to_bits(), model);
                     }
                     for mesh in 0..mesh_count {
                         if dissolve == 0.0 {
@@ -1219,6 +1211,7 @@ mod remap_tests {
             mesh_cast_shadows: vec![true],
             mesh_sources: vec![None],
             mesh_joints: Vec::new(),
+            skin_lod: Default::default(),
             source_geometry_sha256: None,
             bbox_min: [0.0; 3],
             bbox_max: [0.0; 3],

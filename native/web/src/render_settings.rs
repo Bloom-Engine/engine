@@ -644,6 +644,21 @@ pub fn bloom_set_ray_skin_cut(far: f64, behind: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_skin_lod_bias(bias: f64) -> f64 {
+    engine().renderer.set_skin_lod_bias(bias as f32);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_skin_lod_force(force: f64) -> f64 {
+    engine().renderer.set_skin_lod_force(force as i32);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_skin_lod_first(first: f64) -> f64 {
+    engine().renderer.set_skin_lod_first(first as u32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_blas_build_triangle_budget(triangles: f64) -> f64 {
     let eng = engine();
     let stream = &eng.world_stream;

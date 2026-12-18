@@ -162,6 +162,27 @@ impl Renderer {
         }
     }
 
+    pub(super) fn split_camera(&self, i: u32) -> SplitCamera {
+        let c = self.split.cameras[i as usize];
+        if c.set {
+            c
+        } else {
+            self.split.user_camera
+        }
+    }
+
+    pub(super) fn camera_projection(&self, camera: SplitCamera) -> [[f32; 4]; 4] {
+        let (pw, ph) = self.pipeline_size();
+        let aspect = pw as f32 / ph.max(1) as f32;
+        let (near, far) = (self.camera_near, self.camera_far);
+        if camera.projection < 0.5 {
+            super::mat4_perspective(camera.fovy.to_radians(), aspect, near, far)
+        } else {
+            let top = camera.fovy / 2.0;
+            super::mat4_ortho(-top * aspect, top * aspect, -top, top, near, far)
+        }
+    }
+
     /// Remember the game's beginMode3D camera (fallback for unset views).
     pub(super) fn split_note_user_camera(&mut self, cam: SplitCamera) {
         self.split.user_camera = SplitCamera { set: true, ..cam };
@@ -205,8 +226,7 @@ impl Renderer {
     /// frame's immediate draws re-derived for it, a fresh SSAO accumulation.
     pub fn split_view_begin(&mut self, i: u32) {
         self.split.index = i;
-        let c = self.split.cameras[i as usize];
-        let c = if c.set { c } else { self.split.user_camera };
+        let c = self.split_camera(i);
         self.begin_mode_3d(
             c.pos[0],
             c.pos[1],

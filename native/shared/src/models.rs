@@ -654,6 +654,7 @@ pub struct ModelData {
     /// (models_gltf_skeleton.rs). Parallel to `meshes`, or empty when nothing moves: the mesh is
     /// drawn by that joint's posed matrix instead of its `mesh_transforms` entry.
     pub mesh_joints: Vec<Option<u32>>,
+    pub skin_lod: SkinLod,
     /// Complete `.bgeo` source closure; `None` fails virtual routing closed.
     pub source_geometry_sha256: Option<[u8; 32]>,
     pub bbox_min: [f32; 3],
@@ -739,6 +740,8 @@ pub use texture_cap::{capped_texture_size, max_model_texture_size, set_max_model
 mod gltf_load;
 #[cfg(feature = "models3d")]
 pub(crate) use gltf_load::decode_image_rgba;
+#[cfg(all(test, feature = "models3d"))]
+pub(crate) use gltf_load::file_tests::{edit_skin_lod_glb, skin_lod_glb};
 #[cfg(feature = "models3d")]
 pub use gltf_load::{
     flat_corners, load_gltf_animation, load_gltf_animation_file, load_gltf_staged,
@@ -1077,6 +1080,7 @@ impl ModelManager {
             mesh_cast_shadows: vec![true],
             mesh_sources: vec![None],
             mesh_joints: Vec::new(),
+            skin_lod: Default::default(),
             source_geometry_sha256: None,
             bbox_min: [-hw, -hh, -hd],
             bbox_max: [hw, hh, hd],
@@ -1205,6 +1209,7 @@ impl ModelManager {
             mesh_cast_shadows: vec![true],
             mesh_sources: vec![None],
             mesh_joints: Vec::new(),
+            skin_lod: Default::default(),
             source_geometry_sha256: None,
             bbox_min: [-size_x * 0.5, 0.0, -size_z * 0.5],
             bbox_max: [size_x * 0.5, size_y, size_z * 0.5],
@@ -1282,6 +1287,7 @@ impl ModelManager {
             mesh_cast_shadows: vec![true],
             mesh_sources: vec![None],
             mesh_joints: Vec::new(),
+            skin_lod: Default::default(),
             source_geometry_sha256: None,
             bbox_min,
             bbox_max,
@@ -1421,6 +1427,7 @@ impl ModelManager {
             mesh_cast_shadows: vec![true],
             mesh_sources: vec![None],
             mesh_joints: Vec::new(),
+            skin_lod: Default::default(),
             source_geometry_sha256: None,
             bbox_min,
             bbox_max,
