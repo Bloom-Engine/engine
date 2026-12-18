@@ -45,6 +45,31 @@ impl ChainSteps<'_> {
 }
 
 impl Renderer {
+    pub(super) fn specular_ao_enabled(&self) -> bool {
+        #[cfg(test)]
+        if self.disable_specular_ao {
+            return false;
+        }
+        self.ssao_enabled && !self.pt_owns_frame() && !super::low_tier::low_tier()
+    }
+
+    pub(super) fn prepare_specular_history(&mut self) {
+        // Velocity uses today's jitter on both clips. Restore yesterday's for the lookup.
+        let previous = self.gtao_jitter.take();
+        self.lighting_uniforms.specular_history = [0.0; 4];
+        if let Some([x, y]) = previous {
+            if self.specular_ao_enabled()
+                && self.ssao_history_frame != 0
+                && (!self.taa_enabled || self.taa_history_valid)
+                && !self.temporal_camera_cut_active
+                && !self.split.active
+            {
+                let [jx, jy] = self.current_jitter_ndc;
+                self.lighting_uniforms.specular_history = [jx - x, jy - y, 1.0, 0.0];
+            }
+        }
+    }
+
     pub(super) fn record_hiz_chain(
         &mut self,
         encoder: &mut gpu::CommandEncoder,
@@ -334,22 +359,6 @@ impl Renderer {
                             resource: gpu::BindingResource::TextureView(&self.hiz_views[0]),
                         },
                         gpu::BindGroupEntry {
-                            binding: 4,
-                            resource: gpu::BindingResource::TextureView(&self.hiz_views[1]),
-                        },
-                        gpu::BindGroupEntry {
-                            binding: 5,
-                            resource: gpu::BindingResource::TextureView(&self.hiz_views[2]),
-                        },
-                        gpu::BindGroupEntry {
-                            binding: 6,
-                            resource: gpu::BindingResource::TextureView(&self.hiz_views[3]),
-                        },
-                        gpu::BindGroupEntry {
-                            binding: 7,
-                            resource: gpu::BindingResource::TextureView(&self.hiz_views[4]),
-                        },
-                        gpu::BindGroupEntry {
                             binding: 8,
                             resource: gpu::BindingResource::TextureView(&self.velocity_rt_view),
                         },
@@ -384,6 +393,11 @@ impl Renderer {
         // BLOOM_SKIP=ao_compute keeps the previous occlusion target.
         if !self.dbg_skip("ao_compute") {
             pass.dispatch_workgroups((half_w + 7) / 8, (half_h + 7) / 8, 1);
+            // Hi-Z linearizes perspective depth, where clip w is the view distance.
+            if self.current_proj_matrix[2][3] == -1.0 && !self.pt_owns_frame() && !self.split.active
+            {
+                self.gtao_jitter = Some(self.current_jitter_ndc);
+            }
         }
 
         // Flip ping-pong indices for the next frame.

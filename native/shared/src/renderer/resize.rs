@@ -130,10 +130,10 @@ impl Renderer {
             self.bloom_full_view = bf;
             self.rebuild_bloom_pass_resources();
             // SSAO's, SSR's and SSGI's targets are 1x1 while their effect is off (target_demand.rs).
-            self.make_ssao_targets(target_demand::demand_size(self.ssao_enabled, rw, rh));
             let (hiz_t, hiz_v) = create_linear_depth_hiz_chain(&self.device, rw, rh);
             self.hiz_textures = hiz_t;
             self.hiz_views = hiz_v;
+            self.make_ssao_targets(target_demand::demand_size(self.ssao_enabled, rw, rh));
             #[cfg(feature = "models3d")]
             self.invalidate_registered_virtual_hiz(true);
             self.rebuild_platform_upscaler(width, height, rw, rh);

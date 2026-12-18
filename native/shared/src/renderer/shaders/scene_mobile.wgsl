@@ -215,10 +215,10 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let ssr_own = clamp(
         lighting.dir_light_count.z * (1.0 - smoothstep(0.45, 0.70, roughness)),
         0.0, 1.0);
-    let spec_occ = clamp(
-        pow(n_dot_v + occlusion, exp2(-16.0 * roughness - 1.0)) - 1.0 + occlusion,
-        0.0, 1.0,
-    );
+    let prev_ndc = in.prev_clip.xy / in.prev_clip.w;
+    let gtao = reproject_gtao(prev_ndc, in.prev_clip.w);
+    let detailed_ao = BLOOM_DETAILED_SURFACE && lighting.probe_step.w >= 0.5;
+    let spec_occ = specular_visibility(n_dot_v, roughness, occlusion, gtao, 1.0 - shadow_factor, detailed_ao);
     // Cut-out foliage keeps only the share of the sky's reflection the game asks for
     // (set_cutout_env_specular), as the full shader does; without it every crown is pale mint.
     let foliage_spec_occ = select(1.0, 1.0 - lighting.frame_misc.w, alpha_cutoff > 0.0);
@@ -229,7 +229,6 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let hdr = select(vec3<f32>(0.0), hdr_raw, hdr_raw == hdr_raw);
 
     let curr_ndc = in.curr_clip.xy / in.curr_clip.w;
-    let prev_ndc = in.prev_clip.xy / in.prev_clip.w;
     let vel = (curr_ndc - prev_ndc) * 0.5;
     let non_opaque_alpha = select(base_alpha, 1.0, alpha_cutoff > 0.0);
     var out_alpha = select(select(in.color.a, 1.0, lighting.bounce_terms.z > 0.5), non_opaque_alpha, alpha_cutoff != 0.0);

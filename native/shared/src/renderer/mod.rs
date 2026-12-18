@@ -133,6 +133,8 @@ mod skin_lod;
 mod skin_profile;
 pub mod skin_scattering;
 mod sorted_transparency;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod specular_occlusion_tests;
 pub mod split_views;
 mod ssgi_pass;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
@@ -794,9 +796,8 @@ pub struct Renderer {
     /// Linear-depth Hi-Z pyramid (positive |view_z|). `HIZ_MIP_COUNT`
     /// separate textures so Metal multi-mip state tracking doesn't
     /// trip when writes and samples interleave in one encoder (same
-    /// workaround `create_bloom_chain` uses). Built every frame
-    /// before SSAO: one linearize pass + `HIZ_MIP_COUNT - 1`
-    /// min-downsample passes. Sampled by SSAO with a per-step mip.
+    /// workaround `create_bloom_chain` uses). GTAO uses level zero. SSGI also
+    /// needs the remaining min-downsampled levels.
     pub hiz_textures: Vec<gpu::Texture>,
     pub hiz_views: Vec<gpu::TextureView>,
     pub hiz_sampler: gpu::Sampler,
@@ -859,6 +860,9 @@ pub struct Renderer {
     /// the current frame instead of blending against an undefined
     /// clear. Resets to 0 on resize and when SSAO toggles back on.
     pub ssao_history_frame: u32,
+    gtao_jitter: Option<[f32; 2]>,
+    #[cfg(test)]
+    disable_specular_ao: bool,
     ssr_bg_cache: Option<gpu::BindGroup>,
     ssr_layered_bg_cache: Option<gpu::BindGroup>,
     /// TAA history ping-pong. Two HDR-format textures the same size
@@ -2589,6 +2593,10 @@ impl Renderer {
         // group since the bind group binds the shadow depth view.
         let shadow_map = crate::shadows::ShadowMap::new(&device, Vertex3D::desc(), &joint_layout);
 
+        let (hiz_textures, hiz_views) =
+            create_linear_depth_hiz_chain(&device, surface_config.width, surface_config.height);
+        let (ssao_blur_rt_texture, ssao_blur_rt_view) =
+            create_ssao_blur_rt(&device, surface_config.width, surface_config.height);
         let lighting_bind_group = lighting::create_lighting_bind_group(
             &device,
             &lighting_layout,
@@ -2598,6 +2606,8 @@ impl Renderer {
                 env_sampler: &env_sampler,
                 brdf_lut_view: &brdf_lut_view,
                 brdf_lut_sampler: &brdf_lut_sampler,
+                gtao: &ssao_blur_rt_view,
+                linear_depth: &hiz_views[0],
                 shadow_map: &shadow_map,
                 froxel: froxel.as_ref(),
             },
@@ -4332,8 +4342,6 @@ impl Renderer {
             ..Default::default()
         });
         let occlusion = OcclusionCuller::new(&device);
-        let (hiz_textures, hiz_views) =
-            create_linear_depth_hiz_chain(&device, surface_config.width, surface_config.height);
 
         // --- SSAO (compute GTAO) pipeline ---
         let ssao_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -4379,47 +4387,6 @@ impl Renderer {
                     },
                     count: None,
                 },
-                gpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: gpu::ShaderStages::COMPUTE,
-                    ty: gpu::BindingType::Texture {
-                        sample_type: gpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: gpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                gpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: gpu::ShaderStages::COMPUTE,
-                    ty: gpu::BindingType::Texture {
-                        sample_type: gpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: gpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                gpu::BindGroupLayoutEntry {
-                    binding: 6,
-                    visibility: gpu::ShaderStages::COMPUTE,
-                    ty: gpu::BindingType::Texture {
-                        sample_type: gpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: gpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                gpu::BindGroupLayoutEntry {
-                    binding: 7,
-                    visibility: gpu::ShaderStages::COMPUTE,
-                    ty: gpu::BindingType::Texture {
-                        sample_type: gpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: gpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                // velocity_tex
                 gpu::BindGroupLayoutEntry {
                     binding: 8,
                     visibility: gpu::ShaderStages::COMPUTE,
@@ -4586,8 +4553,6 @@ impl Renderer {
         );
         let ssao_blur_uniform_buffer =
             device.create_frame_buffer::<SsaoBlurParams>("ssao_blur_uniform_buffer");
-        let (ssao_blur_rt_texture, ssao_blur_rt_view) =
-            create_ssao_blur_rt(&device, surface_config.width, surface_config.height);
 
         // --- TAA pipeline ---
         let taa_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -4914,6 +4879,16 @@ impl Renderer {
                     binding: 10,
                     visibility: gpu::ShaderStages::FRAGMENT,
                     ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                gpu::BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                     count: None,
                 },
             ],
@@ -8008,6 +7983,9 @@ impl Renderer {
             ssao_history_views,
             ssao_history_idx: 0,
             ssao_history_frame: 0,
+            gtao_jitter: None,
+            #[cfg(test)]
+            disable_specular_ao: false,
             ssr_bg_cache: None,
             ssr_layered_bg_cache: None,
             // World-space AO radius in meters. Sponza-scale arches
@@ -8914,6 +8892,7 @@ impl Renderer {
         {
             self.camera_near = near;
             self.camera_far = far;
+            self.gtao_jitter = None;
             self.taa_history_valid = false;
         }
     }
@@ -8923,6 +8902,7 @@ impl Renderer {
     pub fn set_taa_enabled(&mut self, enabled: bool) {
         if enabled != self.taa_enabled {
             self.taa_enabled = enabled;
+            self.gtao_jitter = None;
             self.taa_current_idx = 0;
             self.taa_frame_index = 0;
             self.taa_history_valid = false;
@@ -12918,7 +12898,7 @@ impl Renderer {
                 let (hw, hh) = ((c.surf.0 / 2).max(1), (c.surf.1 / 2).max(1));
                 let p22 = c.r.current_proj_matrix[2][2];
                 let p32 = c.r.current_proj_matrix[3][2];
-                let build_downsamples = c.r.ssao_enabled || c.r.ssgi_enabled;
+                let build_downsamples = c.r.ssgi_enabled;
                 c.r.record_hiz_chain(c.encoder, c.profiler, hw, hh, p22, p32, build_downsamples);
             });
             #[cfg(feature = "models3d")]
@@ -13025,6 +13005,7 @@ impl Renderer {
 
             // Targets of screen-space effects switched on or off since the last frame.
             self.ensure_screen_targets();
+            self.prepare_specular_history();
             let graph_debug_markers = self.graph_debug_markers_enabled();
             let mut ctx = FrameCtx2 {
                 r: self,

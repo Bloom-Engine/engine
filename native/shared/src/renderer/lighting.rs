@@ -83,6 +83,23 @@ pub(super) fn create_lighting_layout(
             ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Comparison),
             count: None,
         },
+        // The character shadow parameters use 7. Keep the two history views together.
+        gpu::BindGroupLayoutEntry {
+            binding: 18,
+            visibility: frag,
+            ty: tex_float,
+            count: None,
+        },
+        gpu::BindGroupLayoutEntry {
+            binding: 19,
+            visibility: frag,
+            ty: gpu::BindingType::Texture {
+                sample_type: gpu::TextureSampleType::Float { filterable: false },
+                view_dimension: gpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
         // 9: env diffuse (IBL irradiance)
         gpu::BindGroupLayoutEntry {
             binding: 9,
@@ -152,6 +169,8 @@ pub(super) struct LightingBindSources<'a> {
     pub env_sampler: &'a gpu::Sampler,
     pub brdf_lut_view: &'a gpu::TextureView,
     pub brdf_lut_sampler: &'a gpu::Sampler,
+    pub gtao: &'a gpu::TextureView,
+    pub linear_depth: &'a gpu::TextureView,
     pub shadow_map: &'a crate::shadows::ShadowMap,
     pub froxel: Option<&'a froxel::FroxelPass>,
 }
@@ -190,6 +209,14 @@ pub(super) fn create_lighting_bind_group(
         gpu::BindGroupEntry {
             binding: 5,
             resource: gpu::BindingResource::TextureView(&src.shadow_map.depth_array_view),
+        },
+        gpu::BindGroupEntry {
+            binding: 18,
+            resource: gpu::BindingResource::TextureView(src.gtao),
+        },
+        gpu::BindGroupEntry {
+            binding: 19,
+            resource: gpu::BindingResource::TextureView(src.linear_depth),
         },
         gpu::BindGroupEntry {
             binding: 8,
@@ -269,6 +296,8 @@ impl Renderer {
                 env_sampler: &self.env_sampler,
                 brdf_lut_view: &self.brdf_lut_view,
                 brdf_lut_sampler: &self.brdf_lut_sampler,
+                gtao: &self.ssao_blur_rt_view,
+                linear_depth: &self.hiz_views[0],
                 shadow_map: &self.shadow_map,
                 froxel: self.froxel.as_ref(),
             },

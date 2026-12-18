@@ -248,7 +248,7 @@ pub fn build_renderer_frame_plan(
     let mut ssao_raw = graph.import_texture(
         "ssao-raw",
         texture_desc(
-            gpu::TextureFormat::R8Unorm,
+            gpu::TextureFormat::Rgba8Unorm,
             render_half,
             sampled_color,
             AliasClass::Never,
@@ -258,7 +258,7 @@ pub fn build_renderer_frame_plan(
     let mut ssao_blur = graph.import_texture(
         "ssao-filtered",
         texture_desc(
-            gpu::TextureFormat::R8Unorm,
+            gpu::TextureFormat::Rgba8Unorm,
             render_half,
             sampled_color,
             AliasClass::Never,
@@ -471,6 +471,11 @@ pub fn build_renderer_frame_plan(
 
     let hdr_scene = graph.add_pass("hdr_scene");
     graph.after(hdr_scene, previous_scene);
+    if key.feature_mask & super::FRAME_FEATURE_SSAO != 0 {
+        // Read the imported versions before this frame overwrites them.
+        graph.read_texture(hdr_scene, hiz, TextureUsage::SAMPLED);
+        graph.read_texture(hdr_scene, ssao_blur, TextureUsage::SAMPLED);
+    }
     for cascade in shadows {
         graph.read_texture(hdr_scene, cascade, TextureUsage::SAMPLED);
     }
@@ -590,6 +595,7 @@ pub fn build_renderer_frame_plan(
         graph.read_texture(ssr_march, hdr, TextureUsage::SAMPLED);
         graph.read_texture(ssr_march, depth, TextureUsage::SAMPLED);
         graph.read_texture(ssr_march, material, TextureUsage::SAMPLED);
+        graph.read_texture(ssr_march, ssao_blur, TextureUsage::SAMPLED);
         ssr = graph.write_texture(ssr_march, ssr, TextureUsage::COLOR_ATTACHMENT);
 
         let ssr_temporal = graph.add_pass("ssr_temporal");

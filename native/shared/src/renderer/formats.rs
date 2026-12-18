@@ -225,6 +225,14 @@ pub(super) fn create_material_rt(
     (texture, view)
 }
 
+// Tests read back the pixel's shadow weight and the AO it was shaded with.
+fn visibility_target_usage() -> gpu::TextureUsages {
+    let usage = gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING;
+    #[cfg(test)]
+    let usage = usage | gpu::TextureUsages::COPY_SRC;
+    usage
+}
+
 /// Create the albedo G-buffer (Rgba8Unorm, surface size). Written by
 /// the scene pass so post-passes can modulate bounce light by the
 /// receiving surface's diffuse albedo (SSGI etc.).
@@ -244,7 +252,7 @@ pub(super) fn create_albedo_rt(
         sample_count: 1,
         dimension: gpu::TextureDimension::D2,
         format: gpu::TextureFormat::Rgba8Unorm,
-        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
+        usage: visibility_target_usage(),
         view_formats: &[],
     });
     let view = texture.create_view(&gpu::TextureViewDescriptor::default());
@@ -983,7 +991,7 @@ pub(super) fn create_ssao_blur_rt(
         sample_count: 1,
         dimension: gpu::TextureDimension::D2,
         format: SSAO_FORMAT,
-        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
+        usage: visibility_target_usage(),
         view_formats: &[],
     });
     let view = texture.create_view(&gpu::TextureViewDescriptor::default());
