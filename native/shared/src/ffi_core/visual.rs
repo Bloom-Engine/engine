@@ -1121,6 +1121,15 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        #[no_mangle]
+        pub extern "C" fn bloom_set_white_balance(kelvin: f64, strength: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_white_balance", move || {
+                engine()
+                    .renderer
+                    .set_white_balance(kelvin as f32, strength as f32);
+            })
+        }
+
         // bloom_set_aerial_perspective  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_aerial_perspective(strength: f64) -> f64 {
@@ -1339,6 +1348,28 @@ macro_rules! __bloom_ffi_visual {
                 r.set_dof_enabled(enabled != 0.0);
                 r.set_dof_focus_distance(focus_distance as f32);
                 r.set_dof_aperture(aperture as f32);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_dof_bokeh(enabled: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_dof_bokeh", move || {
+                engine().renderer.set_dof_bokeh(enabled != 0.0);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_dof_lens(
+            focal_mm: f64,
+            f_number: f64,
+            sensor_height_mm: f64,
+        ) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_dof_lens", move || {
+                engine().renderer.set_dof_lens(
+                    focal_mm as f32,
+                    f_number as f32,
+                    sensor_height_mm as f32,
+                );
             })
         }
 

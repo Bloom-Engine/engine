@@ -54,6 +54,7 @@ mod card_atlas_demand;
 mod card_capture_pass;
 mod instance_emission;
 use card_capture_pass::CardCaptureDraw;
+mod bokeh;
 mod color_grade;
 pub(crate) mod cor_pipeline;
 mod cor_scene;
@@ -177,6 +178,7 @@ mod visibility_ids;
 pub(crate) mod visibility_shading;
 mod vsm_gpu_casters;
 mod weighted_transparency;
+mod white_balance;
 pub use occlusion::OcclusionCuller;
 use shaders::*;
 use weighted_transparency::TransparencyCompositionPreference;
@@ -710,6 +712,7 @@ pub struct Renderer {
     /// scene radiance (0 = off, the default), the blue shift's strength, and
     /// the share of colour the darkest things keep (0 = none, as the eye).
     pub night_vision: [f32; 3],
+    white_balance: [[f32; 4]; 3],
     /// Auto-exposure on/off. Default off so validation against
     /// the path-traced reference (fixed exposure) stays meaningful.
     pub auto_exposure: bool,
@@ -1418,6 +1421,7 @@ pub struct Renderer {
     pub dof_layout: gpu::BindGroupLayout,
     dof_uniform_buffer: gpu::FrameBuffer<DofParams>,
     dof_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::PostFxSource::COUNT],
+    bokeh: bokeh::Bokeh,
     /// DoF master switch. Default false — no perf cost when off.
     pub dof_enabled: bool,
     /// Focus distance in world units from the camera. Objects at
@@ -2704,6 +2708,7 @@ impl Renderer {
                 | gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        let bokeh = bokeh::Bokeh::new(&device);
         let (dof_rt_texture, dof_rt_view) = create_dof_rt(&device, 1, 1);
         let (velocity_rt_texture, velocity_rt_view) =
             create_velocity_rt(&device, surface_config.width, surface_config.height);
@@ -7935,6 +7940,7 @@ impl Renderer {
             tonemap_kind: 1,
             color_saturation: 1.0,
             night_vision: [0.0, 0.0, 0.0],
+            white_balance: white_balance::OFF,
             auto_exposure: false,
             manual_exposure: 1.0,
             auto_exposure_key: 0.18,
@@ -8285,6 +8291,7 @@ impl Renderer {
             dof_layout,
             dof_uniform_buffer,
             dof_bind_group_cache: std::array::from_fn(|_| None),
+            bokeh,
             dof_enabled: false,
             dof_focus_distance: 10.0,
             dof_aperture: 0.0,

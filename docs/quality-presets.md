@@ -55,6 +55,19 @@ changes `render_scale` and does not rebuild resolution-dependent targets.
 Use `setRenderScale()` for resolution, or enable dynamic resolution when a
 fixed frame-rate target matters more than a fixed scale.
 
+## White balance
+
+Import `setWhiteBalance` from `@bloomengine/engine`. Set the temperature of
+the light you want to neutralise. For example, `setWhiteBalance(2000, 1)`
+makes a grey card under a 2000 K lamp look grey. Use strength `0.5` to keep
+half the warmth. Strength is clamped to 0–1 and positive temperatures to
+1000–25000 K. Zero strength or nonpositive kelvin turns it off (the default).
+6504 K selects the engine's D65 daylight white.
+
+The final composite applies Bradford adaptation to linear HDR before exposure
+and tonemapping. It preserves the card's luminance. Auto-exposure metering and
+bloom extraction run earlier, so changing white balance leaves both alone.
+
 ## Sharpening
 
 The preset table uses Bloom's existing composite-pass unsharp mask, so Medium

@@ -551,6 +551,13 @@ pub fn bloom_set_manual_exposure(value: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_white_balance(kelvin: f64, strength: f64) -> f64 {
+    engine()
+        .renderer
+        .set_white_balance(kelvin as f32, strength as f32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_camera_clip_planes(near: f64, far: f64) -> f64 {
     engine()
         .renderer
@@ -751,6 +758,18 @@ pub fn bloom_set_color_grade_strength(strength: f64) -> f64 {
 #[wasm_bindgen]
 pub fn bloom_write_color_grade_neutral(_path: f64, _size: f64) -> f64 {
     0.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_dof_bokeh(enabled: f64) -> f64 {
+    engine().renderer.set_dof_bokeh(enabled != 0.0);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_dof_lens(focal_mm: f64, f_number: f64, sensor_height_mm: f64) -> f64 {
+    engine()
+        .renderer
+        .set_dof_lens(focal_mm as f32, f_number as f32, sensor_height_mm as f32);
+    1.0
 }
 #[wasm_bindgen]
 pub fn bloom_set_dof_range(near_sharp: f64, far_sharp: f64, max_blur: f64) -> f64 {

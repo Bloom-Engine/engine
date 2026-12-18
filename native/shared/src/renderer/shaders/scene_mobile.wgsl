@@ -143,7 +143,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         lit += room_light_irradiance(in.world_pos, n, in.clip_position.xy) * light_diffuse / PI;
     }
     let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);
-    let direct_shadow = mix(select(0.03, 0.0, room_surface), 1.0, shadow_factor);   // (a room's surface: no floor, as core.rs)
+    let direct_shadow = mix(select(lighting.point_light_count.y, 0.0, room_surface), 1.0, shadow_factor);   // (a room's surface: no floor, as core.rs)
     let legacy_dir = normalize(lighting.light_dir.xyz);
     if (alpha_cutoff > 0.0 && strand_strength == 0.0) {
         // A cut-out: Lambert on the sun's side, a leaf's transmission from the other (as core.rs).

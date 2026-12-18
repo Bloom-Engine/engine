@@ -46,6 +46,7 @@ export {
   splatImpulse, setMaterialParams,
 } from './core/index';
 export { setImpulseField, setImpulseDecaySeconds } from './core/impulse';
+export { setWhiteBalance } from './core/white_balance';
 
 export type {
   Rect, Camera2D, Camera3D,
@@ -57,10 +58,12 @@ export type {
   TransparencyCompositionMode, ActiveTransparencyCompositionMode,
 } from './core/index';
 
+export { setDepthOfField, setDepthOfFieldRange } from './core/index';
+export { setDepthOfFieldBokeh, setDepthOfFieldLens } from './core/depth_of_field';
 // An opaque full-screen card over the 3D scene (core/cover.ts).
 export { setSceneCovered, isSceneReady, setCoverWarmupFrames, setCoverBudgets } from './core/cover';
 // When a moving sun re-bakes the sky and redraws the shadows (core/light_thresholds.ts).
-export { setSkyRebakeThreshold, setShadowLightHold, setEnvDiffuseIntensity } from './core/light_thresholds';
+export { setSkyRebakeThreshold, setShadowLightHold, setSunShadowFloor, setEnvDiffuseIntensity } from './core/light_thresholds';
 // Skinned meshes in the ray scene (core/ray_skin.ts).
 export { setRaySkinCut, setRaySkinTurns } from './core/ray_skin';
 export { setVolumetricClouds, setVolumetricCloudLight, setVolumetricCloudQuality } from './core/clouds';

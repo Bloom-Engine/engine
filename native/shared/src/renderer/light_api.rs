@@ -3,6 +3,9 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// The share of the sun kept in its shadow by default (and at most): `set_sun_shadow_floor`.
+pub(super) const SUN_SHADOW_FLOOR: f32 = 0.03;
+
 impl Renderer {
     /// Diagnostic: the lights' diffuse as before issue 671 (the factor 1 - F of each light's half
     /// vector) instead of its coupling to the specular lobe. Only for comparing the two in one run.
@@ -487,6 +490,20 @@ impl Renderer {
         self.lighting_uniforms.point_light_count[2] = self.env_diffuse_intensity;
     }
 
+    /// The share of the sun a surface in the sun's shadow still gets, 0 to 0.03 (default 0.03).
+    /// The 3 % stands in for light the scene does not otherwise bring into the shade; a game that
+    /// lights its shade itself (the sky, its own bounce light, SSGI) can lower it so sun and shade
+    /// differ as much as they should. Rooms and traced diffuse light already take none.
+    pub fn set_sun_shadow_floor(&mut self, floor: f32) {
+        // (kept with the shadow settings: the lighting block is reset every frame)
+        self.shadow_map.sun_floor = if floor.is_finite() {
+            floor.clamp(0.0, SUN_SHADOW_FLOOR)
+        } else {
+            SUN_SHADOW_FLOOR
+        };
+        self.lighting_uniforms.point_light_count[1] = self.shadow_map.sun_floor;
+    }
+
     /// Clear all additional lights (called at begin_frame).
     pub fn clear_additional_lights(&mut self) {
         // dir_light_count.y carries the shadows-enabled flag for the shadow
@@ -511,9 +528,10 @@ impl Renderer {
             0.0
         };
         self.lighting_uniforms.dir_light_count = [0.0, shadows_flag, ssr_share, filter_4tap];
-        // z: the environment's diffuse intensity, negative to follow its intensity
-        // (set_env_diffuse_intensity)
-        self.lighting_uniforms.point_light_count = [0.0, 0.0, self.env_diffuse_intensity, 0.0];
+        // y: the sun's shadow floor (set_sun_shadow_floor); z: the environment's diffuse
+        // intensity, negative to follow its intensity (set_env_diffuse_intensity)
+        self.lighting_uniforms.point_light_count =
+            [0.0, self.shadow_map.sun_floor, self.env_diffuse_intensity, 0.0];
         // y: the diffuse coupling switched off, for the in-run cost comparison (issue 671).
         let coupling_off = if self.diffuse_coupling_off { 1.0 } else { 0.0 };
         self.lighting_uniforms.spot_light_count = [0.0, coupling_off, 0.0, 0.0];
