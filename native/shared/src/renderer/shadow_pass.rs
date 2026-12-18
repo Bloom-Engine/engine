@@ -103,7 +103,7 @@ pub(super) struct Plan<'a> {
     pub cascade_indices: &'a [Vec<usize>; crate::shadows::NUM_CASCADES],
     pub cascade_sigs: [u64; crate::shadows::NUM_CASCADES],
     pub instanced_cached: [usize; crate::shadows::NUM_CASCADES],
-    pub instanced_moving: bool,
+    pub instanced_moving: [bool; crate::shadows::NUM_CASCADES],
     pub stagger_skip: [bool; crate::shadows::NUM_CASCADES],
     pub force_all: bool,
     pub far_cascade: usize,
@@ -734,16 +734,9 @@ impl Renderer {
                 }
             }
 
-            // Material-system draws (terrain / building / trees rendered through
-            // compiled materials). Same GpuMesh cache as drawModel — the command
-            // carries a CPU-side copy of its model matrix precisely for this
-            // pass. `commands` holds only the opaque + cutout buckets, so water /
-            // glass / additive effects never cast. Instanced draws (the 20k-blade
-            // grass field) are skipped deliberately: vs_shadow has no instance
-            // stream, and per-blade grass shadows are sub-texel noise at these
-            // cascade resolutions anyway.
+            // Instance streams and field deformation need the material's own vertex shader.
             for cmd in self.material_system.commands.iter() {
-                if cmd.instance.is_some() {
+                if cmd.instance.is_some() || self.material_system.reads_impulse(cmd.material) {
                     continue;
                 }
                 if let Some(Some(meshes)) = self.model_gpu_cache.get(&cmd.mesh_handle) {
@@ -973,9 +966,10 @@ impl Renderer {
                     .material_system
                     .cached_shadow_casters(c, &cascade_planes[c], h, instanced_meshes);
             }
-            let instanced_moving =
+            let instanced_moving = std::array::from_fn(|c| {
                 self.material_system
-                    .moving_shadow_casters(0, &cascade_planes[0], instanced_meshes);
+                    .moving_shadow_casters(c, &cascade_planes[c], instanced_meshes)
+            });
             let dynamic_bounds: Vec<([f32; 3], [f32; 3])> = if vsm_requested {
                 shadow_nodes
                     .iter()

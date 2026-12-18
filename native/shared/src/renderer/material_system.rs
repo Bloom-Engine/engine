@@ -22,7 +22,9 @@ use super::material_pipeline::{
 use super::recent_bind_groups::RecentBindGroups;
 use super::types::Vertex3D;
 
+mod impulse;
 mod texture_arrays;
+pub use impulse::ViewGroups;
 
 // =====================================================================
 // Uniform structs — repr(C), bytemuck-Pod, mirror the WGSL in
@@ -85,6 +87,8 @@ pub struct PerViewUniforms {
     pub shadow_splits: [f32; 4],
     pub shadow_view: [[f32; 4]; 4],
     pub shadow_cascades: [[[f32; 4]; 4]; 3],
+    pub impulse_rect: [f32; 4],
+    pub impulse_prev_rect: [f32; 4],
 }
 
 #[repr(C)]
@@ -316,7 +320,11 @@ pub struct MaterialSystem {
     // Per-view UBO — one for now (single camera). Phase 2 may add more
     // for split-screen / shadow cascades.
     pub per_view_buffer: gpu::Buffer,
-    pub per_view_bg: gpu::BindGroup,
+    pub per_view_bg: ViewGroups,
+    impulse_views: [gpu::TextureView; 2],
+    #[cfg(fold_scene_inputs)]
+    impulse_frame: gpu::BindGroup,
+    impulse_default_material: gpu::BindGroup,
     /// Instanced materials that cast into the sun's shadow (material_shadow.rs).
     pub(super) shadows: super::material_shadow::MaterialShadows,
 
@@ -574,11 +582,16 @@ impl MaterialSystem {
             usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // We don't have the env / BRDF LUT / shadow textures plumbed through
-        // the material-system layout yet — Phase 2 wires them from the
-        // existing renderer state. For now the PerView bind group uses the
-        // default white texture + sampler for the env / BRDF / shadow slots
-        // as placeholders so draws validate.
+        let impulse_views = [default_white_view.clone(), default_white_view.clone()];
+        #[cfg(fold_scene_inputs)]
+        let impulse_frame = device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("impulse_frame"),
+            layout: &layouts.impulse_frame,
+            entries: &[gpu::BindGroupEntry {
+                binding: 0,
+                resource: per_frame_buffer.as_entire_binding(),
+            }],
+        });
         let white_samp = &default_sampler;
         let white_view = &default_white_view;
         let per_view_bg = stand_in::stand_in_view_group(
@@ -587,6 +600,7 @@ impl MaterialSystem {
             &per_view_buffer,
             white_view,
             white_samp,
+            &impulse_views,
         );
 
         // Default MaterialFactors UBO.
@@ -604,95 +618,89 @@ impl MaterialSystem {
             usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // Need a SECOND sampler here because wgpu requires distinct sampler
-        // handles when binding the same logical sampler to multiple slots
-        // within one BG — actually it doesn't, the same handle works fine.
-        // We reuse default_sampler for every material-tex sampler slot.
-        let default_per_material_bg = device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("material_default_per_material_bg"),
-            layout: &layouts.per_material,
-            entries: &[
-                gpu::BindGroupEntry {
-                    binding: 0,
-                    resource: gpu::BindingResource::TextureView(&default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 1,
-                    resource: gpu::BindingResource::Sampler(&default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 2,
-                    resource: gpu::BindingResource::TextureView(&default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 3,
-                    resource: gpu::BindingResource::Sampler(&default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 4,
-                    resource: gpu::BindingResource::TextureView(&default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 5,
-                    resource: gpu::BindingResource::Sampler(&default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 6,
-                    resource: gpu::BindingResource::TextureView(&default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 7,
-                    resource: gpu::BindingResource::Sampler(&default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 8,
-                    resource: gpu::BindingResource::TextureView(&default_white_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 9,
-                    resource: gpu::BindingResource::Sampler(&default_sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 10,
-                    resource: default_material_factors_buffer.as_entire_binding(),
-                },
-                gpu::BindGroupEntry {
-                    binding: 11,
-                    resource: default_user_params_buffer.as_entire_binding(),
-                },
-                // EN-011 — default black 1×1 reflection texture +
-                // shared linear sampler. Replaced per-material when a
-                // game calls `set_material_reflection_probe`.
-                gpu::BindGroupEntry {
-                    binding: 12,
-                    resource: gpu::BindingResource::TextureView(&default_black_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 13,
-                    resource: gpu::BindingResource::Sampler(&default_sampler),
-                },
-                // EN-014 — default 1×1×1 stub array bound to all 3
-                // texture-array slots, with the shared default
-                // sampler at binding 17. Replaced per-slot when a
-                // game calls `set_material_texture_array`.
-                gpu::BindGroupEntry {
-                    binding: 14,
-                    resource: gpu::BindingResource::TextureView(&default_array_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 15,
-                    resource: gpu::BindingResource::TextureView(&default_array_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 16,
-                    resource: gpu::BindingResource::TextureView(&default_array_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 17,
-                    resource: gpu::BindingResource::Sampler(&default_sampler),
-                },
-            ],
-        });
+        let material_entries = [
+            gpu::BindGroupEntry {
+                binding: 0,
+                resource: gpu::BindingResource::TextureView(&default_white_view),
+            },
+            gpu::BindGroupEntry {
+                binding: 1,
+                resource: gpu::BindingResource::Sampler(&default_sampler),
+            },
+            gpu::BindGroupEntry {
+                binding: 2,
+                resource: gpu::BindingResource::TextureView(&default_white_view),
+            },
+            gpu::BindGroupEntry {
+                binding: 3,
+                resource: gpu::BindingResource::Sampler(&default_sampler),
+            },
+            gpu::BindGroupEntry {
+                binding: 4,
+                resource: gpu::BindingResource::TextureView(&default_white_view),
+            },
+            gpu::BindGroupEntry {
+                binding: 5,
+                resource: gpu::BindingResource::Sampler(&default_sampler),
+            },
+            gpu::BindGroupEntry {
+                binding: 6,
+                resource: gpu::BindingResource::TextureView(&default_white_view),
+            },
+            gpu::BindGroupEntry {
+                binding: 7,
+                resource: gpu::BindingResource::Sampler(&default_sampler),
+            },
+            gpu::BindGroupEntry {
+                binding: 8,
+                resource: gpu::BindingResource::TextureView(&default_white_view),
+            },
+            gpu::BindGroupEntry {
+                binding: 9,
+                resource: gpu::BindingResource::Sampler(&default_sampler),
+            },
+            gpu::BindGroupEntry {
+                binding: 10,
+                resource: default_material_factors_buffer.as_entire_binding(),
+            },
+            gpu::BindGroupEntry {
+                binding: 11,
+                resource: default_user_params_buffer.as_entire_binding(),
+            },
+            // EN-011 — default black 1×1 reflection texture +
+            // shared linear sampler. Replaced per-material when a
+            // game calls `set_material_reflection_probe`.
+            gpu::BindGroupEntry {
+                binding: 12,
+                resource: gpu::BindingResource::TextureView(&default_black_view),
+            },
+            gpu::BindGroupEntry {
+                binding: 13,
+                resource: gpu::BindingResource::Sampler(&default_sampler),
+            },
+            // EN-014 — default 1×1×1 stub array bound to all 3
+            // texture-array slots, with the shared default
+            // sampler at binding 17. Replaced per-slot when a
+            // game calls `set_material_texture_array`.
+            gpu::BindGroupEntry {
+                binding: 14,
+                resource: gpu::BindingResource::TextureView(&default_array_view),
+            },
+            gpu::BindGroupEntry {
+                binding: 15,
+                resource: gpu::BindingResource::TextureView(&default_array_view),
+            },
+            gpu::BindGroupEntry {
+                binding: 16,
+                resource: gpu::BindingResource::TextureView(&default_array_view),
+            },
+            gpu::BindGroupEntry {
+                binding: 17,
+                resource: gpu::BindingResource::Sampler(&default_sampler),
+            },
+        ];
+        let default_per_material_bg = layouts.material_group(device, &material_entries, false);
+        let impulse_default_material = layouts.material_group(device, &material_entries, true);
 
         // Phase 4b — scene-inputs scratch resources. Samplers are
         // stable across frames; the bind group itself is rebuilt
@@ -789,6 +797,10 @@ impl MaterialSystem {
             per_frame_bg,
             per_view_buffer,
             per_view_bg,
+            impulse_views,
+            #[cfg(fold_scene_inputs)]
+            impulse_frame,
+            impulse_default_material,
             shadows: Default::default(),
             default_per_material_bg,
             _default_material_factors_buffer: default_material_factors_buffer,
@@ -863,6 +875,9 @@ impl MaterialSystem {
             profile,
             bucket,
             reads_scene,
+            reads_impulse: wgsl_source
+                .lines()
+                .any(|line| line.trim() == "// bloom: reads_impulse"),
             hdr_format,
             material_format,
             velocity_format,
@@ -880,7 +895,15 @@ impl MaterialSystem {
             .allocate_material(device, GpuMaterialRecord::default());
         self.material_ids.push(material_id);
         self.probe_visible.push(true);
-        Ok(self.pipelines.len() as MaterialHandle)
+        let handle = self.pipelines.len() as MaterialHandle;
+        if desc.reads_impulse && !desc.wants_instancing {
+            self.set_shadow_cast(
+                device,
+                handle,
+                super::material_shadow::ShadowCast::new(3, 1.0, true),
+            );
+        }
+        Ok(handle)
     }
 
     /// Set whether a material's draws render into planar-reflection
@@ -923,16 +946,7 @@ impl MaterialSystem {
         self.indirection.flush(device, queue);
     }
 
-    /// Shadow-flicker fix — re-upload just PerView's trailing shadow
-    /// fields. `update_frame_uniforms` runs BEFORE the shadow pass fits
-    /// this frame's cascade VPs, so PerView otherwise carries the
-    /// PREVIOUS frame's matrices while the depth maps hold this frame's
-    /// content — a one-frame mismatch that flashes acne bands across
-    /// material-path receivers whenever the fit moves (the deferred path
-    /// reads the freshly-written lighting buffer and never had this).
-    /// Called from `record_shadow_pass` after the fit; queued buffer
-    /// writes all apply before any of this frame's draws execute, so
-    /// this patch wins over the earlier stale upload.
+    /// The cascade fit happens after the camera upload. Patch only the shadow fields.
     pub fn refresh_shadow_uniforms(
         &self,
         queue: &gpu::Queue,
@@ -952,10 +966,7 @@ impl MaterialSystem {
             shadow_view,
             shadow_cascades,
         };
-        // The shadow fields are the last three in PerViewUniforms; Pod
-        // guarantees no padding, so the tail offset is exact.
-        let offset =
-            (std::mem::size_of::<PerViewUniforms>() - std::mem::size_of::<ShadowTail>()) as u64;
+        let offset = std::mem::offset_of!(PerViewUniforms, shadow_splits) as u64;
         queue.write_buffer(&self.per_view_buffer, offset, bytemuck::bytes_of(&tail));
     }
 
@@ -1052,7 +1063,13 @@ impl MaterialSystem {
         self.material_per_material_bgs
             .get(idx)
             .and_then(|b| b.as_ref())
-            .unwrap_or(&self.default_per_material_bg)
+            .unwrap_or_else(|| {
+                if self.reads_impulse(handle) {
+                    &self.impulse_default_material
+                } else {
+                    &self.default_per_material_bg
+                }
+            })
     }
 
     /// EN-011 — link a material to a planar reflection probe's RT
@@ -1230,7 +1247,7 @@ impl MaterialSystem {
     /// passing `probe_view` (the renderer wrapper looks the linked
     /// probe up via `material_reflection_probe_handle` and supplies
     /// either the probe's RT view or the default 1×1 black view).
-    fn rebuild_per_material_bg(
+    pub(super) fn rebuild_per_material_bg(
         &mut self,
         device: &gpu::Device,
         idx: usize,
@@ -1250,10 +1267,9 @@ impl MaterialSystem {
             .unwrap_or(&self._default_user_params_buffer);
         let [albedo_view, normal_view, mr_view] = self.resolve_array_views(idx);
 
-        let bg = device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("material_per_material_bg_factors"),
-            layout: &self.layouts.per_material,
-            entries: &[
+        let bg = self.layouts.material_group(
+            device,
+            &[
                 gpu::BindGroupEntry {
                     binding: 0,
                     resource: gpu::BindingResource::TextureView(&self._default_white_view),
@@ -1327,7 +1343,8 @@ impl MaterialSystem {
                     resource: gpu::BindingResource::Sampler(&self.array_sampler.sampler),
                 },
             ],
-        });
+            self.reads_impulse(idx as u32 + 1),
+        );
         self.material_per_material_bgs[idx] = Some(bg);
     }
 
@@ -1705,27 +1722,11 @@ impl MaterialSystem {
         self.dispatch_with_view(pass, bg, |_| true, false, planes, lod_eye, mesh_fetch);
     }
 
-    /// EN-011 — like `dispatch`, but uses a caller-supplied PerView
-    /// bind group (so the planar-reflection pass can render the same
-    /// draws against a mirrored camera UBO) and skips any command
-    /// whose material handle the `accept` predicate rejects (so the
-    /// reflection pass can drop hardcoded-excluded materials —
-    /// foliage, particles, grass — without touching the original
-    /// command list).
-    ///
-    /// `accept` is consulted once per command; the engine passes a
-    /// closure that closes over a small `HashSet<MaterialHandle>` of
-    /// excluded material handles.
-    ///
-    /// EN-011 V2 — `use_reflection_pipeline` swaps in the material's
-    /// sibling pipeline (cull_mode flipped) when one was compiled.
-    /// Falls back to the main pipeline if no reflection variant
-    /// exists (translucent / cutout materials, where the original
-    /// pipeline already cull-mode = None and no flip is needed).
+    /// Probe draws use the mirrored camera and the sibling pipeline with reversed culling.
     pub(crate) fn dispatch_with_view<'pass, F, A>(
         &'pass self,
         pass: &mut gpu::RenderPass<'pass>,
-        per_view_bg: &'pass gpu::BindGroup,
+        per_view_bg: &'pass ViewGroups,
         mut accept: A,
         use_reflection_pipeline: bool,
         // View frustum for instance-tile culling (`mesh_fetch` supplies
@@ -1772,8 +1773,7 @@ impl MaterialSystem {
                         &mat.pipeline
                     };
                     pass.set_pipeline(pipeline.get(mesh.layout));
-                    pass.set_bind_group(0, &self.per_frame_bg, &[]);
-                    pass.set_bind_group(1, per_view_bg, &[]);
+                    self.bind_view(pass, per_view_bg, &self.per_frame_bg, mat.reads_impulse);
                     pass.set_bind_group(2, self.per_material_bg_for(cmd.material), &[]);
                     bound = Some((cmd.material, mesh.layout));
                 }
@@ -1832,14 +1832,7 @@ impl MaterialSystem {
         }
     }
 
-    /// Phase 4b — rebuild the SceneInputs (group 4) bind group with
-    /// the current frame's snapshot textures. Called by the Renderer
-    /// once per frame when translucent draws exist and a SceneColor
-    /// transient has been allocated. `scene_color_view` is the
-    /// copy-to-sample snapshot from `hdr_rt`; `scene_depth_view` is
-    /// the live depth buffer the opaque pass wrote. Other slots
-    /// (impulse, motion vectors) bind to internal stub textures
-    /// until Phase 7 wires them.
+    /// Bind the current snapshots and field for scene readers.
     pub fn update_scene_inputs(
         &mut self,
         device: &gpu::Device,

@@ -464,6 +464,18 @@ pub fn bloom_set_env_clear_from_hdr_bytes(data: &[u8]) {
 }
 
 #[wasm_bindgen]
+pub fn bloom_set_impulse_field(extent: f64, texels: f64, follow: f64) -> f64 {
+    engine()
+        .renderer
+        .set_impulse_field(extent as f32, texels, follow != 0.0) as u8 as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_impulse_decay_seconds(seconds: f64) -> f64 {
+    engine().renderer.set_impulse_decay_seconds(seconds as f32) as u8 as f64
+}
+
+#[wasm_bindgen]
 pub fn bloom_splat_impulse(x: f64, z: f64, radius: f64, strength: f64) {
     engine().renderer.impulse_field.submit_splat(
         x as f32,

@@ -1,6 +1,6 @@
 // Bloom shader ABI header — see docs/rfc/0001-material-render-graph.md.
 //
-// ABI-VERSION: 3
+// ABI-VERSION: 4
 //
 // Included by every 3D shader (built-in PBR, sky, custom user materials).
 // Defines the five bind groups and the vertex attribute layout that any
@@ -95,6 +95,10 @@ struct PerView {
   shadow_splits:   vec4<f32>,
   shadow_view:     mat4x4<f32>,                   // orientation for cascade compute
   shadow_cascades: array<mat4x4<f32>, 3>,         // light-space view-proj per cascade
+
+  // Minimum world XZ and reciprocal size, one transform per texture.
+  impulse_rect:      vec4<f32>,
+  impulse_prev_rect: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> view: PerView;
@@ -291,7 +295,7 @@ fn abi_motion_vector(curr_clip: vec4<f32>, prev_clip: vec4<f32>) -> vec2<f32> {
 @group(4) @binding(1) var scene_color_samp: sampler;
 @group(4) @binding(2) var scene_depth_tex:  texture_depth_2d;
 @group(4) @binding(3) var scene_depth_samp: sampler;
-@group(4) @binding(4) var impulse_tex:      texture_2d<f32>;  // world-space decals / splashes
+@group(4) @binding(4) var impulse_scene_tex: texture_2d<f32>;  // world-space decals / splashes
 @group(4) @binding(5) var impulse_samp:     sampler;
 @group(4) @binding(6) var motion_vectors:   texture_2d<f32>;
 
@@ -433,3 +437,62 @@ fn linearize_depth(z_ndc: f32) -> f32 {
 // the canonical CPU representation. Per-draw `model_tint` is
 // multiplied against `instance_tint` in the fragment shader so games
 // can dim/colour an entire instanced batch without re-uploading.
+
+// BEGIN reads_impulse
+@group(1) @binding(10) var impulse_tex: texture_2d<f32>;
+@group(1) @binding(11) var impulse_prev_tex: texture_2d<f32>;
+
+// Check the window before clamping the half-texel footprint at its edge.
+fn impulse_sample(tex: texture_2d<f32>, rect: vec4<f32>, xz: vec2<f32>) -> f32 {
+  let uv = (xz - rect.xy) * rect.zw;
+  if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { return 0.0; }
+  let dims = vec2<i32>(textureDimensions(tex, 0));
+  let p = uv * vec2<f32>(dims) - 0.5;
+  let i = vec2<i32>(floor(p));
+  let a = max(i, vec2<i32>(0));
+  let b = min(i + vec2<i32>(1), dims - vec2<i32>(1));
+  let f = fract(p);
+  let lo = mix(textureLoad(tex, a, 0).r, textureLoad(tex, vec2<i32>(b.x, a.y), 0).r, f.x);
+  let hi = mix(textureLoad(tex, vec2<i32>(a.x, b.y), 0).r, textureLoad(tex, b, 0).r, f.x);
+  return mix(lo, hi, f.y);
+}
+
+fn impulse_at(xz: vec2<f32>) -> f32 {
+  return impulse_sample(impulse_tex, view.impulse_rect, xz);
+}
+
+fn impulse_prev_at(xz: vec2<f32>) -> f32 {
+  return impulse_sample(impulse_prev_tex, view.impulse_prev_rect, xz);
+}
+
+fn impulse_push(xz: vec2<f32>) -> vec2<f32> {
+  let uv = (xz - view.impulse_rect.xy) * view.impulse_rect.zw;
+  if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { return vec2<f32>(0.0); }
+
+  // Start at the nearest texel so the bilinear footprint also supplies half the gradient.
+  let dims = vec2<i32>(textureDimensions(impulse_tex, 0));
+  let p = uv * vec2<f32>(dims);
+  let c = min(vec2<i32>(p), dims - vec2<i32>(1));
+  let offset = p - vec2<f32>(c) - 0.5;
+  let f = abs(offset);
+  let dir = select(vec2<i32>(-1), vec2<i32>(1), offset >= vec2<f32>(0.0));
+  let a = clamp(c + dir, vec2<i32>(0), dims - vec2<i32>(1));
+  let b = clamp(c - dir, vec2<i32>(0), dims - vec2<i32>(1));
+  let v = textureLoad(impulse_tex, c, 0).r;
+  let x = textureLoad(impulse_tex, vec2<i32>(a.x, c.y), 0).r;
+  let z = textureLoad(impulse_tex, vec2<i32>(c.x, a.y), 0).r;
+  let diagonal = textureLoad(impulse_tex, a, 0).r;
+  let strength = mix(mix(v, x, f.x), mix(z, diagonal, f.x), f.y);
+  if (strength <= 0.0) { return vec2<f32>(0.0); }
+
+  // Blend the central slope at the texel centre into the bilinear slope at the midpoint.
+  let behind = vec2<f32>(
+    mix(textureLoad(impulse_tex, vec2<i32>(b.x, c.y), 0).r,
+        textureLoad(impulse_tex, vec2<i32>(b.x, a.y), 0).r, f.y),
+    mix(textureLoad(impulse_tex, vec2<i32>(c.x, b.y), 0).r,
+        textureLoad(impulse_tex, vec2<i32>(a.x, b.y), 0).r, f.x));
+  let middle = vec2<f32>(mix(v, z, f.y), mix(v, x, f.x));
+  let ahead = vec2<f32>(mix(x, diagonal, f.y), mix(z, diagonal, f.x));
+  let away = vec2<f32>(dir) * mix(0.5 * (behind - ahead), middle - ahead, 2.0 * f);
+  return away * (strength / max(length(away), 1e-6));
+}

@@ -1289,11 +1289,6 @@ impl Renderer {
             let (swap_w, swap_h) = self.pipeline_size();
             self.transient_pool.begin_frame(swap_w, swap_h);
 
-            // Phase 7 — run the impulse decay + splat compute BEFORE
-            // we build scene_inputs so the front view reflects this
-            // frame's submissions.
-            self.impulse_field.update(&self.queue, &mut *encoder);
-
             // Does any queued translucent material need the scene
             // colour snapshot?
             let custom_reads_scene = self.material_system.translucent_commands.iter().any(|c| {

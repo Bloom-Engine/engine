@@ -544,12 +544,18 @@ export function loadShader(wgslSource: string): number {
   return bloom_load_shader(wgslSource as any);
 }
 
+// Source flags also work in files and survive hot reload without a second FFI signature.
+function impulseSource(source: string, readsImpulse: boolean): string {
+  return readsImpulse ? "// bloom: reads_impulse\n" + source : source;
+}
+
 /// Phase 1c — compile a material against the shader ABI in
 /// `native/shared/shaders/material_abi.wgsl`. Source may `#include`
 /// the header and common helpers. Returns a handle (>0 on success, 0
 /// on compile failure — errors log to stderr).
-export function compileMaterial(wgslSource: string): number {
-  return bloom_compile_material(wgslSource as any);
+/// Pass readsImpulse to sample the trample field in either stage.
+export function compileMaterial(wgslSource: string, readsImpulse: boolean = false): number {
+  return bloom_compile_material(impulseSource(wgslSource, readsImpulse) as any);
 }
 
 /// Material profile — matches `FragmentProfile` in the engine's
@@ -590,8 +596,9 @@ export function compileAdditiveMaterial(wgslSource: string): number {
 /// for foliage cards, chain-link fences, leaf silhouettes. Rendered
 /// double-sided (cull_mode=None) so foliage is visible from both
 /// faces.
-export function compileMaterialCutout(wgslSource: string): number {
-  return bloom_compile_material_cutout(wgslSource as any);
+/// Pass readsImpulse to sample the trample field in either stage.
+export function compileMaterialCutout(wgslSource: string, readsImpulse: boolean = false): number {
+  return bloom_compile_material_cutout(impulseSource(wgslSource, readsImpulse) as any);
 }
 
 /// EN-001 — compile a material that draws via the instanced pipeline.
@@ -608,8 +615,9 @@ export function compileMaterialCutout(wgslSource: string): number {
 /// The pipeline lives in the Opaque bucket (cuts opaque profile +
 /// no scene-color reads). For the shooter's grass/foliage workload
 /// this is the right default; future work can extend to other buckets.
-export function compileMaterialInstanced(wgslSource: string): number {
-  return bloom_compile_material_instanced(wgslSource as any);
+/// Pass readsImpulse to sample the trample field in either stage.
+export function compileMaterialInstanced(wgslSource: string, readsImpulse: boolean = false): number {
+  return bloom_compile_material_instanced(impulseSource(wgslSource, readsImpulse) as any);
 }
 
 declare function bloom_compile_material_instanced_bucket(src: number, bucket: number, readsScene: number): number;
@@ -657,9 +665,9 @@ export const BUCKET_TRANSPARENT = 3;
 /// target. Existing shaders and frames containing only ordinary custom
 /// translucency keep the original attachment topology and pipeline.
 export function compileMaterialInstancedBucket(
-  wgslSource: string, bucket: number, readsScene: boolean = false,
+  wgslSource: string, bucket: number, readsScene: boolean = false, readsImpulse: boolean = false,
 ): number {
-  return bloom_compile_material_instanced_bucket(wgslSource as any, bucket, readsScene ? 1 : 0);
+  return bloom_compile_material_instanced_bucket(impulseSource(wgslSource, readsImpulse) as any, bucket, readsScene ? 1 : 0);
 }
 
 /// EN-001 — upload a flat per-instance buffer to the GPU. `data` is
@@ -810,7 +818,8 @@ export function setMaterialProbeVisible(material: number, visible: boolean): boo
 /// `createInstanceBufferLod` buffers are thinned evenly. `moves`: the
 /// material sways, so its shadow is redrawn every frame in the first
 /// map; without it, and in the other maps, it stands still and costs
-/// nothing while the camera does.
+/// nothing while the camera does. Impulse readers update in every
+/// selected cascade because the field changes even in still air.
 ///
 /// The shadow is drawn with the material's own vertex shader, which must
 /// use `view.view_proj` (not `draw.mvp`). Where the shader discards, its

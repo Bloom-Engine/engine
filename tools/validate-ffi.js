@@ -126,6 +126,8 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_set_ssao_enabled',
   'bloom_set_ssao_intensity',
   'bloom_set_ssao_radius',
+  'bloom_set_impulse_field',
+  'bloom_set_impulse_decay_seconds',
   'bloom_set_wind',
   'bloom_set_output_scale',
   'bloom_set_model_foliage_wind',

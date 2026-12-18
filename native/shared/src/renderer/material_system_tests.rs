@@ -39,7 +39,7 @@ mod tests {
     /// Headless wgpu device. See sibling helpers in `transient.rs` /
     /// `impulse_field.rs` — same fallback adapter pattern. Returns None
     /// (test skips gracefully) when no GPU is available.
-    fn try_create_device() -> Option<(gpu::Device, gpu::Queue)> {
+    pub(super) fn try_create_device() -> Option<(gpu::Device, gpu::Queue)> {
         crate::test_device::found(
             "material_system_tests.rs: no device from try_create_device",
             try_create_device_or_none(),
@@ -143,7 +143,7 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
     /// Create a tiny joint buffer so MaterialSystem::new is happy. The
     /// per_draw layout binds it at @binding(1); the test material
     /// doesn't read it but the bind group still has to validate.
-    fn make_joint_buffer(device: &gpu::Device) -> gpu::Buffer {
+    pub(super) fn make_joint_buffer(device: &gpu::Device) -> gpu::Buffer {
         device.create_buffer(&gpu::BufferDescriptor {
             label: Some("test_joint_buffer"),
             // 1024 mat4s × 64 B = 64 KiB. Same size as production.
@@ -157,7 +157,7 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
     /// at (-1,-1), (3,-1), (-1,3). The pipeline's MVP starts as
     /// identity (we override it below) so the triangle covers the
     /// whole viewport.
-    fn make_fullscreen_tri(
+    pub(super) fn make_fullscreen_tri(
         device: &gpu::Device,
         queue: &gpu::Queue,
     ) -> (gpu::Buffer, crate::renderer::IndexBuffer, u32) {
@@ -1076,6 +1076,10 @@ fn fs_main(_in: VsOut) -> TranslucentOut {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "impulse_material_tests.rs"]
+mod impulse_material_tests;
 
 #[cfg(test)]
 mod translucent_sort_tests {

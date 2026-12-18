@@ -7,6 +7,22 @@ API consistency sweep (colours 0–255, degrees, `Texture.handle`) was already i
 No exported function and no native function was removed or renamed. No native function changed its
 parameters. One TS function changed its type (`loadModelAsync`, below).
 
+## 0.5.1
+
+Existing custom materials need no shader changes. ABI 4 appends two rectangles to
+`PerView` and keeps the group 4 names and bindings for scene readers. Decay now
+follows elapsed time, so a trail lasts the same time at different frame rates.
+
+Use `compileMaterialInstanced(source, true)` or `compileMaterial(source, true)` to
+enable `impulse_at`, `impulse_push` and `impulse_prev_at`. These opaque or cutout
+materials keep the five PBR maps and omit scene inputs, planar sampling and terrain
+arrays. Existing `splatImpulse` calls work with either layout.
+
+`setImpulseField(extentMetres, texels, followCamera)` defaults to `(128, 256, false)`.
+Use a power of two from 128 to 1024. Changing extent or resolution clears the field.
+`setImpulseDecaySeconds(s)` sets the time to reach 2% strength, initially 2 seconds.
+See [Impulse field](impulse-field.md) for an example.
+
 ## Must do
 
 1. **Clear Perry's cache.** The native manifest gained 218 functions. Delete the game's

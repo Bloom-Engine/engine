@@ -23,6 +23,10 @@ use crate::gpu;
 /// references since `gpu::BindGroupLayout` is Arc'd internally.
 pub struct MaterialAbiLayouts {
     pub per_frame: gpu::BindGroupLayout,
+    #[cfg(fold_scene_inputs)]
+    pub(super) impulse_frame: gpu::BindGroupLayout,
+    pub(super) impulse_view: gpu::BindGroupLayout,
+    pub(super) impulse_material: gpu::BindGroupLayout,
     pub per_view: gpu::BindGroupLayout,
     pub per_material: gpu::BindGroupLayout,
     pub per_draw: gpu::BindGroupLayout,
@@ -33,8 +37,12 @@ impl MaterialAbiLayouts {
     pub fn create(device: &gpu::Device) -> Self {
         Self {
             per_frame: create_per_frame_layout(device),
-            per_view: create_per_view_layout(device),
-            per_material: create_per_material_layout(device),
+            #[cfg(fold_scene_inputs)]
+            impulse_frame: frame_uniform_layout(device),
+            per_view: create_per_view_layout(device, false),
+            impulse_view: create_per_view_layout(device, true),
+            per_material: create_per_material_layout(device, false),
+            impulse_material: create_per_material_layout(device, true),
             per_draw: create_per_draw_layout(device),
             scene_inputs: create_scene_inputs_layout(device),
         }
@@ -64,7 +72,9 @@ impl MaterialAbiLayouts {
 pub const WASM_SCENE_INPUTS_BASE: u32 = 1;
 
 #[cfg(not(fold_scene_inputs))]
-fn create_per_frame_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+use frame_uniform_layout as create_per_frame_layout;
+
+fn frame_uniform_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
     device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("abi_per_frame"),
         entries: &[gpu::BindGroupLayoutEntry {
@@ -116,7 +126,7 @@ fn create_per_frame_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
     })
 }
 
-fn create_per_view_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+fn create_per_view_layout(device: &gpu::Device, impulse: bool) -> gpu::BindGroupLayout {
     // Mirror of the ABI header: UBO at 0, env colour + sampler at 1+2,
     // env diffuse at 3, BRDF LUT + sampler at 4+5, three cascades at
     // 6..8, comparison sampler at 9.
@@ -133,10 +143,14 @@ fn create_per_view_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
         entry_tex_depth(8, frag),
         entry_samp(9, frag, gpu::SamplerBindingType::Comparison),
     ];
+    if impulse {
+        let both = gpu::ShaderStages::VERTEX | frag;
+        entries.extend([entry_tex_f_nonfilt(10, both), entry_tex_f_nonfilt(11, both)]);
+    }
     if crate::virtual_shadows::virtual_shadows_requested() {
         entries.extend([
             gpu::BindGroupLayoutEntry {
-                binding: 10,
+                binding: if impulse { 15 } else { 10 },
                 visibility: frag,
                 ty: gpu::BindingType::Texture {
                     sample_type: gpu::TextureSampleType::Uint,
@@ -146,7 +160,7 @@ fn create_per_view_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
                 count: None,
             },
             gpu::BindGroupLayoutEntry {
-                binding: 11,
+                binding: if impulse { 16 } else { 11 },
                 visibility: frag,
                 ty: gpu::BindingType::Texture {
                     sample_type: gpu::TextureSampleType::Depth,
@@ -178,7 +192,10 @@ fn create_per_view_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
     })
 }
 
-fn create_per_material_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
+// Five PBR pairs and two uniforms leave room for both fields and all shadow variants.
+pub(super) const IMPULSE_MATERIAL_ENTRIES: usize = 12;
+
+fn create_per_material_layout(device: &gpu::Device, impulse: bool) -> gpu::BindGroupLayout {
     // PBR texture + sampler pairs: base, normal, mr, emissive, occlusion.
     // Bindings 0..9 are texture/sampler pairs. Binding 10 is
     // MaterialFactors UBO. Binding 11 is the user_params UBO (shader-
@@ -190,58 +207,63 @@ fn create_per_material_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
     // the EN-014 texture-array slots (albedo / normal / MR + a shared
     // sampler) for splat-mapped terrain materials — bound to a 1×1×1
     // black stub array when a material doesn't declare its own.
+    let entries = [
+        entry_tex_f(0, gpu::ShaderStages::FRAGMENT),
+        entry_samp(
+            1,
+            gpu::ShaderStages::FRAGMENT,
+            gpu::SamplerBindingType::Filtering,
+        ),
+        entry_tex_f(2, gpu::ShaderStages::FRAGMENT),
+        entry_samp(
+            3,
+            gpu::ShaderStages::FRAGMENT,
+            gpu::SamplerBindingType::Filtering,
+        ),
+        entry_tex_f(4, gpu::ShaderStages::FRAGMENT),
+        entry_samp(
+            5,
+            gpu::ShaderStages::FRAGMENT,
+            gpu::SamplerBindingType::Filtering,
+        ),
+        entry_tex_f(6, gpu::ShaderStages::FRAGMENT),
+        entry_samp(
+            7,
+            gpu::ShaderStages::FRAGMENT,
+            gpu::SamplerBindingType::Filtering,
+        ),
+        entry_tex_f(8, gpu::ShaderStages::FRAGMENT),
+        entry_samp(
+            9,
+            gpu::ShaderStages::FRAGMENT,
+            gpu::SamplerBindingType::Filtering,
+        ),
+        entry_ubo(10, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT),
+        entry_ubo(11, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT),
+        // EN-011 — planar reflection RT (texture + sampler).
+        entry_tex_f(12, gpu::ShaderStages::FRAGMENT),
+        entry_samp(
+            13,
+            gpu::ShaderStages::FRAGMENT,
+            gpu::SamplerBindingType::Filtering,
+        ),
+        // EN-014 — texture-array slots for splat-mapped terrain.
+        entry_tex_f_array(14, gpu::ShaderStages::FRAGMENT),
+        entry_tex_f_array(15, gpu::ShaderStages::FRAGMENT),
+        entry_tex_f_array(16, gpu::ShaderStages::FRAGMENT),
+        entry_samp(
+            17,
+            gpu::ShaderStages::FRAGMENT,
+            gpu::SamplerBindingType::Filtering,
+        ),
+    ];
     device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
         label: Some("abi_per_material"),
-        entries: &[
-            entry_tex_f(0, gpu::ShaderStages::FRAGMENT),
-            entry_samp(
-                1,
-                gpu::ShaderStages::FRAGMENT,
-                gpu::SamplerBindingType::Filtering,
-            ),
-            entry_tex_f(2, gpu::ShaderStages::FRAGMENT),
-            entry_samp(
-                3,
-                gpu::ShaderStages::FRAGMENT,
-                gpu::SamplerBindingType::Filtering,
-            ),
-            entry_tex_f(4, gpu::ShaderStages::FRAGMENT),
-            entry_samp(
-                5,
-                gpu::ShaderStages::FRAGMENT,
-                gpu::SamplerBindingType::Filtering,
-            ),
-            entry_tex_f(6, gpu::ShaderStages::FRAGMENT),
-            entry_samp(
-                7,
-                gpu::ShaderStages::FRAGMENT,
-                gpu::SamplerBindingType::Filtering,
-            ),
-            entry_tex_f(8, gpu::ShaderStages::FRAGMENT),
-            entry_samp(
-                9,
-                gpu::ShaderStages::FRAGMENT,
-                gpu::SamplerBindingType::Filtering,
-            ),
-            entry_ubo(10, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT),
-            entry_ubo(11, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT),
-            // EN-011 — planar reflection RT (texture + sampler).
-            entry_tex_f(12, gpu::ShaderStages::FRAGMENT),
-            entry_samp(
-                13,
-                gpu::ShaderStages::FRAGMENT,
-                gpu::SamplerBindingType::Filtering,
-            ),
-            // EN-014 — texture-array slots for splat-mapped terrain.
-            entry_tex_f_array(14, gpu::ShaderStages::FRAGMENT),
-            entry_tex_f_array(15, gpu::ShaderStages::FRAGMENT),
-            entry_tex_f_array(16, gpu::ShaderStages::FRAGMENT),
-            entry_samp(
-                17,
-                gpu::ShaderStages::FRAGMENT,
-                gpu::SamplerBindingType::Filtering,
-            ),
-        ],
+        entries: if impulse {
+            &entries[..IMPULSE_MATERIAL_ENTRIES]
+        } else {
+            &entries
+        },
     })
 }
 
@@ -487,6 +509,7 @@ pub struct MaterialPipeline {
     pub profile: FragmentProfile,
     pub bucket: Bucket,
     pub reads_scene: bool,
+    pub reads_impulse: bool,
     /// EN-001 — true when the pipeline was compiled with the
     /// per-instance vertex layout (slot 1, step_mode = Instance). The
     /// dispatch site uses this as a sanity flag — it doesn't change
@@ -511,7 +534,7 @@ pub struct MaterialPipeline {
     /// `None` (translucent, cutout) — flipping a non-culled pipeline
     /// is a no-op so we don't bother compiling a duplicate.
     pub reflection_pipeline: Option<super::vertex_formats::MeshPipelinePair>,
-    /// For an instanced, not see-through material: what its shadow caster is made from.
+    /// Casters that need the material vertex shader.
     pub(crate) shadow_recipe: Option<super::material_shadow::ShadowRecipe>,
 }
 
@@ -531,10 +554,12 @@ impl MaterialPipeline {
         };
         let source = match recipe.source {
             TranslucentReactiveSource::Expanded(source) => source,
-            TranslucentReactiveSource::User(source) => {
-                expand_material_source("__user_material.wgsl", &[("__user_material.wgsl", &source)])
-                    .expect("custom material source was validated by its ordinary pipeline")
-            }
+            TranslucentReactiveSource::User(source) => expand_material_source(
+                "__user_material.wgsl",
+                &[("__user_material.wgsl", &source)],
+                false,
+            )
+            .expect("custom material source was validated by its ordinary pipeline"),
         };
         let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some(&recipe.label),
@@ -642,6 +667,7 @@ pub struct MaterialCompileDesc<'a> {
     pub profile: FragmentProfile,
     pub bucket: Bucket,
     pub reads_scene: bool,
+    pub reads_impulse: bool,
     pub hdr_format: gpu::TextureFormat,
     pub material_format: gpu::TextureFormat,
     pub velocity_format: gpu::TextureFormat,
@@ -669,8 +695,24 @@ impl From<IncludeError> for MaterialCompileError {
 fn expand_material_source(
     entry_path: &str,
     extra_sources: &[(&str, &str)],
+    reads_impulse: bool,
 ) -> Result<String, IncludeError> {
     let mut entries: Vec<(&str, &str)> = BAKED_ENTRIES_SNAPSHOT.to_vec();
+    // Specialize only the baked header. ABI 3 shaders keep their exact scene names.
+    let legacy;
+    if !reads_impulse {
+        let header = entries
+            .iter_mut()
+            .find(|e| e.0 == "material_abi.wgsl")
+            .unwrap();
+        legacy = header
+            .1
+            .split_once("// BEGIN reads_impulse")
+            .unwrap()
+            .0
+            .replace("impulse_scene_tex", "impulse_tex");
+        header.1 = &legacy;
+    }
     entries.extend(extra_sources.iter().copied());
     if super::local_light_shadows::supported() {
         // Same include name, the version that samples the shadow maps.
@@ -683,7 +725,22 @@ fn expand_material_source(
     let source = BakedSource { entries: &entries };
     let expanded = process(&source, entry_path)?;
     let expanded = if crate::virtual_shadows::virtual_shadows_requested() {
-        crate::virtual_shadows::directional_material_shader(expanded)
+        let source = crate::virtual_shadows::directional_material_shader(expanded);
+        if reads_impulse {
+            source
+                .replacen(
+                    "@binding(10) var vsm_page_table",
+                    "@binding(15) var vsm_page_table",
+                    1,
+                )
+                .replacen(
+                    "@binding(11) var vsm_physical_pages",
+                    "@binding(16) var vsm_physical_pages",
+                    1,
+                )
+        } else {
+            source
+        }
     } else {
         expanded
     };
@@ -816,7 +873,12 @@ pub fn compile_material(
 ) -> Result<MaterialPipeline, MaterialCompileError> {
     // 1. Resolve #include chain against the baked library +
     //    game-supplied overlay.
-    let expanded = expand_material_source(desc.entry_path, desc.extra_sources)?;
+    if desc.reads_impulse && (desc.reads_scene || desc.profile != FragmentProfile::Opaque) {
+        return Err(MaterialCompileError::Naga(
+            "reads_impulse requires opaque or cutout without reads_scene".into(),
+        ));
+    }
+    let expanded = expand_material_source(desc.entry_path, desc.extra_sources, desc.reads_impulse)?;
 
     // 2. Create shader module. wgpu's WGSL parser surfaces errors as
     //    panics through the default handler; we catch them by pushing
@@ -834,13 +896,25 @@ pub fn compile_material(
     //    scene_inputs when the material declares it.
     let mut bg_layouts: Vec<Option<&gpu::BindGroupLayout>> = vec![
         Some(&layouts.per_frame),
-        Some(&layouts.per_view),
-        Some(&layouts.per_material),
+        Some(if desc.reads_impulse {
+            &layouts.impulse_view
+        } else {
+            &layouts.per_view
+        }),
+        Some(if desc.reads_impulse {
+            &layouts.impulse_material
+        } else {
+            &layouts.per_material
+        }),
         Some(&layouts.per_draw),
     ];
     // EN-063 — on wasm32 the scene inputs live inside per_frame
     // (group 0, bindings WASM_SCENE_INPUTS_BASE..+6), so the pipeline
     // layout stays at 4 groups: the browser caps maxBindGroups at 4.
+    #[cfg(fold_scene_inputs)]
+    if desc.reads_impulse {
+        bg_layouts[0] = Some(&layouts.impulse_frame);
+    }
     if desc.reads_scene && cfg!(not(fold_scene_inputs)) {
         bg_layouts.push(Some(&layouts.scene_inputs));
     }
@@ -1058,12 +1132,13 @@ pub fn compile_material(
             (Some(recipe), None)
         }
         // (a shader that reads the scene would need the group the shadow pass does not bind)
-        None if desc.wants_instancing && !desc.reads_scene => (
+        None if (desc.wants_instancing || desc.reads_impulse) && !desc.reads_scene => (
             None,
             Some(super::material_shadow::ShadowRecipe {
                 module,
                 layout: pipeline_layout,
                 fragment: shadow_fragment,
+                instanced: desc.wants_instancing,
             }),
         ),
         None => (None, None),
@@ -1076,6 +1151,7 @@ pub fn compile_material(
         profile: desc.profile,
         bucket: desc.bucket,
         reads_scene: desc.reads_scene,
+        reads_impulse: desc.reads_impulse,
         wants_instancing: desc.wants_instancing,
         writes_reactive,
         label: desc.label.to_string(),
@@ -1193,6 +1269,29 @@ mod tests {
                 .fetch(path)
                 .unwrap_or_else(|| panic!("snapshot includes '{}' not in library", path));
             assert_eq!(*body, from_lib, "mismatch for {}", path);
+        }
+    }
+
+    #[test]
+    fn impulse_abi_validates_without_a_device() {
+        let source = r#"#include "material_abi.wgsl"
+@vertex fn vs_main() -> @builtin(position) vec4<f32> {
+    let xz = vec2<f32>(0.0);
+    return vec4<f32>(impulse_push(xz), impulse_at(xz), impulse_prev_at(xz));
+}"#;
+        let expanded = expand_material_source("grass", &[("grass", source)], true).unwrap();
+        for wgsl in [
+            expanded.as_str(),
+            include_str!("../../shaders/impulse_field.wgsl"),
+        ] {
+            let module = naga::front::wgsl::parse_str(wgsl)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(wgsl)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(wgsl)));
         }
     }
 

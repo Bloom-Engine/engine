@@ -218,6 +218,12 @@
 #[no_mangle] pub extern "C" fn bloom_compile_material_from_file(_p0: i64, _p1: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_impulse_field(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_impulse_decay_seconds(_p0: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_splat_impulse(_p0: f64, _p1: f64, _p2: f64, _p3: f64) {
 }
 #[no_mangle] pub extern "C" fn bloom_profiler_overlay_text() -> i64 {

@@ -1548,6 +1548,22 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_impulse_field",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_impulse_decay_seconds",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_splat_impulse",
           "params": [
             "f64",

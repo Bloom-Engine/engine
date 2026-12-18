@@ -1,4 +1,6 @@
-//! Sun shadows of instanced custom materials.
+//! Sun shadows of custom materials with instance streams or impulse deformation.
+//! Impulse readers need their own vertex shader even on single meshes. Their depth
+//! changes with decay, so it belongs in the moving layer of every selected cascade.
 //!
 //! The renderer's own shadow shader has no instance stream and knows nothing of what a material's
 //! vertex shader does, so instanced draws cast nothing unless their material asks
@@ -49,7 +51,7 @@ pub(crate) struct ShadowCast {
 
 impl ShadowCast {
     /// `None`: casts nothing.
-    fn new(cascades: u32, share: f32, moves: bool) -> Option<Self> {
+    pub(super) fn new(cascades: u32, share: f32, moves: bool) -> Option<Self> {
         let cascades = (cascades as usize).min(NUM_CASCADES);
         (cascades > 0 && share > 0.0).then_some(Self {
             cascades,
@@ -75,6 +77,7 @@ pub(crate) enum CasterStage {
 pub(crate) struct ShadowRecipe {
     pub(crate) module: gpu::ShaderModule,
     pub(crate) layout: gpu::PipelineLayout,
+    pub(crate) instanced: bool,
     /// `None`: nothing is cut out, depth only.
     pub(crate) fragment: Option<&'static str>,
 }
@@ -90,6 +93,7 @@ impl ShadowRecipe {
     }
 
     fn pipeline(&self, device: &gpu::Device) -> MeshPipelinePair {
+        let buffers = [Vertex3D::desc(), InstanceData3D::desc()];
         MeshPipelinePair::new(
             device,
             &gpu::RenderPipelineDescriptor {
@@ -98,7 +102,7 @@ impl ShadowRecipe {
                 vertex: gpu::VertexState {
                     module: &self.module,
                     entry_point: Some("vs_main"),
-                    buffers: &[Vertex3D::desc(), InstanceData3D::desc()],
+                    buffers: &buffers[..1 + usize::from(self.instanced)],
                     compilation_options: Default::default(),
                 },
                 fragment: self.fragment.map(|entry_point| gpu::FragmentState {
@@ -143,7 +147,7 @@ struct Caster {
 /// cascades with the last one's matrix.
 struct CascadeViews {
     buffers: [gpu::Buffer; NUM_CASCADES],
-    groups: [gpu::BindGroup; NUM_CASCADES],
+    groups: [super::material_system::ViewGroups; NUM_CASCADES],
     rest_frame: gpu::FrameBuffer<PerFrameUniforms>,
     rest_group: gpu::BindGroup,
 }
@@ -216,7 +220,7 @@ pub(super) fn cached_meshes<'a>(
 
 impl MaterialSystem {
     /// See `Renderer::set_material_casts_shadow`.
-    fn set_shadow_cast(
+    pub(super) fn set_shadow_cast(
         &mut self,
         device: &gpu::Device,
         material: MaterialHandle,
@@ -246,6 +250,19 @@ impl MaterialSystem {
         true
     }
 
+    pub(super) fn reload_impulse_caster(&mut self, old: MaterialHandle, new: MaterialHandle) {
+        self.shadows.casters.remove(&old);
+        if let Some(caster) = self.shadows.casters.remove(&new) {
+            self.shadows.casters.insert(old, caster);
+        }
+    }
+
+    pub(super) fn refresh_impulse_cascades(&mut self, device: &gpu::Device) {
+        if self.shadows.views.is_some() {
+            self.shadows.views = Some(self.create_cascade_views(device));
+        }
+    }
+
     fn create_cascade_views(&self, device: &gpu::Device) -> CascadeViews {
         let buffers: [gpu::Buffer; NUM_CASCADES] = std::array::from_fn(|_| {
             device.create_buffer(&gpu::BufferDescriptor {
@@ -268,24 +285,31 @@ impl MaterialSystem {
         }
     }
 
-    /// This frame's instanced draws that cast into `cascade` at `stage`.
+    /// This frame's material draws that cast into `cascade` at `stage`.
     fn shadow_draws(
         &self,
         cascade: usize,
         stage: CasterStage,
-    ) -> impl Iterator<Item = (&MaterialDrawCommand, InstanceDrawInfo, &Caster)> {
+    ) -> impl Iterator<Item = (&MaterialDrawCommand, Option<InstanceDrawInfo>, &Caster)> {
         let commands: &[MaterialDrawCommand] = if self.shadows.casters.is_empty() {
             &[]
         } else {
             self.commands.as_slice()
         };
         commands.iter().filter_map(move |command| {
-            let mut instance = command.instance?;
+            let mut instance = command.instance;
             let caster = self.shadows.casters.get(&command.material)?;
-            if !caster.cast.drawn_in(cascade, stage) {
+            // Decay changes even a stationary caster in every cascade.
+            if self.reads_impulse(command.material) {
+                if cascade >= caster.cast.cascades || stage != CasterStage::Moving {
+                    return None;
+                }
+            } else if instance.is_none() || !caster.cast.drawn_in(cascade, stage) {
                 return None;
             }
-            instance.keep *= caster.cast.share;
+            if let Some(i) = &mut instance {
+                i.keep *= caster.cast.share;
+            }
             Some((command, instance, caster))
         })
     }
@@ -293,10 +317,15 @@ impl MaterialSystem {
     /// Whether any instance of a draw lies in the box `planes`.
     fn draw_reaches(
         &self,
-        instance: &InstanceDrawInfo,
+        command: &MaterialDrawCommand,
+        instance: Option<InstanceDrawInfo>,
         planes: &[[f32; 4]; 6],
         (lmin, lmax): ([f32; 3], [f32; 3]),
     ) -> bool {
+        let Some(instance) = instance else {
+            let (min, max) = super::transform_aabb(&command.model, lmin, lmax);
+            return !crate::scene::aabb_outside_frustum(planes, min, max);
+        };
         let buffer = (instance.buffer_handle as usize)
             .checked_sub(1)
             .and_then(|index| self.instance_buffers.get(index)?.as_ref());
@@ -325,9 +354,10 @@ impl MaterialSystem {
             let Some((_, lmin, lmax)) = meshes(command.mesh_handle, command.mesh_idx) else {
                 continue;
             };
-            if !self.draw_reaches(&instance, planes, (lmin, lmax)) {
+            if !self.draw_reaches(command, instance, planes, (lmin, lmax)) {
                 continue;
             }
+            let Some(instance) = instance else { continue };
             any += 1;
             let version = self.instance_buffers[instance.buffer_handle as usize - 1]
                 .as_ref()
@@ -357,7 +387,7 @@ impl MaterialSystem {
         self.shadow_draws(cascade, CasterStage::Moving)
             .any(|(command, instance, _)| {
                 meshes(command.mesh_handle, command.mesh_idx).is_some_and(|(_, lmin, lmax)| {
-                    self.draw_reaches(&instance, planes, (lmin, lmax))
+                    self.draw_reaches(command, instance, planes, (lmin, lmax))
                 })
             })
     }
@@ -388,38 +418,42 @@ impl MaterialSystem {
             let Some((mesh, lmin, lmax)) = meshes(command.mesh_handle, command.mesh_idx) else {
                 continue;
             };
-            if !self.draw_reaches(&instance, &planes, (lmin, lmax)) {
+            if !self.draw_reaches(command, instance, &planes, (lmin, lmax)) {
                 continue;
             }
             if bound.is_none() {
                 let view = cascade_view(camera, light_vp);
                 queue.write_buffer(&views.buffers[cascade], 0, bytemuck::bytes_of(&view));
+            }
+            if bound != Some((command.material, mesh.layout)) {
                 let frame = match stage {
                     CasterStage::Cached => &views.rest_group,
                     CasterStage::Moving => &self.per_frame_bg,
                 };
-                pass.set_bind_group(0, frame, &[]);
-                pass.set_bind_group(1, &views.groups[cascade], &[]);
-            }
-            if bound != Some((command.material, mesh.layout)) {
                 pass.set_pipeline(caster.pipeline.get(mesh.layout));
+                self.bind_view(
+                    pass,
+                    &views.groups[cascade],
+                    frame,
+                    self.reads_impulse(command.material),
+                );
                 pass.set_bind_group(2, self.per_material_bg_for(command.material), &[]);
                 bound = Some((command.material, mesh.layout));
             }
             self.bind_per_draw(pass, command.draw_slot);
             pass.set_vertex_buffer(0, mesh.vertex.slice(..));
-            let range = self.bind_instance_buffer(pass, &Some(instance));
+            let range = self.bind_instance_buffer(pass, &instance);
             vertex_formats::bind_skin_zero(
                 pass,
                 mesh.layout,
-                vertex_formats::zero_slot(1),
+                vertex_formats::zero_slot(u32::from(instance.is_some())),
                 &self.skin_zero,
             );
             pass.set_index_buffer(mesh.index.slice(..), mesh.index.format());
             let instances = self.draw_instance_tiles(
                 pass,
                 &mesh,
-                Some(&instance),
+                instance.as_ref(),
                 range,
                 Some(&planes),
                 Some(eye),

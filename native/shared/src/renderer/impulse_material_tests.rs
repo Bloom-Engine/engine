@@ -1,0 +1,429 @@
+//! Read vertex samples and compare card silhouettes in the main and sun passes.
+use super::tests::{make_fullscreen_tri, make_joint_buffer, try_create_device};
+use super::*;
+use crate::renderer::{
+    formats,
+    impulse_field::ImpulseField,
+    material_shadow::{CasterStage, ShadowCast},
+    skin_scattering, MeshDrawRef, VertexLayout, IDENTITY_MAT4,
+};
+
+const GRASS: &str = r#"
+// bloom: reads_impulse
+#include "material_abi.wgsl"
+struct Out {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) samples: vec3<f32>,
+}
+@vertex fn vs_main(@location(0) pos: vec3<f32>, @location(7) root: vec3<f32>) -> Out {
+    let v = impulse_at(root.xz);
+    let shift = 0.25 * (impulse_push(root.xz).x + v);
+    let x = select(-0.5, 0.5, root.x > 8.0) + shift;
+    var o: Out;
+    o.clip = view.view_proj * vec4<f32>(x + pos.x * 0.0625, pos.y, 0.5, 1.0);
+    o.samples = vec3<f32>(v, impulse_prev_at(root.xz), impulse_at(vec2<f32>(0.5, 0.25)));
+    return o;
+}
+@fragment fn fs_main(i: Out) -> OpaqueOut {
+    var o: OpaqueOut;
+    let edge = view.impulse_rect.x + 1.0 / view.impulse_rect.z;
+    o.hdr = vec4<f32>(i.samples, impulse_at(vec2<f32>(edge + 0.01, 0.25)));
+    o.albedo = vec4<f32>(1.0);
+    return o;
+}
+"#;
+
+const WATER: &str = r#"
+// ABI-VERSION: 3
+#include "material_abi.wgsl"
+@vertex fn vs_main(in: VertexInput) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(in.position, 1.0);
+}
+@fragment fn fs_main() -> TranslucentOut {
+    let a = textureLoad(impulse_tex, vec2<i32>(128,128), 0).r;
+    let b = textureSampleLevel(impulse_tex, impulse_samp, vec2<f32>(128.5 / 256.0), 0.0).r;
+    return TranslucentOut(vec4<f32>(a,b,0.0,1.0));
+}
+"#;
+
+const SIZE: gpu::Extent3d = gpu::Extent3d {
+    width: 64,
+    height: 1,
+    depth_or_array_layers: 1,
+};
+
+fn target(device: &gpu::Device, format: gpu::TextureFormat) -> gpu::Texture {
+    device.create_texture(&gpu::TextureDescriptor {
+        label: Some("impulse_test"),
+        size: SIZE,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: gpu::TextureDimension::D2,
+        format,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+fn read(device: &gpu::Device, queue: &gpu::Queue, texture: &gpu::Texture, depth: bool) -> Vec<u8> {
+    let mut enc = device.create_command_encoder(&Default::default());
+    let bytes = if depth { 256 } else { 512 };
+    let buffer = device.create_buffer(&gpu::BufferDescriptor {
+        label: None,
+        size: bytes as u64,
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut src = texture.as_image_copy();
+    if depth {
+        src.aspect = gpu::TextureAspect::DepthOnly;
+    }
+    enc.copy_texture_to_buffer(
+        src,
+        gpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: gpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes),
+                rows_per_image: Some(1),
+            },
+        },
+        SIZE,
+    );
+    queue.submit([enc.finish()]);
+    buffer
+        .slice(..)
+        .map_async(gpu::MapMode::Read, |r| r.unwrap());
+    let _ = device.poll(gpu::PollType::wait_indefinitely());
+    let data = buffer.slice(..).get_mapped_range();
+    data.to_vec()
+}
+
+fn draw_opaque(
+    device: &gpu::Device,
+    queue: &gpu::Queue,
+    sys: &mut MaterialSystem,
+    field: &mut ImpulseField,
+    shadows: bool,
+) -> (Vec<u8>, Vec<u8>) {
+    let id = IDENTITY_MAT4;
+    let (vb, ib, count) = make_fullscreen_tri(device, queue);
+    let colors: Vec<_> = skin_scattering::main_pass_targets(None)
+        .iter()
+        .map(|t| target(device, t.as_ref().unwrap().format))
+        .collect();
+    let views: Vec<_> = colors
+        .iter()
+        .map(|t| t.create_view(&Default::default()))
+        .collect();
+    let attachments: Vec<_> = views
+        .iter()
+        .map(|v| {
+            Some(gpu::ColorTarget::new(
+                v,
+                gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                gpu::StoreOp::Store,
+            ))
+        })
+        .collect();
+    let depth = target(device, formats::DEPTH_FORMAT);
+    let depth_view = depth.create_view(&Default::default());
+    let mut view: PerViewUniforms = bytemuck::Zeroable::zeroed();
+    view.view_proj = id;
+    view.impulse_rect = field.rect;
+    view.impulse_prev_rect = field.prev_rect;
+    sys.update_frame_uniforms(device, queue, &bytemuck::Zeroable::zeroed(), &view);
+    let mut enc = device.create_command_encoder(&Default::default());
+    field.advance(queue, &mut enc, 0.0, None);
+    for shadow in [false, true] {
+        if shadow && !shadows {
+            break;
+        }
+        let mut pass = enc.begin_render(&gpu::RenderTargets {
+            label: Some("impulse_test"),
+            color: if shadow { &[] } else { &attachments },
+            depth: Some(gpu::DepthTarget::new(
+                &depth_view,
+                gpu::LoadOp::Clear(1.),
+                gpu::StoreOp::Store,
+            )),
+            timestamps: None,
+        });
+        let mesh = |_, _| {
+            Some((
+                MeshDrawRef {
+                    vertex: &vb,
+                    index: &ib,
+                    first_index: 0,
+                    index_count: count,
+                    base_vertex: 0,
+                    layout: VertexLayout::Full96,
+                },
+                [-1.; 3],
+                [1.; 3],
+            ))
+        };
+        if shadow {
+            sys.draw_shadow_casters(queue, &mut pass, (1, CasterStage::Moving), id, mesh);
+        } else {
+            sys.dispatch(&mut pass, None, None, mesh);
+        }
+    }
+    queue.submit([enc.finish()]);
+    let hdr = read(device, queue, &colors[0], false);
+    let shadow = if shadows {
+        read(device, queue, &depth, true)
+    } else {
+        Vec::new()
+    };
+    (hdr, shadow)
+}
+
+fn compile_instanced(
+    sys: &mut MaterialSystem,
+    device: &gpu::Device,
+    source: &str,
+) -> MaterialHandle {
+    sys.compile(
+        device,
+        source,
+        FragmentProfile::Opaque,
+        Bucket::Opaque,
+        false,
+        true,
+        formats::HDR_FORMAT,
+        formats::MATERIAL_FORMAT,
+        formats::VELOCITY_FORMAT,
+        gpu::TextureFormat::Rgba8Unorm,
+        formats::DEPTH_FORMAT,
+    )
+    .unwrap()
+}
+
+#[test]
+fn impulse_push_points_away_from_a_single_splat() {
+    let Some((device, queue)) = try_create_device() else {
+        return;
+    };
+    let joint = make_joint_buffer(&device);
+    let mut sys = MaterialSystem::new(&device, &queue, &joint);
+    let mut field = ImpulseField::new(&device);
+    sys.set_impulse_views(&device, &field);
+    // Each instance writes its vertex result to one pixel of the 64-wide target.
+    let handle = compile_instanced(
+        &mut sys,
+        &device,
+        r#"
+// bloom: reads_impulse
+#include "material_abi.wgsl"
+struct Out {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) push: vec2<f32>,
+}
+@vertex fn vs_main(@location(0) pos: vec3<f32>, @location(7) root: vec3<f32>,
+                   @builtin(instance_index) index: u32) -> Out {
+    let x = -1.0 + (pos.x + 1.0 + 2.0 * f32(index)) / 64.0;
+    return Out(vec4<f32>(x, pos.y, 0.5, 1.0), impulse_push(root.xz));
+}
+@fragment fn fs_main(i: Out) -> OpaqueOut {
+    var o: OpaqueOut;
+    o.hdr = vec4<f32>(i.push, 0.0, 1.0);
+    return o;
+}
+"#,
+    );
+    // Offset the peak from texel centres and leave a live edge at x = 64.
+    let (cx, cz) = (62.65, 0.1);
+    field.submit_splat(cx, cz, 2.0, 1.0);
+    let mut roots = Vec::new();
+    let mut add = |x, z| roots.extend([x, 0., z, 0., 1., 1., 1., 1., 1.]);
+    for radius in [0.5, 1.0, 3.0] {
+        for i in 0..8 {
+            let (z, x) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            add(cx + radius * x, cz + radius * z);
+        }
+    }
+    add(64.0, cz);
+    add(64.01, cz);
+    let count = (roots.len() / 9) as u32;
+    let instances = sys.create_instance_buffer(&device, &queue, &roots, count);
+    let id = IDENTITY_MAT4;
+    sys.submit_draw_instanced(
+        &device, &joint, handle, 1, 0, instances, count, id, id, id, [1.; 4], [0; 4], 1.,
+    );
+    sys.flush_per_draw(&queue);
+    let (hdr, _) = draw_opaque(&device, &queue, &mut sys, &mut field, false);
+    let pixels: &[u16] = bytemuck::cast_slice(&hdr);
+    for (i, root) in roots.chunks_exact(9).enumerate() {
+        let sample = |c: usize| half::f16::from_bits(pixels[4 * i + c]).to_f32();
+        assert_eq!(sample(3), 1.0, "missing pixel {i}");
+        let (x, z) = (sample(0), sample(1));
+        let (dx, dz) = (root[0] - cx, root[2] - cz);
+        let magnitude = x.hypot(z);
+        if dx.hypot(dz) > 2.0 || root[0] >= 64.0 {
+            assert_eq!(magnitude, 0.0, "outside sample {i}");
+        } else {
+            let cosine = (dx * x + dz * z) / (dx.hypot(dz) * magnitude);
+            assert!(
+                cosine >= 10f32.to_radians().cos(),
+                "sample {i}: push ({x}, {z}), cosine {cosine}"
+            );
+        }
+    }
+}
+
+#[test]
+fn impulse_bends_only_nearby_instances_and_shadows_and_tracks_both_windows() {
+    let Some((device, queue)) = try_create_device() else {
+        return;
+    };
+    let joint = make_joint_buffer(&device);
+    let mut sys = MaterialSystem::new(&device, &queue, &joint);
+    let mut field = ImpulseField::new(&device);
+    field.follow = true;
+    let handle = compile_instanced(&mut sys, &device, GRASS);
+    assert!(sys.set_shadow_cast(&device, handle, ShadowCast::new(2, 1.0, false)));
+    // Replace the initial views after building the caster, as a resize would.
+    sys.set_impulse_views(&device, &field);
+    sys.set_user_params(&device, &queue, handle, &[0; 16])
+        .unwrap();
+    let instances = sys.create_instance_buffer(
+        &device,
+        &queue,
+        &[
+            0.75, 0., 0.25, 0., 1., 1., 1., 1., 1., 16.75, 0., 0.25, 0., 1., 1., 1., 1., 1.,
+        ],
+        2,
+    );
+    let id = IDENTITY_MAT4;
+    sys.submit_draw_instanced(
+        &device, &joint, handle, 1, 0, instances, 2, id, id, id, [1.; 4], [0; 4], 1.,
+    );
+    // A single mesh also needs its own vertex shader in the cascade.
+    let single = GRASS
+        .replace(", @location(7) root: vec3<f32>", "")
+        .replace("root.xz", "vec2<f32>(0.75,0.25)")
+        .replace(
+            "select(-0.5, 0.5, root.x > 8.0) + shift",
+            "-0.875 + shift * 0.5",
+        );
+    let single = sys
+        .compile(
+            &device,
+            &single,
+            FragmentProfile::Opaque,
+            Bucket::Opaque,
+            false,
+            false,
+            formats::HDR_FORMAT,
+            formats::MATERIAL_FORMAT,
+            formats::VELOCITY_FORMAT,
+            gpu::TextureFormat::Rgba8Unorm,
+            formats::DEPTH_FORMAT,
+        )
+        .unwrap();
+    sys.submit_draw(&device, &joint, single, 1, 0, id, id, id, [1.; 4], [0; 4]);
+    sys.flush_per_draw(&queue);
+    let mut original = None;
+    for frame in 0..3 {
+        if frame == 1 {
+            field.submit_splat(0.25, 0.25, 2., 1.);
+            // A nonzero edge must not bleed outside the window.
+            field.submit_splat(63.75, 0.25, 1., 1.);
+        }
+        field.prepare([if frame == 2 { 10.1 } else { 0. }, 0., 0.]);
+        let (hdr, shadow) = draw_opaque(&device, &queue, &mut sys, &mut field, true);
+        let mask: Vec<_> = shadow
+            .chunks_exact(4)
+            .map(|p| f32::from_le_bytes(p.try_into().unwrap()) < 1.0)
+            .collect();
+        let pixels: &[u16] = bytemuck::cast_slice(&hdr);
+        let sample = |x: usize, c: usize| half::f16::from_bits(pixels[4 * x + c]).to_f32();
+        assert!(mask[48]);
+        if frame == 0 {
+            assert!(mask[4] && !mask[8] && mask[16] && !mask[25]);
+            original = Some(mask);
+        } else {
+            assert!(!mask[4] && mask[8] && !mask[16] && mask[25]);
+            assert_eq!(sample(8, 0), 0.5625);
+            assert_eq!(mask[32..], original.as_ref().unwrap()[32..]);
+            assert_eq!(sample(16, 0), 0.);
+            assert_eq!(sample(25, 0), 0.5625);
+            assert_eq!(sample(25, 1), if frame == 1 { 0. } else { 0.5625 });
+            assert_eq!(sample(25, 2), 0.78125);
+            assert_eq!(sample(25, 3), 0.);
+            assert_eq!(sample(48, 0), 0.);
+            assert_eq!(sample(48, 2), 0.78125);
+        }
+    }
+}
+
+#[test]
+fn impulse_abi3_scene_names_render_the_current_texel() {
+    let Some((device, queue)) = try_create_device() else {
+        return;
+    };
+    let joint = make_joint_buffer(&device);
+    let mut sys = MaterialSystem::new(&device, &queue, &joint);
+    let mut field = ImpulseField::new(&device);
+    sys.set_impulse_views(&device, &field);
+    let h = sys
+        .compile(
+            &device,
+            WATER,
+            FragmentProfile::Translucent,
+            Bucket::Refractive,
+            true,
+            false,
+            formats::HDR_FORMAT,
+            formats::MATERIAL_FORMAT,
+            formats::VELOCITY_FORMAT,
+            gpu::TextureFormat::Rgba8Unorm,
+            formats::DEPTH_FORMAT,
+        )
+        .unwrap();
+    let id = IDENTITY_MAT4;
+    sys.submit_draw(&device, &joint, h, 1, 0, id, id, id, [1.; 4], [0; 4]);
+    sys.flush_per_draw(&queue);
+    let (vb, ib, count) = make_fullscreen_tri(&device, &queue);
+    let color = target(&device, formats::HDR_FORMAT);
+    let view = color.create_view(&Default::default());
+    let depth = target(&device, formats::DEPTH_FORMAT).create_view(&Default::default());
+    for strength in [0.25f32, 0.75] {
+        let mut enc = device.create_command_encoder(&Default::default());
+        field.submit_splat(0.25, 0.25, 1., strength);
+        field.advance(&queue, &mut enc, 0., None);
+        {
+            let mut pass = enc.begin_render(&gpu::RenderTargets {
+                label: None,
+                color: &[Some(gpu::ColorTarget::new(
+                    &view,
+                    gpu::LoadOp::Clear(gpu::Color::BLACK),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: Some(gpu::DepthTarget::new(
+                    &depth,
+                    gpu::LoadOp::Clear(1.),
+                    gpu::StoreOp::Store,
+                )),
+                timestamps: None,
+            });
+            sys.dispatch_translucent(&mut pass, |_, _| {
+                Some(MeshDrawRef {
+                    vertex: &vb,
+                    index: &ib,
+                    first_index: 0,
+                    index_count: count,
+                    base_vertex: 0,
+                    layout: VertexLayout::Full96,
+                })
+            });
+        }
+        queue.submit([enc.finish()]);
+        let pixels = read(&device, &queue, &color, false);
+        let expected = if strength == 0.25 { 0x3400u16 } else { 0x3c00 };
+        assert!(bytemuck::cast_slice::<u8, u16>(&pixels)
+            .chunks_exact(4)
+            .all(|p| p == [expected, expected, 0, 0x3c00]));
+    }
+}
