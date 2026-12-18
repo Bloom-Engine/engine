@@ -433,6 +433,15 @@ macro_rules! __bloom_ffi_visual {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_ray_scene_skin_pool_idle_frames(frames: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_ray_scene_skin_pool_idle_frames", move || {
+                engine()
+                    .renderer
+                    .set_ray_scene_skin_pool_idle_frames(frames.max(0.0) as u32);
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_bounce_terms(ground: f64, wall: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_bounce_terms", move || {
                 engine().renderer.set_bounce_terms(ground, wall);

@@ -2458,6 +2458,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_ray_scene_skin_pool_idle_frames",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_bounce_terms",
           "params": ["f64","f64"],
           "returns": "f64"

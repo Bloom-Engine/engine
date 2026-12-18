@@ -162,6 +162,13 @@ pub fn bloom_set_ray_scene_skin_pool(on: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_ray_scene_skin_pool_idle_frames(frames: f64) -> f64 {
+    engine()
+        .renderer
+        .set_ray_scene_skin_pool_idle_frames(frames.max(0.0) as u32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_bounce_terms(ground: f64, wall: f64) -> f64 {
     engine().renderer.set_bounce_terms(ground, wall);
     1.0

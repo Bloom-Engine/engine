@@ -17,6 +17,14 @@
 //! not drawn stay until the buffers have to grow; then the pool is laid out
 //! again from the windows of that frame only, so it never holds more than
 //! about twice the most skinned geometry drawn at once.
+//!
+//! A window not drawn for `set_ray_scene_skin_pool_idle_frames` frames (300
+//! by default) lets its BLAS go; its vertices stay in the megabuffers and it
+//! keeps its place. When its mesh is drawn in it again the BLAS is built
+//! afresh (`need_new` in pt_dynamic_skin.rs, which also skins it again rather
+//! than keeping it, pt_dyn_still.rs), as for a window someone else moved into.
+//! A figure with a ray proxy holds the proxy's BLAS, so the saving is smaller
+//! there.
 
 use super::pt_dynamic_skin::PtDynBlas;
 use super::*;
@@ -28,6 +36,9 @@ pub(super) const NO_POOL: usize = usize::MAX;
 /// window was last drawn is taken to be someone else: its BLAS is rebuilt,
 /// not refitted.
 const OCCUPANT_MOVED_SQ: f32 = 1.0;
+
+/// Frames a window may go undrawn before its BLAS is let go.
+const DEFAULT_IDLE_BLAS_FRAMES: u64 = 300;
 
 pub(super) struct PoolWin {
     handle: u64,
@@ -42,7 +53,6 @@ pub(super) struct PoolWin {
     pub(super) blas: Option<PtDynBlas>,
 }
 
-#[derive(Default)]
 pub(super) struct PtDynPool {
     pub(super) on: bool,
     /// The megabuffers hold these windows (false after anything else wrote them).
@@ -55,9 +65,42 @@ pub(super) struct PtDynPool {
     /// Bumped when the windows are laid out again or cleared: what they hold was written anew
     /// (`pt_dyn_still.rs` keeps a window only within one layout).
     pub(super) layouts: u64,
+    /// Undrawn frames after which a window's BLAS is dropped; 0 = never.
+    idle_blas_frames: u64,
+}
+
+impl Default for PtDynPool {
+    fn default() -> Self {
+        PtDynPool {
+            on: false,
+            valid: false,
+            wins: Vec::new(),
+            by_key: HashMap::new(),
+            v_end: 0,
+            i_end: 0,
+            frame: 0,
+            layouts: 0,
+            idle_blas_frames: DEFAULT_IDLE_BLAS_FRAMES,
+        }
+    }
+}
+
+/// A window last drawn on frame `used` has been idle long enough, on frame
+/// `frame`, to let its BLAS go (`limit` 0 = never).
+fn blas_idle(used: u64, frame: u64, limit: u64) -> bool {
+    limit != 0 && frame.wrapping_sub(used) > limit
 }
 
 impl PtDynPool {
+    /// Whether the pool's window of model `handle` holds a BLAS; None without a window. (Tests.)
+    #[cfg(test)]
+    pub(super) fn holds_blas(&self, handle: u64) -> Option<bool> {
+        self.wins
+            .iter()
+            .find(|win| win.handle == handle)
+            .map(|win| win.blas.is_some())
+    }
+
     pub(super) fn clear(&mut self) {
         self.valid = false;
         self.wins.clear();
@@ -97,6 +140,14 @@ impl Renderer {
             self.pt_dyn_uploaded_layout = Vec::new();
             self.pt_dyn_blas.clear();
         }
+    }
+
+    /// How many frames a pool window may go undrawn before its BLAS is let
+    /// go (300 by default; 0 keeps every window's BLAS for as long as the
+    /// window lives, as before). A window drawn again after that builds a
+    /// new BLAS that frame. Kept until set again.
+    pub fn set_ray_scene_skin_pool_idle_frames(&mut self, frames: u32) {
+        self.pt_dyn_pool.idle_blas_frames = u64::from(frames);
     }
 
     /// The pool's window for each of this frame's skinned draws, and whether
@@ -173,6 +224,14 @@ impl Renderer {
                 out[k] = Some((best, best_d > OCCUPANT_MOVED_SQ));
             } else {
                 pending.push((k, key, cv.len() as u32, ci.len() as u32, at));
+            }
+        }
+        // Windows not drawn for a while give their BLAS back; the windows
+        // drawn this frame were all just marked used.
+        let limit = pool.idle_blas_frames;
+        for win in pool.wins.iter_mut() {
+            if win.blas.is_some() && blas_idle(win.used, frame, limit) {
+                win.blas = None;
             }
         }
         if pending.is_empty() {
@@ -364,5 +423,28 @@ impl Renderer {
             .write_buffer(vb, u64::from(win.v_base) * 96, bytemuck::cast_slice(cv));
         self.queue
             .write_buffer(ib, u64::from(win.i_base) * 4, bytemuck::cast_slice(ci));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blas_idle;
+
+    #[test]
+    fn a_window_keeps_its_blas_up_to_the_limit() {
+        assert!(!blas_idle(1000, 1000, 300));
+        assert!(!blas_idle(1000, 1300, 300));
+        assert!(blas_idle(1000, 1301, 300));
+    }
+
+    #[test]
+    fn limit_zero_never_drops() {
+        assert!(!blas_idle(0, u64::MAX, 0));
+    }
+
+    #[test]
+    fn the_frame_counter_may_wrap() {
+        assert!(!blas_idle(u64::MAX - 10, 5, 300));
+        assert!(blas_idle(u64::MAX - 400, 5, 300));
     }
 }
