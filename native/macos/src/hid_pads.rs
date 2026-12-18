@@ -3,18 +3,22 @@
 //! Wired on macOS 27, for one.
 //!
 //! What an element means, and which pads are ours, is `bloom_shared::pad_maps_hid`'s. PlayStation pads
-//! are read from their reports instead (`bloom_shared::hid_pads`). Rumble is not driven here.
+//! are read from their reports instead (`bloom_shared::hid_pads`), and rumble through the reports it builds
+//! (`rumble`); the other pads' rumble is not driven here.
 //!
 //! A thread with a run loop of its own looks for pads, opens the ones the game thread asks for, and takes
 //! their values. **Opening a device can make macOS ask the player for "Input Monitoring"**, so no device is
 //! opened before it is certain that GameController leaves it out: a player whose pads all come from
 //! GameController is never asked. Looking for pads opens nothing. A sandboxed app also needs the entitlement
 //! `com.apple.security.device.usb`, and `com.apple.security.device.bluetooth` for wireless pads.
+//!
+//! `BLOOM_PAD_HID_DUMP=1` prints, once for each pad HID lists, what it is, its report descriptor and
+//! the output and feature elements it takes: what a pad's rumble would be written to. It opens nothing.
 
 use bloom_shared::apple_pads::OtherPad;
-use bloom_shared::hid_pads::{model_for, parse_report, HidPadModel};
+use bloom_shared::hid_pads::{model_for, parse_report, rumble_report, HidPadModel};
 use bloom_shared::input::{
-    PadFrame, GAMEPAD_KIND_OTHER, GAMEPAD_KIND_PLAYSTATION, GAMEPAD_KIND_UNKNOWN,
+    InputState, PadFrame, GAMEPAD_KIND_OTHER, GAMEPAD_KIND_PLAYSTATION, GAMEPAD_KIND_UNKNOWN,
 };
 use bloom_shared::pad_maps_hid::{not_handed_out, HidElement, HidIdentity, HidPadState, HidSeen};
 use objc2::msg_send;
@@ -34,6 +38,13 @@ extern "C" {
     fn IOHIDManagerCopyDevices(manager: Ref) -> Ref;
     fn IOHIDDeviceGetProperty(device: Ref, key: Ref) -> Ref;
     fn IOHIDDeviceOpen(device: Ref, options: u32) -> i32;
+    fn IOHIDDeviceSetReport(
+        device: Ref,
+        report_type: u32,
+        report_id: isize,
+        report: *const u8,
+        length: isize,
+    ) -> i32;
     fn IOHIDDeviceClose(device: Ref, options: u32) -> i32;
     fn IOHIDDeviceScheduleWithRunLoop(device: Ref, run_loop: Ref, mode: Ref);
     fn IOHIDDeviceUnscheduleFromRunLoop(device: Ref, run_loop: Ref, mode: Ref);
@@ -57,6 +68,8 @@ extern "C" {
     fn IOHIDElementGetLogicalMin(element: Ref) -> isize;
     fn IOHIDElementGetLogicalMax(element: Ref) -> isize;
     fn IOHIDElementGetReportSize(element: Ref) -> u32;
+    fn IOHIDElementGetReportID(element: Ref) -> u32;
+    fn IOHIDElementGetReportCount(element: Ref) -> u32;
     fn IOHIDValueGetElement(value: Ref) -> Ref;
     fn IOHIDValueGetLength(value: Ref) -> isize;
     fn IOHIDValueGetIntegerValue(value: Ref) -> isize;
@@ -77,6 +90,9 @@ extern "C" {
     fn CFGetTypeID(object: Ref) -> usize;
     fn CFNumberGetTypeID() -> usize;
     fn CFStringGetTypeID() -> usize;
+    fn CFDataGetTypeID() -> usize;
+    fn CFDataGetLength(data: Ref) -> isize;
+    fn CFDataGetBytePtr(data: Ref) -> *const u8;
     fn CFNumberCreate(allocator: Ref, number_type: isize, value: *const c_void) -> Ref;
     fn CFNumberGetValue(number: Ref, number_type: isize, value: *mut c_void) -> u8;
     fn CFStringGetCString(string: Ref, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
@@ -137,6 +153,9 @@ struct Pad {
     open: bool,
     /// It could not be opened, and is not tried again until it is plugged in anew.
     refused: bool,
+    /// The motors last written (low, high), and the count Bluetooth DualSense reports carry.
+    motors: (u8, u8),
+    seq: u8,
 }
 
 static PADS: Mutex<Vec<Pad>> = Mutex::new(Vec::new());
@@ -195,6 +214,78 @@ pub fn poll(listed: &[(String, u8)]) -> Vec<OtherPad> {
             }
         })
         .collect()
+}
+
+/// Rumble for the PlayStation pads read here, from each one's request (`numbered`: this frame's pads by id
+/// and number, from `poll_pads_and`), counting its seconds down by `dt`. A report is written only when
+/// the motors change, on a thread of its own (a write over Bluetooth can take a while).
+pub fn rumble(input: &mut InputState, numbered: &[(u32, usize)], dt: f32) {
+    for &(id, number) in numbered {
+        let Some(request) = input.pad_rumble_mut(number) else {
+            continue;
+        };
+        let level = |motor: f32| (motor.clamp(0.0, 1.0) * 255.0) as u8;
+        let want = if request[2] > 0.0 {
+            (level(request[0]), level(request[1]))
+        } else {
+            (0, 0)
+        };
+        request[2] = (request[2] - dt).max(0.0);
+        let mut pads = pad_list();
+        let Some(pad) = pads.iter_mut().find(|pad| pad.id == id && pad.open) else {
+            continue;
+        };
+        let Reader::Reports {
+            model, bluetooth, ..
+        } = pad.reader
+        else {
+            continue;
+        };
+        if want == pad.motors {
+            continue;
+        }
+        pad.motors = want;
+        pad.seq = pad.seq.wrapping_add(1);
+        let report = rumble_report(model, bluetooth, pad.seq, want.0, want.1);
+        // (kept until written: the pad may go from the list meanwhile)
+        unsafe { CFRetain(pad.device as Ref) };
+        let _ = writer().send((pad.device, report));
+    }
+}
+
+/// The thread that writes output reports, and lets go of each device once written to.
+fn writer() -> &'static std::sync::mpsc::Sender<(usize, Vec<u8>)> {
+    static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<(usize, Vec<u8>)>> =
+        std::sync::OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<(usize, Vec<u8>)>();
+        let _ = std::thread::Builder::new()
+            .name("bloom-hid-rumble".into())
+            .spawn(move || {
+                let mut said = false;
+                for (device, report) in receive {
+                    const OUTPUT: u32 = 1; // kIOHIDReportTypeOutput
+                    let result = unsafe {
+                        IOHIDDeviceSetReport(
+                            device as Ref,
+                            OUTPUT,
+                            isize::from(report[0]),
+                            report.as_ptr(),
+                            report.len() as isize,
+                        )
+                    };
+                    unsafe { CFRelease(device as Ref) };
+                    if result != 0 && !said {
+                        said = true;
+                        eprintln!(
+                            "bloom: a pad's rumble could not be written over HID (error {:#x})",
+                            result as u32
+                        );
+                    }
+                }
+            });
+        send
+    })
 }
 
 fn app_is_active() -> bool {
@@ -359,6 +450,9 @@ unsafe fn describe(device: Ref, next_id: &mut u32) -> Option<Pad> {
         name: property_text(device, "Product"),
         joystick: number("PrimaryUsage") != USAGE_GAMEPAD,
     };
+    if std::env::var("BLOOM_PAD_HID_DUMP").as_deref() == Ok("1") {
+        dump(device, &who);
+    }
     let (reader, kind) = match model_for(who.vendor, who.product) {
         Some(model) => (
             Reader::Reports {
@@ -391,6 +485,8 @@ unsafe fn describe(device: Ref, next_id: &mut u32) -> Option<Pad> {
         wanted: false,
         open: false,
         refused: false,
+        motors: (0, 0),
+        seq: 0,
     })
 }
 
@@ -413,6 +509,81 @@ unsafe fn gamecontroller_supports(device: Ref) -> bool {
     }
     let supports: Supports = std::mem::transmute(objc_msgSend as *const c_void);
     supports(class, objc2::sel!(supportsHIDDevice:), device).as_bool()
+}
+
+/// `BLOOM_PAD_HID_DUMP=1`: the device and its output and feature elements, on stderr.
+/// (Once per device: one that is no pad is described again each time the thread looks.)
+unsafe fn dump(device: Ref, who: &HidIdentity) {
+    static DUMPED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    {
+        let mut dumped = DUMPED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if dumped.contains(&(device as usize)) {
+            return;
+        }
+        dumped.push(device as usize);
+    }
+    let number = |name: &str| property_number(device, name).unwrap_or(0);
+    eprintln!(
+        "bloom pad dump: \"{}\" vendor {:04x} product {:04x} version {:04x} transport \"{}\" usage {}:{} \
+         max report bytes in {} out {} feature {}",
+        who.name,
+        who.vendor,
+        who.product,
+        who.version,
+        property_text(device, "Transport"),
+        number("PrimaryUsagePage"),
+        number("PrimaryUsage"),
+        number("MaxInputReportSize"),
+        number("MaxOutputReportSize"),
+        number("MaxFeatureReportSize"),
+    );
+    let descriptor = IOHIDDeviceGetProperty(device, key(&NSString::from_str("ReportDescriptor")));
+    if !descriptor.is_null() && CFGetTypeID(descriptor) == CFDataGetTypeID() {
+        let length = CFDataGetLength(descriptor).max(0) as usize;
+        let bytes = CFDataGetBytePtr(descriptor);
+        if !bytes.is_null() {
+            let hex: String = std::slice::from_raw_parts(bytes, length)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            eprintln!("bloom pad dump:   report descriptor ({length} bytes) {hex}");
+        }
+    }
+    let array = IOHIDDeviceCopyMatchingElements(device, std::ptr::null(), 0);
+    if array.is_null() {
+        eprintln!("bloom pad dump:   (no elements)");
+        return;
+    }
+    let mut shown = 0;
+    for index in 0..CFArrayGetCount(array) {
+        let element = CFArrayGetValueAtIndex(array, index);
+        if element.is_null() {
+            continue;
+        }
+        let what = match IOHIDElementGetType(element) {
+            129 => "output",
+            257 => "feature",
+            _ => continue,
+        };
+        shown += 1;
+        eprintln!(
+            "bloom pad dump:   {what} report {} usage {:#06x}:{:#06x} bits {} count {} range {}..{} cookie {}",
+            IOHIDElementGetReportID(element),
+            IOHIDElementGetUsagePage(element),
+            IOHIDElementGetUsage(element),
+            IOHIDElementGetReportSize(element),
+            IOHIDElementGetReportCount(element),
+            IOHIDElementGetLogicalMin(element),
+            IOHIDElementGetLogicalMax(element),
+            IOHIDElementGetCookie(element),
+        );
+    }
+    if shown == 0 {
+        eprintln!("bloom pad dump:   no output or feature elements");
+    }
+    CFRelease(array);
 }
 
 unsafe fn elements(device: Ref) -> Vec<HidElement> {
