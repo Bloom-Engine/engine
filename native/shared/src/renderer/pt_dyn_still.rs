@@ -26,6 +26,11 @@
 //! `BLOOM_PT_SKIN_STILL=0` turns this off.
 
 use crate::gpu;
+
+/// The material name of a skinned model's ray-scene proxy: a coarse copy of the figure, on the
+/// same skeleton, that only the ray scene draws (`draw_model_cached_skinned`). With one in a
+/// model, the model's other meshes stay out of the ray scene; without, every mesh is in it.
+pub const RAY_PROXY_MATERIAL: &str = "_ray_proxy";
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What a window was last skinned from.
