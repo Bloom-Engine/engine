@@ -797,9 +797,8 @@ pub struct Renderer {
     /// Linear-depth Hi-Z pyramid (positive |view_z|). `HIZ_MIP_COUNT`
     /// separate textures so Metal multi-mip state tracking doesn't
     /// trip when writes and samples interleave in one encoder (same
-    /// workaround `create_bloom_chain` uses). Built every frame
-    /// before SSAO: one linearize pass + `HIZ_MIP_COUNT - 1`
-    /// min-downsample passes. Sampled by SSAO with a per-step mip.
+    /// workaround `create_bloom_chain` uses). GTAO and culling use level zero.
+    /// Only SSGI needs the coarser minima.
     pub hiz_textures: Vec<gpu::Texture>,
     pub hiz_views: Vec<gpu::TextureView>,
     pub hiz_sampler: gpu::Sampler,
@@ -4379,46 +4378,6 @@ impl Renderer {
                 },
                 gpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: gpu::ShaderStages::COMPUTE,
-                    ty: gpu::BindingType::Texture {
-                        sample_type: gpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: gpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                gpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: gpu::ShaderStages::COMPUTE,
-                    ty: gpu::BindingType::Texture {
-                        sample_type: gpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: gpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                gpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: gpu::ShaderStages::COMPUTE,
-                    ty: gpu::BindingType::Texture {
-                        sample_type: gpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: gpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                gpu::BindGroupLayoutEntry {
-                    binding: 6,
-                    visibility: gpu::ShaderStages::COMPUTE,
-                    ty: gpu::BindingType::Texture {
-                        sample_type: gpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: gpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                gpu::BindGroupLayoutEntry {
-                    binding: 7,
                     visibility: gpu::ShaderStages::COMPUTE,
                     ty: gpu::BindingType::Texture {
                         sample_type: gpu::TextureSampleType::Float { filterable: false },
@@ -12929,7 +12888,7 @@ impl Renderer {
                 let (hw, hh) = ((c.surf.0 / 2).max(1), (c.surf.1 / 2).max(1));
                 let p22 = c.r.current_proj_matrix[2][2];
                 let p32 = c.r.current_proj_matrix[3][2];
-                let build_downsamples = c.r.ssao_enabled || c.r.ssgi_enabled;
+                let build_downsamples = c.r.ssgi_enabled;
                 c.r.record_hiz_chain(c.encoder, c.profiler, hw, hh, p22, p32, build_downsamples);
             });
             #[cfg(feature = "models3d")]
