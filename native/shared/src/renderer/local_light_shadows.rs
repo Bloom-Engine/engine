@@ -66,11 +66,22 @@ const FADE_FRAMES: f32 = 12.0;
 /// Near plane of every face, in metres. Closer geometry (the lamp's own
 /// housing, when the light sits inside it) does not cast.
 const NEAR: f32 = 0.1;
-/// A moving caster further from the light than this share of its range is
-/// not drawn: the light has fallen to a few percent of its strength there and
-/// the shadow could not be seen, while the caster (a 40,000-triangle pickup
-/// that spins all day) would be redrawn for ever.
-const MOVER_REACH: f32 = 0.75;
+/// A rigid moving caster further from the light than this share of its range
+/// is not drawn: the light has fallen to a few percent of its strength there,
+/// while the caster (a 40,000-triangle pickup that spins all day) would be
+/// redrawn for ever. Skinned figures cast over the whole range: someone
+/// walking away from a lamp at night loses the shadow as the light itself
+/// falls to zero, not from one step to the next.
+const RIGID_MOVER_REACH: f32 = 0.75;
+
+/// How far from a light of this range a caster is still drawn.
+fn caster_reach(range: f32, dynamic: bool, skinned: bool) -> f32 {
+    if dynamic && !skinned {
+        range * RIGID_MOVER_REACH
+    } else {
+        range
+    }
+}
 const DEFAULT_RESOLUTION: u32 = 512;
 /// Extra field of view per face, in texels: the filter taps of a receiver at
 /// a face's edge then still land on depth that was drawn for that face.
@@ -1163,11 +1174,7 @@ impl LocalLightShadows {
                         if entry.wmin[0] > entry.wmax[0] {
                             return Some(index);
                         }
-                        let reach = if entry.dynamic {
-                            slot.range * MOVER_REACH
-                        } else {
-                            slot.range
-                        };
+                        let reach = caster_reach(slot.range, entry.dynamic, entry.skinned);
                         (box_distance_sq(entry, slot.position) <= reach * reach).then_some(index)
                     }),
             );
@@ -1611,6 +1618,13 @@ mod tests {
             [0.0, 0.0, 1.0, 100.0],
             [0.0, 0.0, -1.0, 100.0],
         ]
+    }
+
+    #[test]
+    fn only_a_rigid_mover_stops_casting_before_the_light_ends() {
+        assert_eq!(caster_reach(8.0, false, false), 8.0);
+        assert_eq!(caster_reach(8.0, true, false), 6.0);
+        assert_eq!(caster_reach(8.0, true, true), 8.0);
     }
 
     #[test]
