@@ -100,7 +100,7 @@ rumble reports, with no I/O, for any platform that can read HID
 | Platform | Source | Pads | Kind | Rumble |
 |---|---|---|---|---|
 | Windows | XInput (Xbox-style pads) + HID (DualShock 4, DualSense) | 4 | yes | yes |
-| macOS | GameController + HID (pads it leaves out, below) | 4 | yes | no |
+| macOS | GameController + HID (pads it leaves out, below) | 4 | yes | PlayStation pads read over HID only |
 | iOS | GameController | 4 | yes | pad 0, as taps of the phone |
 | tvOS / visionOS | GameController, remotes too | 4 | yes | no |
 | Linux | `/dev/input/js0` | 1 | from its name | no |
@@ -122,7 +122,8 @@ rumble reports, with no I/O, for any platform that can read HID
   The layout comes from SDL's database of known pads
   (`native/shared/assets/gamepads/macos_mappings.txt`, zlib licence, notice
   inside); an unknown gamepad gets the common layout, and an unknown joystick is
-  left alone. GUIDE is read here. Rumble is not.
+  left alone. GUIDE is read here. A PlayStation pad read over HID rumbles
+  (the reports of `native/shared/src/hid_pads.rs`); the others do not.
   `BLOOM_PAD_HID_DUMP=1` prints each pad HID lists, once: its ids, its report
   descriptor and its output and feature elements (what rumble would be written
   to). It opens nothing, so it asks for no permission.
