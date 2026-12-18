@@ -60,9 +60,10 @@ pub(super) struct Settings {
 
 /// The clouds' work per frame. `High`: a march target of half the render resolution each way, one
 /// pixel in 4x4 marched a frame, 48 to 96 long steps and six toward the sun. `Low` (phones, the TV,
-/// the web): a quarter of the resolution each way, one pixel in 8x8 a frame, two thirds of the long
+/// the web): the same half-resolution target, one pixel in 8x8 a frame and two thirds of the long
 /// steps (the six toward the sun stay: fewer reached too short a way and lit every cloud through):
-/// about a sixteenth of the march's work and a quarter of its memory.
+/// about a sixth of the march's work. (A quarter-resolution target, a sixteenth of the work, drew
+/// clouds too soft for the edges' antialiasing to keep them crisp.)
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Quality {
     Low,
@@ -88,7 +89,7 @@ impl Quality {
     pub(super) fn plan(self) -> (u32, u32, f32, f32) {
         match self {
             Quality::High => (2, 2, 1.0, 6.0),
-            Quality::Low => (4, 3, 0.67, 6.0),
+            Quality::Low => (2, 3, 0.67, 6.0),
         }
     }
 }
@@ -342,7 +343,12 @@ fn history_at(uv: vec2<f32>) -> vec4<f32> {
 // The march's view of pixel `px`: its ray, from the camera.
 struct Ray { dir: vec3<f32>, cam: vec3<f32>, ray_len: f32 };
 fn pixel_ray(px: vec2<u32>) -> Ray {
-    let uv = (vec2<f32>(px) + vec2<f32>(0.5)) / p.misc.zw;
+    return ray_at(px, vec2<f32>(0.5));
+}
+
+// A ray through `at` inside pixel `px` (0..1 each way).
+fn ray_at(px: vec2<u32>, at: vec2<f32>) -> Ray {
+    let uv = (vec2<f32>(px) + at) / p.misc.zw;
     let rv = view_ray(uv);
     return Ray(normalize((p.inv_view * vec4<f32>(rv, 0.0)).xyz), p.inv_view[3].xyz, length(rv));
 }
@@ -403,7 +409,13 @@ fn cs_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 fn march_pixel(px: vec2<u32>) {
     let gid = vec3<u32>(px, 0u);
-    let r = pixel_ray(gid.xy);
+    // A different place inside the pixel each time it is marched (an R2 sequence over its turns):
+    // the history then holds the cloud's cover of the whole pixel, not of its centre, so an edge
+    // comes out antialiased and the upsample has no steps to blow up. Marched at the centre every
+    // time, a sharp edge followed the march grid in steps of a pixel of it.
+    let turns = floor(p.misc.x / f32((block_mask() + 1u) * (block_mask() + 1u)));
+    let sub = fract(vec2<f32>(0.5) + turns * vec2<f32>(0.7548777, 0.5698403));
+    let r = ray_at(gid.xy, sub);
     let dir = r.dir;
     let cam = r.cam;
     let ray_len = r.ray_len;
