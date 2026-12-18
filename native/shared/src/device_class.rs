@@ -318,6 +318,31 @@ mod tests {
             mobile_os: true,
         };
         assert_eq!(classify(&tv).0, DeviceClass::MobileLow);
+        // The A12 TV is low by its GPU too, with memory not known.
+        let a12 = DeviceFacts {
+            memory_bytes: None,
+            ..tv.clone()
+        };
+        assert_eq!(classify(&a12).0, DeviceClass::MobileLow);
+    }
+
+    #[test]
+    fn the_a15_tv_with_4_gb_is_mid() {
+        // Apple TV 4K (3rd generation): A15, 4 GB (about 3.7 GiB reported).
+        let tv = DeviceFacts {
+            gpu_name: "Apple A15 GPU".into(),
+            model: "AppleTV14,1".into(),
+            memory_bytes: Some(3_800 * 1024 * 1024),
+            panel: Some((3840, 2160)),
+            mobile_os: true,
+        };
+        assert_eq!(classify(&tv), (DeviceClass::MobileMid, "GPU family"));
+        // and by its model alone when the GPU's name does not give the chip
+        let unnamed = DeviceFacts {
+            gpu_name: "Apple GPU".into(),
+            ..tv
+        };
+        assert_eq!(classify(&unnamed).0, DeviceClass::MobileMid);
     }
 
     #[test]
