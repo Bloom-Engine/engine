@@ -101,6 +101,29 @@ impl PtDynPool {
             .map(|win| win.blas.is_some())
     }
 
+    /// The pool as a line, for a failed test's message.
+    #[cfg(test)]
+    pub(super) fn describe(&self) -> String {
+        let wins: Vec<String> = self
+            .wins
+            .iter()
+            .map(|w| {
+                let blas = if w.blas.is_some() { "blas" } else { "none" };
+                format!("{:#x}/{} used {} {blas}", w.handle, w.mesh, w.used)
+            })
+            .collect();
+        format!(
+            "on {} valid {} frame {} layouts {} ends {}/{} wins [{}]",
+            self.on,
+            self.valid,
+            self.frame,
+            self.layouts,
+            self.v_end,
+            self.i_end,
+            wins.join(", ")
+        )
+    }
+
     pub(super) fn clear(&mut self) {
         self.valid = false;
         self.wins.clear();

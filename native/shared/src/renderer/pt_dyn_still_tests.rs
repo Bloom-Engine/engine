@@ -234,7 +234,7 @@ fn a_still_skinned_mesh_in_the_skin_pool_keeps_its_ray_geometry_and_traces_the_s
 /// The square is drawn twice, then for four frames only a second square (a skinned draw keeps the
 /// pool running) while the first's window waits, then the first again. Limit 2 drops the BLAS;
 /// limit 0 never does.
-fn idle_run(limit: u32) -> Option<(Option<bool>, bool, Option<bool>, Vec<u8>)> {
+fn idle_run(limit: u32) -> Option<(Option<bool>, bool, Option<bool>, Vec<u8>, String)> {
     const OTHER: u64 = HANDLE + 1;
     let mut eng = engine()?;
     eng.renderer.set_ray_scene_skin_pool(true);
@@ -244,13 +244,23 @@ fn idle_run(limit: u32) -> Option<(Option<bool>, bool, Option<bool>, Vec<u8>)> {
     for _ in 0..2 {
         frame(&mut eng, 0.0);
     }
-    for _ in 0..4 {
+    let mut seen = format!(
+        "drawn: windows {}, pool {}",
+        eng.renderer.ray_scene_skinned_meshes(),
+        eng.renderer.pt_dyn_pool.describe()
+    );
+    for n in 0..4 {
         frame_of(&mut eng, OTHER, 0.0, 3.0);
+        seen += &format!(
+            "\nwaiting {n}: windows {}, pool {}",
+            eng.renderer.ray_scene_skinned_meshes(),
+            eng.renderer.pt_dyn_pool.describe()
+        );
     }
     let waited = eng.renderer.pt_dyn_pool.holds_blas(HANDLE);
     let (kept, picture) = frame(&mut eng, 0.0);
     let after = eng.renderer.pt_dyn_pool.holds_blas(HANDLE);
-    Some((waited, kept, after, picture))
+    Some((waited, kept, after, picture, seen))
 }
 
 #[test]
@@ -261,12 +271,14 @@ fn an_idle_pool_window_drops_its_blas_and_traces_the_same_when_drawn_again() {
     assert_eq!(
         holding.0,
         Some(true),
-        "limit 0: the waiting window held its BLAS"
+        "limit 0: the waiting window held its BLAS\n{}",
+        holding.4
     );
     assert_eq!(
         dropping.0,
         Some(false),
-        "limit 2: the waiting window let its BLAS go"
+        "limit 2: the waiting window let its BLAS go\n{}",
+        dropping.4
     );
     assert!(
         !dropping.1,
