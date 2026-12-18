@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Device metric `what`: 0 thermal state (0 nominal, 1 fair, 2 serious,
 /// 3 critical), 1 Low Power Mode (1 on, 0 off), 2 physical memory in GiB,
-/// 3 active processor cores. -1 when the platform does not say.
+/// 3 active processor cores. -1 when the platform does not say. Apple platforms say all four;
+/// Android says 0, 2 and 3, and 7: the thermal headroom (`AThermal_getThermalHeadroom`: 0 none,
+/// 1.0 at severe throttling; -1 elsewhere, or when asked more than once a second).
 ///
 /// For a diagnostics readout: 4 the process's memory footprint in MiB (what
 /// the system's memory limit counts), 5 the memory still available to the
@@ -527,7 +529,95 @@ mod imp {
     }
 }
 
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(target_os = "android")]
+mod imp {
+    pub fn metric(what: u32) -> f64 {
+        match what {
+            0 => super::android_thermal::status().map_or(-1.0, |s| s as f64),
+            2 => crate::device_class::physical_memory_bytes()
+                .map_or(-1.0, |b| b as f64 / (1024.0 * 1024.0 * 1024.0)),
+            3 => std::thread::available_parallelism().map_or(-1.0, |n| n.get() as f64),
+            7 => super::android_thermal::headroom().map_or(-1.0, |h| h as f64),
+            _ => -1.0,
+        }
+    }
+    pub fn memory(_what: u32) -> f64 {
+        -1.0
+    }
+    pub fn model() -> String {
+        String::new()
+    }
+}
+
+/// Android's thermal state, from the NDK's thermal API in libandroid (`AThermal_*`, API 30 for
+/// the status and 31 for the headroom). Looked up at run time, so a build for an older API level
+/// still loads, and a phone without it reports unknown.
+#[cfg(target_os = "android")]
+pub mod android_thermal {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    struct Api {
+        manager: *mut c_void,
+        status: unsafe extern "C" fn(*mut c_void) -> i32,
+        headroom: Option<unsafe extern "C" fn(*mut c_void, i32) -> f32>,
+    }
+    // SAFETY: the manager is the process's own, and the NDK's calls on it are thread-safe.
+    unsafe impl Send for Api {}
+    unsafe impl Sync for Api {}
+
+    fn api() -> Option<&'static Api> {
+        static API: OnceLock<Option<Api>> = OnceLock::new();
+        API.get_or_init(|| unsafe {
+            let lib = libc::dlopen(c"libandroid.so".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+            if lib.is_null() {
+                return None;
+            }
+            let acquire = libc::dlsym(lib, c"AThermal_acquireManager".as_ptr());
+            let status = libc::dlsym(lib, c"AThermal_getCurrentThermalStatus".as_ptr());
+            if acquire.is_null() || status.is_null() {
+                return None;
+            }
+            let acquire: unsafe extern "C" fn() -> *mut c_void = std::mem::transmute(acquire);
+            let manager = acquire();
+            if manager.is_null() {
+                return None;
+            }
+            let headroom = libc::dlsym(lib, c"AThermal_getThermalHeadroom".as_ptr());
+            Some(Api {
+                manager,
+                status: std::mem::transmute(status),
+                headroom: (!headroom.is_null()).then(|| std::mem::transmute(headroom)),
+            })
+        })
+        .as_ref()
+    }
+
+    /// The thermal state on the scale `device_metric(0)` uses everywhere: 0 nominal, 1 fair,
+    /// 2 serious, 3 critical. Android's NONE is 0, LIGHT 1, MODERATE 2, SEVERE and worse 3.
+    pub fn status() -> Option<u32> {
+        let api = api()?;
+        let raw = unsafe { (api.status)(api.manager) };
+        (raw >= 0).then(|| map_status(raw))
+    }
+
+    pub(crate) fn map_status(raw: i32) -> u32 {
+        raw.clamp(0, 3) as u32
+    }
+
+    /// How close the device is to severe throttling, forecast 0 s ahead: 0 none, 1.0 the
+    /// point of severe throttling (`AThermal_getThermalHeadroom`). Android rate-limits the
+    /// call to about once a second per process; asked more often it returns NaN, which is
+    /// `None` here.
+    pub fn headroom() -> Option<f32> {
+        let api = api()?;
+        let f = api.headroom?;
+        let h = unsafe { f(api.manager, 0) };
+        h.is_finite().then_some(h)
+    }
+}
+
+#[cfg(not(any(target_vendor = "apple", target_os = "android")))]
 mod imp {
     pub fn metric(_what: u32) -> f64 {
         -1.0
