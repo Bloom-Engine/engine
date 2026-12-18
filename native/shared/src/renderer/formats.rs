@@ -96,10 +96,7 @@ pub(super) const MATERIAL_FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rg8Un
 /// any near-field geometry in a tile dominates surrounding sky.
 pub(super) const HIZ_FORMAT: gpu::TextureFormat = gpu::TextureFormat::R32Float;
 
-/// Number of mip levels in the linear-depth Hi-Z pyramid. 5 covers
-/// a 16-pixel-radius footprint at the coarsest mip — enough for
-/// the 0.25 UV clamp SSAO uses (~100 px at half-res 400-wide).
-/// One linearize pass plus `HIZ_MIP_COUNT - 1` downsample passes.
+/// SSGI uses level zero and four min-downsampled levels.
 pub(super) const HIZ_MIP_COUNT: u32 = 5;
 
 /// Velocity buffer format. Rg16Float: two-channel 16-bit float for
@@ -225,14 +222,6 @@ pub(super) fn create_material_rt(
     (texture, view)
 }
 
-// Tests read back the pixel's shadow weight and the AO it was shaded with.
-fn visibility_target_usage() -> gpu::TextureUsages {
-    let usage = gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING;
-    #[cfg(test)]
-    let usage = usage | gpu::TextureUsages::COPY_SRC;
-    usage
-}
-
 /// Create the albedo G-buffer (Rgba8Unorm, surface size). Written by
 /// the scene pass so post-passes can modulate bounce light by the
 /// receiving surface's diffuse albedo (SSGI etc.).
@@ -252,7 +241,7 @@ pub(super) fn create_albedo_rt(
         sample_count: 1,
         dimension: gpu::TextureDimension::D2,
         format: gpu::TextureFormat::Rgba8Unorm,
-        usage: visibility_target_usage(),
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&gpu::TextureViewDescriptor::default());
@@ -991,7 +980,7 @@ pub(super) fn create_ssao_blur_rt(
         sample_count: 1,
         dimension: gpu::TextureDimension::D2,
         format: SSAO_FORMAT,
-        usage: visibility_target_usage(),
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let view = texture.create_view(&gpu::TextureViewDescriptor::default());

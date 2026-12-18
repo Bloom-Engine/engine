@@ -31,6 +31,12 @@ See [Impulse field](impulse-field.md) for an example.
 
 Depth of field with TAA off at native resolution now keeps bloom, SSR, SSGI, fog and light shafts.
 
+[`setWhiteBalance(kelvin, strength)`](quality-presets.md#white-balance) neutralises a light's colour before exposure and defaults to off.
+
+[Bokeh depth of field](depth-of-field.md) is opt-in with `setDepthOfFieldBokeh(true)`. Use `setDepthOfFieldLens` for a physical lens. Existing games keep the 16-tap gather.
+
+With SSAO on, sloped open surfaces no longer darken in vertical bands: GTAO reads full-resolution depth for its horizon scan. Such surfaces render brighter than before; creases keep their shading.
+
 ## Must do
 
 1. **Clear Perry's cache.** The native manifest gained 218 functions. Delete the game's

@@ -160,6 +160,30 @@ fn bilinear(ao: &[[u8; 4]], x: usize, y: usize, k: usize) -> f32 {
     (9. * at(x, y) + 3. * at(i, y) + 3. * at(x, j) + at(i, j)) / (16. * 255.)
 }
 
+// Only these measurements need to copy the filtered AO and albedo to the CPU.
+// Install readable targets before the first draw and rebind the panorama to them.
+fn enable_readback(r: &mut Renderer) {
+    let readable = |target: &gpu::Texture| {
+        let texture = r.device.create_texture(&gpu::TextureDescriptor {
+            label: Some("specular AO readback"),
+            size: target.size(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: gpu::TextureDimension::D2,
+            format: target.format(),
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        (texture, view)
+    };
+    (r.albedo_rt_texture, r.albedo_rt_view) = readable(&r.albedo_rt_texture);
+    (r.ssao_blur_rt_texture, r.ssao_blur_rt_view) = readable(&r.ssao_blur_rt_texture);
+    r.swap_lighting_bg_to_panorama();
+}
+
 fn check_fold(eng: &mut EngineState, shadows: bool) {
     eng.renderer.set_shadows_enabled(shadows);
     eng.renderer.reset_temporal_history();
@@ -216,6 +240,7 @@ fn glossy_crease() {
     let Some(mut eng) = engine(W as u32, H as u32) else {
         return;
     };
+    enable_readback(&mut eng.renderer);
     check_fold(&mut eng, false);
     check_fold(&mut eng, true);
 }
@@ -335,15 +360,24 @@ fn newly_revealed_fold_rejects_the_nearer_fold() {
     let Some(mut eng) = engine(W as u32, H as u32) else {
         return;
     };
-    draw(&mut eng, false, None, false);
+    enable_readback(&mut eng.renderer);
+    for ssgi in [false, true] {
+        eng.renderer.set_ssgi_enabled(ssgi);
+        eng.renderer.reset_temporal_history();
+        check_revealed_fold(&mut eng);
+    }
+}
+
+fn check_revealed_fold(eng: &mut EngineState) {
+    draw(eng, false, None, false);
     let bare = hdr(&eng.renderer);
     for x in [-0.3, -0.1, 0., 0., 0., 0.] {
-        draw(&mut eng, true, Some(x), false);
+        draw(eng, true, Some(x), false);
     }
     let old = read::<[u8; 4]>(&eng.renderer, &eng.renderer.ssao_blur_rt_texture);
-    draw(&mut eng, true, Some(-4.), false);
+    draw(eng, true, Some(-4.), false);
     let revealed = hdr(&eng.renderer);
-    draw(&mut eng, true, None, false);
+    draw(eng, true, None, false);
     let settled = hdr(&eng.renderer);
     let mut checked = 0;
     for y in 90..H - 90 {

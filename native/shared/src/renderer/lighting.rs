@@ -278,6 +278,45 @@ pub(super) fn create_lighting_bind_group(
 }
 
 impl Renderer {
+    pub(super) fn specular_ao_enabled(&self) -> bool {
+        #[cfg(test)]
+        if self.disable_specular_ao {
+            return false;
+        }
+        self.ssao_enabled && !self.pt_owns_frame() && !super::low_tier::low_tier()
+    }
+
+    pub(super) fn prepare_specular_history(&mut self) {
+        // Velocity uses today's jitter on both clips. Restore yesterday's for the lookup.
+        let previous = self.gtao_jitter.take();
+        self.lighting_uniforms.specular_history = [0.0; 4];
+        if let Some([x, y]) = previous {
+            if self.specular_ao_enabled()
+                && self.ssao_history_frame != 0
+                && (!self.taa_enabled || self.taa_history_valid)
+                && !self.temporal_camera_cut_active
+                && !self.split.active
+            {
+                let [jx, jy] = self.current_jitter_ndc;
+                self.lighting_uniforms.specular_history = [jx - x, jy - y, 1.0, 0.0];
+            }
+        }
+    }
+
+    // Keep the jitter only when this frame produced a new AO/depth pair.
+    // Hi-Z linearizes perspective depth, where clip w is the view distance.
+    pub(super) fn finish_specular_history(&mut self, previous_frame: u32) {
+        if self.ssao_history_frame != previous_frame
+            && self.current_proj_matrix[2][3] == -1.0
+            && !self.pt_owns_frame()
+            && !self.split.active
+            && !self.dbg_skip("ao_compute")
+            && !self.dbg_skip("ao_blur")
+        {
+            self.gtao_jitter = Some(self.current_jitter_ndc);
+        }
+    }
+
     /// Build a group-1 lighting bind group for the given env-specular /
     /// env-diffuse views. Everything else (UBO, BRDF LUT, shadow
     /// cascade, froxel buffers when clustered) comes from `self`.

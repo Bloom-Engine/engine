@@ -367,7 +367,8 @@ impl LightingUniforms {
                 direction: [0.0; 4],
                 color: [0.0; 4],
             }; MAX_DIR_LIGHTS],
-            point_light_count: [0.0; 4],
+            // y: the sun's shadow floor (set_sun_shadow_floor)
+            point_light_count: [0.0, super::light_api::SUN_SHADOW_FLOOR, 0.0, 0.0],
             point_lights: [PointLight {
                 position: [0.0; 4],
                 color: [0.0; 4],
@@ -1437,6 +1438,7 @@ pub(super) struct CompositeParams {
     /// Night vision: x = cd/m2 per unit of scene radiance (0 = off),
     /// y = the blue shift's strength.
     pub(super) night: [f32; 4],
+    pub(super) white_balance: [[f32; 4]; 3],
 }
 #[cfg(test)]
 mod physical_uv_tests {

@@ -3448,6 +3448,22 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_dof_bokeh",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_dof_lens",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_dof_range",
           "params": [
             "f64",
@@ -3494,6 +3510,14 @@
         {
           "name": "bloom_set_tonemap",
           "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_white_balance",
+          "params": [
+            "f64",
             "f64"
           ],
           "returns": "f64"

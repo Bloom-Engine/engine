@@ -439,6 +439,8 @@ pub struct ShadowMap {
     /// The sun shadow's filter: 4 hardware-PCF taps (a 3x3-texel tent, the
     /// mobile filter) instead of the 16-tap Poisson disc. Default on Android.
     pub filter_4tap: bool,
+    /// The share of the sun kept in its shadow (`set_sun_shadow_floor`, 0 to 0.03).
+    pub(crate) sun_floor: f32,
     /// Cascade VPs that correspond to the contents currently stored in
     /// the depth textures. `None` before the first render. When the
     /// freshly-computed VPs match this byte-for-byte AND nothing else
@@ -1010,6 +1012,7 @@ impl ShadowMap {
             sun_penumbra: 0.0,
             stagger_frame: 0,
             filter_4tap: cfg!(target_os = "android"),
+            sun_floor: 0.03,
             rendered_light_vps: None,
             rendered_light_dir: None,
             rendered_scene_version: 0,

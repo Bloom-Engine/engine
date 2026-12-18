@@ -54,6 +54,7 @@ mod card_atlas_demand;
 mod card_capture_pass;
 mod instance_emission;
 use card_capture_pass::CardCaptureDraw;
+mod bokeh;
 mod color_grade;
 pub(crate) mod cor_pipeline;
 mod cor_scene;
@@ -179,6 +180,7 @@ mod visibility_ids;
 pub(crate) mod visibility_shading;
 mod vsm_gpu_casters;
 mod weighted_transparency;
+mod white_balance;
 pub use occlusion::OcclusionCuller;
 use shaders::*;
 use weighted_transparency::TransparencyCompositionPreference;
@@ -712,6 +714,7 @@ pub struct Renderer {
     /// scene radiance (0 = off, the default), the blue shift's strength, and
     /// the share of colour the darkest things keep (0 = none, as the eye).
     pub night_vision: [f32; 3],
+    white_balance: [[f32; 4]; 3],
     /// Auto-exposure on/off. Default off so validation against
     /// the path-traced reference (fixed exposure) stays meaningful.
     pub auto_exposure: bool,
@@ -796,8 +799,8 @@ pub struct Renderer {
     /// Linear-depth Hi-Z pyramid (positive |view_z|). `HIZ_MIP_COUNT`
     /// separate textures so Metal multi-mip state tracking doesn't
     /// trip when writes and samples interleave in one encoder (same
-    /// workaround `create_bloom_chain` uses). GTAO uses level zero. SSGI also
-    /// needs the remaining min-downsampled levels.
+    /// workaround `create_bloom_chain` uses). GTAO and culling use level zero.
+    /// Only SSGI needs the coarser minima.
     pub hiz_textures: Vec<gpu::Texture>,
     pub hiz_views: Vec<gpu::TextureView>,
     pub hiz_sampler: gpu::Sampler,
@@ -1042,6 +1045,9 @@ pub struct Renderer {
     pub(super) traced_gi: bool,
     /// `set_env_specular(false)`: the forward IBL specular left out (traced_gi.rs).
     pub(super) env_specular_off: bool,
+    /// The environment's diffuse light alone (`set_env_diffuse_intensity`); negative: as the
+    /// environment's intensity (`set_env_intensity`), the default.
+    pub(super) env_diffuse_intensity: f32,
     /// Lazy one-layer physical-transmission continuation for the HW ray-query
     /// and SW SDF GI paths. The ordinary shader/pipeline stays selected when
     /// false, so opaque scenes execute the historical first-hit kernel.
@@ -1419,6 +1425,7 @@ pub struct Renderer {
     pub dof_layout: gpu::BindGroupLayout,
     dof_uniform_buffer: gpu::FrameBuffer<DofParams>,
     dof_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::PostFxSource::COUNT],
+    bokeh: bokeh::Bokeh,
     /// DoF master switch. Default false — no perf cost when off.
     pub dof_enabled: bool,
     /// Focus distance in world units from the camera. Objects at
@@ -2051,7 +2058,7 @@ fn specialized_scene_shader_source_from(
             (Some(begin), Some(end)) if end > begin => {
                 let end = end + "//IBL_STRIP_END".len();
                 format!(
-                    "{}\n    let ibl_diffuse = base_color * (1.0 - metallic) * occlusion\n        * lighting.camera_pos.w * 0.35;\n    let ibl_spec = vec3<f32>(0.0);\n    let ibl_clearcoat = vec3<f32>(0.0);\n{}",
+                    "{}\n    let ibl_diffuse = base_color * (1.0 - metallic) * occlusion\n        * select(lighting.point_light_count.z, lighting.camera_pos.w, lighting.point_light_count.z < 0.0) * 0.35;\n    let ibl_spec = vec3<f32>(0.0);\n    let ibl_clearcoat = vec3<f32>(0.0);\n{}",
                     &source[..begin],
                     &source[end..]
                 )
@@ -2711,6 +2718,7 @@ impl Renderer {
                 | gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        let bokeh = bokeh::Bokeh::new(&device);
         let (dof_rt_texture, dof_rt_view) = create_dof_rt(&device, 1, 1);
         let (velocity_rt_texture, velocity_rt_view) =
             create_velocity_rt(&device, surface_config.width, surface_config.height);
@@ -4387,6 +4395,7 @@ impl Renderer {
                     },
                     count: None,
                 },
+                // velocity_tex
                 gpu::BindGroupLayoutEntry {
                     binding: 8,
                     visibility: gpu::ShaderStages::COMPUTE,
@@ -7907,6 +7916,7 @@ impl Renderer {
             tonemap_kind: 1,
             color_saturation: 1.0,
             night_vision: [0.0, 0.0, 0.0],
+            white_balance: white_balance::OFF,
             auto_exposure: false,
             manual_exposure: 1.0,
             auto_exposure_key: 0.18,
@@ -8075,6 +8085,7 @@ impl Renderer {
             ssgi_enabled: true,
             traced_gi: false,
             env_specular_off: false,
+            env_diffuse_intensity: -1.0,
             // BLOOM_PT env seeds the initial mode for headless/batch
             // verification runs (keypresses don't reach batch runs);
             // the game overrides it live via set_path_tracing.
@@ -8259,6 +8270,7 @@ impl Renderer {
             dof_layout,
             dof_uniform_buffer,
             dof_bind_group_cache: std::array::from_fn(|_| None),
+            bokeh,
             dof_enabled: false,
             dof_focus_distance: 10.0,
             dof_aperture: 0.0,
@@ -13005,6 +13017,7 @@ impl Renderer {
 
             // Targets of screen-space effects switched on or off since the last frame.
             self.ensure_screen_targets();
+            let previous_ao_frame = self.ssao_history_frame;
             self.prepare_specular_history();
             let graph_debug_markers = self.graph_debug_markers_enabled();
             let mut ctx = FrameCtx2 {
@@ -13032,6 +13045,7 @@ impl Renderer {
             if let Err(e) = result {
                 panic!("compiled render graph execution binding failed: {e}");
             }
+            self.finish_specular_history(previous_ao_frame);
         }
 
         // Queue writes are ordered before the command buffer submitted below.

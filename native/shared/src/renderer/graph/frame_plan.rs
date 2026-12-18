@@ -248,7 +248,7 @@ pub fn build_renderer_frame_plan(
     let mut ssao_raw = graph.import_texture(
         "ssao-raw",
         texture_desc(
-            gpu::TextureFormat::Rgba8Unorm,
+            gpu::TextureFormat::R8Unorm,
             render_half,
             sampled_color,
             AliasClass::Never,
@@ -258,7 +258,7 @@ pub fn build_renderer_frame_plan(
     let mut ssao_blur = graph.import_texture(
         "ssao-filtered",
         texture_desc(
-            gpu::TextureFormat::Rgba8Unorm,
+            gpu::TextureFormat::R8Unorm,
             render_half,
             sampled_color,
             AliasClass::Never,

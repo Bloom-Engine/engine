@@ -1,8 +1,4 @@
-//! Hi-Z (hierarchical linear-depth) pyramid build: a linearize pass
-//! into mip 0 followed by min-downsample passes. Consumed by SSAO/SSR
-//! ray-march acceleration and (via the max-reduce in occlusion.rs) the
-//! occlusion-culling grid. Split out of renderer/mod.rs (2000-line file
-//! policy); pipelines and the mip chain stay fields on [`Renderer`].
+//! Linear depth for GTAO and occlusion culling, with coarser minima for SSGI.
 
 use super::formats::halton;
 use super::formats::HIZ_MIP_COUNT;
@@ -45,31 +41,6 @@ impl ChainSteps<'_> {
 }
 
 impl Renderer {
-    pub(super) fn specular_ao_enabled(&self) -> bool {
-        #[cfg(test)]
-        if self.disable_specular_ao {
-            return false;
-        }
-        self.ssao_enabled && !self.pt_owns_frame() && !super::low_tier::low_tier()
-    }
-
-    pub(super) fn prepare_specular_history(&mut self) {
-        // Velocity uses today's jitter on both clips. Restore yesterday's for the lookup.
-        let previous = self.gtao_jitter.take();
-        self.lighting_uniforms.specular_history = [0.0; 4];
-        if let Some([x, y]) = previous {
-            if self.specular_ao_enabled()
-                && self.ssao_history_frame != 0
-                && (!self.taa_enabled || self.taa_history_valid)
-                && !self.temporal_camera_cut_active
-                && !self.split.active
-            {
-                let [jx, jy] = self.current_jitter_ndc;
-                self.lighting_uniforms.specular_history = [jx - x, jy - y, 1.0, 0.0];
-            }
-        }
-    }
-
     pub(super) fn record_hiz_chain(
         &mut self,
         encoder: &mut gpu::CommandEncoder,
@@ -277,9 +248,7 @@ impl Renderer {
 }
 
 impl Renderer {
-    /// GTAO compute dispatch (half-res, Hi-Z-accelerated, temporal EMA
-    /// ping-pong). Caller guards on `ssao_enabled` and passes the
-    /// projection terms. Split from end_frame_with_scene.
+    /// GTAO uses linear depth and ping-pongs history for temporal smoothing.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_gtao(
         &mut self,
@@ -294,7 +263,6 @@ impl Renderer {
     ) {
         let p22 = self.current_proj_matrix[2][2];
         let p32 = self.current_proj_matrix[3][2];
-        // --- SSAO (compute GTAO, samples Hi-Z pyramid) --------------
         let ld = self.lighting_uniforms.light_dir;
         let v = &self.current_view_matrix;
         let light_dir_vs = [
@@ -393,11 +361,6 @@ impl Renderer {
         // BLOOM_SKIP=ao_compute keeps the previous occlusion target.
         if !self.dbg_skip("ao_compute") {
             pass.dispatch_workgroups((half_w + 7) / 8, (half_h + 7) / 8, 1);
-            // Hi-Z linearizes perspective depth, where clip w is the view distance.
-            if self.current_proj_matrix[2][3] == -1.0 && !self.pt_owns_frame() && !self.split.active
-            {
-                self.gtao_jitter = Some(self.current_jitter_ndc);
-            }
         }
 
         // Flip ping-pong indices for the next frame.
@@ -405,3 +368,6 @@ impl Renderer {
         self.ssao_history_frame = self.ssao_history_frame.wrapping_add(1);
     }
 }
+
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod gtao_tests;

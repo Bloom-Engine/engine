@@ -100,9 +100,11 @@ fn sample_env(dir: vec3<f32>, lod: f32) -> vec3<f32> {
                             lod).rgb * view.camera_pos.w;
 }
 
+// (the environment's diffuse intensity: point_light_count.z, set_env_diffuse_intensity; negative
+// follows its intensity)
 fn sample_env_diffuse(normal: vec3<f32>) -> vec3<f32> {
-  return textureSample(env_diffuse_tex, env_samp,
-                       dir_to_equirect_uv(normal)).rgb * view.camera_pos.w;
+  let k = select(view.point_light_count.z, view.camera_pos.w, view.point_light_count.z < 0.0);
+  return textureSample(env_diffuse_tex, env_samp, dir_to_equirect_uv(normal)).rgb * k;
 }
 
 fn ibl(

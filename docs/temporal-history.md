@@ -50,13 +50,6 @@ previous jitter and rejects off-screen samples, depth mismatches and mixed
 2×2 depth footprints (2% tolerance). Cuts, invalid TAA history and resized
 targets also leave only material AO. With TAA off, GTAO keeps its own history.
 
-The GTAO horizon scan pairs each depth with its texel centre on Hi-Z level
-zero. A coarse minimum loses the location of the nearest point in the
-block. Placing that point at the ray coordinate makes a sloped plane
-occlude itself in bands that survive temporal accumulation. Only SSGI
-needs the coarser levels. The horizon search still falls off with world
-distance and reaches at most 5% of the screen in UV space.
-
 SSR misses use the current filtered AO. Hits keep the reflected scene colour.
 The standard path accounts for the AO and contact shadow the composite will
 apply, using the shadow weight stored in the 8-bit albedo target. Detailed
