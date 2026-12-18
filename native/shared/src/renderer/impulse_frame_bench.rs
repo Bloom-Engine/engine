@@ -122,7 +122,7 @@ fn report(label: &str, mut ms: Vec<f64>) -> f64 {
     median
 }
 
-pub(super) fn run(device: &gpu::Device, queue: &gpu::Queue) {
+pub(super) fn time_grass_frames(device: &gpu::Device, queue: &gpu::Queue) {
     let (mut sys, materials) = grass(device, queue);
     let vertices = [
         [-0.025, 0.0],

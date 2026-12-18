@@ -695,7 +695,7 @@ mod tests {
             eprintln!("skipped: adapter has no GPU timestamps");
             return;
         }
-        frame_bench::run(&device, &queue);
+        frame_bench::time_grass_frames(&device, &queue);
     }
 
     #[test]
