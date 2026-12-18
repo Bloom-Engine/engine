@@ -1,6 +1,10 @@
 //! What memory goes to, for a game's readout and the `BLOOM_MEM_STATS` log: the highest each kind of
 //! GPU memory has been, and the model geometry held on the CPU.
 //!
+//! With `BLOOM_MEM_STATS` the game thread also notes, once a second, the shares the GPU counters don't
+//! split: the figures' vertices and their finest level, the CPU copies of geometry, the streamed
+//! textures; and the log says how many pipelines were compiled (`note_shares`, `shares_line`).
+//!
 //! The highest values are looked at once a frame, and before each mesh and picture an import uploads,
 //! which is where a loading game peaks before it has drawn anything.
 
@@ -72,6 +76,68 @@ pub fn log_line() -> String {
         kind("tlas", Kind::Tlas),
     ]
     .concat()
+        + &shares_line()
+}
+
+/// What the game thread last found the memory goes to (`note_shares`), in bytes; read by the log's
+/// own thread, which may not look at the engine.
+static SHARES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+const FIGURE_VERTICES: usize = 0;
+const FINEST_LEVEL: usize = 1;
+const CPU_SKINNED: usize = 2;
+const CPU_MODELS: usize = 3;
+const STREAMED: usize = 4;
+const STREAMED_FLOOR: usize = 5;
+
+/// `BLOOM_MEM_STATS`: once a second, on the game thread (engine.rs `end_frame`), where the vertex,
+/// CPU geometry and texture memory goes, for `log_line`. It looks at every model, so not every frame.
+pub fn note_shares(
+    renderer: &crate::renderer::Renderer,
+    models: &ModelManager,
+    scene: &SceneGraph,
+) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("BLOOM_MEM_STATS").is_some()) {
+        return;
+    }
+    static LAST: std::sync::Mutex<Option<crate::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if last.is_some_and(|at| at.elapsed().as_secs_f32() < 1.0) {
+            return;
+        }
+        *last = Some(crate::Instant::now());
+    }
+    let (figures, finest) = renderer.skinned_vertex_bytes();
+    let (streamed, floor) = renderer.streamed_texture_bytes();
+    let values = [
+        (FIGURE_VERTICES, figures),
+        (FINEST_LEVEL, finest),
+        (CPU_SKINNED, renderer.cached_skin_geometry_bytes()),
+        (CPU_MODELS, cpu_geometry_bytes(models, scene)),
+        (STREAMED, streamed),
+        (STREAMED_FLOOR, floor),
+    ];
+    for (at, value) in values {
+        SHARES[at].store(value, Relaxed);
+    }
+}
+
+/// The shares `note_shares` found and the pipelines compiled, for the log. Empty before the first.
+fn shares_line() -> String {
+    let mb = |at: usize| SHARES[at].load(Relaxed) >> 20;
+    let (compiled, first_use, worst) = crate::renderer::lazy_pipeline::counts::now();
+    format!(
+        "; vertices of figures {} (finest level alone {}), CPU copies: figures' {} models' {}, \
+         streamed textures {} (floor {}), pipelines {compiled} ({first_use} on first use, longest \
+         wait {worst:.1} ms)",
+        mb(FIGURE_VERTICES),
+        mb(FINEST_LEVEL),
+        mb(CPU_SKINNED),
+        mb(CPU_MODELS),
+        mb(STREAMED),
+        mb(STREAMED_FLOOR),
+    )
 }
 
 /// Bytes of model and node geometry held on the CPU. A mesh that several models and nodes share counts
