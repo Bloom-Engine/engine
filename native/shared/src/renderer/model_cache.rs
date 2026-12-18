@@ -36,6 +36,33 @@ pub(super) fn rest_bounds(
     (rest, joints, rigid)
 }
 
+/// Whether the renderer keeps a CPU copy of a mesh's bind pose (`GpuMesh::cpu_vertices`): for a
+/// skinned mesh, unless the device has no ray queries (no ray scene reads it), the mesh isn't morphed
+/// (the morph base) and the game keeps no CPU geometry (`setModelCpuGeometry(false)`, which also
+/// says no skin profile comes after the load).
+pub(super) fn keeps_cpu_copy(skinned: bool, ray_queries: bool, morphed: bool, kept: bool) -> bool {
+    skinned && (ray_queries || morphed || kept)
+}
+
+#[cfg(test)]
+#[test]
+fn a_figure_drops_its_cpu_copy_only_without_rays_morphs_or_kept_geometry() {
+    assert!(!keeps_cpu_copy(false, true, true, true), "static: never");
+    assert!(
+        keeps_cpu_copy(true, false, false, true),
+        "the default keeps it"
+    );
+    assert!(
+        keeps_cpu_copy(true, true, false, false),
+        "the ray scene reads it"
+    );
+    assert!(
+        keeps_cpu_copy(true, false, true, false),
+        "the morph base reads it"
+    );
+    assert!(!keeps_cpu_copy(true, false, false, false));
+}
+
 impl Renderer {
     /// Check if a model's GPU buffers are cached (or marked uncacheable).
     pub fn is_model_in_cache(&self, handle_bits: u64) -> bool {

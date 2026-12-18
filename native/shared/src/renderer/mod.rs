@@ -14212,6 +14212,17 @@ impl Renderer {
                     (None, None)
                 };
                 let skin_candidate = skin_profile::candidate(mesh, is_skinned);
+                // A skinned mesh's bind-pose copy on the CPU: the ray scene's (only on a device
+                // with ray queries), the morph base's, and a skin profile's registered after the
+                // load. A game that keeps no CPU geometry (setModelCpuGeometry(false)) on a device
+                // without ray queries does without it, unless the mesh is morphed: about 100 bytes
+                // a vertex of every figure.
+                let keep_cpu_copy = model_cache::keeps_cpu_copy(
+                    is_skinned,
+                    self.hw_rt_enabled,
+                    mesh.morph.is_some(),
+                    crate::models::cpu_geometry_kept(),
+                );
                 let skin_mask = self.skin_profiles.bind(
                     &self.device,
                     &self.queue,
@@ -14276,19 +14287,19 @@ impl Renderer {
                     shadow_cutout_bg,
                     _shadow_cutoff_buf: shadow_cutoff_buf,
                     // PT-6 — bind-pose geometry retained for the dynamic
-                    // TLAS path (skinned only; a handful of enemy models,
-                    // a few thousand verts each).
-                    cpu_vertices: if is_skinned {
+                    // TLAS path (skinned only), the morph base and a skin
+                    // profile registered later (`keep_cpu_copy`).
+                    cpu_vertices: if keep_cpu_copy {
                         Some(whole.clone())
                     } else {
                         None
                     },
-                    cpu_indices: if is_skinned {
+                    cpu_indices: if keep_cpu_copy {
                         Some(mesh.indices.clone())
                     } else {
                         None
                     },
-                    cpu_secondary_uvs: if is_skinned {
+                    cpu_secondary_uvs: if keep_cpu_copy {
                         valid_secondary_tex_coords.cloned()
                     } else {
                         None
