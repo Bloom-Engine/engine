@@ -117,7 +117,7 @@ export {
   compileRefractiveMaterial, compileTransparentMaterial, compileAdditiveMaterial,
   compileMaterialCutout,
   compileMaterialInstanced, createInstanceBuffer, createInstanceBufferLod,
-  drawMeshWithMaterialInstanced, destroyInstanceBuffer,
+  drawMeshWithMaterialInstanced, drawMeshWithMaterialInstancedAt, destroyInstanceBuffer,
   createPlanarReflection, setMaterialReflectionProbe, setMaterialProbeVisible,
   setMaterialCastsShadow,
   compileMaterialFromFile, loadMaterial,

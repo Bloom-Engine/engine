@@ -1632,6 +1632,21 @@
           "returns": "void"
         },
         {
+          "name": "bloom_submit_material_draw_instanced_at",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
           "name": "bloom_destroy_instance_buffer",
           "params": [
             "f64"

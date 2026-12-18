@@ -753,6 +753,38 @@ macro_rules! __bloom_ffi_models {
             $crate::ffi::feature_off_warn_once("bloom_submit_material_draw_instanced", "models3d");
         }
 
+        // bloom_submit_material_draw_instanced_at  [#767; gated: models3d]
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub extern "C" fn bloom_submit_material_draw_instanced_at(
+            material: f64, mesh_handle: f64, mesh_idx: f64,
+            instance_buffer: f64, instance_count: f64,
+            origin_x: f64, origin_y: f64, origin_z: f64, margin: f64,
+        ) {
+            $crate::ffi::guard("bloom_submit_material_draw_instanced_at", move || {
+                let eng = engine();
+                let handle_bits = mesh_handle.to_bits();
+                if let Some(model) = eng.models.get(mesh_handle) {
+                    eng.renderer.cache_model_data(handle_bits, model);
+                }
+                eng.renderer.submit_material_draw_instanced_at(
+                    material as u32,
+                    handle_bits,
+                    mesh_idx as usize,
+                    (instance_buffer as u32, instance_count as u32),
+                    [origin_x as f32, origin_y as f32, origin_z as f32],
+                    margin as f32,
+                );
+        })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub extern "C" fn bloom_submit_material_draw_instanced_at(_material: f64, _mesh_handle: f64, _mesh_idx: f64, _instance_buffer: f64, _instance_count: f64, _origin_x: f64, _origin_y: f64, _origin_z: f64, _margin: f64) {
+            $crate::ffi::feature_off_warn_once("bloom_submit_material_draw_instanced_at", "models3d");
+        }
+
         // bloom_draw_material  [source: linux; gated: models3d]
         #[cfg(feature = "models3d")]
         #[no_mangle]

@@ -306,7 +306,7 @@ impl MaterialSystem {
         buffer.tiles.is_empty()
             || lmin[0] > lmax[0]
             || buffer.tiles.iter().any(|tile| {
-                let (bmin, bmax) = tile.world_bounds(lmin, lmax);
+                let (bmin, bmax) = tile.placed_bounds(lmin, lmax, Some(instance));
                 !crate::scene::aabb_outside_frustum(planes, bmin, bmax)
             })
     }
@@ -340,6 +340,10 @@ impl MaterialSystem {
                 u64::from(version),
                 u64::from(instance.count),
                 u64::from(instance.keep.to_bits()),
+                // #767: a ring that follows the camera moves with its origin
+                u64::from(instance.origin[0].to_bits())
+                    | u64::from(instance.origin[2].to_bits()) << 32,
+                u64::from(instance.origin[1].to_bits()),
             ] {
                 signature = fnv1a_bytes(signature, &part.to_le_bytes());
             }

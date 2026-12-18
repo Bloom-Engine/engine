@@ -70,6 +70,7 @@ mod hiz;
 mod immediate_draw3d;
 mod immediate_motion;
 mod index_buffer;
+mod instance_cull;
 mod joint_pages;
 mod layered_pbr;
 mod layered_pbr_pt;
