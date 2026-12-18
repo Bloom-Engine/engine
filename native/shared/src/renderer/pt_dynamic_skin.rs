@@ -197,7 +197,8 @@ impl Renderer {
             let pooled = w.pool != super::pt_dyn_pool::NO_POOL;
             let stagger = if pooled { w.pool } else { i };
             // Past the ray-scene cut a window is not refitted, so it needs no periodic rebuild.
-            let cut = self.pt_dyn_still.cuts(&w.model, w.pose);
+            // (nor between its turns: its rebuild falls on a turn some later frame)
+            let cut = self.pt_dyn_still.cuts(&w.model, w.pose, stagger);
             let stale = DYN_BLAS_REFIT
                 && !cut
                 && (self.pt_dyn_blas_frame.wrapping_add(stagger as u32 * 37))

@@ -29,7 +29,7 @@ export {
   isGamepadButtonReleasedAt, gamepadRumbleAt, GamepadButton, GamepadAxis, getGamepadButtonLabel,
   setGamepadDeadzone, isGamepadJustConnected, isGamepadJustDisconnected,
 } from './pads';
-export { setRaySkinCut } from './ray_skin';
+export { setRaySkinCut, setRaySkinTurns } from './ray_skin';
 export { setSkinLodBias, setSkinLodForce, setSkinLodFirst } from './skin_lod';
 export { registerFabric, setFabricMaterialShift, setFabricDetail, fabricsReady, setFabricFacetShading, setSkinMaterialProfile, setFiberMaterialProfile, setLeafTransmission, setModelLeafTransmission, setStrandLight, setEyeMaterialProfile, setCharacterShadowCapacity, setCharacterShadows, setPortraitShadowRange, setSkinScatteringCapacity, setSkinScattering } from './people';
 // Whether the ray scene is kept, and how fast new meshes join it (also from the package root).

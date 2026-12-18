@@ -108,6 +108,7 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_set_ssgi_intensity',
   'bloom_set_ssgi_radius',
   'bloom_set_ray_skin_cut',
+  'bloom_set_ray_skin_turns',
   'bloom_set_skin_lod_bias',
   'bloom_set_skin_lod_force',
   'bloom_set_skin_lod_first',
