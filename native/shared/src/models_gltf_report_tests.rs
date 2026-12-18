@@ -79,7 +79,7 @@ fn textures_name_the_map_and_the_edge() {
         parts(json),
         [
             "texture coordinate set 2 of the occlusion map in material \"Wall\" (set 0 is used, so the map sits in the wrong place)",
-            "textures that clamp or mirror at their edge in material \"Sign\" (they repeat)",
+            "textures that clamp or mirror at their edge in material \"Sign\" (the textures are used, repeating at their edge instead)",
             "textures with hard pixels in material \"Pixel\" (they are smoothed)",
         ]
     );

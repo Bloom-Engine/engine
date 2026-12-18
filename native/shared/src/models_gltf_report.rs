@@ -185,7 +185,7 @@ fn textures(material: &gltf::Material<'_>, on: &str, occlusion: bool, parts: &mu
         if sampler.wrap_s() != WrappingMode::Repeat || sampler.wrap_t() != WrappingMode::Repeat {
             parts.add(
                 "textures that clamp or mirror at their edge",
-                "they repeat",
+                "the textures are used, repeating at their edge instead",
                 on.to_owned(),
             );
         }
