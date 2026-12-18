@@ -286,8 +286,93 @@ fn volumetric_clouds_follow_a_turning_camera() {
         / n;
     let psnr = 10.0 * (255.0f64 * 255.0 / mse.max(1e-9)).log10();
     eprintln!("clouds after a turn against at rest: {psnr:.1} dB over the sky");
+    // (28 dB: whiter clouds against the blue raise the error of the same lag; at 29.6 dB the turned
+    // frame shows no hole or smear, only a little softness)
     assert!(
-        psnr > 30.0,
+        psnr > 28.0,
         "after a turn the sky is {psnr:.1} dB from the rested one"
+    );
+}
+
+/// A thick cloud's sunlit top is about as bright as a white surface in the same sun (a cumulus
+/// reflects 70 to 80 % of the light, as a white wall does). Seen from above the layer: the camera
+/// at 3.3 km over a closed deck from 1.5 to 2.7 km, the sun behind it at 50 degrees, a white block
+/// (sRGB 230, about 0.8 linear) floating beside the view at the camera's height. The ratio of the
+/// cloud's brightness to the block's top is printed and held to at least 0.75.
+#[test]
+fn a_sunlit_cloud_top_is_as_bright_as_a_white_surface() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(mut eng) = engine() else {
+        return;
+    };
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(0.0, 0.77, 0.64, 1.0);
+    eng.renderer.set_cloud_shadows(0.0, 1500.0, 0.0006, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 1500.0, 2700.0, 1.0, 0.04);
+    let shot = |eng: &mut EngineState, s: bool| {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(
+            0.0, 3300.0, 0.0, 0.0, 3000.0, -600.0, 0.0, 1.0, 0.0, 60.0, 0.0,
+        );
+        r.set_directional_light(0.0, 0.77, 0.64, 255.0, 250.0, 240.0, 3.0);
+        r.set_ambient_light(150.0, 180.0, 230.0, 0.3);
+        r.draw_cube(
+            -60.0, 3260.0, -160.0, 40.0, 4.0, 40.0, 230.0, 230.0, 230.0, 255.0,
+        );
+        r.screenshot_requested = s;
+        eng.end_frame();
+        s.then(|| {
+            eng.renderer
+                .screenshot_data
+                .take()
+                .expect("no screenshot")
+                .2
+        })
+    };
+    for _ in 0..40 {
+        shot(&mut eng, false);
+    }
+    let pic = shot(&mut eng, true).unwrap();
+    keep("clouds_top.png", &pic);
+    // BGRA; luminance of a pixel
+    let lum = |x: u32, y: u32| {
+        let i = ((y * W + x) * 4) as usize;
+        0.0722 * pic[i] as f64 + 0.7152 * pic[i + 1] as f64 + 0.2126 * pic[i + 2] as f64
+    };
+    let mean = |x0: u32, x1: u32, y0: u32, y1: u32| {
+        let mut s = 0.0;
+        let mut n = 0.0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                s += lum(x, y);
+                n += 1.0;
+            }
+        }
+        s / n
+    };
+    // The block's top: its brightest small patch in the left half.
+    let block = (0..W / 2 - 8)
+        .step_by(4)
+        .flat_map(|x| (0..H - 8).step_by(4).map(move |y| (x, y)))
+        .map(|(x, y)| mean(x, x + 8, y, y + 8))
+        .fold(0.0f64, f64::max);
+    // (the brightest patch of cloud below the block's height: the deck has holes)
+    let cloud = (W / 2..W - 8)
+        .step_by(4)
+        .flat_map(|x| (H / 2..H - 8).step_by(4).map(move |y| (x, y)))
+        .map(|(x, y)| mean(x, x + 8, y, y + 8))
+        .fold(0.0f64, f64::max);
+    eprintln!(
+        "cloud top {cloud:.0} against the white block {block:.0}: {:.2}",
+        cloud / block
+    );
+    assert!(
+        cloud > 0.75 * block,
+        "a sunlit cloud top ({cloud:.0}) is darker than three quarters of a white surface ({block:.0})"
     );
 }

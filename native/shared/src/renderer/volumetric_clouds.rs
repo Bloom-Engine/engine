@@ -218,37 +218,37 @@ fn sun_depth(pos: vec3<f32>, cov: f32) -> f32 {
     let thick = p.slab.y - p.slab.x;
     var od = 0.0;
     var t = 0.0;
-    // From 8 m, doubling (8 to 256 m, half a kilometre in all): the first step decides how bright
-    // the sunlit skin of a cloud is, and a long one (it was 3 % of the layer, 36 m in a 1200 m
-    // layer) put every sample a few optical depths deep: the sun never reached the clouds.
+    // From 8 m, growing 2.5 times a step (8 to 780 m, 1.3 km in all): the first step decides how
+    // bright the sunlit skin of a cloud is (a long one, 3 % of the layer, put every sample a few
+    // optical depths deep and the sun never reached the clouds), the reach whether a cloud's far
+    // side lies in its own shadow (half a kilometre, less than a cumulus is wide, left every side
+    // sunlit and the clouds flat).
     var dt = 8.0;
     for (var i = 0; i < 6; i = i + 1) {
         let s = pos + p.sun_dir.xyz * (t + dt * 0.5);
         od += density_at(s, cov, false) * dt;
         t += dt;
-        dt *= 2.0;
+        dt *= 2.5;
     }
     return od;
 }
 
-// Sun light scattered toward the eye at a point `od` deep toward the sun, with multiple
-// scattering by Wrenninge's octaves (2013): each further octave carries half the light, through half
-// the extinction, with half the phase's forward lobe. Single scattering alone, a quarter of the
-// light a thick cloud sends back, drew sunlit cumulus grey.
-fn sun_scatter(od: f32, cos_t: f32) -> f32 {
-    var sum = 0.0;
-    var a = 1.0;
-    var b = 1.0;
-    var c = 1.0;
-    for (var i = 0; i < 3; i = i + 1) {
-        // Forward scattering for the silver lining, some back toward the sun.
-        let phase = mix(hg(cos_t, 0.75 * c), hg(cos_t, -0.25 * c), 0.3);
-        sum += a * exp(-od * b) * phase;
-        a *= 0.5;
-        b *= 0.5;
-        c *= 0.5;
-    }
-    return sum;
+// Sun light scattered toward the eye at a point `od` deep toward the sun, `sigma` its extinction.
+// Two parts:
+// - once scattered: the sun through `od`, Beer's law, with the two-lobe phase (the silver lining);
+// - many times scattered: in a cloud of albedo nearly 1 every photon comes out somewhere, so a
+//   thick cloud's sunlit side is about as bright as a white wall and its far side still gets light
+//   through. Diffused light falls off with depth as the two-stream model gives it,
+//   1 / (1 + 0.75 (1 - g) od) with g 0.85, not exponentially, and scatters about evenly. Its
+//   strength (4.6 times an isotropic single scatter) makes a semi-infinite cloud reflect 0.8 of
+//   the sun (tests/volumetric_clouds.rs, the white-surface test); thin wisps, where light leaves
+//   after a scatter or two, get less of it.
+fn sun_scatter(od: f32, cos_t: f32, sigma: f32) -> f32 {
+    let phase = mix(hg(cos_t, 0.75), hg(cos_t, -0.25), 0.3);
+    let single = exp(-od) * phase;
+    let thick = 1.0 - exp(-sigma * 120.0);
+    let many = (1.0 + 3.6 * thick) * 0.0795775 / (1.0 + 0.1125 * od);
+    return single + many;
 }
 
 // Last frame's clouds at `uv`, Catmull-Rom filtered (nine bilinear taps). A pixel is carried over
@@ -395,7 +395,7 @@ fn march_pixel(px: vec2<u32>) {
             var src = (mix(sky_down, sky_up, h) * p.lin.z / 3.14159265 + p.ambient.rgb)
                 * mix(0.5, 1.0, h);
             if (p.sun_dir.w > 0.0) {
-                src += p.sun_color.rgb * sun_scatter(sun_depth(pos, cov), cos_t);
+                src += p.sun_color.rgb * sun_scatter(sun_depth(pos, cov), cos_t, sigma);
             }
             let step_t = exp(-sigma * dt);
             let absorbed = trans * (1.0 - step_t);
