@@ -129,17 +129,8 @@ impl Renderer {
             self.bloom_mip_views = bm;
             self.bloom_full_view = bf;
             self.rebuild_bloom_pass_resources();
-            let (st, sv) = create_ssao_rt(&self.device, rw, rh);
-            self.ssao_rt_texture = st;
-            self.ssao_rt_view = sv;
-            let (sht, shv) = create_ssao_history_textures(&self.device, rw, rh);
-            self.ssao_history_textures = sht;
-            self.ssao_history_views = shv;
-            self.ssao_history_idx = 0;
-            self.ssao_history_frame = 0;
-            let (sbt, sbv) = create_ssao_blur_rt(&self.device, rw, rh);
-            self.ssao_blur_rt_texture = sbt;
-            self.ssao_blur_rt_view = sbv;
+            // SSAO's, SSR's and SSGI's targets are 1x1 while their effect is off (target_demand.rs).
+            self.make_ssao_targets(target_demand::demand_size(self.ssao_enabled, rw, rh));
             let (hiz_t, hiz_v) = create_linear_depth_hiz_chain(&self.device, rw, rh);
             self.hiz_textures = hiz_t;
             self.hiz_views = hiz_v;
@@ -147,32 +138,14 @@ impl Renderer {
             self.invalidate_registered_virtual_hiz(true);
             self.rebuild_platform_upscaler(width, height, rw, rh);
             self.recreate_taa_targets(width, height, rw, rh);
-            let (sr_t, sr_v) = create_ssr_rt(&self.device, rw, rh);
-            self.ssr_rt_texture = sr_t;
-            self.ssr_rt_view = sr_v;
-            let (ssr_ht, ssr_hv) = create_ssr_history_textures(&self.device, rw, rh);
-            self.ssr_history_textures = ssr_ht;
-            self.ssr_history_views = ssr_hv;
-            self.ssr_history_idx = 0;
-            self.ssr_history_valid = false;
-            let (ssgi_t, ssgi_v) = create_ssgi_rt(&self.device, rw, rh);
-            self.ssgi_rt_textures = ssgi_t;
-            self.ssgi_rt_views = ssgi_v;
+            self.make_ssr_targets(target_demand::demand_size(self.ssr_enabled, rw, rh));
             // Ticket 007a: rebuild the probe grid + 3D radiance textures
             // whenever the render size changes. Probe count scales with
             // half-res resolution, so the header buffer is resized too.
             let (pg_w, pg_h) = probe_grid_dims(rw, rh);
             self.probe_grid_w = pg_w;
             self.probe_grid_h = pg_h;
-            let (ptr, pvr) = create_probe_trace_tex(&self.device, rw, rh);
-            self.probe_trace_tex = ptr;
-            self.probe_trace_view = pvr;
-            let (pht, phv) = create_probe_history_textures(&self.device, rw, rh);
-            self.probe_history_textures = pht;
-            self.probe_history_views = phv;
-            self.probe_history_idx = 0;
-            self.probe_frame_index = 0;
-            self.probe_history_valid = false;
+            self.make_ssgi_targets(target_demand::demand_size(self.ssgi_enabled, rw, rh));
             let (_, probe_world_cache_offset, probe_world_cache_bytes, _) =
                 probe_storage_buffer_layout(pg_w * pg_h, self.hw_rt_enabled);
             self.probe_header_buffer = self.device.create_buffer(&gpu::BufferDescriptor {
@@ -185,8 +158,10 @@ impl Renderer {
                 mapped_at_creation: false,
             });
             self.probe_world_cache_signature = 0;
-            if !sized(&self.dof_rt_texture, width, height) {
-                let (dof_t, dof_v) = create_dof_rt(&self.device, width, height);
+            // (A target an effect reads is 1x1 while the effect is off: target_demand.rs.)
+            let (dof_w, dof_h) = target_demand::demand_size(self.dof_on(), width, height);
+            if !sized(&self.dof_rt_texture, dof_w, dof_h) {
+                let (dof_t, dof_v) = create_dof_rt(&self.device, dof_w, dof_h);
                 self.dof_rt_texture = dof_t;
                 self.dof_rt_view = dof_v;
             }
@@ -195,21 +170,24 @@ impl Renderer {
             let (vel_t, vel_v) = create_velocity_rt(&self.device, rw, rh);
             self.velocity_rt_texture = vel_t;
             self.velocity_rt_view = vel_v;
-            if !sized(&self.motion_blur_rt_texture, width, height) {
-                let (mb_t, mb_v) = create_dof_rt(&self.device, width, height);
+            let (mb_w, mb_h) = target_demand::demand_size(self.motion_blur_on(), width, height);
+            if !sized(&self.motion_blur_rt_texture, mb_w, mb_h) {
+                let (mb_t, mb_v) = create_dof_rt(&self.device, mb_w, mb_h);
                 self.motion_blur_rt_texture = mb_t;
                 self.motion_blur_rt_view = mb_v;
             }
-            if !sized(&self.sss_rt_texture, width, height) {
-                let (sss_t, sss_v) = create_sss_rt(&self.device, width, height);
+            let (sss_w, sss_h) = target_demand::demand_size(self.sss_on(), width, height);
+            if !sized(&self.sss_rt_texture, sss_w, sss_h) {
+                let (sss_t, sss_v) = create_sss_rt(&self.device, sss_w, sss_h);
                 self.sss_rt_texture = sss_t;
                 self.sss_rt_view = sss_v;
             }
             let (up_t, up_v) = self.create_upscale_rt(width, height);
             self.upscale_rt_texture = up_t;
             self.upscale_rt_view = up_v;
-            if !sized(&self.cas_rt_texture, width, height) {
-                let (cas_t, cas_v) = create_dof_rt(&self.device, width, height);
+            let (cas_w, cas_h) = target_demand::demand_size(self.cas_on(), width, height);
+            if !sized(&self.cas_rt_texture, cas_w, cas_h) {
+                let (cas_t, cas_v) = create_dof_rt(&self.device, cas_w, cas_h);
                 self.cas_rt_texture = cas_t;
                 self.cas_rt_view = cas_v;
             }

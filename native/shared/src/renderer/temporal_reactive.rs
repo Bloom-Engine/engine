@@ -408,15 +408,19 @@ impl Renderer {
             self.froxel.is_some(),
             self.shadow_map.virtual_map.requested(),
         ));
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let shader = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Scene),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_transparent_reactive_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
-            });
-        let layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+            },
+        );
+        let layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("scene_transparent_reactive_pipeline_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -425,10 +429,13 @@ impl Renderer {
                     Some(&self.joint_layout),
                 ],
                 immediate_size: 0,
-            });
+            },
+        );
         let create_pipeline = |label: &'static str, cull_mode: Option<gpu::Face>| {
-            MeshPipelines::lazy(
+            MeshPipelines::skinnable(
                 &self.device,
+                &shader,
+                &layout,
                 &gpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(&layout),
@@ -510,12 +517,16 @@ impl Renderer {
             screen_space_reflections,
             false,
         );
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let shader = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Refractive(false)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_refractive_reactive_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
-            });
+            },
+        );
         #[cfg(fold_scene_inputs)]
         let bind_group_layouts = vec![
             Some(&self.uniform_3d_layout),
@@ -535,16 +546,19 @@ impl Renderer {
                     .unwrap_or(&self.material_system.layouts.scene_inputs),
             ),
         ];
-        let layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("scene_refractive_reactive_pipeline_layout"),
                 bind_group_layouts: &bind_group_layouts,
                 immediate_size: 0,
-            });
+            },
+        );
         let create_pipeline = |label: &'static str, cull_mode: Option<gpu::Face>| {
-            MeshPipelines::lazy(
+            MeshPipelines::skinnable(
                 &self.device,
+                &shader,
+                &layout,
                 &gpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(&layout),
@@ -638,12 +652,16 @@ impl Renderer {
             screen_space_reflections,
             true,
         );
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let shader = cor_pipeline::shader(
+            &self.device,
+            self.material_system
+                .centers_enabled
+                .then_some(cor_pipeline::Vertex::Refractive(true)),
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_refractive_reactive_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
-            });
+            },
+        );
         #[cfg(fold_scene_inputs)]
         let bind_group_layouts = vec![
             Some(&self.uniform_3d_layout),
@@ -663,17 +681,20 @@ impl Renderer {
                     .unwrap_or(&self.material_system.layouts.scene_inputs),
             ),
         ];
-        let layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("scene_refractive_reactive_uv1_pipeline_layout"),
                 bind_group_layouts: &bind_group_layouts,
                 immediate_size: 0,
-            });
+            },
+        );
         let vertex_layouts = [Vertex3D::desc(), secondary_uv_desc()];
         let create_pipeline = |label: &'static str, cull_mode: Option<gpu::Face>| {
-            MeshPipelines::lazy(
+            MeshPipelines::skinnable(
                 &self.device,
+                &shader,
+                &layout,
                 &gpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(&layout),

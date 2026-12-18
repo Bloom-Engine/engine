@@ -137,6 +137,7 @@ impl SceneGraph {
                 }
             };
             out.push(ImportedIridescenceDrawRef {
+                cor: None,
                 uniforms,
                 material,
                 mesh: MeshDrawRef {

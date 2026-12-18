@@ -628,12 +628,13 @@ pub use emissive_strength::{
 
 #[path = "models_gpu_only.rs"]
 mod gpu_only;
-pub use gpu_only::{set_cpu_geometry_kept, warn_gone, GpuOnlyGeometry};
+pub use gpu_only::{cpu_geometry_kept, set_cpu_geometry_kept, warn_gone, GpuOnlyGeometry};
 
 #[path = "models_source_cache.rs"]
 mod source_cache;
-pub(crate) use source_cache::SourceId;
+pub(crate) use source_cache::{dependencies, unchanged, Dependencies, SourceId};
 
+#[derive(Clone)]
 pub struct ModelData {
     /// Ordered drawable placements. Repeated glTF nodes clone the `Arc`, not
     /// the immutable primitive payload, so CPU geometry scales with unique
@@ -738,16 +739,16 @@ pub use texture_cap::{capped_texture_size, max_model_texture_size, set_max_model
 #[cfg(feature = "models3d")]
 #[path = "models_gltf.rs"]
 mod gltf_load;
-#[cfg(feature = "models3d")]
-pub(crate) use gltf_load::decode_image_rgba;
 #[cfg(all(test, feature = "models3d"))]
 pub(crate) use gltf_load::file_tests::{edit_skin_lod_glb, skin_lod_glb};
 #[cfg(feature = "models3d")]
 pub use gltf_load::{
-    flat_corners, load_gltf_animation, load_gltf_animation_file, load_gltf_staged,
+    cook_cor, flat_corners, load_gltf_animation, load_gltf_animation_file, load_gltf_staged,
     load_gltf_staged_from_source_path, load_gltf_staged_referenced,
     material_has_own_specular_or_ior, parse_gltf_document, require_source_geometry_hash,
 };
+#[cfg(feature = "models3d")]
+pub(crate) use gltf_load::{decode_image_rgba, load_referenced_cancel};
 
 pub struct ModelAnimation {
     /// EN-055 — the parsed clip data (skeleton, keyframe tracks, rest
@@ -934,14 +935,13 @@ impl ModelManager {
         self.models.get(handle)
     }
 
-    /// The earlier import of `source_path` (see `load_model_with_textures_from_source_path`),
-    /// if the file is unchanged and its meshes are alive.
-    pub(crate) fn share_source(
+    /// External buffers still need checking on the loader.
+    pub(crate) fn source_candidate(
         &mut self,
         source_path: &std::path::Path,
         id: SourceId,
     ) -> Option<ModelData> {
-        self.source_cache.share_id(source_path, id)
+        self.source_cache.candidate(source_path, id)
     }
 
     /// Remember `model` as the import of `source_path`, for later loads of the file to share.

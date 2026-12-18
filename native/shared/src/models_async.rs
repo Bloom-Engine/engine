@@ -28,7 +28,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use crate::gpu;
-use crate::models::{ModelData, ModelManager, SourceId};
+use crate::models::{dependencies, unchanged, Dependencies, ModelData, ModelManager, SourceId};
 use crate::renderer::shared_textures::{ModelShares, SharedTextureKey};
 use crate::renderer::texture_store::{block_format_supported, build_rgba_mip_chain, RgbaMipChain};
 use crate::renderer::texture_streaming::{prepare_compressed, PreparedCompressed, StreamSource};
@@ -38,8 +38,49 @@ use crate::staging::StagedTexture;
 
 /// Upload bytes a frame by default (`setModelUploadBudget`).
 pub const DEFAULT_UPLOAD_BUDGET: usize = 64 << 20;
-/// Loader threads.
-const THREADS: usize = 2;
+/// Loader threads. One on an Apple TV, where a second import in flight is memory it may not have.
+const THREADS: usize = if cfg!(target_os = "tvos") { 1 } else { 2 };
+
+/// Models read or being built at once (`State::Reading` and `State::Committing`): a model read
+/// holds its whole decoded geometry and its textures until the frames have built it, so loads asked
+/// faster than frames build them pile up. The rest wait their turn (`State::Queued`) without having
+/// read anything. Two on an Apple TV (one built while the next is read), else no limit;
+/// `BLOOM_MODEL_LOADS_AT_ONCE=<n>` sets it anywhere, for measuring.
+fn loads_at_once() -> usize {
+    static AT_ONCE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *AT_ONCE.get_or_init(|| {
+        std::env::var("BLOOM_MODEL_LOADS_AT_ONCE")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+            .map(|n| n.max(1))
+            .unwrap_or(if cfg!(target_os = "tvos") {
+                2
+            } else {
+                usize::MAX
+            })
+    })
+}
+
+/// Models finished (their geometry made GPU buffers, their CPU copies freed) in one frame: one on
+/// an Apple TV, where each frees and allocates a model's geometry at once; elsewhere no limit (`None`).
+const FINISHES_A_FRAME: Option<usize> = if cfg!(target_os = "tvos") {
+    Some(1)
+} else {
+    None
+};
+
+/// What a finished model freed goes back to the system now (Apple's allocator keeps freed
+/// medium-sized blocks for reuse, which counts against an app's memory until the system asks).
+fn give_back_freed() {
+    #[cfg(any(target_os = "tvos", target_os = "ios"))]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: a null zone means every zone; the goal 0 asks for all that can be given.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+}
 
 /// One image of a loading model, as a loader thread left it.
 pub(crate) enum Tex {
@@ -200,6 +241,7 @@ struct Job {
 }
 
 enum Work {
+    Verify(Dependencies),
     /// Read the file and prepare its images. `shared`: textures held now.
     Model {
         shared: Arc<HashSet<SharedTextureKey>>,
@@ -225,6 +267,7 @@ struct Done {
 }
 
 enum Loaded {
+    Verified(Option<Dependencies>),
     /// The file read (as identified when it was opened) and its images. (The model is boxed: it is
     /// large, and it goes on boxed into `State::Committing`.)
     Model(Option<(SourceId, Box<ModelData>, Vec<Tex>)>),
@@ -237,6 +280,10 @@ enum Loaded {
 fn run_job(job: Job) -> Done {
     let handle = job.handle;
     let result = match job.work {
+        Work::Verify(inputs) => Loaded::Verified(
+            (!job.progress.cancelled.load(Ordering::Relaxed) && unchanged(&job.path, &inputs))
+                .then_some(inputs),
+        ),
         Work::Model { shared } => Loaded::Model(
             load_model(
                 &job.path,
@@ -274,7 +321,7 @@ fn load_model(
     }
     // SAFETY: an asset file, not rewritten while one model loads from it.
     let (data, meta) = unsafe { crate::file_map::read_with_metadata(path) }.ok()?;
-    let staged = crate::models::load_gltf_staged_referenced(&data, path)?;
+    let staged = crate::models::load_referenced_cancel(&data, path, &progress.cancelled)?;
     progress
         .images
         .store(staged.textures.len() as u32, Ordering::Relaxed);
@@ -368,6 +415,9 @@ impl Deferred {
 }
 
 enum State {
+    /// Waiting for a load slot. Keep only the fingerprints for a cache check,
+    /// or take the shared-texture snapshot when an ordinary read starts.
+    Queued(Option<Dependencies>),
     /// On a loader thread.
     Reading,
     /// Another load of the same file is under way (`leader`): this one shares
@@ -468,6 +518,7 @@ impl AsyncModels {
             }
         };
         match &pending.state {
+            State::Queued(_) => 0.0,
             State::Reading => read(),
             State::Following { leader } => {
                 self.pending
@@ -640,9 +691,14 @@ impl AsyncModels {
             return 0.0;
         };
         let source = SourceId::of_file(&meta);
-        if let Some(shared) = models.share_source(path, source) {
-            return models.models.alloc(shared);
-        }
+        let verify = if let Some(shared) = models.source_candidate(path, source) {
+            let Some(inputs) = dependencies(&shared) else {
+                return models.models.alloc(shared);
+            };
+            Some(inputs)
+        } else {
+            None
+        };
         if !self.started {
             self.started = true;
             self.loader = Loader::start();
@@ -670,10 +726,7 @@ impl AsyncModels {
         let progress = Arc::new(Progress::default());
         let state = match leader {
             Some(leader) => State::Following { leader },
-            None => {
-                self.submit(bits, path, renderer, &progress, read_model(renderer));
-                State::Reading
-            }
+            None => self.start_or_queue(bits, path, renderer, &progress, verify),
         };
         self.pending.insert(
             bits,
@@ -688,6 +741,53 @@ impl AsyncModels {
         );
         self.order.push_back(bits);
         handle
+    }
+
+    /// Models read or being built now (`loads_at_once`).
+    fn in_flight(&self) -> usize {
+        self.pending
+            .values()
+            .filter(|p| matches!(p.state, State::Reading | State::Committing { .. }))
+            .count()
+    }
+
+    /// Read the model now if there is room for it (`loads_at_once`), else let it wait its turn.
+    fn start_or_queue(
+        &self,
+        bits: u64,
+        path: &Path,
+        renderer: &Renderer,
+        progress: &Arc<Progress>,
+        verify: Option<Dependencies>,
+    ) -> State {
+        if self.in_flight() < loads_at_once() {
+            let work = verify.map_or_else(|| read_model(renderer), Work::Verify);
+            self.submit(bits, path, renderer, progress, work);
+            State::Reading
+        } else {
+            State::Queued(verify)
+        }
+    }
+
+    /// The models that waited their turn, in the order they were asked, while there is room.
+    fn start_queued(&mut self, renderer: &Renderer) {
+        for &bits in &self.order {
+            let pending = &self.pending[&bits];
+            let State::Queued(verify) = &pending.state else {
+                continue;
+            };
+            let state = self.start_or_queue(
+                bits,
+                &pending.path,
+                renderer,
+                &pending.progress,
+                verify.clone(),
+            );
+            if matches!(state, State::Queued(_)) {
+                break;
+            }
+            self.pending.get_mut(&bits).unwrap().state = state;
+        }
     }
 
     fn submit(
@@ -749,8 +849,8 @@ impl AsyncModels {
             return;
         };
         let progress = self.pending[&first].progress.clone();
-        self.submit(first, path, renderer, &progress, read_model(renderer));
-        self.pending.get_mut(&first).unwrap().state = State::Reading;
+        let state = self.start_or_queue(first, path, renderer, &progress, None);
+        self.pending.get_mut(&first).unwrap().state = state;
         for h in rest {
             self.pending.get_mut(h).unwrap().state = State::Following { leader: first };
         }
@@ -798,6 +898,30 @@ impl AsyncModels {
                 continue; // cancelled: what was prepared is dropped
             };
             match done.result {
+                Loaded::Verified(inputs) => {
+                    // Hold only fingerprints across the wait. The last handle may have gone.
+                    let shared = inputs.and_then(|checked| {
+                        models
+                            .source_candidate(&pending.path, pending.source)
+                            .filter(|m| {
+                                dependencies(m).is_some_and(|live| Arc::ptr_eq(&live, &checked))
+                            })
+                    });
+                    if let Some(shared) = shared {
+                        let pending = self.pending.remove(&done.handle).unwrap();
+                        self.order.retain(|&h| h != done.handle);
+                        self.publish(done.handle, pending, shared, models, renderer, scene);
+                    } else {
+                        let (path, progress) = (pending.path.clone(), pending.progress.clone());
+                        self.submit(
+                            done.handle,
+                            &path,
+                            renderer,
+                            &progress,
+                            read_model(renderer),
+                        );
+                    }
+                }
                 Loaded::Model(Some((source, model, textures))) => {
                     pending.source = source;
                     let count = textures.len();
@@ -827,12 +951,14 @@ impl AsyncModels {
             scene.no_attach_waits();
             return;
         }
+        self.start_queued(renderer);
         // the shared-texture calls note what they take for a `loadModel` in
         // progress; none is, so the note is cleared again at the end
         renderer.shared_import_begin();
         let budget = self.budget;
         let mut spent = 0usize;
         let mut made_any = false;
+        let mut finished_now = 0;
         let order: Vec<u64> = self.order.iter().copied().collect();
         'models: for bits in order {
             let Some(pending) = self.pending.get_mut(&bits) else {
@@ -881,33 +1007,55 @@ impl AsyncModels {
                 made_any |= cost > 0;
             }
             self.finish(bits, models, renderer, scene);
+            give_back_freed();
+            finished_now += 1;
+            if FINISHES_A_FRAME.is_some_and(|most| finished_now >= most) {
+                break;
+            }
         }
         renderer.shared_import_end(true);
+        // the room the finished models left
+        self.start_queued(renderer);
     }
 
     fn finish(
         &mut self,
         bits: u64,
         models: &mut ModelManager,
-        renderer: &Renderer,
+        renderer: &mut Renderer,
         scene: &mut SceneGraph,
     ) {
-        let Some(pending) = self.pending.remove(&bits) else {
+        let Some(mut pending) = self.pending.remove(&bits) else {
             return;
         };
         self.order.retain(|&h| h != bits);
-        let State::Committing { model, slots, .. } = pending.state else {
+        let State::Committing { model, slots, .. } =
+            std::mem::replace(&mut pending.state, State::Reading)
+        else {
             return;
         };
         let mut model = *model;
         remap_textures(&mut model, &slots);
         model.release_cpu_geometry(renderer);
         models.remember_source(&pending.path, pending.source, &model);
+        self.publish(bits, pending, model, models, renderer, scene);
+    }
+
+    fn publish(
+        &mut self,
+        bits: u64,
+        pending: Pending,
+        model: ModelData,
+        models: &mut ModelManager,
+        renderer: &mut Renderer,
+        scene: &mut SceneGraph,
+    ) {
+        let inputs = dependencies(&model);
         let handle = f64::from_bits(bits);
         if models.models.fill(handle, model) {
             self.attach_deferred(handle, pending.deferred, models, scene);
         }
-        // the loads of the same file that waited: they share this import
+        // A follower may have arrived after the worker read an older buffer.
         let followers: Vec<u64> = self
             .order
             .iter()
@@ -917,9 +1065,21 @@ impl AsyncModels {
             })
             .collect();
         for follower in followers {
+            if let Some(inputs) = &inputs {
+                let state = self.start_or_queue(
+                    follower,
+                    &pending.path,
+                    renderer,
+                    &self.pending[&follower].progress,
+                    Some(inputs.clone()),
+                );
+                self.pending.get_mut(&follower).unwrap().state = state;
+                continue;
+            }
             let follower_handle = f64::from_bits(follower);
-            let Some(shared) = models.share_source(&pending.path, pending.source) else {
-                break; // (the model just remembered is alive, so it is shared)
+            let Some(shared) = models.get(handle).cloned() else {
+                self.fail(follower, models, renderer);
+                continue;
             };
             let Some(waiting) = self.pending.remove(&follower) else {
                 continue;

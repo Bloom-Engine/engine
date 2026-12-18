@@ -1019,6 +1019,7 @@ impl WorldStream {
                     if let Some(model) = models.get(handle) {
                         renderer.cache_model_data(handle.to_bits(), model);
                     }
+                    let scoped = renderer.begin_material_figure(handle.to_bits());
                     for mesh in 0..mesh_count {
                         if dissolve == 0.0 {
                             renderer.submit_material_draw(
@@ -1038,6 +1039,9 @@ impl WorldStream {
                             );
                         }
                         draws += 1;
+                    }
+                    if scoped {
+                        renderer.end_material_figure(handle.to_bits());
                     }
                 }
             }
@@ -1065,6 +1069,7 @@ impl WorldStream {
         }
         let planes = crate::scene::extract_frustum_planes(&renderer.vp_matrix());
         let eye = renderer.camera_pos();
+        let scoped = renderer.begin_material_tiles(mesh_handle, class, mesh_index);
         // beyond this the class's thinning leaves nothing of a near level
         let reach = self
             .class_lod
@@ -1099,6 +1104,9 @@ impl WorldStream {
                 );
                 draws += 1;
             }
+        }
+        if scoped {
+            renderer.end_material_tiles(mesh_handle);
         }
         draws
     }

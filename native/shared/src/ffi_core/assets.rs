@@ -179,6 +179,51 @@ macro_rules! __bloom_ffi_assets {
             })
         }
 
+        // Rewrite a texture made by bloom_load_texture_rgba8_scratch with the RGBA8 in the mesh
+        // scratch (same size and kind), in place: 1 when written.
+        #[no_mangle]
+        pub extern "C" fn bloom_update_texture_rgba8_scratch(
+            handle: f64,
+            width: f64,
+            height: f64,
+            kind: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_update_texture_rgba8_scratch", move || {
+                let (width, height) = (width as u32, height as u32);
+                let Some(texel_count) = width.checked_mul(height).map(|count| count as usize)
+                else {
+                    return 0.0;
+                };
+                let eng = engine();
+                if width == 0 || height == 0 || eng.models.scratch_u32s().len() < texel_count {
+                    return 0.0;
+                }
+                let mut bytes = Vec::with_capacity(texel_count * 4);
+                for &texel in &eng.models.scratch_u32s()[..texel_count] {
+                    bytes.extend_from_slice(&texel.to_le_bytes());
+                }
+                eng.models.mesh_scratch_reset();
+                let $crate::engine::EngineState {
+                    ref mut textures,
+                    ref mut renderer,
+                    ..
+                } = *eng;
+                let written = textures.update_texture_rgba8(
+                    renderer,
+                    handle,
+                    width,
+                    height,
+                    &bytes,
+                    kind as u32,
+                );
+                if written {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+        }
+
         // Upload RGBA8 supplied through the all-f64 mesh scratch. Each u32 is
         // one little-endian texel: r | g<<8 | b<<16 | a<<24. This keeps raw
         // texture uploads callable from Perry without an unsafe array pointer.

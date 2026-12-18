@@ -96,9 +96,9 @@ pub(super) struct Placed {
 }
 
 struct Pipelines {
-    light: gpu::RenderPipeline,
+    light: LazyRenderPipeline,
     /// Plain, and with the reactive target.
-    hair: [gpu::RenderPipeline; 2],
+    hair: [LazyRenderPipeline; 2],
     layout: gpu::BindGroupLayout,
     places: gpu::Buffer,
 }
@@ -128,6 +128,10 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl StrandLight {
+    pub(super) fn reset_pipelines(&mut self) {
+        self.pipelines = None;
+        self.map = None;
+    }
     pub(super) fn new() -> Self {
         let spacing = std::env::var("BLOOM_STRAND_LIGHT")
             .ok()
@@ -451,7 +455,7 @@ impl Renderer {
                 depth: None,
                 timestamps: profiler.pass_timestamp_writes("strand_light"),
             });
-            pass.set_pipeline(&pipelines.light);
+            let mut active = None;
             pass.set_bind_group(1, &self.lighting_bind_group, &[]);
             pass.set_bind_group(3, &self.joint_bind_group, &[]);
             let mut joint_page = 0;
@@ -464,10 +468,15 @@ impl Renderer {
                     0.0,
                     1.0,
                 );
-                self.bind_joint_page(
+                let cor = self.draw_cor(id);
+                if active != Some(cor.is_some()) {
+                    pass.set_pipeline(pipelines.light.for_skin(cor.is_some()));
+                    active = Some(cor.is_some());
+                }
+                self.bind_skin(
                     &mut pass,
-                    3,
                     self.model_draw_commands[id].joint_offset,
+                    cor,
                     &mut joint_page,
                 );
                 self.draw_strand_mesh(&mut pass, id, 2);
@@ -523,10 +532,15 @@ impl Renderer {
         else {
             return false;
         };
-        pass.set_pipeline(&pipelines.hair[usize::from(reactive)]);
+        let cor = self.draw_cor(id);
+        pass.set_pipeline(pipelines.hair[usize::from(reactive)].for_skin(cor.is_some()));
         pass.set_bind_group(1, &map.group, &[place.slot * PLACE_STRIDE as u32]);
         let page = joint_pages::joint_page_of(self.model_draw_commands[id].joint_offset);
-        pass.set_bind_group(3, self.joint_page_bind_group(page), &[]);
+        pass.set_bind_group(
+            3,
+            cor.unwrap_or_else(|| self.joint_page_bind_group(page)),
+            &[],
+        );
         self.draw_strand_mesh(pass, id, 1);
         true
     }
@@ -629,33 +643,56 @@ impl Renderer {
             self.froxel.is_some(),
             self.shadow_map.virtual_map.requested(),
         );
-        let module = |label, source: String| {
-            device.create_shader_module(gpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: gpu::ShaderSource::Wgsl(source.into()),
-            })
+        let module = |label, source: String, vertex| {
+            cor_pipeline::shader(
+                device,
+                self.material_system.centers_enabled.then_some(vertex),
+                gpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: gpu::ShaderSource::Wgsl(source.into()),
+                },
+            )
         };
-        let light = module("strand_light_shader", light_shader(&scene));
-        let hair = module("strand_hair_shader", hair_shader(SCENE_SHADER));
+        let light = module(
+            "strand_light_shader",
+            light_shader(&scene),
+            cor_pipeline::Vertex::Light,
+        );
+        let hair = module(
+            "strand_hair_shader",
+            hair_shader(SCENE_SHADER),
+            cor_pipeline::Vertex::Hair,
+        );
         let pipeline_layout = |group_1| {
-            device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-                label: Some("strand_light"),
-                bind_group_layouts: &[
-                    Some(&self.uniform_3d_layout),
-                    Some(group_1),
-                    Some(&self.scene_material_layout),
-                    Some(&self.joint_layout),
-                ],
-                immediate_size: 0,
-            })
+            cor_pipeline::layout(
+                device,
+                &gpu::PipelineLayoutDescriptor {
+                    label: Some("strand_light"),
+                    bind_group_layouts: &[
+                        Some(&self.uniform_3d_layout),
+                        Some(group_1),
+                        Some(&self.scene_material_layout),
+                        Some(&self.joint_layout),
+                    ],
+                    immediate_size: 0,
+                },
+            )
         };
         let (light_layout, hair_layout) = (
             pipeline_layout(&self.lighting_layout),
             pipeline_layout(&layout),
         );
-        let pipeline =
-            |label, layout, module, entry, targets: &[Option<gpu::ColorTargetState>], depth| {
-                device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        let pipeline = |label,
+                        layout: &cor_pipeline::Layout,
+                        module: &cor_pipeline::Shader,
+                        entry,
+                        targets: &[Option<gpu::ColorTargetState>],
+                        depth| {
+            let pipeline = LazyRenderPipeline::skinnable(
+                device,
+                module,
+                layout,
+                &gpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(layout),
                     vertex: gpu::VertexState {
@@ -675,8 +712,11 @@ impl Renderer {
                     multisample: gpu::MultisampleState::default(),
                     multiview_mask: None,
                     cache: None,
-                })
-            };
+                },
+            );
+            pipeline.get();
+            pipeline
+        };
         let color = |blend| {
             Some(gpu::ColorTargetState {
                 format: HDR_FORMAT,

@@ -109,6 +109,15 @@ impl Renderer {
     pub(super) fn rebind_skin_profiles(&mut self) {
         let scattering_scale = self.skin_scattering.shader_scale();
         for mesh in self.model_gpu_cache.values_mut().flatten().flatten() {
+            // A figure loaded without its CPU copy (renderer/mod.rs, `keep_cpu_copy`) has no
+            // vertices to weigh a new mask by: it goes without, and the log says so once.
+            if mesh.skin_mask.is_none()
+                && mesh.skin_candidate.is_some()
+                && mesh.cpu_vertices.is_none()
+            {
+                crate::models::warn_gone("a skin profile registered after its figures loaded");
+                continue;
+            }
             mesh.skin_mask = self.skin_profiles.bind(
                 &self.device,
                 &self.queue,
@@ -127,6 +136,13 @@ impl Renderer {
     pub(super) fn rebuild_skin_scattering_pipelines(&mut self) {
         if self.skin_profiles.scattering_pipelines.is_some() {
             self.skin_profiles.scattering_pipelines = Some(self.create_skin_pipelines(true));
+        }
+    }
+
+    pub(super) fn refresh_skin_profiles(&mut self) {
+        if self.skin_profiles.pipelines.is_some() {
+            self.skin_profiles.pipelines = Some(self.create_skin_pipelines(false));
+            self.rebuild_skin_scattering_pipelines();
         }
     }
 
@@ -155,9 +171,9 @@ impl Renderer {
         } else {
             source
         };
-        let layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("skin_material_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -166,19 +182,24 @@ impl Renderer {
                     Some(&self.joint_layout),
                 ],
                 immediate_size: 0,
-            });
+            },
+        );
         [false, true].map(|prepassed| {
             let code = if prepassed {
                 layered_pbr_scene::strip_prepassed_discard(&source)
             } else {
                 source.clone()
             };
-            let shader = self
-                .device
-                .create_shader_module(gpu::ShaderModuleDescriptor {
+            let shader = cor_pipeline::shader(
+                &self.device,
+                self.material_system
+                    .centers_enabled
+                    .then_some(cor_pipeline::Vertex::Skin),
+                gpu::ShaderModuleDescriptor {
                     label: Some("skin_material_shader"),
                     source: gpu::ShaderSource::Wgsl(code.into()),
-                });
+                },
+            );
             layered_pbr_scene::opaque_material_pipeline(
                 &self.device,
                 &layout,
@@ -216,9 +237,9 @@ impl Renderer {
             self.shadow_map.virtual_map.requested(),
         );
         let source = crate::character_shadows::scene_shader(&base);
-        let layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("character_tile_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -227,7 +248,8 @@ impl Renderer {
                     Some(&self.joint_layout),
                 ],
                 immediate_size: 0,
-            });
+            },
+        );
         self.character_tile_pipelines = Some([false, true].map(|prepassed| {
             let code = if prepassed {
                 layered_pbr_scene::strip_prepassed_discard(&source)
@@ -236,12 +258,16 @@ impl Renderer {
             } else {
                 source.clone()
             };
-            let shader = self
-                .device
-                .create_shader_module(gpu::ShaderModuleDescriptor {
+            let shader = cor_pipeline::shader(
+                &self.device,
+                self.material_system
+                    .centers_enabled
+                    .then_some(cor_pipeline::Vertex::Scene),
+                gpu::ShaderModuleDescriptor {
                     label: Some("character_tile_shader"),
                     source: gpu::ShaderSource::Wgsl(code.into()),
-                });
+                },
+            );
             layered_pbr_scene::opaque_material_pipeline(
                 &self.device,
                 &layout,
@@ -275,7 +301,7 @@ fn replace_once(source: &str, from: &str, to: &str) -> String {
 /// non-uniform scale that length depends on the normal's direction, which is
 /// accepted for characters) and
 /// the profile's direct BRDF in place of the ordinary one.
-fn skin_shader_source(base: &str) -> String {
+pub(super) fn skin_shader_source(base: &str) -> String {
     const EDITS: [(&str, &str); 6] = [
         ("struct VertexInputScene {", "struct VertexInputScene {\n    @location(7) skin_weight: vec2<f32>,"),
         ("struct VertexOutputScene {", "struct VertexOutputScene {\n    @location(7) skin_weight: vec2<f32>,"),

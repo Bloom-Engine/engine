@@ -11,7 +11,7 @@ pub(super) type Box3 = ([f32; 3], [f32; 3]);
 pub(super) fn rest_bounds(
     mesh: &crate::models::MeshData,
     skinned: bool,
-) -> (Box3, Vec<Box3>, Box3) {
+) -> (Box3, Vec<Box3>, Box3, Vec<super::bounds::CenterBox>) {
     let empty = ([1.0; 3], [-1.0; 3]);
     let mut rest = if mesh.vertices.is_empty() {
         empty
@@ -19,7 +19,11 @@ pub(super) fn rest_bounds(
         mesh.vertices.bounds()
     };
     if !skinned {
-        return (rest, Vec::new(), empty);
+        return (rest, Vec::new(), empty, Vec::new());
+    }
+    // Only rigid meshes can release their positions.
+    if mesh.gpu_only().is_some() {
+        return (rest, Vec::new(), rest, Vec::new());
     }
     let (mut joints, mut rigid) = super::bounds::skinned_joint_bounds(&mesh.vertices);
     if let Some(targets) = mesh
@@ -33,7 +37,35 @@ pub(super) fn rest_bounds(
         }
         targets.grow_bounds(&mut rigid.0, &mut rigid.1);
     }
-    (rest, joints, rigid)
+    (rest, joints, rigid, super::bounds::center_bounds(mesh))
+}
+
+/// Whether the renderer keeps a CPU copy of a mesh's bind pose (`GpuMesh::cpu_vertices`): for a
+/// skinned mesh, unless the device has no ray queries (no ray scene reads it), the mesh isn't morphed
+/// (the morph base) and the game keeps no CPU geometry (`setModelCpuGeometry(false)`, which also
+/// says no skin profile comes after the load).
+#[cfg(feature = "models3d")]
+pub(super) fn keeps_cpu_copy(skinned: bool, ray_queries: bool, morphed: bool, kept: bool) -> bool {
+    skinned && (ray_queries || morphed || kept)
+}
+
+#[cfg(all(test, feature = "models3d"))]
+#[test]
+fn a_figure_drops_its_cpu_copy_only_without_rays_morphs_or_kept_geometry() {
+    assert!(!keeps_cpu_copy(false, true, true, true), "static: never");
+    assert!(
+        keeps_cpu_copy(true, false, false, true),
+        "the default keeps it"
+    );
+    assert!(
+        keeps_cpu_copy(true, true, false, false),
+        "the ray scene reads it"
+    );
+    assert!(
+        keeps_cpu_copy(true, false, true, false),
+        "the morph base reads it"
+    );
+    assert!(!keeps_cpu_copy(true, false, false, false));
 }
 
 impl Renderer {
@@ -104,7 +136,7 @@ impl Renderer {
             self.model_refractive.insert(handle_bits);
         }
 
-        let gpu_meshes = self.upload_placements(meshes, mesh_transforms, is_skinned);
+        let gpu_meshes = self.upload_placements(handle_bits, meshes, mesh_transforms, is_skinned);
         self.model_gpu_cache.insert(handle_bits, Some(gpu_meshes));
         self.register_model_morphs(handle_bits, meshes);
     }
@@ -148,21 +180,63 @@ impl Renderer {
         let mut lod = CachedLod::new(&model.skin_lod, self.skin_lod.first);
         let mut meshes = Vec::new();
         let mut transforms = Vec::new();
+        let mut skipped_centers = false;
         for index in indices {
             let mesh = model.meshes[index].as_ref();
             if lod.include(index, model.skin_lod.placements[index], mesh) {
                 meshes.push(mesh);
                 transforms.push(model.mesh_transform(index));
+            } else {
+                skipped_centers |= mesh.vertices.cor.is_some();
             }
         }
         if meshes.is_empty() {
             return false;
         }
-        self.upload_model_meshes(handle, &meshes, &transforms, true);
+        // Keep one pose per figure even when only linear levels are resident.
+        if skipped_centers {
+            self.cor
+                .get_or_insert_with(Default::default)
+                .models
+                .insert(handle);
+        }
         self.skin_lod
             .models
             .insert(handle, std::sync::Arc::new(lod));
+        self.upload_model_meshes(handle, &meshes, &transforms, true);
         true
+    }
+
+    /// GPU vertex bytes of the skinned models' meshes (every skin level uploaded), and of those the
+    /// meshes drawn only at the finest level: what `set_skin_lod_first(1)` would leave out
+    /// (`BLOOM_MEM_STATS`, app_services/memory_figures.rs).
+    pub fn skinned_vertex_bytes(&self) -> (u64, u64) {
+        let (mut all, mut finest) = (0u64, 0u64);
+        for (handle, meshes) in &self.model_gpu_cache {
+            let Some(meshes) = meshes else {
+                continue;
+            };
+            if !self.model_skinned.contains(handle) {
+                continue;
+            }
+            let lod = self.skin_lod.models.get(handle);
+            for (index, mesh) in meshes.iter().enumerate() {
+                let bytes = match &mesh.geometry {
+                    super::gpu_driven::MeshGeometry::Shared(slice) => slice.vertex_size,
+                    super::gpu_driven::MeshGeometry::Dedicated { vertex, .. } => vertex.size(),
+                };
+                all += bytes;
+                if lod.is_some_and(|lod| lod.only_finest(index)) {
+                    finest += bytes;
+                }
+            }
+        }
+        (all, finest)
+    }
+
+    /// Streamed textures' resident bytes and their floor (`TextureStreaming::resident_bytes`).
+    pub fn streamed_texture_bytes(&self) -> (u64, u64) {
+        self.texture_streaming.resident_bytes()
     }
 
     /// The ray scene owns expanded copies in addition to the model's compact vertices.

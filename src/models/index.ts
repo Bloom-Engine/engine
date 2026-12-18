@@ -72,6 +72,7 @@ declare function bloom_set_material_casts_shadow(material: number, cascades: num
 declare function bloom_set_material_foliage(material: number, transR: number, transG: number, transB: number, transAmount: number, wrapFactor: number): number;
 declare function bloom_compile_material_from_file(path: number, bucketKind: number): number;
 declare function bloom_set_material_params_scratch(handle: number, paramCount: number): number;
+declare function bloom_material_figure(handle: number, begin: number): void;
 declare function bloom_draw_material(material: number, meshHandle: number, meshIdx: number, x: number, y: number, z: number, scale: number, r: number, g: number, b: number, a: number): void;
 declare function bloom_load_model_animation(path: number): number;
 declare function bloom_instantiate_animation(src: number): number;
@@ -194,8 +195,10 @@ export function prefetchModel(path: string): boolean {
  * (scenePick, scenePickAll), the path tracer, cutting a box out of a node, and on a device without ray queries the
  * bounced light (SSGI): no light bounces off such a mesh there, so leave the copies where a game has that on. With ray
  * queries, or with bounced light off, the picture is the same. Such meshes are also drawn one by one, not in the GPU's own batches, where a device
- * has those. Skinned and morphed meshes, cooked scenes and streamed worlds keep theirs. False on the web, which
- * ignores it.
+ * has those. Skinned and morphed meshes, cooked scenes and streamed worlds keep theirs. On a device without ray
+ * queries (an Apple TV, most phones) the renderer's own copy of each skinned mesh that isn't morphed goes too, about
+ * 100 bytes a vertex of every figure: register skin profiles (setSkinMaterialProfile) before loading the figures
+ * there, as one registered later doesn't reach them (the log says so). False on the web, which ignores it.
  */
 export function setModelCpuGeometry(keep: boolean): boolean {
   return bloom_set_model_cpu_geometry(keep ? 1 : 0) !== 0;
@@ -546,6 +549,12 @@ export function loadShader(wgslSource: string): number {
 /// `native/shared/shaders/material_abi.wgsl`. Source may `#include`
 /// the header and common helpers. Returns a handle (>0 on success, 0
 /// on compile failure — errors log to stderr).
+///
+/// For CoR, pass `vertex.position` directly to `world_position_from_skinned`.
+/// Materials compiled before the renderer caches its first CoR mesh receive
+/// posed positions and an identity palette. If the shader changes the bind
+/// position first or reads the palette directly, compile it after the first
+/// `beginMaterialFigure(model)` with a loaded CoR model.
 export function compileMaterial(wgslSource: string): number {
   return bloom_compile_material(wgslSource as any);
 }
@@ -721,6 +730,8 @@ export function createInstanceBufferLod(
 /// instance buffer is bound at vertex slot 1 and the engine emits a
 /// single draw_indexed call. Per-draw model/MVP are identity / current
 /// camera VP — per-instance pos/rot_y/scale dominate from the buffer.
+/// Use beginMaterialFigure and endMaterialFigure around all the primitives
+/// of one animated batch. Every instance in that batch shares its pose.
 export function drawMeshWithMaterialInstanced(
   material: number, mesh: Model, meshIdx: number,
   instanceBuffer: number, instanceCount: number,
@@ -1121,12 +1132,36 @@ export function loadMaterial(desc: MaterialDesc): number {
   return handle;
 }
 
+/**
+ * Share one queued pose and its morph weights across a CoR figure's draws. Use one scope per
+ * figure even at identical transforms. A skinned drawModel call or the first weighted primitive
+ * calling `world_position_from_skinned` takes the pose. Mix materials, repeat or reorder primitives,
+ * or draw instanced or tiled batches. All instances share the pose. Close the scope this frame
+ * before opening another for this model. Ordinary models ignore scopes and leave the queue alone.
+ *
+ *     beginMaterialFigure(hero);
+ *     drawMeshWithMaterial(body, hero, position, scale, tint, 0);
+ *     drawMeshWithMaterial(coat, hero, position, scale, tint, 1);
+ *     endMaterialFigure(hero);
+ */
+export function beginMaterialFigure(mesh: Model): void {
+  bloom_material_figure(mesh.handle, 1);
+}
+
+/// Close this figure before drawing the next one with the same model.
+export function endMaterialFigure(mesh: Model): void {
+  bloom_material_figure(mesh.handle, 0);
+}
+
 /// Draw a mesh with a material. `mesh` must be a Model created via
 /// `createMesh` or `loadModel`. Transform is a position + uniform
 /// scale; tint is an RGBA color multiplied into PerDraw.model_tint.
 /// `meshIdx` selects which primitive of a multi-mesh GLB to draw —
-/// default 0 for single-mesh models. Loop 0..mesh.meshCount when
-/// rendering a multi-primitive GLB through a custom material.
+/// default 0 for single-mesh models. Use drawModelWithMaterial for one
+/// material or beginMaterialFigure and endMaterialFigure for several.
+/// Outside a scope, increasing indices at the same placement or in the
+/// same instance buffer or tile class share a pose. Restarting the indices
+/// starts a figure.
 export function drawMeshWithMaterial(
   material: number, mesh: Model,
   position: Vec3, scale: number, tint: Color,

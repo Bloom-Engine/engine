@@ -156,6 +156,9 @@
 #[no_mangle] pub extern "C" fn bloom_load_texture_rgba8_scratch(_p0: f64, _p1: f64, _p2: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_update_texture_rgba8_scratch(_p0: f64, _p1: f64, _p2: f64, _p3: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_load_image(_p0: i64) -> f64 {
     0.0
 }
@@ -296,6 +299,7 @@
 #[no_mangle] pub extern "C" fn bloom_clear_all_post_passes() -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_material_figure(_handle: f64, _begin: f64) {}
 #[no_mangle] pub extern "C" fn bloom_draw_material(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64, _p7: f64, _p8: f64, _p9: f64, _p10: f64) {
 }
 #[no_mangle] pub extern "C" fn bloom_prefetch_model(_p0: i64) -> f64 { 0.0 }
@@ -673,6 +677,9 @@
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_set_ray_skin_turns(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_skin_cor_min_pixels_per_metre(_p0: f64) -> f64 {
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_set_skin_lod_bias(_p0: f64) -> f64 {
@@ -1595,3 +1602,8 @@
 #[no_mangle] pub extern "C" fn bloom_ws_load(_p0: i64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_text_line_breaks(_text: i64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_text_line_break_at(_index: f64) -> f64 { -1.0 }
+#[no_mangle] pub extern "C" fn bloom_text_line_break_mandatory(_index: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_draw_text_wrapped(_font: f64, _text: i64, _x: f64, _y: f64, _size: f64, _spacing: f64, _max_width: f64, _line_height: f64, _r: f64, _g: f64, _b: f64, _a: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_measure_text_wrapped(_font: f64, _text: i64, _size: f64, _spacing: f64, _max_width: f64) -> f64 { 0.0 }

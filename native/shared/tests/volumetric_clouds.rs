@@ -312,6 +312,10 @@ fn a_sunlit_cloud_top_is_as_bright_as_a_white_surface() {
     eng.renderer.set_cloud_shadows(0.0, 1500.0, 0.0006, 0.0);
     eng.renderer
         .set_volumetric_clouds(true, 1500.0, 2700.0, 1.0, 0.04);
+    // A low, fixed exposure: both surfaces well below the tonemapper's shoulder, where it is near
+    // linear (compared near white, twice the light read as the same 8-bit value).
+    eng.renderer.set_auto_exposure(false);
+    eng.renderer.set_manual_exposure(0.12);
     let shot = |eng: &mut EngineState, s: bool| {
         eng.begin_frame();
         let r = &mut eng.renderer;
@@ -339,10 +343,18 @@ fn a_sunlit_cloud_top_is_as_bright_as_a_white_surface() {
     }
     let pic = shot(&mut eng, true).unwrap();
     keep("clouds_top.png", &pic);
-    // BGRA; luminance of a pixel
+    // BGRA, sRGB; linear luminance of a pixel
+    let lin = |v: u8| {
+        let c = v as f64 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
     let lum = |x: u32, y: u32| {
         let i = ((y * W + x) * 4) as usize;
-        0.0722 * pic[i] as f64 + 0.7152 * pic[i + 1] as f64 + 0.2126 * pic[i + 2] as f64
+        0.0722 * lin(pic[i]) + 0.7152 * lin(pic[i + 1]) + 0.2126 * lin(pic[i + 2])
     };
     let mean = |x0: u32, x1: u32, y0: u32, y1: u32| {
         let mut s = 0.0;
@@ -367,12 +379,52 @@ fn a_sunlit_cloud_top_is_as_bright_as_a_white_surface() {
         .flat_map(|x| (H / 2..H - 8).step_by(4).map(move |y| (x, y)))
         .map(|(x, y)| mean(x, x + 8, y, y + 8))
         .fold(0.0f64, f64::max);
-    eprintln!(
-        "cloud top {cloud:.0} against the white block {block:.0}: {:.2}",
-        cloud / block
+    let ratio = cloud / block;
+    eprintln!("cloud top {cloud:.4} against the white block {block:.4} (linear): {ratio:.2}");
+    assert!(
+        block < 0.5,
+        "the block is near the tonemapper's shoulder ({block:.3}): lower the exposure"
     );
     assert!(
-        cloud > 0.75 * block,
-        "a sunlit cloud top ({cloud:.0}) is darker than three quarters of a white surface ({block:.0})"
+        (0.7..1.4).contains(&ratio),
+        "a sunlit cloud top is {ratio:.2} times as bright as a white surface (0.7 to 1.4 wanted)"
     );
+}
+
+/// Diagnostic, run by name: the deck from beside it at its own height, the sun from the left, at a
+/// low fixed exposure, kept with BLOOM_KEEP_CLOUDS (clouds_side.png).
+#[test]
+#[ignore]
+fn cloud_side_picture() {
+    let Some(mut eng) = engine() else {
+        return;
+    };
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(-0.8, 0.45, 0.0, 1.0);
+    eng.renderer.set_cloud_shadows(0.0, 1500.0, 0.0006, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 1500.0, 2700.0, 0.4, 0.04);
+    eng.renderer.set_auto_exposure(false);
+    eng.renderer.set_manual_exposure(0.15);
+    if let Some(v) = std::env::var_os("CLOUD_SIDE_AMBIENT") {
+        let a: f32 = v.to_str().unwrap().parse().unwrap();
+        eng.renderer.set_volumetric_cloud_light(a, 1.0, 30000.0);
+    }
+    let mut pic = None;
+    for f in 0..40 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(
+            0.0, 1900.0, 0.0, 0.0, 2000.0, -1000.0, 0.0, 1.0, 0.0, 60.0, 0.0,
+        );
+        r.set_directional_light(-0.8, 0.45, 0.0, 255.0, 250.0, 240.0, 3.0);
+        r.set_ambient_light(150.0, 180.0, 230.0, 0.3);
+        r.screenshot_requested = f == 39;
+        eng.end_frame();
+        if f == 39 {
+            pic = eng.renderer.screenshot_data.take();
+        }
+    }
+    keep("clouds_side.png", &pic.expect("no screenshot").2);
 }

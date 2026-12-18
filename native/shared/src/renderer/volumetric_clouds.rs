@@ -195,7 +195,10 @@ fn density_at(pos: vec3<f32>, cov: f32, fine: bool) -> f32 {
     let drift = cloud_drift(p.wind.xy, p.wind.w, p.deck.w);
     let q = pos - vec3<f32>(drift.x, 0.0, drift.y);
     let n = textureSampleLevel(noise_tex, noise_samp, q * p.shape.y, 0.0).r;
-    var s = remap(n, 1.0 - c, 1.0) * c;
+    // The cover decides where there is cloud, not how thin it is: inside, a cumulus is as dense
+    // as any (it was scaled by the cover, so at 0.4 every cloud was a mist the sun lit through:
+    // no shadow side, no dark base, soft edges).
+    var s = remap(n, 1.0 - c, 1.0);
     if (fine && s > 0.0) {
         let d4 = textureSampleLevel(noise_tex, noise_samp, q * p.shape.z, 0.0);
         let detail = d4.g * 0.625 + d4.b * 0.25 + d4.a * 0.125;
@@ -203,7 +206,10 @@ fn density_at(pos: vec3<f32>, cov: f32, fine: bool) -> f32 {
         let erode = mix(detail, 1.0 - detail, clamp(h * 4.0, 0.0, 1.0));
         s = remap(s, erode * p.shape.w, 1.0);
     }
-    return s * p.slab.z;
+    // A cumulus' edge is sharp: full density within a short way of its skin. (Over 0 to 0.3 of
+    // the remapped noise, most of a cloud's inside stayed a fraction of the density: optical
+    // depths of 1 to 3 across a whole cloud, lit through, flat.)
+    return smoothstep(0.0, 0.06, s) * p.slab.z;
 }
 
 fn hg(cos_t: f32, g: f32) -> f32 {
@@ -218,20 +224,21 @@ fn sun_depth(pos: vec3<f32>, cov: f32) -> f32 {
     let thick = p.slab.y - p.slab.x;
     var od = 0.0;
     var t = 0.0;
-    // From 8 m, growing 2.5 times a step (8 to 780 m, 1.3 km in all): the first step decides how
-    // bright the sunlit skin of a cloud is (a long one, 3 % of the layer, put every sample a few
-    // optical depths deep and the sun never reached the clouds), the reach whether a cloud's far
-    // side lies in its own shadow (half a kilometre, less than a cumulus is wide, left every side
-    // sunlit and the clouds flat).
+    // From 8 m, doubling (8 to 256 m, half a kilometre in all): the first step decides how bright
+    // the sunlit skin of a cloud is (a long one, 3 % of the layer, put every sample a few optical
+    // depths deep and the sun never reached the clouds). Longer reaches, with one sample standing
+    // for hundreds of metres, found some neighbouring cloud from nearly every point and put every
+    // cloud in full shadow.
     var dt = 8.0;
     for (var i = 0; i < 6; i = i + 1) {
         let s = pos + p.sun_dir.xyz * (t + dt * 0.5);
         od += density_at(s, cov, false) * dt;
         t += dt;
-        dt *= 2.5;
+        dt *= 2.0;
     }
     return od;
 }
+
 
 // Sun light scattered toward the eye at a point `od` deep toward the sun, `sigma` its extinction.
 // Two parts:
@@ -240,14 +247,15 @@ fn sun_depth(pos: vec3<f32>, cov: f32) -> f32 {
 //   thick cloud's sunlit side is about as bright as a white wall and its far side still gets light
 //   through. Diffused light falls off with depth as the two-stream model gives it,
 //   1 / (1 + 0.75 (1 - g) od) with g 0.85, not exponentially, and scatters about evenly. Its
-//   strength (4.6 times an isotropic single scatter) makes a semi-infinite cloud reflect 0.8 of
-//   the sun (tests/volumetric_clouds.rs, the white-surface test); thin wisps, where light leaves
-//   after a scatter or two, get less of it.
+//   strength, 10 times an isotropic single scatter in a dense cloud, is measured, not derived:
+//   it makes a thick cloud's sunlit top reflect 0.9 as much as a white surface (0.8) in the same
+//   sun, compared in linear light (tests/volumetric_clouds.rs, the white-surface test; a cumulus
+//   reflects 0.7 to 0.9). Thin wisps, where light leaves after a scatter or two, get less of it.
 fn sun_scatter(od: f32, cos_t: f32, sigma: f32) -> f32 {
     let phase = mix(hg(cos_t, 0.75), hg(cos_t, -0.25), 0.3);
     let single = exp(-od) * phase;
     let thick = 1.0 - exp(-sigma * 120.0);
-    let many = (1.0 + 3.6 * thick) * 0.0795775 / (1.0 + 0.1125 * od);
+    let many = (1.0 + 9.0 * thick) * 0.0795775 / (1.0 + 0.1125 * od);
     return single + many;
 }
 
@@ -370,32 +378,59 @@ fn march_pixel(px: vec2<u32>) {
     var depth_sum = 0.0;
     var weight_sum = 0.0;
     if (t1 > t0) {
-        // More steps for the long, grazing rays toward the horizon.
-        let steps = i32(mix(32.0, 64.0, 1.0 - abs(dir.y)));
-        let dt = (t1 - t0) / f32(steps);
+        // Adaptive: long steps through clear air (the slab over its length in 48 to 96 steps,
+        // hundreds of metres toward the horizon), and on meeting cloud one long step back and on
+        // in short ones (a tenth, 12 to 60 m) until well past it. With long steps only, the first
+        // sample in a cloud lay hundreds of metres inside: its sunlit skin was never seen, and
+        // every cloud was the even grey of its depths, soft at the edge.
+        let coarse = (t1 - t0) / mix(48.0, 96.0, 1.0 - abs(dir.y));
+        let fine = clamp(coarse * 0.1, 12.0, 60.0);
         let jitter = fract(ign(vec2<f32>(gid.xy)) + p.misc.x * 0.61803399);
         let cos_t = dot(dir, p.sun_dir.xyz);
         // The sky's light from above and the ground's from below (radiance: irradiance / pi).
         let sky_up = textureSampleLevel(sky_irradiance, lin_samp, vec2<f32>(0.25, 0.02), 0.0).rgb;
         let sky_down = textureSampleLevel(sky_irradiance, lin_samp, vec2<f32>(0.25, 0.98), 0.0).rgb;
-        for (var i = 0; i < steps; i = i + 1) {
-            let t = t0 + (f32(i) + jitter) * dt;
+        var t = t0 + jitter * coarse;
+        // Short steps left before going back to long ones (refreshed in cloud).
+        var close = 0;
+        for (var i = 0; i < 256; i = i + 1) {
+            if (t >= t1) {
+                break;
+            }
             let pos = cam + dir * t;
             let cov = cover_at(pos.xz);
-            if (cov <= 0.0) {
-                continue;
+            var sigma = 0.0;
+            if (cov > 0.0) {
+                sigma = density_at(pos, cov, true);
             }
-            let sigma = density_at(pos, cov, true);
             if (sigma <= 0.0) {
+                if (close > 0) {
+                    close -= 1;
+                }
+                t += select(coarse, fine, close > 0);
                 continue;
             }
+            if (close == 0) {
+                // Into cloud on a long step: back to where that step began, on in short ones.
+                close = 12;
+                t = max(t - coarse, t0) + fine * jitter;
+                continue;
+            }
+            close = 12;
+            let dt = fine;
             let h = clamp((pos.y - base) / max(top - base, 1.0), 0.0, 1.0);
             // Ambient: the sky's own irradiance (the scene's environment), more of it toward the top,
             // the ground's below, and the game's ambient.
-            var src = (mix(sky_down, sky_up, h) * p.lin.z / 3.14159265 + p.ambient.rgb)
-                * mix(0.5, 1.0, h);
+            // The sky's light enters a cloud as the sun's does and fades with depth the same way:
+            // the optical depth toward the sun stands in for the way out toward the sky above
+            // (both lead up and out of the cloud). Without it every point inside got the whole
+            // sky, and a cloud's base and shaded side were as bright as its top.
+            let od_sun = sun_depth(pos, cov);
+            let sky_seen = 1.0 / (1.0 + 0.1125 * od_sun);
+            var src = (sky_up * sky_seen * h + sky_down * (1.0 - h)) * p.lin.z / 3.14159265
+                + p.ambient.rgb * mix(0.5, 1.0, h);
             if (p.sun_dir.w > 0.0) {
-                src += p.sun_color.rgb * sun_scatter(sun_depth(pos, cov), cos_t, sigma);
+                src += p.sun_color.rgb * sun_scatter(od_sun, cos_t, sigma);
             }
             let step_t = exp(-sigma * dt);
             let absorbed = trans * (1.0 - step_t);
@@ -406,6 +441,7 @@ fn march_pixel(px: vec2<u32>) {
             if (trans < 0.01) {
                 break;
             }
+            t += fine;
         }
         // Far clouds fade into the haze rather than ending at the range.
         let fade = 1.0 - smoothstep(p.slab.w * 0.5, p.slab.w, t0);

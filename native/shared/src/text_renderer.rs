@@ -426,6 +426,45 @@ impl TextRenderer {
         width as f64
     }
 
+    /// `text`'s lines wrapped to `max_width` (text_wrap.rs), as measured in font `font_idx`.
+    pub fn wrap_text(
+        &mut self,
+        font_idx: usize,
+        text: &str,
+        size: u32,
+        spacing: f32,
+        max_width: f32,
+    ) -> Vec<std::ops::Range<usize>> {
+        crate::text_wrap::wrap(text, max_width, spacing, |piece| {
+            self.measure_text_ex(font_idx, piece, size, spacing) as f32
+        })
+    }
+
+    /// `text` wrapped to `max_width`, a line every `line_height` down from `y`; returns how many
+    /// lines.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_wrapped(
+        &mut self,
+        renderer: &mut Renderer,
+        font_idx: usize,
+        text: &str,
+        (x, y): (f64, f64),
+        size: u32,
+        spacing: f32,
+        (max_width, line_height): (f32, f64),
+        (r, g, b, a): (f64, f64, f64, f64),
+    ) -> usize {
+        let lines = self.wrap_text(font_idx, text, size, spacing, max_width);
+        for (n, line) in lines.iter().enumerate() {
+            let line_y = y + n as f64 * line_height;
+            let line = &text[line.clone()];
+            self.draw_text_ex(
+                renderer, font_idx, line, x, line_y, size, spacing, r, g, b, a,
+            );
+        }
+        lines.len()
+    }
+
     pub fn draw_text(
         &mut self,
         renderer: &mut Renderer,

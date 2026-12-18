@@ -9,7 +9,10 @@
 //! reduced levels and cached models (`drawModel`) all draw from that one pair of buffers.
 //!
 //! It stays as it was for skinned and morphed meshes (they are read on the CPU), meshes a game makes
-//! itself, the tiles of a streamed world, cooked scenes, and on the web.
+//! itself, the tiles of a streamed world, cooked scenes, and on the web. On a device without ray
+//! queries the renderer also leaves out its own bind-pose copy of each skinned mesh that is not
+//! morphed, which only the ray scene and a skin profile registered later read
+//! (renderer/mod.rs, `keep_cpu_copy`).
 
 use super::{MeshData, ModelData};
 use crate::gpu::{self, util::DeviceExt, BufferUsages};
@@ -23,6 +26,11 @@ static KEPT: AtomicBool = AtomicBool::new(true);
 /// Whether models loaded from now on keep their static geometry on the CPU (the default).
 pub fn set_cpu_geometry_kept(kept: bool) {
     KEPT.store(kept, Relaxed);
+}
+
+/// Whether models loaded now keep their geometry on the CPU (`set_cpu_geometry_kept`).
+pub fn cpu_geometry_kept() -> bool {
+    KEPT.load(Relaxed)
 }
 
 /// The buffers of a static mesh, and what is asked of its vertices without reading them.
@@ -53,6 +61,10 @@ impl MeshData {
 
     /// Whether `release` would take the mesh's CPU geometry.
     pub(crate) fn releasable(&self) -> bool {
+        #[cfg(feature = "models3d")]
+        if self.vertices.cor.is_some() {
+            return false;
+        }
         !KEPT.load(Relaxed)
             && self.gpu_only().is_none()
             && !self.vertices.is_empty()
@@ -67,6 +79,10 @@ impl MeshData {
         if !self.releasable() {
             return;
         }
+        self.upload_rigid(renderer);
+    }
+
+    pub(crate) fn upload_rigid(&mut self, renderer: &Renderer) {
         let (device, queue) = (&renderer.device, &renderer.queue);
         crate::upload_gate::relieve(device, queue);
         // Every use a scene node's own buffers have (`SceneGraph::prepare`).
@@ -92,7 +108,9 @@ impl MeshData {
             color_sum: self.vertices.color_sum(),
             uv_density: crate::renderer::texture_streaming::uv_density(&whole, &self.indices),
         };
+        let external = self.vertices.external_buffers.take();
         self.vertices = super::VertexStore::on_gpu(Arc::new(geometry));
+        self.vertices.external_buffers = external;
         self.indices = Vec::new();
     }
 }
