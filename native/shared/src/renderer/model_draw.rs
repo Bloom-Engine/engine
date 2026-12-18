@@ -56,16 +56,17 @@ impl Renderer {
     /// bounds (`GpuMesh::joint_bounds`), padded for the wind's sway, or None
     /// when a mesh names a joint past the model's palette (the rest-box union
     /// is used then). The palette is `frame_joint_data[jstart..]`.
-    fn skinned_bounds(
+    pub(super) fn skinned_bounds(
         &self,
         handle_bits: u64,
         model_matrix: &[[f32; 4]; 4],
-        jstart: usize,
+        range: std::ops::Range<usize>,
+        flagged: bool,
         selection: &skin_lod::Selection,
     ) -> Option<([f32; 3], [f32; 3])> {
         const SWAY_PAD: f32 = 0.1;
         let meshes = self.model_gpu_cache.get(&handle_bits)?.as_ref()?;
-        let palette = &self.frame_joint_data[jstart..];
+        let palette = &self.frame_joint_data[range];
         let mut lo = [f32::MAX; 3];
         let mut hi = [f32::MIN; 3];
         let mut grow = |(m0, m1): ([f32; 3], [f32; 3])| {
@@ -74,16 +75,21 @@ impl Renderer {
                 hi[a] = hi[a].max(m1[a]);
             }
         };
-        for ((lo, hi), joints, rigid) in selection.base_bounds(meshes) {
+        for ((lo, hi), joints, rigid, centers) in selection.base_bounds(meshes) {
             if lo[0] > hi[0] {
                 continue;
             }
-            if joints.is_empty() || joints.len() > palette.len() {
+            if (joints.is_empty() && !flagged) || joints.len() > palette.len() {
                 return None;
             }
             for (j, &(b0, b1)) in joints.iter().enumerate() {
                 if b0[0] <= b1[0] {
                     grow(super::transform_aabb(&palette[j], b0, b1));
+                }
+            }
+            for (center, matrix) in centers.iter().zip(palette) {
+                if let Some(bounds) = center.posed(matrix) {
+                    grow(bounds);
                 }
             }
             let (r0, r1) = rigid;
@@ -413,6 +419,7 @@ impl Renderer {
                 mesh_idx,
                 model: mesh_model,
                 tint,
+                cor: false,
                 skinned: false,
                 fading: false,
                 blend_placement: BlendPlacement::Single,
@@ -642,6 +649,7 @@ impl Renderer {
                 mesh_idx,
                 model: mesh_model,
                 tint,
+                cor: false,
                 skinned: false,
                 fading: false,
                 blend_placement: BlendPlacement::Single,
@@ -741,6 +749,7 @@ impl Renderer {
                 mesh_idx,
                 model: mesh_model,
                 tint,
+                cor: false,
                 skinned: false,
                 fading: false,
                 blend_placement: BlendPlacement::Single,
@@ -825,6 +834,7 @@ impl Renderer {
                 mesh_idx,
                 model: mesh_model,
                 tint,
+                cor: false,
                 skinned: false,
                 fading: false,
                 blend_placement: BlendPlacement::Single,
@@ -859,29 +869,64 @@ impl Renderer {
             .get(&handle_bits)
             .and_then(Option::as_ref)
             .map_or(0, Vec::len);
-        // A probe or missing model must leave the next draw its own pose.
+        let flagged = self.has_centers(handle_bits);
+        let scoped = if flagged {
+            let Ok(pose) = self.scoped_model_pose(handle_bits, mesh_count) else {
+                return;
+            };
+            pose
+        } else {
+            None
+        };
+        // A scoped probe already shares the figure's pose.
         if scale == 0.0 || mesh_count == 0 {
-            self.morph.pop_group();
-            drop_staged_pose(
-                &mut self.pending_skin_groups,
-                &mut self.pending_skin_groups_prev,
-            );
+            if scoped.is_none() {
+                self.morph.pop_group();
+                drop_staged_pose(
+                    &mut self.pending_skin_groups,
+                    &mut self.pending_skin_groups_prev,
+                );
+            }
             return;
         }
-        let pose_key = self.morph.next_pose_key();
-        let joint_offset = match self.take_staged_skin_offset() {
-            StagedSkin::At(offset) => offset,
-            // Nothing staged: the first pose of the frame, as always.
-            StagedSkin::Nothing => 0.0,
-            // No room in the palette (warned): not drawn, rather than drawn
-            // with another model's pose.
-            StagedSkin::Dropped => return,
+        let (joint_offset, end, pose_key, bases) = if let Some((figure, key, bases)) = scoped {
+            (figure.offset, figure.end, key, Some(bases))
+        } else {
+            let key = self.morph.next_pose_key();
+            let (offset, end) = match self.take_staged_skin_offset() {
+                StagedSkin::Dropped => return,
+                StagedSkin::Nothing if flagged => {
+                    if let Some(previous) = self.last_figure(handle_bits) {
+                        (previous.offset, previous.end)
+                    } else {
+                        // Allocate bindings without adopting another model's joints.
+                        self.cor.as_mut().unwrap().record_pose(handle_bits, 0, 0);
+                        (0., 0)
+                    }
+                }
+                StagedSkin::Nothing => (0., self.frame_joint_data.len()),
+                StagedSkin::At(offset) => {
+                    let end = self.frame_joint_data.len();
+                    if flagged {
+                        self.cor
+                            .as_mut()
+                            .unwrap()
+                            .record_pose(handle_bits, offset as usize, end);
+                    }
+                    (offset, end)
+                }
+            };
+            (offset, end, key, None)
         };
         let rays = self.ray_scene_wants_skins();
-        let selection = self.select_skin_lod(handle_bits, position, pose_key, rays);
+        let selection = if bases.is_some() {
+            self.scoped_selection(handle_bits, position, rays)
+        } else {
+            self.select_skin_lod(handle_bits, position, pose_key, rays)
+        };
         self.texture_streaming_observe_model(handle_bits, position, scale, &selection);
-        // Morphed meshes of this instance: misc.w = 1 + arena texel (0 = none).
-        let morph_bases = self.morph_draw(handle_bits, joint_offset, mesh_count, &selection);
+        let morph_bases = bases
+            .unwrap_or_else(|| self.morph_draw(handle_bits, joint_offset, mesh_count, &selection));
 
         // Model matrix places the rare rigid (weightless) verts; weighted
         // verts get their world placement from the joint matrices.
@@ -890,46 +935,41 @@ impl Renderer {
             mat4_scale(IDENTITY_MAT4, [scale, scale, scale]),
         );
 
-        // Rigorous world AABB: a skinned vertex is a convex blend of its
-        // per-joint transforms of ONE rest position, so the union of every
-        // joint matrix applied to the rest AABB bounds all weighted verts
-        // (same argument as `finish_model_segment`). Union in the plain
-        // model-matrix transform too so rigid verts are covered. The
-        // model's joints occupy frame_joint_data[joint_offset..len] right
-        // now: its group was staged just above and the next model's group
-        // hasn't been staged yet.
+        // Linear blends stay inside the joint union. CoR also needs room for the rotated offset.
         let jstart = (joint_offset.max(0.0) as usize).min(self.frame_joint_data.len());
-        let (wmin, wmax) = match self.skinned_bounds(handle_bits, &model_matrix, jstart, &selection)
-        {
-            Some(tight) => tight,
-            None => {
-                let mut rest_min = [f32::MAX; 3];
-                let mut rest_max = [f32::MIN; 3];
-                let meshes = self.model_gpu_cache[&handle_bits].as_ref().unwrap();
-                for ((lo, hi), _, _) in selection.base_bounds(meshes) {
-                    if lo[0] <= hi[0] {
+        let (wmin, wmax) =
+            match self.skinned_bounds(handle_bits, &model_matrix, jstart..end, flagged, &selection)
+            {
+                Some(tight) => tight,
+                None => {
+                    let mut rest_min = [f32::MAX; 3];
+                    let mut rest_max = [f32::MIN; 3];
+                    let meshes = self.model_gpu_cache[&handle_bits].as_ref().unwrap();
+                    for ((lo, hi), _, _, _) in selection.base_bounds(meshes) {
+                        if lo[0] <= hi[0] {
+                            for a in 0..3 {
+                                rest_min[a] = rest_min[a].min(lo[a]);
+                                rest_max[a] = rest_max[a].max(hi[a]);
+                            }
+                        }
+                    }
+                    let (mut wmin, mut wmax) =
+                        super::transform_aabb(&model_matrix, rest_min, rest_max);
+                    for j in jstart..end {
+                        let (m0, m1) =
+                            super::transform_aabb(&self.frame_joint_data[j], rest_min, rest_max);
                         for a in 0..3 {
-                            rest_min[a] = rest_min[a].min(lo[a]);
-                            rest_max[a] = rest_max[a].max(hi[a]);
+                            if m0[a] < wmin[a] {
+                                wmin[a] = m0[a];
+                            }
+                            if m1[a] > wmax[a] {
+                                wmax[a] = m1[a];
+                            }
                         }
                     }
+                    (wmin, wmax)
                 }
-                let (mut wmin, mut wmax) = super::transform_aabb(&model_matrix, rest_min, rest_max);
-                for j in jstart..self.frame_joint_data.len() {
-                    let (m0, m1) =
-                        super::transform_aabb(&self.frame_joint_data[j], rest_min, rest_max);
-                    for a in 0..3 {
-                        if m0[a] < wmin[a] {
-                            wmin[a] = m0[a];
-                        }
-                        if m1[a] > wmax[a] {
-                            wmax[a] = m1[a];
-                        }
-                    }
-                }
-                (wmin, wmax)
-            }
-        };
+            };
         // Sentinel (min > max) → no bounds; the passes treat the draw as
         // uncullable rather than culling it away.
         let bounds_override = if wmin[0] <= wmax[0] {
@@ -941,7 +981,8 @@ impl Renderer {
         // PT-6 — the model's palette for the ray scene's pre-skin, kept past the frame's joint
         // upload so a mesh that did not move can keep last frame's geometry (pt_dyn_still.rs).
         let pose = if rays {
-            self.pt_dyn_still.add_pose(&self.frame_joint_data[jstart..])
+            self.pt_dyn_still
+                .add_pose(&self.frame_joint_data[jstart..end])
         } else {
             (0, 0)
         };
@@ -959,6 +1000,7 @@ impl Renderer {
         let has_proxy = (0..mesh_count).any(|mesh_idx| proxy(self, mesh_idx));
         let vp = self.current_vp_matrix;
         let figure = self.next_model_uniform_slot;
+        let mut needs_rotations = false;
         for mesh_idx in 0..mesh_count {
             // The ray scene keeps a stable set of placements across raster switches; a model's
             // proxy, if it has one, stands in for all of them at every level.
@@ -969,6 +1011,9 @@ impl Renderer {
                 selection.ray(mesh_idx)
             };
             if in_rays {
+                let cor =
+                    selection.cor(&self.model_gpu_cache[&handle_bits].as_ref().unwrap()[mesh_idx]);
+                needs_rotations |= cor;
                 let (wmin, wmax) = bounds_override.unwrap_or(([0.0; 3], [-1.0; 3]));
                 self.pt_dynamic_draws.push(super::PtDynamicDraw {
                     cache_handle: handle_bits,
@@ -978,6 +1023,7 @@ impl Renderer {
                     wmin,
                     wmax,
                     pose,
+                    cor,
                     morphed: morph_bases.get(mesh_idx).copied().unwrap_or(0.0) > 0.0,
                 });
             }
@@ -993,6 +1039,7 @@ impl Renderer {
                     wmin,
                     wmax,
                     pose,
+                    cor: false,
                     morphed: false,
                 });
             }
@@ -1013,6 +1060,8 @@ impl Renderer {
             self.has_layered_blend_model_draws |= blend && mesh.layered_pbr.is_active();
             self.has_refractive_model_draws |=
                 self.imported_refraction_enabled && mesh.transmission.is_active();
+            let use_cor = selection.raster_cor(mesh_idx, mesh);
+            needs_rotations |= use_cor;
             let cloth = mesh
                 .fabric
                 .as_ref()
@@ -1050,6 +1099,7 @@ impl Renderer {
                 mesh_idx,
                 model: model_matrix,
                 tint,
+                cor: use_cor,
                 skinned: true,
                 blend_placement: BlendPlacement::skinned(
                     figure,
@@ -1062,6 +1112,12 @@ impl Renderer {
                 cast_shadow: self.immediate_cast_shadows && casts,
                 local_cast: self.immediate_local_cast && casts && !has_proxy,
             });
+        }
+        if needs_rotations {
+            self.cor
+                .as_mut()
+                .unwrap()
+                .need_rotations(handle_bits, jstart);
         }
     }
 

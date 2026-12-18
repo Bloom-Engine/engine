@@ -61,6 +61,10 @@ impl MeshData {
 
     /// Whether `release` would take the mesh's CPU geometry.
     pub(crate) fn releasable(&self) -> bool {
+        #[cfg(feature = "models3d")]
+        if self.vertices.cor.is_some() {
+            return false;
+        }
         !KEPT.load(Relaxed)
             && self.gpu_only().is_none()
             && !self.vertices.is_empty()
@@ -75,6 +79,10 @@ impl MeshData {
         if !self.releasable() {
             return;
         }
+        self.upload_rigid(renderer);
+    }
+
+    pub(crate) fn upload_rigid(&mut self, renderer: &Renderer) {
         let (device, queue) = (&renderer.device, &renderer.queue);
         crate::upload_gate::relieve(device, queue);
         // Every use a scene node's own buffers have (`SceneGraph::prepare`).
@@ -100,7 +108,9 @@ impl MeshData {
             color_sum: self.vertices.color_sum(),
             uv_density: crate::renderer::texture_streaming::uv_density(&whole, &self.indices),
         };
+        let external = self.vertices.external_buffers.take();
         self.vertices = super::VertexStore::on_gpu(Arc::new(geometry));
+        self.vertices.external_buffers = external;
         self.indices = Vec::new();
     }
 }

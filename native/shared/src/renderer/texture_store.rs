@@ -496,6 +496,33 @@ impl Renderer {
     /// would render the stale cached geometry.
     pub fn evict_model_cache(&mut self, handle_bits: u64) {
         self.morph.forget_model(handle_bits);
+        if let Some(state) = self
+            .cor
+            .as_mut()
+            .and_then(|s| s.forget(handle_bits).then_some(s))
+        {
+            let system = &mut self.material_system;
+            for cmd in system
+                .commands
+                .iter_mut()
+                .chain(&mut system.translucent_commands)
+            {
+                if cmd.mesh_handle == handle_bits {
+                    cmd.skin = None;
+                }
+            }
+            for slot in &mut self.pt_skin_bgs {
+                if slot
+                    .as_ref()
+                    .is_some_and(|b| b.cor_handle == Some(handle_bits))
+                {
+                    *slot = None;
+                }
+            }
+            if state.models.is_empty() {
+                self.cor = Default::default();
+            }
+        }
         self.skin_lod.forget_model(handle_bits);
         self.model_joints.remove(&handle_bits);
         if let Some(Some(meshes)) = self.model_gpu_cache.remove(&handle_bits) {

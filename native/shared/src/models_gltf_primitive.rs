@@ -152,7 +152,7 @@ pub fn flat_corners(positions: &[[f32; 3]], indices: &[u32]) -> (Vec<u32>, Vec<[
 type Bones = (Option<Vec<[u16; 4]>>, Option<Vec<[f32; 4]>>);
 
 /// The bones of each vertex and their weights. The file writes them in sets of four.
-fn bones<'a, 's, F>(reader: &gltf::mesh::Reader<'a, 's, F>) -> Bones
+pub(super) fn bones<'a, 's, F>(reader: &gltf::mesh::Reader<'a, 's, F>) -> Bones
 where
     F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
 {

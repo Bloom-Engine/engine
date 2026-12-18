@@ -61,6 +61,7 @@ models3d = [
     "dep:bloom-geometry-format",
     "dep:bloom-scene-format",
     "dep:gltf",
+    "dep:sha2",
     "dep:image_dds",
     "dep:serde_json",
 ]

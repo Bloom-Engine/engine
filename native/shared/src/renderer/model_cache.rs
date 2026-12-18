@@ -11,7 +11,7 @@ pub(super) type Box3 = ([f32; 3], [f32; 3]);
 pub(super) fn rest_bounds(
     mesh: &crate::models::MeshData,
     skinned: bool,
-) -> (Box3, Vec<Box3>, Box3) {
+) -> (Box3, Vec<Box3>, Box3, Vec<super::bounds::CenterBox>) {
     let empty = ([1.0; 3], [-1.0; 3]);
     let mut rest = if mesh.vertices.is_empty() {
         empty
@@ -19,7 +19,11 @@ pub(super) fn rest_bounds(
         mesh.vertices.bounds()
     };
     if !skinned {
-        return (rest, Vec::new(), empty);
+        return (rest, Vec::new(), empty, Vec::new());
+    }
+    // Only rigid meshes can release their positions.
+    if mesh.gpu_only().is_some() {
+        return (rest, Vec::new(), rest, Vec::new());
     }
     let (mut joints, mut rigid) = super::bounds::skinned_joint_bounds(&mesh.vertices);
     if let Some(targets) = mesh
@@ -33,7 +37,7 @@ pub(super) fn rest_bounds(
         }
         targets.grow_bounds(&mut rigid.0, &mut rigid.1);
     }
-    (rest, joints, rigid)
+    (rest, joints, rigid, super::bounds::center_bounds(mesh))
 }
 
 /// Whether the renderer keeps a CPU copy of a mesh's bind pose (`GpuMesh::cpu_vertices`): for a
@@ -132,7 +136,7 @@ impl Renderer {
             self.model_refractive.insert(handle_bits);
         }
 
-        let gpu_meshes = self.upload_placements(meshes, mesh_transforms, is_skinned);
+        let gpu_meshes = self.upload_placements(handle_bits, meshes, mesh_transforms, is_skinned);
         self.model_gpu_cache.insert(handle_bits, Some(gpu_meshes));
         self.register_model_morphs(handle_bits, meshes);
     }
@@ -176,20 +180,30 @@ impl Renderer {
         let mut lod = CachedLod::new(&model.skin_lod, self.skin_lod.first);
         let mut meshes = Vec::new();
         let mut transforms = Vec::new();
+        let mut skipped_centers = false;
         for index in indices {
             let mesh = model.meshes[index].as_ref();
             if lod.include(index, model.skin_lod.placements[index], mesh) {
                 meshes.push(mesh);
                 transforms.push(model.mesh_transform(index));
+            } else {
+                skipped_centers |= mesh.vertices.cor.is_some();
             }
         }
         if meshes.is_empty() {
             return false;
         }
-        self.upload_model_meshes(handle, &meshes, &transforms, true);
+        // Keep one pose per figure even when only linear levels are resident.
+        if skipped_centers {
+            self.cor
+                .get_or_insert_with(Default::default)
+                .models
+                .insert(handle);
+        }
         self.skin_lod
             .models
             .insert(handle, std::sync::Arc::new(lod));
+        self.upload_model_meshes(handle, &meshes, &transforms, true);
         true
     }
 

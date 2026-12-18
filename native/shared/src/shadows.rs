@@ -8,6 +8,7 @@
 //! coverage out to the far plane.
 
 use crate::gpu;
+use crate::renderer::cor_pipeline;
 use crate::renderer::lazy_pipeline::LazyRenderPipeline;
 use crate::renderer::vertex_formats::MeshPipelines;
 use crate::renderer::IDENTITY_MAT4;
@@ -302,6 +303,33 @@ fn vs_shadow_skinned(in: ShadowVertexInput) -> @builtin(position) vec4<f32> {
 }
 ";
 
+// Share the entire coverage test, including transformed UVs and vertex alpha.
+pub(crate) fn skinned_cutout_shader() -> String {
+    let (_, cutout) = SHADOW_SHADER_CUTOUT
+        .split_once("struct CutoutUniforms")
+        .unwrap();
+    let (bindings, rest) = cutout.split_once("struct ShadowVertexInput").unwrap();
+    let (_, rest) = rest.split_once("struct VsOut").unwrap();
+    let (helpers, rest) = rest.split_once("@vertex").unwrap();
+    let (_, fragment) = rest.split_once("@fragment").unwrap();
+    let vertex = SHADOW_SHADER_SKINNED
+        .replace(
+            "    @location(4)",
+            "    @location(2) color: vec4<f32>,\n    @location(3) uv: vec2<f32>,\n    @location(4)",
+        )
+        .replace("-> @builtin(position) vec4<f32>", "-> VsOut")
+        .replace(
+            "return shadow_u.light_vp * pos;",
+            "return VsOut(shadow_u.light_vp * pos, in.uv, in.color.a);",
+        )
+        .replace(
+            "return shadow_u.light_vp * world_pos;",
+            "return VsOut(shadow_u.light_vp * world_pos, in.uv, in.color.a);",
+        );
+    let bindings = bindings.replace("@group(1)", "@group(2)");
+    format!("{vertex}\nstruct CutoutUniforms{bindings}struct VsOut{helpers}@fragment{fragment}")
+}
+
 /// Uniform data for the shadow pass.
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
@@ -358,6 +386,7 @@ pub struct ShadowMap {
     /// characters). Binds the joint-matrix buffer at group 1 and skins
     /// per-vertex so player/enemies cast a real posed shadow.
     pub pipeline_skinned: LazyRenderPipeline,
+    pub pipeline_skinned_cutout: LazyRenderPipeline,
     /// Group-1 layout for `pipeline_cutout`: base-colour tex + sampler + a
     /// cutoff uniform. Per-mesh bind groups are built against this in
     /// `cache_model_if_static`.
@@ -934,51 +963,13 @@ impl ShadowMap {
             },
         );
 
-        // Skinned (animated-character) shadow pipeline. Group 0 = the shared
-        // shadow uniforms (light_vp + model, dynamic offset); group 1 = the
-        // joint-matrix buffer. Depth-only, same bias as the opaque path.
-        let skinned_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
-            label: Some("shadow_shader_skinned"),
-            source: gpu::ShaderSource::Wgsl(SHADOW_SHADER_SKINNED.into()),
-        });
-        let skinned_pl_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-            label: Some("shadow_skinned_pipeline_layout"),
-            bind_group_layouts: &[Some(&uniform_layout), Some(joint_layout)],
-            immediate_size: 0,
-        });
-        let pipeline_skinned = LazyRenderPipeline::new(
+        let [pipeline_skinned, pipeline_skinned_cutout] = skin_pipelines(
             device,
-            &gpu::RenderPipelineDescriptor {
-                label: Some("shadow_pipeline_skinned"),
-                layout: Some(&skinned_pl_layout),
-                vertex: gpu::VertexState {
-                    module: &skinned_shader,
-                    entry_point: Some("vs_shadow_skinned"),
-                    buffers: &[vertex_layout],
-                    compilation_options: Default::default(),
-                },
-                fragment: None, // depth only
-                primitive: gpu::PrimitiveState {
-                    topology: gpu::PrimitiveTopology::TriangleList,
-                    front_face: gpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(gpu::DepthStencilState {
-                    format: gpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(gpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: gpu::DepthBiasState {
-                        constant: 1,
-                        slope_scale: 1.0,
-                        clamp: 0.0,
-                    },
-                }),
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            },
+            vertex_layout,
+            joint_layout,
+            &uniform_layout,
+            &cutout_tex_layout,
+            false,
         );
         let virtual_map =
             crate::virtual_shadows::DirectionalVirtualShadowMap::new(device, &uniform_layout);
@@ -1000,6 +991,7 @@ impl ShadowMap {
             pipeline,
             pipeline_cutout,
             pipeline_skinned,
+            pipeline_skinned_cutout,
             cutout_tex_layout,
             uniform_buffer,
             uniform_bind_group,
@@ -1512,4 +1504,92 @@ mod frustum_slice_tests {
             );
         }
     }
+}
+
+pub(crate) fn skin_pipelines(
+    device: &gpu::Device,
+    vertex_layout: gpu::VertexBufferLayout<'static>,
+    joint_layout: &gpu::BindGroupLayout,
+    uniform_layout: &gpu::BindGroupLayout,
+    cutout_tex_layout: &gpu::BindGroupLayout,
+    enabled: bool,
+) -> [LazyRenderPipeline; 2] {
+    // Skinned (animated-character) shadow pipeline. Group 0 = the shared
+    // shadow uniforms (light_vp + model, dynamic offset); group 1 = the
+    // joint-matrix buffer. Depth-only, same bias as the opaque path.
+    let skinned = |mask: bool| {
+        let skinned_shader = cor_pipeline::shader(
+            device,
+            enabled.then_some(cor_pipeline::Vertex::Shadow(mask)),
+            gpu::ShaderModuleDescriptor {
+                label: Some("shadow_shader_skinned"),
+                source: gpu::ShaderSource::Wgsl(if mask {
+                    skinned_cutout_shader().into()
+                } else {
+                    SHADOW_SHADER_SKINNED.into()
+                }),
+            },
+        );
+        let groups = [
+            Some(uniform_layout),
+            Some(joint_layout),
+            Some(cutout_tex_layout),
+        ];
+        let skinned_pl_layout = cor_pipeline::layout(
+            device,
+            &gpu::PipelineLayoutDescriptor {
+                label: Some("shadow_skinned_pipeline_layout"),
+                bind_group_layouts: &groups[..if mask { 3 } else { 2 }],
+                immediate_size: 0,
+            },
+        );
+        LazyRenderPipeline::skinnable(
+            device,
+            &skinned_shader,
+            &skinned_pl_layout,
+            &gpu::RenderPipelineDescriptor {
+                label: Some(if mask {
+                    "shadow_pipeline_skinned_cutout"
+                } else {
+                    "shadow_pipeline_skinned"
+                }),
+                layout: Some(&skinned_pl_layout),
+                vertex: gpu::VertexState {
+                    module: &skinned_shader,
+                    entry_point: Some("vs_shadow_skinned"),
+                    buffers: &[vertex_layout.clone()],
+                    compilation_options: Default::default(),
+                },
+                fragment: mask.then_some(gpu::FragmentState {
+                    module: &skinned_shader,
+                    entry_point: Some("fs_shadow_cutout"),
+                    compilation_options: Default::default(),
+                    targets: &[],
+                }),
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleList,
+                    front_face: gpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(gpu::DepthStencilState {
+                    format: gpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(gpu::CompareFunction::Less),
+                    stencil: Default::default(),
+                    bias: gpu::DepthBiasState {
+                        constant: 1,
+                        slope_scale: 1.0,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            },
+        )
+    };
+    let pipeline_skinned = skinned(false);
+    let pipeline_skinned_cutout = skinned(true);
+    [pipeline_skinned, pipeline_skinned_cutout]
 }

@@ -839,3 +839,148 @@ fn a_models_textures_come_in_when_asked_for_and_stay_until_released() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cor_sync_and_staged_keep_the_same_lod_centers() {
+    let bytes = crate::models::edit_skin_lod_glb(Some(true), |doc| {
+        doc["skins"][0]["extras"] = serde_json::json!({"bloomCenterOfRotation":true});
+        doc["materials"][2]["name"] = "_ray_proxy".into();
+        doc["nodes"][0]["scale"] = serde_json::json!([0.5, 0.5, 0.5]);
+        // Use the existing position accessor as a known valid centre stream.
+        let p = &mut doc["meshes"][0]["primitives"][0]["attributes"];
+        p["_BLOOM_COR_CENTER"] = p["POSITION"].clone();
+    });
+    let staged = crate::models::load_gltf_staged(&bytes).unwrap().model;
+    assert_eq!(staged.meshes.len(), 9);
+    for (i, a) in staged.meshes.iter().enumerate() {
+        if i >= 6 {
+            assert!(a.vertices.cor.is_none());
+        } else {
+            let c = a.vertices.cor.as_ref().unwrap();
+            assert_eq!(c.positions, a.vertices.positions());
+            assert_eq!(c.linear, [true; 3]);
+        }
+    }
+    assert_eq!(
+        staged.meshes[0].vertices.cor.as_ref().unwrap().positions[1][0],
+        2.0
+    );
+
+    let Some(mut engine) = try_engine() else {
+        eprintln!("skipped synchronous comparison: no non-CPU GPU adapter");
+        return;
+    };
+    let handle = engine
+        .models
+        .load_model_with_textures(&bytes, &mut engine.renderer);
+    let sync = engine.models.get(handle).unwrap();
+    assert_eq!(sync.meshes.len(), staged.meshes.len());
+    for (a, b) in sync.meshes.iter().zip(&staged.meshes) {
+        assert_eq!(a.vertices.cor, b.vertices.cor);
+    }
+}
+
+#[test]
+fn cor_followers_and_repeated_load_share_one_import() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("no GPU for CoR async test");
+        return;
+    };
+    let bytes = crate::models::edit_skin_lod_glb(Some(true), |doc| {
+        doc["skins"][0]["extras"] = serde_json::json!({"bloomCenterOfRotation":true});
+    });
+    let path = std::env::temp_dir().join(format!("cor-follow-{}.glb", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let a = request(&mut eng, &path);
+    let b = request(&mut eng, &path);
+    wait(&mut eng, a);
+    assert!(eng.async_models.is_ready(&eng.models, b));
+    let c = request(&mut eng, &path);
+    let first = &eng.models.get(a).unwrap().meshes[0];
+    assert!(first.vertices.cor.is_some());
+    for id in [b, c] {
+        assert!(Arc::ptr_eq(first, &eng.models.get(id).unwrap().meshes[0]));
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn cor_external_cache_and_late_follower_verify_on_loader() {
+    let Some(mut eng) = try_engine() else { return };
+    let dir = scratch("cor-external");
+    std::fs::create_dir_all(&dir).unwrap();
+    let bytes = crate::models::edit_skin_lod_glb(None, |doc| {
+        doc["skins"][0]["extras"] = serde_json::json!({"bloomCenterOfRotation":true});
+        let p = &mut doc["meshes"][0]["primitives"][0]["attributes"];
+        p["_BLOOM_COR_CENTER"] = p["POSITION"].clone();
+    });
+    let glb = gltf::Glb::from_slice(&bytes).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(&glb.json).unwrap();
+    doc["buffers"][0]["uri"] = "mesh.bin".into();
+    let path = dir.join("hero.gltf");
+    let bin = dir.join("mesh.bin");
+    std::fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let mut data = glb.bin.unwrap().into_owned();
+    std::fs::write(&bin, &data).unwrap();
+    let first = request(&mut eng, &path);
+    // Pause after the worker finishes, before committing its result.
+    let done = eng
+        .async_models
+        .loader
+        .as_ref()
+        .unwrap()
+        .done
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    let Loaded::Model(Some((source, model, textures))) = done.result else {
+        panic!()
+    };
+    assert!(textures.is_empty());
+    eng.async_models
+        .pending
+        .get_mut(&first.to_bits())
+        .unwrap()
+        .state = State::Committing {
+        model,
+        textures,
+        slots: vec![],
+        shares: Default::default(),
+        total: 0,
+        made: 0,
+        waiting: false,
+    };
+    let view = doc["accessors"][3]["bufferView"].as_u64().unwrap() as usize;
+    let offset = doc["bufferViews"][view]["byteOffset"].as_u64().unwrap() as usize + 12;
+    data[offset..offset + 4].copy_from_slice(&7f32.to_le_bytes());
+    std::fs::write(&bin, data).unwrap();
+    let late = request(&mut eng, &path);
+    assert_eq!(eng.async_models.pending[&late.to_bits()].source, source);
+    wait(&mut eng, first);
+    wait(&mut eng, late);
+    let mesh = |eng: &EngineState, h| eng.models.get(h).unwrap().meshes[0].clone();
+    assert_ne!(
+        mesh(&eng, first).vertices.cor,
+        mesh(&eng, late).vertices.cor
+    );
+    // With BLOOM_MODEL_LOADS_AT_ONCE=1, both a cache hit behind another
+    // file and the second follower behind the first must wait to verify.
+    let other = dir.join("other.gltf");
+    std::fs::copy(&path, &other).unwrap();
+    let blocker = request(&mut eng, &other);
+    let hit = request(&mut eng, &path);
+    let followers = [request(&mut eng, &path), request(&mut eng, &path)];
+    assert_eq!(eng.async_models.in_flight(), loads_at_once().min(2));
+    assert!(
+        eng.async_models.is_pending(hit),
+        "even a hit must verify on a worker"
+    );
+    wait(&mut eng, hit);
+    assert!(eng.async_models.in_flight() <= loads_at_once());
+    assert!(Arc::ptr_eq(&mesh(&eng, hit), &mesh(&eng, late)));
+    for follower in followers {
+        wait(&mut eng, follower);
+        assert!(Arc::ptr_eq(&mesh(&eng, follower), &mesh(&eng, hit)));
+    }
+    wait(&mut eng, blocker);
+    std::fs::remove_dir_all(dir).unwrap();
+}

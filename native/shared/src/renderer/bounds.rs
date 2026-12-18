@@ -156,3 +156,73 @@ mod skinned_bounds_tests {
         }
     }
 }
+
+// Keep the linear boxes too. Any subset of vertices can fall back this frame.
+#[derive(Clone, Copy)]
+pub(super) struct CenterBox {
+    lo: [f32; 3],
+    hi: [f32; 3],
+    radius: f32,
+}
+
+fn length3(v: [f32; 3]) -> f32 {
+    v.iter().map(|x| x * x).sum::<f32>().sqrt()
+}
+
+impl CenterBox {
+    pub(super) fn posed(&self, m: &[[f32; 4]; 4]) -> Option<super::model_cache::Box3> {
+        if self.lo[0] > self.hi[0] {
+            return None;
+        }
+        let (lo, hi) = transform_aabb(m, self.lo, self.hi);
+        // The first influence supplies the scale. Allow for the relative tolerance on the others.
+        let r = self.radius * length3([m[0][0], m[0][1], m[0][2]]) * 1.0002;
+        Some((lo.map(|x| x - r), hi.map(|x| x + r)))
+    }
+}
+
+#[cfg(feature = "models3d")]
+pub(super) fn center_bounds(mesh: &crate::models::MeshData) -> Vec<CenterBox> {
+    let v = &mesh.vertices;
+    let Some(cor) = &v.cor else { return Vec::new() };
+    let growth = mesh
+        .morph
+        .as_ref()
+        .map_or(0.0, |targets| length3(targets.bound_growth));
+    let mut boxes = Vec::new();
+    for (i, (&c, &linear)) in cor
+        .positions
+        .iter()
+        .zip(&cor.linear)
+        .take(v.len())
+        .enumerate()
+    {
+        if linear {
+            continue;
+        }
+        let r = length3(std::array::from_fn(|k| v.positions()[i][k] - c[k])) + growth;
+        for (index, w) in v.joint(i).into_iter().zip(v.weight(i)) {
+            if w <= 0.0 {
+                continue;
+            }
+            let j = index as usize;
+            if boxes.len() <= j {
+                boxes.resize(
+                    j + 1,
+                    CenterBox {
+                        lo: [f32::MAX; 3],
+                        hi: [f32::MIN; 3],
+                        radius: 0.0,
+                    },
+                );
+            }
+            let b = &mut boxes[j];
+            for k in 0..3 {
+                b.lo[k] = b.lo[k].min(c[k]);
+                b.hi[k] = b.hi[k].max(c[k]);
+            }
+            b.radius = b.radius.max(r);
+        }
+    }
+    boxes
+}

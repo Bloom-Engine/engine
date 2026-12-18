@@ -297,6 +297,8 @@ impl Renderer {
     /// A covered frame: the BLAS/TLAS builds and streaming go on, the 3D frame is skipped, the 2D
     /// layer is drawn. Scene preparation has run (`EngineState::end_frame`).
     pub(crate) fn covered_frame(&mut self, scene: &mut crate::scene::SceneGraph) {
+        // Ray builds read the same morph and pose buffers as visible frames.
+        self.flush_joint_matrices();
         self.texture_streaming_observe_scene(scene);
         if self.ray_scene_wanted() {
             let mut encoder = self
@@ -312,7 +314,7 @@ impl Renderer {
         self.indices_3d.clear();
         self.draw_calls_3d.clear();
         self.model_draw_commands.clear();
-        self.end_frame();
+        self.end_frame_after_skin();
     }
 }
 

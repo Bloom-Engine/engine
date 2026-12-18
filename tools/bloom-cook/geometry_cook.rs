@@ -732,10 +732,28 @@ fn mode_code(mode: gltf::mesh::Mode) -> u32 {
 }
 
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_checked(path, bytes, || Ok(()))
+}
+
+pub(crate) fn write_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!("{} is not a regular file", path.display()))
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{}: {e}", path.display()))
+        }
+        _ => {}
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("create {}: {error}", parent.display()))?;
     }
+    check()?;
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -756,14 +774,16 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> 
             .map_err(|error| format!("write {}: {error}", temporary.display()))?;
         file.sync_all()
             .map_err(|error| format!("flush {}: {error}", temporary.display()))?;
+        check()?;
         match std::fs::rename(&temporary, path) {
             Ok(()) => Ok(()),
-            Err(first_error) if path.exists() => {
+            Err(first_error) if path.symlink_metadata().is_ok_and(|m| m.is_file()) => {
                 // Unix replaces atomically in the first branch. Windows does
                 // not replace an existing destination, so preserve the old
                 // artifact as a rollback target while installing the fully
                 // flushed temporary.
                 let backup = path.with_file_name(format!(".{file_name}.{unique}.previous"));
+                check()?;
                 std::fs::rename(path, &backup).map_err(|backup_error| {
                     format!(
                         "replace {} after rename error {first_error}: \
