@@ -344,6 +344,14 @@ pub extern "C" fn bloom_init_window(
             __android_log_print(3, b"BloomEngine\0".as_ptr(), b"%s\0".as_ptr(), msg.as_ptr());
             // SH-069: decide the low tier before any pipeline is built.
             bloom_shared::renderer::low_tier::note_android_adapter(&info.name);
+            // Issue 769: the device class (logged under BLOOM_QUALITY_LOG / BLOOM_MEM_STATS).
+            bloom_shared::device_class::note_device(bloom_shared::device_class::DeviceFacts {
+                gpu_name: info.name.clone(),
+                model: String::new(),
+                memory_bytes: bloom_shared::device_class::physical_memory_bytes(),
+                panel: (pixel_w > 0 && pixel_h > 0).then_some((pixel_w, pixel_h)),
+                mobile_os: true,
+            });
             let tier = std::ffi::CString::new(format!(
                 "low tier: {}",
                 bloom_shared::renderer::low_tier::low_tier()
@@ -1176,6 +1184,16 @@ pub extern "C" fn JNI_OnLoad(_vm: *mut libc::c_void, _reserved: *mut libc::c_voi
     // before main(), so the renderer's OnceLock sees the final value.
     if sysprop("debug.bloom.skipsky") == "1" {
         std::env::set_var("BLOOM_SKIP_SKY", "1");
+    }
+    // Issue 769 — force a device class (low|mid|high|desktop) and print the quality decisions:
+    //   adb shell setprop debug.bloom.class low
+    //   adb shell setprop debug.bloom.qualitylog 1
+    let class = sysprop("debug.bloom.class");
+    if !class.is_empty() {
+        std::env::set_var("BLOOM_DEVICE_CLASS", class);
+    }
+    if sysprop("debug.bloom.qualitylog") == "1" {
+        std::env::set_var("BLOOM_QUALITY_LOG", "1");
     }
     // SH-069 — force the low tier on (1) or off (0) on this phone:
     //   adb shell setprop debug.bloom.lowtier 1

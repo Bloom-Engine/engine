@@ -136,6 +136,15 @@ pub async fn request_device_with_fallback(
     adapter: &gpu::Adapter,
     options: DeviceRequestOptions,
 ) -> Result<NegotiatedDevice, String> {
+    // Issue 769: every platform's device comes through here, so the device class is decided
+    // here where the platform has not already decided it with more facts (Android: the panel).
+    crate::device_class::note_device(crate::device_class::DeviceFacts {
+        gpu_name: adapter.get_info().name,
+        model: crate::app_services::device_info::device_model(),
+        memory_bytes: crate::device_class::physical_memory_bytes(),
+        panel: None,
+        mobile_os: crate::device_class::mobile_os(),
+    });
     let plans = build_device_request_plans(adapter.features(), &adapter.limits(), options)?;
     let preferred = &plans[0];
     match adapter.request_device(&preferred.descriptor()).await {
