@@ -22,3 +22,13 @@ export function setSkyRebakeThreshold(degrees: number, relativeIntensity: number
 export function setShadowLightHold(degrees: number): boolean {
   return bloom_light_config(12, degrees) !== 0;
 }
+
+/**
+ * How strongly the environment lights surfaces diffusely, on its own. By default (or with a negative
+ * value) it follows setEnvIntensity, which also scales the environment's reflections and the sky. A game
+ * that lights the shade from the sky itself (its own ambient, from a physical sky) can take the
+ * environment's diffuse light down here, so the sky's light is counted once, and keep its reflections.
+ */
+export function setEnvDiffuseIntensity(intensity: number): boolean {
+  return bloom_light_config(14, intensity) !== 0;
+}

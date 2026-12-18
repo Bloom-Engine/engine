@@ -1780,7 +1780,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     if (room_surface) {
         irr_raw = 0.5 * (irr_raw + textureSampleLevel(env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(-n)), 0.0).rgb);
     }
-    let irradiance = weather_sky_light(irr_raw * lighting.camera_pos.w);
+    let irradiance = weather_sky_light(irr_raw * select(lighting.point_light_count.z, lighting.camera_pos.w, lighting.point_light_count.z < 0.0));
 
     // For diffuse IBL, the Schlick-with-roughness approximation
     // (Lazarov 2013) handles the average kS factor at grazing angles.
@@ -1792,7 +1792,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     if (any(leaf_through > vec3<f32>(0.0)) && !traced_diffuse) {
         // the sky behind a leaf, through it
         let behind = textureSampleLevel(env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(-n)), 0.0).rgb;
-        ibl_diffuse += weather_sky_light(behind * lighting.camera_pos.w) * light_diffuse * leaf_through * occlusion;
+        ibl_diffuse += weather_sky_light(behind * select(lighting.point_light_count.z, lighting.camera_pos.w, lighting.point_light_count.z < 0.0)) * light_diffuse * leaf_through * occlusion;
     }
 
     // Pre-filtered specular sample at mip = roughness * (mips - 1).
