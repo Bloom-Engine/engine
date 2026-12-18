@@ -66,6 +66,17 @@ fn cache_square_with(
     layered_pbr: crate::models::MaterialLayeredPbr,
     fabric: Option<crate::models::MaterialFabric>,
 ) {
+    cache_square_as(eng, HANDLE, secondary_tex_coords, layered_pbr, fabric);
+}
+
+/// As `cache_square_with`, under model handle `handle`.
+fn cache_square_as(
+    eng: &mut EngineState,
+    handle: u64,
+    secondary_tex_coords: Option<Vec<[f32; 2]>>,
+    layered_pbr: crate::models::MaterialLayeredPbr,
+    fabric: Option<crate::models::MaterialFabric>,
+) {
     let vertex = |x: f32, y: f32| Vertex3D {
         position: [x, y, 0.0],
         normal: [0.0, 0.0, 1.0],
@@ -76,7 +87,7 @@ fn cache_square_with(
         tangent: [1.0, 0.0, 0.0, 1.0],
     };
     assert!(eng.renderer.cache_model_if_static(
-        HANDLE,
+        handle,
         &[MeshData {
             material_name: None,
             vertices: vec![
@@ -108,7 +119,7 @@ fn cache_square_with(
             morph: None,
         }]
     ));
-    assert!(eng.renderer.is_model_skinned(HANDLE));
+    assert!(eng.renderer.is_model_skinned(handle));
 }
 
 /// One frame with joint 1 moved `x` to the side; what it kept and the picture.
@@ -118,6 +129,11 @@ fn frame(eng: &mut EngineState, x: f32) -> (bool, Vec<u8>) {
 
 /// As `frame`, with the model drawn `at` to the side.
 fn frame_at(eng: &mut EngineState, x: f32, at: f32) -> (bool, Vec<u8>) {
+    frame_of(eng, HANDLE, x, at)
+}
+
+/// As `frame_at`, drawing model `handle`.
+fn frame_of(eng: &mut EngineState, handle: u64, x: f32, at: f32) -> (bool, Vec<u8>) {
     eng.begin_frame();
     let r = &mut eng.renderer;
     r.set_clear_color(40.0, 40.0, 40.0, 255.0);
@@ -128,7 +144,7 @@ fn frame_at(eng: &mut EngineState, x: f32, at: f32) -> (bool, Vec<u8>) {
     // Placed as a game places a body: the palette holds the position (the skin places weighted
     // vertices by it alone), and the draw is given the same.
     r.set_joint_matrices_scaled(0x5717, &[IDENTITY, moved], 1.0, [at, 0.0, 0.0], 0.0, 1.0);
-    r.draw_model_cached_skinned(HANDLE, [at, 0.0, 0.0], 1.0, [0.9, 0.5, 0.2, 1.0]);
+    r.draw_model_cached_skinned(handle, [at, 0.0, 0.0], 1.0, [0.9, 0.5, 0.2, 1.0]);
     r.screenshot_requested = true;
     eng.end_frame();
     let kept = eng
@@ -211,6 +227,73 @@ fn a_still_skinned_mesh_keeps_its_ray_geometry_and_traces_the_same() {
 #[test]
 fn a_still_skinned_mesh_in_the_skin_pool_keeps_its_ray_geometry_and_traces_the_same() {
     check(true);
+}
+
+/// A pool window not drawn for longer than the idle limit lets its BLAS go; drawn again, it is
+/// skinned and built afresh (not kept) and traces what it traces when its BLAS was never dropped.
+/// The square is drawn twice, then for four frames only a second square (a skinned draw keeps the
+/// pool running) while the first's window waits, then the first again. Limit 2 drops the BLAS;
+/// limit 0 never does. The ray scene is traced by SSGI, not the path tracer: the pool is not used
+/// while the path tracer's static geometry shares the megabuffers (`build_static_pt_geometry`).
+fn idle_run(limit: u32) -> Option<(Option<bool>, bool, Option<bool>, Vec<u8>, String)> {
+    const OTHER: u64 = HANDLE + 1;
+    let mut eng = engine()?;
+    eng.renderer.set_path_tracing(0);
+    eng.renderer.set_ssgi_enabled(true);
+    eng.renderer.set_ray_scene_skin_pool(true);
+    eng.renderer.set_ray_scene_skin_pool_idle_frames(limit);
+    cache_square(&mut eng);
+    cache_square_as(&mut eng, OTHER, None, Default::default(), None);
+    for _ in 0..2 {
+        frame(&mut eng, 0.0);
+    }
+    let mut seen = format!(
+        "drawn: windows {}, pool {}",
+        eng.renderer.ray_scene_skinned_meshes(),
+        eng.renderer.pt_dyn_pool.describe()
+    );
+    for n in 0..4 {
+        frame_of(&mut eng, OTHER, 0.0, 3.0);
+        seen += &format!(
+            "\nwaiting {n}: windows {}, pool {}",
+            eng.renderer.ray_scene_skinned_meshes(),
+            eng.renderer.pt_dyn_pool.describe()
+        );
+    }
+    let waited = eng.renderer.pt_dyn_pool.holds_blas(HANDLE);
+    let (kept, picture) = frame(&mut eng, 0.0);
+    let after = eng.renderer.pt_dyn_pool.holds_blas(HANDLE);
+    Some((waited, kept, after, picture, seen))
+}
+
+#[test]
+fn an_idle_pool_window_drops_its_blas_and_traces_the_same_when_drawn_again() {
+    let (Some(dropping), Some(holding)) = (idle_run(2), idle_run(0)) else {
+        return;
+    };
+    assert_eq!(
+        holding.0,
+        Some(true),
+        "limit 0: the waiting window held its BLAS\n{}",
+        holding.4
+    );
+    assert_eq!(
+        dropping.0,
+        Some(false),
+        "limit 2: the waiting window let its BLAS go\n{}",
+        dropping.4
+    );
+    assert!(
+        !dropping.1,
+        "a window drawn again after its BLAS went was kept, not skinned"
+    );
+    assert_eq!(dropping.2, Some(true), "drawn again, the window has a BLAS");
+    let pixels = dropping.3.len() / 4;
+    let off = differing(&dropping.3, &holding.3);
+    assert!(
+        off <= pixels / 1000,
+        "drawn again after the drop, the square traces differently in {off} pixels"
+    );
 }
 
 /// Past the ray-scene cut a skinned mesh keeps its last pose and moves with its body: the square,
