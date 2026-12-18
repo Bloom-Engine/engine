@@ -772,6 +772,8 @@ impl Renderer {
         encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
     ) {
+        // Targets of effects switched on since the last frame (target_demand.rs).
+        self.ensure_postfx_targets();
         // Upscale pass, TAA off: render-res composed_rt → full-surface
         // upscale_rt. Downstream post-FX (DoF/MB/SSS/composite) read
         // upscale_rt so the chain operates at full surface resolution.
@@ -1405,14 +1407,8 @@ impl Renderer {
     /// upscales (TSR), else the render resolution (see taa_upscales). Resets
     /// the history and the jitter sequence.
     pub(super) fn recreate_taa_targets(&mut self, width: u32, height: u32, rw: u32, rh: u32) {
-        // Unused while the platform upscaler is in use: 1x1 until a resize drops it.
-        let (taa_w, taa_h) = if self.platform_upscale.is_active() {
-            (1, 1)
-        } else if self.taa_upscales() {
-            (width, height)
-        } else {
-            (rw, rh)
-        };
+        // 1x1 while TAA is off or the platform upscaler is in use (target_demand.rs).
+        let (taa_w, taa_h) = self.taa_target_size(width, height, rw, rh);
         let (taa_t, taa_v) = super::create_taa_textures(&self.device, taa_w, taa_h);
         self.taa_textures = taa_t;
         self.taa_views = taa_v;

@@ -109,6 +109,15 @@ impl Renderer {
     pub(super) fn rebind_skin_profiles(&mut self) {
         let scattering_scale = self.skin_scattering.shader_scale();
         for mesh in self.model_gpu_cache.values_mut().flatten().flatten() {
+            // A figure loaded without its CPU copy (renderer/mod.rs, `keep_cpu_copy`) has no
+            // vertices to weigh a new mask by: it goes without, and the log says so once.
+            if mesh.skin_mask.is_none()
+                && mesh.skin_candidate.is_some()
+                && mesh.cpu_vertices.is_none()
+            {
+                crate::models::warn_gone("a skin profile registered after its figures loaded");
+                continue;
+            }
             mesh.skin_mask = self.skin_profiles.bind(
                 &self.device,
                 &self.queue,

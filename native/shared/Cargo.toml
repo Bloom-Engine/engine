@@ -4,9 +4,12 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-default = ["mp3", "jolt", "hot-reload", "models3d", "image-extras"]
+default = ["mp3", "jolt", "hot-reload", "models3d", "image-extras", "thai-words"]
 mp3 = ["dep:minimp3"]
 jolt = []
+# Thai lines break between their words, found in ICU's Thai word list (text_thai.rs): about 122 KiB
+# in the binary (70 KB gzip, 66 KB brotli). Off, Thai breaks only at U+200B.
+thai-words = []
 # EN-008 — gate the `notify` filesystem watcher behind a compile-time
 # feature. Default-on for the dev workflow; ship game binaries with
 # --no-default-features (or --features mp3,jolt) to drop notify from
@@ -105,6 +108,8 @@ fontdue = "0.9"
 rustybuzz = "0.14"
 unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }
 unicode-script = "0.5"
+# Where a line may end (UAX #14): text_breaks.rs.
+unicode-linebreak = "0.1"
 libc = "0.2"
 # min_const_generics: Pod for arrays of any length (renderer/types.rs).
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }

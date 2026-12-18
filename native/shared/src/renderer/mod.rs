@@ -49,6 +49,8 @@ pub fn build_cooked_color_mip_chain(
     (bytes, mip_count)
 }
 mod capability_api;
+// The mesh-card atlases only where something reads them.
+mod card_atlas_demand;
 mod card_capture_pass;
 mod instance_emission;
 use card_capture_pass::CardCaptureDraw;
@@ -141,6 +143,8 @@ mod strand_light;
 mod strand_rows;
 mod sun_rebake;
 mod surface_profile;
+// Post-effect targets made only while their effect is on.
+mod target_demand;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod temporal_diagnostics;
 mod temporal_history;
@@ -2670,10 +2674,10 @@ impl Renderer {
             create_ssao_rt(&device, surface_config.width, surface_config.height);
         let (ssao_history_textures, ssao_history_views) =
             create_ssao_history_textures(&device, surface_config.width, surface_config.height);
-        let (taa_textures, taa_views) =
-            create_taa_textures(&device, surface_config.width, surface_config.height);
+        // 1x1 until their effect is on (target_demand.rs), as are DoF, motion blur, SSS and CAS's.
+        let (taa_textures, taa_views) = create_taa_textures(&device, 1, 1);
         let (taa_depth_history_textures, taa_depth_history_views) =
-            create_taa_depth_history_textures(&device, surface_config.width, surface_config.height);
+            create_taa_depth_history_textures(&device, 1, 1);
         let (ssr_rt_texture, ssr_rt_view) =
             create_ssr_rt(&device, surface_config.width, surface_config.height);
         let (ssr_history_textures, ssr_history_views) =
@@ -2697,16 +2701,13 @@ impl Renderer {
                 | gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let (dof_rt_texture, dof_rt_view) =
-            create_dof_rt(&device, surface_config.width, surface_config.height);
+        let (dof_rt_texture, dof_rt_view) = create_dof_rt(&device, 1, 1);
         let (velocity_rt_texture, velocity_rt_view) =
             create_velocity_rt(&device, surface_config.width, surface_config.height);
         // Motion blur RT reuses the same HDR format as DoF.
-        let (motion_blur_rt_texture, motion_blur_rt_view) =
-            create_dof_rt(&device, surface_config.width, surface_config.height);
+        let (motion_blur_rt_texture, motion_blur_rt_view) = create_dof_rt(&device, 1, 1);
         // SSS RT — full-res HDR, same format as DoF/motion-blur.
-        let (sss_rt_texture, sss_rt_view) =
-            create_sss_rt(&device, surface_config.width, surface_config.height);
+        let (sss_rt_texture, sss_rt_view) = create_sss_rt(&device, 1, 1);
         let (exposure_textures, exposure_views) = create_exposure_textures(&device);
 
         // --- Persistent GPU buffers (reused across frames) ---
@@ -4814,8 +4815,7 @@ impl Renderer {
             },
         );
         let cas_uniform_buffer = device.create_frame_buffer::<RcasParams>("cas_uniform_buffer");
-        let (cas_rt_texture, cas_rt_view) =
-            create_dof_rt(&device, surface_config.width, surface_config.height);
+        let (cas_rt_texture, cas_rt_view) = create_dof_rt(&device, 1, 1);
 
         // --- SSR pipeline ---
         let ssr_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -12643,6 +12643,7 @@ impl Renderer {
         self.select_surface_passes();
         self.prewarm_pipelines(true);
         self.texture_streaming_observe_scene(scene);
+        self.ensure_card_atlases(scene);
         self.has_refractive_scene_nodes =
             self.imported_refraction_enabled && scene.has_refractive_nodes();
         (
@@ -13011,6 +13012,8 @@ impl Renderer {
                 });
             }
 
+            // Targets of screen-space effects switched on or off since the last frame.
+            self.ensure_screen_targets();
             let graph_debug_markers = self.graph_debug_markers_enabled();
             let mut ctx = FrameCtx2 {
                 r: self,
@@ -13992,6 +13995,17 @@ impl Renderer {
                     )
                 });
                 let skin_candidate = skin_profile::candidate(mesh, is_skinned);
+                // A skinned mesh's bind-pose copy on the CPU: the ray scene's (only on a device
+                // with ray queries), the morph base's, and a skin profile's registered after the
+                // load. A game that keeps no CPU geometry (setModelCpuGeometry(false)) on a device
+                // without ray queries does without it, unless the mesh is morphed: about 100 bytes
+                // a vertex of every figure.
+                let keep_cpu_copy = model_cache::keeps_cpu_copy(
+                    is_skinned,
+                    self.hw_rt_enabled,
+                    mesh.morph.is_some(),
+                    crate::models::cpu_geometry_kept(),
+                );
                 let skin_mask = self.skin_profiles.bind(
                     &self.device,
                     &self.queue,
@@ -14071,19 +14085,19 @@ impl Renderer {
                     _material_uniform: material_uniform,
                     shadow_cutout_bg,
                     // PT-6 — bind-pose geometry retained for the dynamic
-                    // TLAS path (skinned only; a handful of enemy models,
-                    // a few thousand verts each).
-                    cpu_vertices: if is_skinned {
+                    // TLAS path (skinned only), the morph base and a skin
+                    // profile registered later (`keep_cpu_copy`).
+                    cpu_vertices: if keep_cpu_copy {
                         Some(whole.clone())
                     } else {
                         None
                     },
-                    cpu_indices: if is_skinned {
+                    cpu_indices: if keep_cpu_copy {
                         Some(mesh.indices.clone())
                     } else {
                         None
                     },
-                    cpu_secondary_uvs: if is_skinned {
+                    cpu_secondary_uvs: if keep_cpu_copy {
                         valid_secondary_tex_coords.cloned()
                     } else {
                         None

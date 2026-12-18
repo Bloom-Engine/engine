@@ -962,12 +962,25 @@ fn cor_external_cache_and_late_follower_verify_on_loader() {
         mesh(&eng, first).vertices.cor,
         mesh(&eng, late).vertices.cor
     );
+    // With BLOOM_MODEL_LOADS_AT_ONCE=1, both a cache hit behind another
+    // file and the second follower behind the first must wait to verify.
+    let other = dir.join("other.gltf");
+    std::fs::copy(&path, &other).unwrap();
+    let blocker = request(&mut eng, &other);
     let hit = request(&mut eng, &path);
+    let followers = [request(&mut eng, &path), request(&mut eng, &path)];
+    assert_eq!(eng.async_models.in_flight(), loads_at_once().min(2));
     assert!(
         eng.async_models.is_pending(hit),
         "even a hit must verify on a worker"
     );
     wait(&mut eng, hit);
+    assert!(eng.async_models.in_flight() <= loads_at_once());
     assert!(Arc::ptr_eq(&mesh(&eng, hit), &mesh(&eng, late)));
+    for follower in followers {
+        wait(&mut eng, follower);
+        assert!(Arc::ptr_eq(&mesh(&eng, follower), &mesh(&eng, hit)));
+    }
+    wait(&mut eng, blocker);
     std::fs::remove_dir_all(dir).unwrap();
 }

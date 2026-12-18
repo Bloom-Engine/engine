@@ -195,8 +195,10 @@ export function prefetchModel(path: string): boolean {
  * (scenePick, scenePickAll), the path tracer, cutting a box out of a node, and on a device without ray queries the
  * bounced light (SSGI): no light bounces off such a mesh there, so leave the copies where a game has that on. With ray
  * queries, or with bounced light off, the picture is the same. Such meshes are also drawn one by one, not in the GPU's own batches, where a device
- * has those. Skinned and morphed meshes, cooked scenes and streamed worlds keep theirs. False on the web, which
- * ignores it.
+ * has those. Skinned and morphed meshes, cooked scenes and streamed worlds keep theirs. On a device without ray
+ * queries (an Apple TV, most phones) the renderer's own copy of each skinned mesh that isn't morphed goes too, about
+ * 100 bytes a vertex of every figure: register skin profiles (setSkinMaterialProfile) before loading the figures
+ * there, as one registered later doesn't reach them (the log says so). False on the web, which ignores it.
  */
 export function setModelCpuGeometry(keep: boolean): boolean {
   return bloom_set_model_cpu_geometry(keep ? 1 : 0) !== 0;
@@ -1131,14 +1133,11 @@ export function loadMaterial(desc: MaterialDesc): number {
 }
 
 /**
- * Share one queued pose and its morph weights across draws of a CoR model.
- * Open a scope for each figure, even if two figures have identical transforms.
- * A skinned drawModel call or the first weighted primitive whose vertex shader
- * calls `world_position_from_skinned` takes the pose. Inside the scope you can mix
- * materials, repeat or reorder primitives, and draw instanced or tiled batches.
- * All instances share the pose. Use separate scopes for different poses.
- * Finish within this frame. Scopes for the same model cannot nest.
- * Ordinary models ignore the scope and leave the pose queue alone.
+ * Share one queued pose and its morph weights across a CoR figure's draws. Use one scope per
+ * figure even at identical transforms. A skinned drawModel call or the first weighted primitive
+ * calling `world_position_from_skinned` takes the pose. Mix materials, repeat or reorder primitives,
+ * or draw instanced or tiled batches. All instances share the pose. Close the scope this frame
+ * before opening another for this model. Ordinary models ignore scopes and leave the queue alone.
  *
  *     beginMaterialFigure(hero);
  *     drawMeshWithMaterial(body, hero, position, scale, tint, 0);
