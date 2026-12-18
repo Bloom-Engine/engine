@@ -407,7 +407,7 @@ See `scripts/export_mixamo_glb.py` for full documentation.
 
 ---
 
-## Centre-of-rotation data
+## Centre-of-rotation skinning
 
 Set `skins[i].extras.bloomCenterOfRotation` to the boolean `true` in glTF to opt in a skin.
 Omit the flag or set it to `false` to keep ordinary linear blend skinning.
@@ -424,7 +424,28 @@ For multi-joint vertices with negligible similarity, the cooker lists their indi
 in the accessor's `extras.bloomCorLinear` so import can restore the linear fallback.
 
 Native import reads the attribute or computes and caches missing or invalid centres.
-This prepares CPU data only. Rendering support will follow.
+Native and WebGPU evaluate the same CoR function in each supported shader.
+watchOS continues to use linear blend skinning (LBS). Each opted-in mesh
+stores a read-only 16-byte centre and fallback marker per vertex on the GPU.
+Only figures with an opted-in skin need rotations and scales alongside their
+current and previous joint matrices. Ordinary meshes keep their LBS pipelines.
+
+Morph targets move the bind-space vertex and leave its centre fixed. The shader
+blends the transformed centres linearly, then adds the rotated vertex offset
+scaled by the common joint scale. It aligns the joint quaternions to the first
+positive weight before blending. The same rotation turns normals and tangents
+and preserves tangent handedness. Motion vectors use the previous morph and
+pose for the previous position.
+
+A solver fallback marker, reflection, shear, non-uniform scale or incompatible
+joint scales selects LBS for that vertex. Scale and orthogonality checks use a
+relative tolerance of 0.0001. Current and previous poses qualify independently.
+Uniform placement scales such as 0.01 are supported.
+
+Raster, shadows, custom materials using `world_position_from_skinned`, and the
+ray skin dispatch evaluate the pose inline. Level selection and proxy substitution
+are unchanged. Culling includes transformed joint centre boxes expanded by the
+largest scaled vertex offset and morph displacement, plus the linear and rigid bounds.
 
 ## Distance levels for skinned figures
 

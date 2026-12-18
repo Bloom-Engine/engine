@@ -10,8 +10,8 @@ use crate::gpu;
 
 pub(super) fn create_scene_depth_pipeline(
     device: &gpu::Device,
-    layout: &gpu::PipelineLayout,
-    shader: &gpu::ShaderModule,
+    layout: &cor_pipeline::Layout,
+    shader: &cor_pipeline::Shader,
     label: &'static str,
     visibility_target: bool,
     cull_mode: Option<gpu::Face>,
@@ -23,8 +23,10 @@ pub(super) fn create_scene_depth_pipeline(
         // Cached-model depth draws do not own packed visibility IDs.
         write_mask: gpu::ColorWrites::empty(),
     })];
-    super::vertex_formats::MeshPipelines::lazy(
+    super::vertex_formats::MeshPipelines::skinnable(
         device,
+        shader,
+        layout,
         &gpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(layout),
@@ -286,14 +288,16 @@ impl Renderer {
                                 let draw =
                                     self.gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
                                 let draw = self.morph.morph_vertex(draw, cmd);
-                                if current_layout != Some(draw.layout) {
-                                    pass.set_pipeline(depth_pipelines.get(draw.layout));
-                                    current_layout = Some(draw.layout);
+                                if current_layout != Some((draw.layout, cmd.cor)) {
+                                    pass.set_pipeline(
+                                        depth_pipelines.get(draw.layout).for_skin(cmd.cor),
+                                    );
+                                    current_layout = Some((draw.layout, cmd.cor));
                                 }
-                                self.bind_joint_page(
+                                self.bind_skin(
                                     &mut pass,
-                                    3,
                                     cmd.joint_offset,
+                                    mesh.skin_group(cmd),
                                     &mut joint_page,
                                 );
                                 pass.set_bind_group(
@@ -714,7 +718,7 @@ impl Renderer {
                                     layered_uv1,
                                     mesh.skin_mask.is_some(),
                                     (fabric.is_some(), lamps, fine > 0.0, fine >= 1.0),
-                                    (tiled, leaf),
+                                    (tiled, leaf, cmd.cor),
                                     draw.layout,
                                 );
                                 if current_cached_pipeline != Some(key) {
@@ -723,15 +727,20 @@ impl Renderer {
                                             .scene_layered_pbr_resources
                                             .as_ref()
                                             .expect("layered material initialized its pipelines");
-                                        pass.set_pipeline(resources.opaque_pipeline(
-                                            layered_uv1,
-                                            cached_prepassed,
-                                            draw.layout,
-                                        ));
+                                        pass.set_pipeline(
+                                            resources
+                                                .opaque_pipeline(
+                                                    layered_uv1,
+                                                    cached_prepassed,
+                                                    draw.layout,
+                                                )
+                                                .for_skin(cmd.cor),
+                                        );
                                     } else if fabric.is_some() {
                                         pass.set_pipeline(
                                             self.fabric_pipeline(lamps, fine, cached_prepassed)
-                                                .get(draw.layout),
+                                                .get(draw.layout)
+                                                .for_skin(cmd.cor),
                                         );
                                     } else if mesh.skin_mask.is_some() {
                                         if skin_scattering {
@@ -740,23 +749,28 @@ impl Renderer {
                                         pass.set_pipeline(
                                             self.skin_profiles
                                                 .pipeline(cached_prepassed, skin_scattering)
-                                                .get(draw.layout),
+                                                .get(draw.layout)
+                                                .for_skin(cmd.cor),
                                         );
                                     } else if let (true, Some(tiles)) = (tiled, character_tiles) {
                                         pass.set_pipeline(
-                                            tiles[usize::from(cached_prepassed)].get(draw.layout),
+                                            tiles[usize::from(cached_prepassed)]
+                                                .get(draw.layout)
+                                                .for_skin(cmd.cor),
                                         );
                                     } else {
                                         pass.set_pipeline(
-                                            base_cached_pipeline.get_leaf(draw.layout, leaf),
+                                            base_cached_pipeline
+                                                .get_leaf(draw.layout, leaf)
+                                                .for_skin(cmd.cor),
                                         );
                                     }
                                     current_cached_pipeline = Some(key);
                                 }
-                                self.bind_joint_page(
+                                self.bind_skin(
                                     &mut pass,
-                                    3,
                                     cmd.joint_offset,
+                                    mesh.skin_group(cmd),
                                     &mut joint_page,
                                 );
                                 pass.set_bind_group(
@@ -1033,15 +1047,22 @@ impl Renderer {
         let mut current_pipeline_key = None;
         let mut joint_page = 0;
         for draw in draws {
-            self.bind_joint_page(
+            let cor = self.draw_cor(draw.stable_id);
+            self.bind_skin(
                 pass,
-                3,
                 self.cached_draw_joint_offset(draw.stable_id),
+                cor,
                 &mut joint_page,
             );
             let uses_uv1 = draw.secondary_uv.is_some();
             let layout = draw.mesh.layout;
-            let pipeline_key = (draw.layered, draw.double_sided, uses_uv1, layout);
+            let pipeline_key = (
+                draw.layered,
+                draw.double_sided,
+                uses_uv1,
+                layout,
+                cor.is_some(),
+            );
             if current_pipeline_key != Some(pipeline_key) {
                 let pipeline = if draw.layered {
                     self.scene_layered_refractive_resources
@@ -1070,7 +1091,7 @@ impl Renderer {
                     .expect("selected imported-refraction pipeline must be initialized")
                     .get(layout)
                 };
-                pass.set_pipeline(pipeline);
+                pass.set_pipeline(pipeline.for_skin(cor.is_some()));
                 current_pipeline_key = Some(pipeline_key);
             }
             pass.set_bind_group(0, draw.uniforms, &[]);

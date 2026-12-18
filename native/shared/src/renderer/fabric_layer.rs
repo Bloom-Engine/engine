@@ -1139,9 +1139,9 @@ impl Renderer {
             Level2::Between => blended(&source),
             _ => source,
         };
-        let layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("fabric_material_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -1150,18 +1150,20 @@ impl Renderer {
                     Some(&self.joint_layout),
                 ],
                 immediate_size: 0,
-            });
+            },
+        );
         let code = if prepassed {
             layered_pbr_scene::strip_prepassed_discard(&source)
         } else {
             source.clone()
         };
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let shader = cor_pipeline::shader(
+            &self.device,
+            gpu::ShaderModuleDescriptor {
                 label: Some("fabric_material_shader"),
                 source: gpu::ShaderSource::Wgsl(code.into()),
-            });
+            },
+        );
         layered_pbr_scene::opaque_material_pipeline(
             &self.device,
             &layout,

@@ -368,6 +368,7 @@ pub struct MaterialSystem {
     // offset and the global joint buffer at binding 1.
     pub per_draw_pool: Option<gpu::Buffer>,
     pub per_draw_scratch: Vec<PerDrawSlot>,
+    pub(super) cor_draws: std::collections::HashMap<usize, super::cor_skin::MaterialDraw>,
     per_draw_bg: Option<gpu::BindGroup>,
 
     // Phase 4b — group 4 (SceneInputs) bind group. Rebuilt per-frame
@@ -805,6 +806,7 @@ impl MaterialSystem {
             material_reflection_probe: Vec::new(),
             per_draw_pool: None,
             per_draw_scratch: Vec::new(),
+            cor_draws: Default::default(),
             per_draw_bg: None,
             scene_inputs_bg: None,
             scene_inputs_cache: Default::default(),
@@ -968,6 +970,7 @@ impl MaterialSystem {
     pub fn reset_draw_slot(&mut self, prev_vp: [[f32; 4]; 4]) {
         self.next_draw_slot = 0;
         self.per_draw_scratch.clear();
+        self.cor_draws.clear();
         std::mem::swap(&mut self.prev_models, &mut self.cur_models);
         self.cur_models.clear();
         self.prev_vp = prev_vp;
@@ -1671,7 +1674,12 @@ impl MaterialSystem {
     /// Bind group 3 for the draw in `slot`.
     pub(super) fn bind_per_draw(&self, pass: &mut gpu::RenderPass<'_>, slot: usize) {
         let offset = (slot * std::mem::size_of::<PerDrawSlot>()) as u32;
-        pass.set_bind_group(3, self.per_draw_bg.as_ref(), &[offset]);
+        let group = self
+            .cor_draws
+            .get(&slot)
+            .and_then(|d| d.group.as_ref())
+            .or(self.per_draw_bg.as_ref());
+        pass.set_bind_group(3, group, &[offset]);
     }
 
     /// Upload this frame's per-draw uniforms. Once per frame (per view when
@@ -1741,7 +1749,7 @@ impl MaterialSystem {
         }
 
         // The material and vertex format (vertex_formats.rs) bound last.
-        let mut bound: Option<(MaterialHandle, super::VertexLayout)> = None;
+        let mut bound = None;
         for cmd in &self.commands {
             if !accept(cmd.material) {
                 continue;
@@ -1762,20 +1770,22 @@ impl MaterialSystem {
                 continue;
             }
             if let Some((mesh, lmin, lmax)) = mesh_fetch(cmd.mesh_handle, cmd.mesh_idx) {
-                if bound != Some((cmd.material, mesh.layout)) {
+                let cor = self.cor_draws.contains_key(&cmd.draw_slot);
+                let key = (cmd.material, mesh.layout, cor);
+                if bound != Some(key) {
                     let pipeline = if use_reflection_pipeline {
                         mat.reflection_pipeline.as_ref().unwrap_or(&mat.pipeline)
                     } else {
                         &mat.pipeline
                     };
-                    pass.set_pipeline(pipeline.get(mesh.layout));
+                    pass.set_pipeline(pipeline.draw(mesh.layout, cor));
                     pass.set_bind_group(0, &self.per_frame_bg, &[]);
                     pass.set_bind_group(1, per_view_bg, &[]);
                     pass.set_bind_group(2, self.per_material_bg_for(cmd.material), &[]);
-                    bound = Some((cmd.material, mesh.layout));
+                    bound = Some(key);
                 }
                 self.bind_per_draw(pass, cmd.draw_slot);
-                pass.set_vertex_buffer(0, mesh.vertex.slice(..));
+                pass.set_vertex_buffer(0, self.material_vertex(cmd, mesh.vertex).slice(..));
                 super::vertex_formats::bind_skin_zero(
                     pass,
                     mesh.layout,
@@ -1959,7 +1969,8 @@ impl MaterialSystem {
         let mut last_material = None;
         for cmd in &self.translucent_commands {
             if let Some(mesh) = mesh_fetch(cmd.mesh_handle, cmd.mesh_idx) {
-                let key = (cmd.material, mesh.layout);
+                let cor = self.cor_draws.contains_key(&cmd.draw_slot);
+                let key = (cmd.material, mesh.layout, cor);
                 let bind_material_state = last_material != Some(key);
                 if self.dispatch_translucent_command(pass, cmd, mesh, false, bind_material_state) {
                     last_material = Some(key);

@@ -246,20 +246,28 @@ fn create_per_material_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
 }
 
 fn create_per_draw_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
-    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
-        label: Some("abi_per_draw"),
-        entries: &[
-            // The draw's slot of one pooled buffer, by its offset.
-            gpu::BindGroupLayoutEntry {
-                ty: gpu::BindingType::Buffer {
-                    ty: gpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: None,
-                },
-                ..entry_ubo(0, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT)
+    draw_layout(device, false)
+}
+
+pub(super) fn draw_layout(device: &gpu::Device, cor: bool) -> gpu::BindGroupLayout {
+    let mut entries = vec![
+        // The draw's slot of one pooled buffer, by its offset.
+        gpu::BindGroupLayoutEntry {
+            ty: gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: None,
             },
-            entry_ubo(1, gpu::ShaderStages::VERTEX), // JointMatrices (1024 × mat4)
-        ],
+            ..entry_ubo(0, gpu::ShaderStages::VERTEX | gpu::ShaderStages::FRAGMENT)
+        },
+        entry_ubo(1, gpu::ShaderStages::VERTEX), // JointMatrices (1024 × mat4)
+    ];
+    if cor {
+        entries.extend([3, 4].map(|i| super::cor_pipeline::storage(i, gpu::ShaderStages::VERTEX)));
+    }
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+        entries: &entries,
+        label: Some("abi_per_draw"),
     })
 }
 
@@ -457,7 +465,7 @@ struct OwnedVertexBufferLayout {
 /// unmixed paths; the recipe is dropped immediately after specialization.
 struct TranslucentReactiveRecipe {
     source: TranslucentReactiveSource,
-    pipeline_layout: gpu::PipelineLayout,
+    pipeline_layout: super::cor_pipeline::Layout,
     vertex_buffers: Vec<OwnedVertexBufferLayout>,
     hdr_format: gpu::TextureFormat,
     depth_format: gpu::TextureFormat,
@@ -479,6 +487,7 @@ enum TranslucentReactiveSource {
 /// A pipeline ready to receive draws. Owns only the `RenderPipeline`;
 /// the layouts are borrowed from the shared `MaterialAbiLayouts`.
 pub struct MaterialPipeline {
+    pub(super) uses_skin_helper: bool,
     /// One per vertex format (vertex_formats.rs): packed static meshes and
     /// 96-byte skinned ones draw through the same material.
     pub pipeline: super::vertex_formats::MeshPipelinePair,
@@ -536,10 +545,13 @@ impl MaterialPipeline {
                     .expect("custom material source was validated by its ordinary pipeline")
             }
         };
-        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
-            label: Some(&recipe.label),
-            source: gpu::ShaderSource::Wgsl(source.into()),
-        });
+        let shader = super::cor_pipeline::shader(
+            device,
+            gpu::ShaderModuleDescriptor {
+                label: Some(&recipe.label),
+                source: gpu::ShaderSource::Wgsl(source.into()),
+            },
+        );
         let vertex_buffers = recipe
             .vertex_buffers
             .iter()
@@ -585,6 +597,8 @@ impl MaterialPipeline {
         ];
         self.reactive_pipeline = Some(super::vertex_formats::MeshPipelinePair::new(
             device,
+            &shader,
+            &recipe.pipeline_layout,
             &gpu::RenderPipelineDescriptor {
                 label: Some(&format!("{}_reactive_compatible", recipe.label)),
                 layout: Some(&recipe.pipeline_layout),
@@ -693,7 +707,7 @@ fn expand_material_source(
     Ok(expanded)
 }
 
-fn wgsl_tokens(source: &str) -> Vec<&str> {
+pub(super) fn wgsl_tokens(source: &str) -> Vec<&str> {
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
     let mut index = 0;
@@ -817,15 +831,23 @@ pub fn compile_material(
     // 1. Resolve #include chain against the baked library +
     //    game-supplied overlay.
     let expanded = expand_material_source(desc.entry_path, desc.extra_sources)?;
+    let uses_skin_helper = wgsl_tokens(&expanded)
+        .iter()
+        .filter(|&&token| token == "world_position_from_skinned")
+        .count()
+        > 1;
 
     // 2. Create shader module. wgpu's WGSL parser surfaces errors as
     //    panics through the default handler; we catch them by pushing
     //    the scope and popping on failure.
     let _ = device.push_error_scope(gpu::ErrorFilter::Validation);
-    let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
-        label: Some(desc.label),
-        source: gpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(expanded.as_str())),
-    });
+    let module = super::cor_pipeline::shader(
+        device,
+        gpu::ShaderModuleDescriptor {
+            label: Some(desc.label),
+            source: gpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(expanded.as_str())),
+        },
+    );
     // Note: we don't poll the error scope here because wgpu 29 returns
     // validation errors synchronously via the device's uncaptured-error
     // handler; callers should install their own handler for hot-reload.
@@ -844,11 +866,15 @@ pub fn compile_material(
     if desc.reads_scene && cfg!(not(fold_scene_inputs)) {
         bg_layouts.push(Some(&layouts.scene_inputs));
     }
-    let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-        label: Some(desc.label),
-        bind_group_layouts: &bg_layouts,
-        immediate_size: 0,
-    });
+    let pipeline_layout = super::cor_pipeline::make_layout(
+        device,
+        &gpu::PipelineLayoutDescriptor {
+            label: Some(desc.label),
+            bind_group_layouts: &bg_layouts,
+            immediate_size: 0,
+        },
+        true,
+    );
 
     // 4. Colour targets based on profile.
     // SH-055 — `lean_mrt` (Android): drop the `material` and `albedo` targets
@@ -989,6 +1015,8 @@ pub fn compile_material(
         let label_owned = format!("{}{}", desc.label, label_suffix);
         super::vertex_formats::MeshPipelinePair::new(
             device,
+            &module,
+            &pipeline_layout,
             &gpu::RenderPipelineDescriptor {
                 label: Some(&label_owned),
                 layout: Some(&pipeline_layout),
@@ -1070,6 +1098,7 @@ pub fn compile_material(
     };
 
     Ok(MaterialPipeline {
+        uses_skin_helper,
         pipeline,
         reactive_pipeline: None,
         reactive_recipe,

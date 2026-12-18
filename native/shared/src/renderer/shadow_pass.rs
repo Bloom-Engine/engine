@@ -28,6 +28,7 @@ pub(crate) struct ShadowDrawEntry {
     // player/enemies cast a posed shadow instead of a rest pose at
     // the origin. (Mixed segments: non-skinned verts still
     // transform by the model matrix via the shader's weight branch.)
+    pub(crate) cor: Option<gpu::BindGroup>,
     pub(crate) skinned: bool,
     // Content identity for the per-cascade cache: stable across
     // frames for static casters, salted with `frame_nonce` for
@@ -61,11 +62,31 @@ pub(crate) struct ShadowDrawEntry {
     pub(crate) local_cast: bool,
 }
 
+impl ShadowDrawEntry {
+    pub(super) fn kind(&self) -> u8 {
+        if self.cor.is_some() {
+            3
+        } else if self.skinned {
+            2
+        } else {
+            u8::from(self.cutout_idx >= 0)
+        }
+    }
+    pub(super) fn joints<'a>(
+        &'a self,
+        pages: joint_pages::JointPageBindGroups<'a>,
+    ) -> &'a gpu::BindGroup {
+        self.cor
+            .as_ref()
+            .unwrap_or_else(|| pages.get(joint_pages::joint_page_of(self.joint_offset)))
+    }
+}
+
 /// Cosine of the angle a light may turn before staggered shadow cascades are
 /// redrawn from its new direction (0.15 degrees).
 const STAGGER_LIGHT_HOLD_COS: f64 = 0.999_996_573;
 
-/// The shadow pipeline of a caster of `kind` (0 opaque, 1 cutout, 2 skinned) whose vertex buffer
+/// The shadow pipeline of a caster of `kind` (0 opaque, 1 cutout, 2 linear, 3 CoR) whose vertex buffer
 /// holds `layout`. Skinned casters are always 96-byte.
 fn caster_pipeline(
     sm: &crate::shadows::ShadowMap,
@@ -74,9 +95,9 @@ fn caster_pipeline(
 ) -> &gpu::RenderPipeline {
     match kind {
         1 => sm.pipeline_cutout.get(layout),
-        2 => {
+        2 | 3 => {
             debug_assert_eq!(layout, VertexLayout::Full96);
-            &sm.pipeline_skinned
+            sm.pipeline_skinned.for_skin(kind == 3)
         }
         _ => sm.pipeline.get(layout),
     }
@@ -455,6 +476,7 @@ impl Renderer {
                     wmin: node.world_bounds_min,
                     wmax: node.world_bounds_max,
                     cutout_idx,
+                    cor: None,
                     skinned: false,
                     sig: entry_sig(0, i as u64, index_count as u64, &world_transform),
                     dynamic: false,
@@ -488,6 +510,7 @@ impl Renderer {
                                 wmin: node.world_bounds_min,
                                 wmax: node.world_bounds_max,
                                 cutout_idx: -1,
+                                cor: None,
                                 skinned: false,
                                 sig: entry_sig(0, i as u64, lcount as u64, &world_transform),
                                 dynamic: false,
@@ -533,6 +556,7 @@ impl Renderer {
                         wmin: [1.0, 1.0, 1.0],
                         wmax: [-1.0, -1.0, -1.0],
                         cutout_idx: -1,
+                        cor: None,
                         skinned: true,
                         sig: nonce,
                         dynamic: true,
@@ -568,6 +592,7 @@ impl Renderer {
                             wmin: call.wmin,
                             wmax: call.wmax,
                             cutout_idx: -1,
+                            cor: None,
                             skinned: call.has_skinned,
                             sig: if call.has_skinned {
                                 nonce
@@ -644,6 +669,7 @@ impl Renderer {
                                 wmin,
                                 wmax,
                                 cutout_idx,
+                                cor: mesh.skin_group(cmd).cloned(),
                                 skinned: true,
                                 sig: nonce,
                                 dynamic: true,
@@ -699,6 +725,7 @@ impl Renderer {
                                 wmin,
                                 wmax,
                                 cutout_idx,
+                                cor: None,
                                 skinned: false,
                                 // A swaying caster changes shape every frame, so it
                                 // cannot share the cached static depth: signature goes
@@ -751,7 +778,8 @@ impl Renderer {
                         let mesh = &meshes[cmd.mesh_idx];
                         let draw = self.gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
                         let vb_idx = shadow_vbs.len();
-                        shadow_vbs.push(draw.vertex);
+                        let skin = self.material_system.cor_draws.get(&cmd.draw_slot);
+                        shadow_vbs.push(self.material_system.material_vertex(cmd, draw.vertex));
                         shadow_ibs.push(draw.index);
                         // MASK-material meshes (leaf cards) keep their dappled
                         // alpha-tested shadows, same as the other two paths.
@@ -763,8 +791,11 @@ impl Renderer {
                             }
                             None => -1,
                         };
-                        let (wmin, wmax) =
-                            transform_aabb(&cmd.model, mesh.local_min, mesh.local_max);
+                        let (wmin, wmax) = if let Some(skin) = skin {
+                            skin.bounds.unwrap_or(([1.; 3], [-1.; 3]))
+                        } else {
+                            transform_aabb(&cmd.model, mesh.local_min, mesh.local_max)
+                        };
                         shadow_nodes.push(ShadowDrawEntry {
                             vb_idx,
                             layout: draw.layout,
@@ -776,12 +807,18 @@ impl Renderer {
                             wmin,
                             wmax,
                             cutout_idx,
-                            skinned: false,
-                            sig: entry_sig(2, cmd.mesh_handle, cmd.mesh_idx as u64, &cmd.model),
-                            dynamic: false,
-                            joint_offset: 0.0,
+                            cor: skin.and_then(|s| mesh.cor_group(s.offset)).cloned(),
+                            skinned: skin.is_some(),
+                            sig: if skin.is_some() {
+                                nonce
+                            } else {
+                                entry_sig(2, cmd.mesh_handle, cmd.mesh_idx as u64, &cmd.model)
+                            },
+                            dynamic: skin.is_some(),
+                            joint_offset: skin.map_or(0.0, |s| s.offset),
                             foliage: 0.0,
-                            gpu_opaque_shared: cutout_idx < 0
+                            gpu_opaque_shared: skin.is_none()
+                                && cutout_idx < 0
                                 && matches!(&mesh.geometry, gpu_driven::MeshGeometry::Shared(_)),
                             gpu_index_start: draw.first_index,
                             gpu_base_vertex: draw.base_vertex,
@@ -1238,13 +1275,7 @@ impl Renderer {
                     let mut current_kind: Option<(u8, VertexLayout)> = None;
                     for (slot, &ei) in plan.casters.iter().enumerate() {
                         let entry = &shadow_nodes[ei];
-                        let kind = if entry.skinned {
-                            2
-                        } else if entry.cutout_idx >= 0 {
-                            1
-                        } else {
-                            0
-                        };
+                        let kind = entry.kind();
                         if current_kind != Some((kind, entry.layout)) {
                             tile_pass.set_pipeline(self.shadow_caster_pipeline(kind, entry.layout));
                             current_kind = Some((kind, entry.layout));
@@ -1256,12 +1287,10 @@ impl Renderer {
                         );
                         if kind == 1 {
                             tile_pass.set_bind_group(1, cutout_bgs[entry.cutout_idx as usize], &[]);
-                        } else if kind == 2 {
+                        } else if kind >= 2 {
                             tile_pass.set_bind_group(
                                 1,
-                                self.joint_page_bind_group(joint_pages::joint_page_of(
-                                    entry.joint_offset,
-                                )),
+                                entry.joints(self.joint_page_bind_groups()),
                                 &[],
                             );
                         }
@@ -1295,6 +1324,7 @@ impl Renderer {
             // Shadow cubes of the few local lights a game asked for, drawn
             // from the same caster lists (renderer/local_light_shadows.rs).
             let proxies = Self::lamp_proxies(
+                &self.morph,
                 &self.lamp_proxy_draws,
                 &self.model_gpu_cache,
                 &self.gpu_driven,

@@ -7,6 +7,7 @@ use crate::gpu;
 /// A dynamic slot's bind group for the pre-skin, kept while the slot skins the
 /// same vertices into the same window.
 pub(super) struct PtSkinBindGroup {
+    pub(super) cor_handle: Option<u64>,
     source: gpu::Buffer,
     geometry: gpu::Buffer,
     window: (u64, u64),
@@ -53,7 +54,113 @@ pub(super) fn dyn_blas<'a>(
     }
 }
 
+pub(super) fn skin_pipeline(
+    device: &gpu::Device,
+    cor: bool,
+) -> (gpu::BindGroupLayout, gpu::ComputePipeline) {
+    let source = if cor {
+        super::cor_shader::specialize(shaders::PT_SKIN_WGSL).into()
+    } else {
+        shaders::PT_SKIN_WGSL.into()
+    };
+    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
+        label: Some("pt_skin_shader"),
+        source: gpu::ShaderSource::Wgsl(source),
+    });
+    let stage = gpu::ShaderStages::COMPUTE;
+    let entry = |binding, ty| gpu::BindGroupLayoutEntry {
+        binding,
+        visibility: stage,
+        ty: gpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let mut entries = vec![
+        entry(0, gpu::BufferBindingType::Uniform),
+        super::cor_pipeline::storage(1, stage),
+        entry(2, gpu::BufferBindingType::Storage { read_only: false }),
+        entry(3, gpu::BufferBindingType::Uniform),
+    ];
+    if cor {
+        entries.extend([4, 5].map(|i| super::cor_pipeline::storage(i, stage)));
+    }
+    let layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+        label: Some("pt_skin_layout"),
+        entries: &entries,
+    });
+    let pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        label: Some("pt_skin_pl"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
+        label: Some("pt_skin_pipeline"),
+        layout: Some(&pl),
+        module: &shader,
+        entry_point: Some("cs_skin"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    (layout, pipeline)
+}
+
 impl Renderer {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn skin_window_group(
+        &self,
+        layout: &gpu::BindGroupLayout,
+        params: &gpu::Buffer,
+        source: &gpu::Buffer,
+        geometry: &gpu::Buffer,
+        window: (u64, u64),
+        offset: f32,
+        cor: Option<&super::cor_skin::Mesh>,
+    ) -> gpu::BindGroup {
+        let page = super::joint_pages::joint_page_of(offset);
+        let mut entries = vec![
+            gpu::BindGroupEntry {
+                binding: 0,
+                resource: params.as_entire_binding(),
+            },
+            gpu::BindGroupEntry {
+                binding: 1,
+                resource: source.as_entire_binding(),
+            },
+            gpu::BindGroupEntry {
+                binding: 2,
+                resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
+                    buffer: geometry,
+                    offset: window.0,
+                    size: std::num::NonZeroU64::new(window.1),
+                }),
+            },
+            gpu::BindGroupEntry {
+                binding: 3,
+                resource: self.joint_page_buffer(page).as_entire_binding(),
+            },
+        ];
+        if let Some(cor) = cor {
+            entries.extend([
+                gpu::BindGroupEntry {
+                    binding: 4,
+                    resource: cor.centers.as_entire_binding(),
+                },
+                gpu::BindGroupEntry {
+                    binding: 5,
+                    resource: self.cor.pages[&page].as_entire_binding(),
+                },
+            ]);
+        }
+        self.device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("pt_skin_bg"),
+            layout,
+            entries: &entries,
+        })
+    }
+
     /// PT-6 — encode the compute pre-skin dispatches for this frame's
     /// dynamic windows (posed world-space position/normal written over
     /// the bind-pose data in the megabuffer) and (re)create each slot's
@@ -70,77 +177,9 @@ impl Renderer {
             return;
         }
         if self.pt_skin_pipeline.is_none() {
-            let shader = self
-                .device
-                .create_shader_module(gpu::ShaderModuleDescriptor {
-                    label: Some("pt_skin_shader"),
-                    source: gpu::ShaderSource::Wgsl(shaders::PT_SKIN_WGSL.into()),
-                });
-            let layout = self
-                .device
-                .create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
-                    label: Some("pt_skin_layout"),
-                    entries: &[
-                        gpu::BindGroupLayoutEntry {
-                            binding: 0,
-                            visibility: gpu::ShaderStages::COMPUTE,
-                            ty: gpu::BindingType::Buffer {
-                                ty: gpu::BufferBindingType::Uniform,
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
-                            },
-                            count: None,
-                        },
-                        gpu::BindGroupLayoutEntry {
-                            binding: 1,
-                            visibility: gpu::ShaderStages::COMPUTE,
-                            ty: gpu::BindingType::Buffer {
-                                ty: gpu::BufferBindingType::Storage { read_only: true },
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
-                            },
-                            count: None,
-                        },
-                        gpu::BindGroupLayoutEntry {
-                            binding: 2,
-                            visibility: gpu::ShaderStages::COMPUTE,
-                            ty: gpu::BindingType::Buffer {
-                                ty: gpu::BufferBindingType::Storage { read_only: false },
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
-                            },
-                            count: None,
-                        },
-                        gpu::BindGroupLayoutEntry {
-                            binding: 3,
-                            visibility: gpu::ShaderStages::COMPUTE,
-                            ty: gpu::BindingType::Buffer {
-                                ty: gpu::BufferBindingType::Uniform,
-                                has_dynamic_offset: false,
-                                min_binding_size: None,
-                            },
-                            count: None,
-                        },
-                    ],
-                });
-            let pl = self
-                .device
-                .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-                    label: Some("pt_skin_pl"),
-                    bind_group_layouts: &[Some(&layout)],
-                    immediate_size: 0,
-                });
-            self.pt_skin_pipeline = Some(self.device.create_compute_pipeline(
-                &gpu::ComputePipelineDescriptor {
-                    label: Some("pt_skin_pipeline"),
-                    layout: Some(&pl),
-                    module: &shader,
-                    entry_point: Some("cs_skin"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                },
-            ));
+            let (layout, pipeline) = skin_pipeline(&self.device, false);
             self.pt_skin_layout = Some(layout);
+            self.pt_skin_pipeline = Some(pipeline);
             self.created_pipelines(1);
         }
         while self.pt_skin_params.len() < dyn_count {
@@ -269,7 +308,7 @@ impl Renderer {
                 }
             }
 
-            let src_vb = match self.model_gpu_cache.get(&w.cache_handle) {
+            let (src_vb, cor) = match self.model_gpu_cache.get(&w.cache_handle) {
                 Some(Some(meshes)) => match meshes.get(w.mesh_idx) {
                     Some(m) => match &m.geometry {
                         // Dynamic PT windows are registered only for skinned
@@ -279,7 +318,7 @@ impl Renderer {
                             vertex,
                             layout: super::VertexLayout::Full96,
                             ..
-                        } => vertex,
+                        } => (vertex, m.cor.as_deref()),
                         _ => continue,
                     },
                     None => continue,
@@ -315,42 +354,37 @@ impl Renderer {
             if kept {
                 continue;
             }
-            let joints = self.joint_page_buffer(super::joint_pages::joint_page_of(w.joint_offset));
+            let page = super::joint_pages::joint_page_of(w.joint_offset);
+            if cor.is_some() && self.cor.ray.is_none() {
+                self.cor.ray = Some(skin_pipeline(&self.device, true));
+            }
+            let joints = self.joint_page_buffer(page);
+            let cor_handle = cor.map(|_| w.cache_handle);
             let window = (window_offset, window_bytes);
             let kept = self.pt_skin_bgs[i].as_ref().is_some_and(|b| {
                 b.source == *src_vb
                     && b.geometry == *geometry
                     && b.window == window
                     && b.joints == *joints
+                    && b.cor_handle == cor_handle
             });
             if !kept {
-                let bind_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
-                    label: Some("pt_skin_bg"),
-                    layout: self.pt_skin_layout.as_ref().unwrap(),
-                    entries: &[
-                        gpu::BindGroupEntry {
-                            binding: 0,
-                            resource: self.pt_skin_params[i].as_entire_binding(),
-                        },
-                        gpu::BindGroupEntry {
-                            binding: 1,
-                            resource: src_vb.as_entire_binding(),
-                        },
-                        gpu::BindGroupEntry {
-                            binding: 2,
-                            resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
-                                buffer: geometry,
-                                offset: window_offset,
-                                size: std::num::NonZeroU64::new(window_bytes),
-                            }),
-                        },
-                        gpu::BindGroupEntry {
-                            binding: 3,
-                            resource: joints.as_entire_binding(),
-                        },
-                    ],
-                });
+                let layout = if cor.is_some() {
+                    &self.cor.ray.as_ref().unwrap().0
+                } else {
+                    self.pt_skin_layout.as_ref().unwrap()
+                };
+                let bind_group = self.skin_window_group(
+                    layout,
+                    &self.pt_skin_params[i],
+                    src_vb,
+                    geometry,
+                    window,
+                    w.joint_offset,
+                    cor,
+                );
                 self.pt_skin_bgs[i] = Some(PtSkinBindGroup {
+                    cor_handle,
                     source: src_vb.clone(),
                     geometry: geometry.clone(),
                     window,
@@ -366,9 +400,19 @@ impl Renderer {
             timestamp_writes: profiler
                 .and_then(|p| p.compute_pass_timestamp_writes("accel_rebuild")),
         });
-        pass.set_pipeline(self.pt_skin_pipeline.as_ref().unwrap());
+        let mut active = None;
         for (slot, vc) in dispatches {
-            let bg = &self.pt_skin_bgs[slot].as_ref().unwrap().bind_group;
+            let cached = self.pt_skin_bgs[slot].as_ref().unwrap();
+            let cor = cached.cor_handle.is_some();
+            if active != Some(cor) {
+                pass.set_pipeline(if cor {
+                    &self.cor.ray.as_ref().unwrap().1
+                } else {
+                    self.pt_skin_pipeline.as_ref().unwrap()
+                });
+                active = Some(cor);
+            }
+            let bg = &cached.bind_group;
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(vc.div_ceil(64), 1, 1);
         }

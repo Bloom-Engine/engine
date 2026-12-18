@@ -32,6 +32,7 @@ struct Inner<P> {
     label: String,
     cell: OnceLock<P>,
     init: Mutex<Option<Init<P>>>,
+    cor: Option<Lazy<P>>,
 }
 
 /// A pipeline built on first use. Derefs to the wgpu pipeline; cloning shares it.
@@ -47,10 +48,11 @@ pub type LazyRenderPipeline = Lazy<gpu::RenderPipeline>;
 pub type LazyComputePipeline = Lazy<gpu::ComputePipeline>;
 
 impl<P> Lazy<P> {
-    fn from_init(label: String, init: Init<P>) -> Self {
+    pub(super) fn from_init(label: String, init: Init<P>) -> Self {
         Lazy(Arc::new(Inner {
             label,
             cell: OnceLock::new(),
+            cor: None,
             init: Mutex::new(Some(init)),
         }))
     }
@@ -62,6 +64,7 @@ impl<P> Lazy<P> {
         Lazy(Arc::new(Inner {
             label: String::new(),
             cell,
+            cor: None,
             init: Mutex::new(None),
         }))
     }
@@ -217,6 +220,36 @@ struct OwnedFragment {
 impl LazyRenderPipeline {
     /// Records `desc` and compiles it on first use (see the module docs).
     pub fn new(device: &gpu::Device, desc: &gpu::RenderPipelineDescriptor<'_>) -> Self {
+        Self::record(device, desc, None)
+    }
+
+    pub(crate) fn skinnable(
+        device: &gpu::Device,
+        shader: &super::cor_pipeline::Shader,
+        layout: &super::cor_pipeline::Layout,
+        desc: &gpu::RenderPipelineDescriptor<'_>,
+    ) -> Self {
+        Self::record(device, desc, Some((shader.cor.clone(), layout.cor.clone())))
+    }
+
+    #[cfg(test)]
+    pub(super) fn cor_built(&self) -> bool {
+        self.0.cor.as_ref().is_some_and(|p| p.is_built())
+    }
+
+    pub(crate) fn for_skin(&self, cor: bool) -> &gpu::RenderPipeline {
+        if cor {
+            self.0.cor.as_ref().expect("missing CoR pipeline").get()
+        } else {
+            self.get()
+        }
+    }
+
+    fn record(
+        device: &gpu::Device,
+        desc: &gpu::RenderPipelineDescriptor<'_>,
+        sibling: Option<(Lazy<gpu::ShaderModule>, Lazy<gpu::PipelineLayout>)>,
+    ) -> Self {
         let device = device.clone();
         let label = desc.label.map(str::to_owned);
         let layout = desc.layout.cloned();
@@ -245,66 +278,81 @@ impl LazyRenderPipeline {
         let multiview_mask = desc.multiview_mask;
         let cache = desc.cache.cloned();
         let name = label.clone().unwrap_or_else(|| "(unlabeled)".to_owned());
-        Lazy::from_init(
-            name,
-            Box::new(move || {
-                let vs_constants: Vec<(&str, f64)> = vs_compilation
-                    .constants
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), *v))
-                    .collect();
-                let vertex_buffers: Vec<gpu::VertexBufferLayout<'_>> = buffers
-                    .iter()
-                    .map(|b| gpu::VertexBufferLayout {
-                        array_stride: b.array_stride,
-                        step_mode: b.step_mode,
-                        attributes: &b.attributes,
-                    })
-                    .collect();
-                let fs_constants: Vec<(&str, f64)> = fragment
-                    .as_ref()
-                    .map(|f| {
-                        f.compilation
-                            .constants
-                            .iter()
-                            .map(|(k, v)| (k.as_str(), *v))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                create_checked(&device, label.as_deref(), || {
-                    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
-                        label: label.as_deref(),
-                        layout: layout.as_ref(),
-                        vertex: gpu::VertexState {
-                            module: &vs_module,
-                            entry_point: vs_entry.as_deref(),
-                            compilation_options: gpu::PipelineCompilationOptions {
-                                constants: &vs_constants,
-                                zero_initialize_workgroup_memory: vs_compilation
-                                    .zero_initialize_workgroup_memory,
-                            },
-                            buffers: &vertex_buffers,
-                        },
-                        primitive,
-                        depth_stencil: depth_stencil.clone(),
-                        multisample,
-                        fragment: fragment.as_ref().map(|f| gpu::FragmentState {
-                            module: &f.module,
-                            entry_point: f.entry_point.as_deref(),
-                            compilation_options: gpu::PipelineCompilationOptions {
-                                constants: &fs_constants,
-                                zero_initialize_workgroup_memory: f
-                                    .compilation
-                                    .zero_initialize_workgroup_memory,
-                            },
-                            targets: &f.targets,
-                        }),
-                        multiview_mask,
-                        cache: cache.as_ref(),
-                    })
+        let skinnable = sibling.is_some();
+        let build = move |cor: bool| {
+            let (vs_module, layout) = if cor {
+                let (shader, layout) = sibling.as_ref().unwrap();
+                (shader.get(), Some(layout.get()))
+            } else {
+                (&vs_module, layout.as_ref())
+            };
+            let vs_constants: Vec<(&str, f64)> = vs_compilation
+                .constants
+                .iter()
+                .map(|(k, v)| (k.as_str(), *v))
+                .collect();
+            let vertex_buffers: Vec<gpu::VertexBufferLayout<'_>> = buffers
+                .iter()
+                .map(|b| gpu::VertexBufferLayout {
+                    array_stride: b.array_stride,
+                    step_mode: b.step_mode,
+                    attributes: &b.attributes,
                 })
-            }),
-        )
+                .collect();
+            let fs_constants: Vec<(&str, f64)> = fragment
+                .as_ref()
+                .map(|f| {
+                    f.compilation
+                        .constants
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), *v))
+                        .collect()
+                })
+                .unwrap_or_default();
+            create_checked(&device, label.as_deref(), || {
+                device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+                    label: label.as_deref(),
+                    layout,
+                    vertex: gpu::VertexState {
+                        module: vs_module,
+                        entry_point: vs_entry.as_deref(),
+                        compilation_options: gpu::PipelineCompilationOptions {
+                            constants: &vs_constants,
+                            zero_initialize_workgroup_memory: vs_compilation
+                                .zero_initialize_workgroup_memory,
+                        },
+                        buffers: &vertex_buffers,
+                    },
+                    primitive,
+                    depth_stencil: depth_stencil.clone(),
+                    multisample,
+                    fragment: fragment.as_ref().map(|f| gpu::FragmentState {
+                        module: &f.module,
+                        entry_point: f.entry_point.as_deref(),
+                        compilation_options: gpu::PipelineCompilationOptions {
+                            constants: &fs_constants,
+                            zero_initialize_workgroup_memory: f
+                                .compilation
+                                .zero_initialize_workgroup_memory,
+                        },
+                        targets: &f.targets,
+                    }),
+                    multiview_mask,
+                    cache: cache.as_ref(),
+                })
+            })
+        };
+        if !skinnable {
+            return Lazy::from_init(name, Box::new(move || build(false)));
+        }
+        let build = Arc::new(build);
+        let other = build.clone();
+        let mut pipeline = Lazy::from_init(name.clone(), Box::new(move || build(false)));
+        Arc::get_mut(&mut pipeline.0).unwrap().cor = Some(Lazy::from_init(
+            format!("{name}_cor"),
+            Box::new(move || other(true)),
+        ));
+        pipeline
     }
 }
 

@@ -8,6 +8,7 @@
 //! coverage out to the far plane.
 
 use crate::gpu;
+use crate::renderer::cor_pipeline;
 use crate::renderer::lazy_pipeline::LazyRenderPipeline;
 use crate::renderer::vertex_formats::MeshPipelines;
 use crate::renderer::IDENTITY_MAT4;
@@ -937,17 +938,25 @@ impl ShadowMap {
         // Skinned (animated-character) shadow pipeline. Group 0 = the shared
         // shadow uniforms (light_vp + model, dynamic offset); group 1 = the
         // joint-matrix buffer. Depth-only, same bias as the opaque path.
-        let skinned_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
-            label: Some("shadow_shader_skinned"),
-            source: gpu::ShaderSource::Wgsl(SHADOW_SHADER_SKINNED.into()),
-        });
-        let skinned_pl_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-            label: Some("shadow_skinned_pipeline_layout"),
-            bind_group_layouts: &[Some(&uniform_layout), Some(joint_layout)],
-            immediate_size: 0,
-        });
-        let pipeline_skinned = LazyRenderPipeline::new(
+        let skinned_shader = cor_pipeline::shader(
             device,
+            gpu::ShaderModuleDescriptor {
+                label: Some("shadow_shader_skinned"),
+                source: gpu::ShaderSource::Wgsl(SHADOW_SHADER_SKINNED.into()),
+            },
+        );
+        let skinned_pl_layout = cor_pipeline::layout(
+            device,
+            &gpu::PipelineLayoutDescriptor {
+                label: Some("shadow_skinned_pipeline_layout"),
+                bind_group_layouts: &[Some(&uniform_layout), Some(joint_layout)],
+                immediate_size: 0,
+            },
+        );
+        let pipeline_skinned = LazyRenderPipeline::skinnable(
+            device,
+            &skinned_shader,
+            &skinned_pl_layout,
             &gpu::RenderPipelineDescriptor {
                 label: Some("shadow_pipeline_skinned"),
                 layout: Some(&skinned_pl_layout),

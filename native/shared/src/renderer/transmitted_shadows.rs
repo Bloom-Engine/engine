@@ -272,7 +272,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-fn transmitted_shadow_caster_shader_source(secondary_uv: bool) -> String {
+pub(super) fn transmitted_shadow_caster_shader_source(secondary_uv: bool) -> String {
     let mut source = TRANSMITTED_SHADOW_CASTER_WGSL.replace(
         "TRANSMITTED_SHADOW_MAP_SIZE",
         &format!("{TRANSMITTED_SHADOW_MAP_SIZE}.0"),
@@ -580,19 +580,22 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
 fn create_transmitted_shadow_caster_pipeline(
     device: &gpu::Device,
-    layout: &gpu::PipelineLayout,
+    layout: &cor_pipeline::Layout,
     secondary_uv: bool,
 ) -> MeshPipelines {
-    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
-        label: Some(if secondary_uv {
-            "transmitted_shadow_caster_uv1_shader"
-        } else {
-            "transmitted_shadow_caster_shader"
-        }),
-        source: gpu::ShaderSource::Wgsl(
-            transmitted_shadow_caster_shader_source(secondary_uv).into(),
-        ),
-    });
+    let shader = cor_pipeline::shader(
+        device,
+        gpu::ShaderModuleDescriptor {
+            label: Some(if secondary_uv {
+                "transmitted_shadow_caster_uv1_shader"
+            } else {
+                "transmitted_shadow_caster_shader"
+            }),
+            source: gpu::ShaderSource::Wgsl(
+                transmitted_shadow_caster_shader_source(secondary_uv).into(),
+            ),
+        },
+    );
     let base_layouts = [Vertex3D::desc()];
     let secondary_layouts;
     let vertex_layouts = if secondary_uv {
@@ -601,8 +604,10 @@ fn create_transmitted_shadow_caster_pipeline(
     } else {
         &base_layouts[..]
     };
-    MeshPipelines::lazy(
+    MeshPipelines::skinnable(
         device,
+        &shader,
+        layout,
         &gpu::RenderPipelineDescriptor {
             label: Some(if secondary_uv {
                 "transmitted_shadow_caster_uv1_pipeline"
@@ -660,7 +665,7 @@ pub(super) struct TransmittedShadowResources {
     draw_uniform_buffer: gpu::Buffer,
     draw_uniform_bind_group: gpu::BindGroup,
     blocker_bind_groups: [gpu::BindGroup; crate::shadows::NUM_CASCADES],
-    caster_pipeline_layout: gpu::PipelineLayout,
+    caster_pipeline_layout: cor_pipeline::Layout,
     caster_pipeline: MeshPipelines,
     caster_uv1_pipeline: Option<MeshPipelines>,
     resolve_uniform_buffer: gpu::Buffer,
@@ -784,8 +789,9 @@ impl TransmittedShadowResources {
                 }],
             })
         });
-        let caster_pipeline_layout =
-            device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let caster_pipeline_layout = cor_pipeline::layout(
+            device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("transmitted_shadow_caster_pipeline_layout"),
                 bind_group_layouts: &[
                     Some(&draw_layout),
@@ -794,7 +800,8 @@ impl TransmittedShadowResources {
                     Some(joint_layout),
                 ],
                 immediate_size: 0,
-            });
+            },
+        );
         let caster_pipeline =
             create_transmitted_shadow_caster_pipeline(device, &caster_pipeline_layout, false);
 
@@ -1062,6 +1069,7 @@ impl Renderer {
         };
 
         struct Draw<'a> {
+            cor: Option<&'a gpu::BindGroup>,
             vertex: &'a gpu::Buffer,
             layout: VertexLayout,
             secondary_uv: Option<&'a gpu::Buffer>,
@@ -1144,6 +1152,7 @@ impl Renderer {
                 ],
                 bounds_min: node.world_bounds_min,
                 bounds_max: node.world_bounds_max,
+                cor: None,
                 joint_offset: 0.0,
                 signature,
             });
@@ -1213,6 +1222,7 @@ impl Renderer {
                 tint: command.tint,
                 bounds_min,
                 bounds_max,
+                cor: mesh.skin_group(command),
                 joint_offset: command.joint_offset,
                 signature,
             });
@@ -1311,9 +1321,9 @@ impl Renderer {
             let mut current_uses_uv1 = None;
             for (slot, &draw_index) in indices.iter().enumerate() {
                 let draw = &draws[draw_index];
-                self.bind_joint_page(&mut pass, 3, draw.joint_offset, &mut joint_page);
+                self.bind_skin(&mut pass, draw.joint_offset, draw.cor, &mut joint_page);
                 let uses_uv1 = draw.secondary_uv.is_some();
-                if current_uses_uv1 != Some((uses_uv1, draw.layout)) {
+                if current_uses_uv1 != Some((uses_uv1, draw.layout, draw.cor.is_some())) {
                     let pipelines = if uses_uv1 {
                         resources
                             .caster_uv1_pipeline
@@ -1322,8 +1332,8 @@ impl Renderer {
                     } else {
                         &resources.caster_pipeline
                     };
-                    pass.set_pipeline(pipelines.get(draw.layout));
-                    current_uses_uv1 = Some((uses_uv1, draw.layout));
+                    pass.set_pipeline(pipelines.get(draw.layout).for_skin(draw.cor.is_some()));
+                    current_uses_uv1 = Some((uses_uv1, draw.layout, draw.cor.is_some()));
                 }
                 let offset = (cascade_base + slot * stride) as u32;
                 pass.set_bind_group(0, &resources.draw_uniform_bind_group, &[offset]);

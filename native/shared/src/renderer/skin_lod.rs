@@ -10,7 +10,7 @@ pub(super) struct CachedLod {
     placements: Vec<SkinLodPlacement>,
     sources: Vec<usize>,
     // Keep culling stable even when the base geometry was never uploaded.
-    omitted_base: Vec<(Box3, Vec<Box3>, Box3)>,
+    omitted_base: Vec<(Box3, Vec<Box3>, Box3, Vec<super::bounds::CenterBox>)>,
 }
 
 #[cfg(feature = "models3d")]
@@ -50,7 +50,7 @@ impl CachedLod {
 pub(super) struct Selection {
     model: Option<Arc<CachedLod>>,
     level: usize,
-    rays: bool,
+    pub(super) rays: bool,
 }
 
 impl Selection {
@@ -75,27 +75,28 @@ impl Selection {
     pub(super) fn base_bounds<'a>(
         &'a self,
         meshes: &'a [GpuMesh],
-    ) -> impl Iterator<Item = (Box3, &'a [Box3], Box3)> {
+    ) -> impl Iterator<Item = (Box3, &'a [Box3], Box3, &'a [super::bounds::CenterBox])> {
         let uploaded = meshes
             .iter()
             .enumerate()
-            .filter(|(i, _)| {
-                self.model
-                    .as_ref()
-                    .is_none_or(|m| m.placements[*i].visible(0))
+            .filter(|(i, mesh)| {
+                mesh.cor.is_some()
+                    || self
+                        .model
+                        .as_ref()
+                        .is_none_or(|m| m.placements[*i].visible(0))
             })
             .map(|(_, m)| {
                 (
                     (m.local_min, m.local_max),
                     m.joint_bounds.as_slice(),
                     m.rigid_bounds,
+                    m.cor_bounds.as_slice(),
                 )
             });
-        let omitted = self
-            .model
-            .iter()
-            .flat_map(|m| &m.omitted_base)
-            .map(|(rest, joints, rigid)| (*rest, joints.as_slice(), *rigid));
+        let omitted = self.model.iter().flat_map(|m| &m.omitted_base).map(
+            |(rest, joints, rigid, centers)| (*rest, joints.as_slice(), *rigid, centers.as_slice()),
+        );
         uploaded.chain(omitted)
     }
 }

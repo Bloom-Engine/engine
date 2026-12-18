@@ -11,7 +11,7 @@ pub(super) type Box3 = ([f32; 3], [f32; 3]);
 pub(super) fn rest_bounds(
     mesh: &crate::models::MeshData,
     skinned: bool,
-) -> (Box3, Vec<Box3>, Box3) {
+) -> (Box3, Vec<Box3>, Box3, Vec<super::bounds::CenterBox>) {
     let empty = ([1.0; 3], [-1.0; 3]);
     let mut rest = if mesh.vertices.is_empty() {
         empty
@@ -19,7 +19,7 @@ pub(super) fn rest_bounds(
         mesh.vertices.bounds()
     };
     if !skinned {
-        return (rest, Vec::new(), empty);
+        return (rest, Vec::new(), empty, Vec::new());
     }
     let (mut joints, mut rigid) = super::bounds::skinned_joint_bounds(&mesh.vertices);
     if let Some(targets) = mesh
@@ -33,7 +33,7 @@ pub(super) fn rest_bounds(
         }
         targets.grow_bounds(&mut rigid.0, &mut rigid.1);
     }
-    (rest, joints, rigid)
+    (rest, joints, rigid, super::bounds::center_bounds(mesh))
 }
 
 impl Renderer {

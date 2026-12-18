@@ -53,6 +53,11 @@ mod card_capture_pass;
 mod instance_emission;
 use card_capture_pass::CardCaptureDraw;
 mod color_grade;
+pub(crate) mod cor_pipeline;
+mod cor_shader;
+mod cor_skin;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod cor_tests;
 mod cull_frame_stats;
 mod draw2d;
 mod env_prefilter;
@@ -281,6 +286,8 @@ pub use vertex_formats::{StaticVertex3D, VertexLayout};
 // ============================================================
 
 struct GpuMesh {
+    cor: Option<Box<cor_skin::Mesh>>,
+    cor_bounds: Vec<bounds::CenterBox>,
     profile_name: Option<std::sync::Arc<str>>,
     skin_candidate: Option<std::sync::Arc<str>>,
     skin_mask: Option<gpu::Buffer>,
@@ -434,6 +441,7 @@ pub(crate) struct ImportedTransparentDrawRef<'a> {
 /// This deliberately reuses the scene material bind group and resident
 /// geometry. Base-only frames allocate neither this list nor its render target.
 pub(crate) struct ImportedIridescenceDrawRef<'a> {
+    pub(crate) cor: Option<&'a gpu::BindGroup>,
     pub(crate) uniforms: &'a gpu::BindGroup,
     pub(crate) material: &'a gpu::BindGroup,
     pub(crate) mesh: MeshDrawRef<'a>,
@@ -486,6 +494,7 @@ pub(crate) struct PtDynamicDraw {
 }
 
 struct CachedModelDraw {
+    cor: bool,
     uniform_slot: usize,
     cache_handle: u64,
     mesh_idx: usize,
@@ -593,6 +602,7 @@ pub struct Renderer {
     joint_layout: gpu::BindGroupLayout,
     joint_bind_group: gpu::BindGroup,
     /// Palette pages past the first 1024 joints (`joint_pages.rs`).
+    cor: cor_skin::State,
     joint_extra_pages: Vec<joint_pages::JointPage>,
     /// How many joints of the first page the last upload wrote; the buffer
     /// holds zeros past them.
@@ -3513,10 +3523,13 @@ impl Renderer {
         // #28 derives the indirect scene shader from this exact post-froxel /
         // post-diagnostic source so both paths execute identical lighting.
         let gpu_scene_shader_source = scene_shader_source.to_string();
-        let scene_shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
-            label: Some("scene_shader"),
-            source: gpu::ShaderSource::Wgsl(scene_shader_source),
-        });
+        let scene_shader = cor_pipeline::shader(
+            &device,
+            gpu::ShaderModuleDescriptor {
+                label: Some("scene_shader"),
+                source: gpu::ShaderSource::Wgsl(scene_shader_source),
+            },
+        );
         let scene_shader_prepassed = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("scene_shader_prepassed"),
             source: gpu::ShaderSource::Wgsl(scene_shader_prepassed_source.into()),
@@ -3866,16 +3879,19 @@ impl Renderer {
             ],
         });
 
-        let scene_pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-            label: Some("scene_pipeline_layout"),
-            bind_group_layouts: &[
-                Some(&uniform_3d_layout),
-                Some(&lighting_layout),
-                Some(&scene_material_layout),
-                Some(&joint_layout),
-            ],
-            immediate_size: 0,
-        });
+        let scene_pipeline_layout = cor_pipeline::layout(
+            &device,
+            &gpu::PipelineLayoutDescriptor {
+                label: Some("scene_pipeline_layout"),
+                bind_group_layouts: &[
+                    Some(&uniform_3d_layout),
+                    Some(&lighting_layout),
+                    Some(&scene_material_layout),
+                    Some(&joint_layout),
+                ],
+                immediate_size: 0,
+            },
+        );
         let (scene_pipeline, scene_pipeline_full) = surface_profile::variants(
             &device,
             &gpu::RenderPipelineDescriptor {
@@ -3932,7 +3948,14 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             },
-            vertex_formats::LeafPipelines::lazy,
+            |d, desc| {
+                vertex_formats::LeafPipelines::skinnable(
+                    d,
+                    &scene_shader,
+                    &scene_pipeline_layout,
+                    desc,
+                )
+            },
         );
 
         let create_scene_transparent_pipeline =
@@ -3978,7 +4001,9 @@ impl Renderer {
                         multiview_mask: None,
                         cache: None,
                     },
-                    MeshPipelines::lazy,
+                    |d, desc| {
+                        MeshPipelines::skinnable(d, &scene_shader, &scene_pipeline_layout, desc)
+                    },
                 )
             };
         let (scene_transparent_pipeline, scene_transparent_pipeline_full) =
@@ -4093,7 +4118,14 @@ impl Renderer {
                         multiview_mask: None,
                         cache: None,
                     },
-                    vertex_formats::LeafPipelines::lazy,
+                    |d, desc| {
+                        vertex_formats::LeafPipelines::skinnable(
+                            d,
+                            &scene_shader,
+                            &scene_pipeline_layout,
+                            desc,
+                        )
+                    },
                 )
             };
         let (scene_pipeline_prepassed, scene_pipeline_prepassed_full) =
@@ -8092,6 +8124,7 @@ impl Renderer {
             joint_prev_buffer,
             joint_layout,
             joint_bind_group,
+            cor: Default::default(),
             joint_extra_pages: Vec::new(),
             // The buffers start with other contents: the first upload is whole.
             joint_page_uploaded: joint_pages::JOINTS_PER_PAGE,
@@ -11699,12 +11732,13 @@ impl Renderer {
             screen_space_reflections,
             false,
         );
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let shader = cor_pipeline::shader(
+            &self.device,
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_refractive_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
-            });
+            },
+        );
         #[cfg(fold_scene_inputs)]
         let bind_group_layouts = vec![
             Some(&self.uniform_3d_layout),
@@ -11724,17 +11758,20 @@ impl Renderer {
                     .unwrap_or(&self.material_system.layouts.scene_inputs),
             ),
         ];
-        let pipeline_layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let pipeline_layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("scene_refractive_pipeline_layout"),
                 bind_group_layouts: &bind_group_layouts,
                 immediate_size: 0,
-            });
+            },
+        );
 
         let create_pipeline = |label: &'static str, cull_mode: Option<gpu::Face>| {
-            MeshPipelines::lazy(
+            MeshPipelines::skinnable(
                 &self.device,
+                &shader,
+                &pipeline_layout,
                 &gpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(&pipeline_layout),
@@ -11841,12 +11878,13 @@ impl Renderer {
             screen_space_reflections,
             true,
         );
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
+        let shader = cor_pipeline::shader(
+            &self.device,
+            gpu::ShaderModuleDescriptor {
                 label: Some("scene_refractive_uv1_shader"),
                 source: gpu::ShaderSource::Wgsl(source.into()),
-            });
+            },
+        );
         #[cfg(fold_scene_inputs)]
         let bind_group_layouts = vec![
             Some(&self.uniform_3d_layout),
@@ -11866,17 +11904,20 @@ impl Renderer {
                     .unwrap_or(&self.material_system.layouts.scene_inputs),
             ),
         ];
-        let layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("scene_refractive_uv1_pipeline_layout"),
                 bind_group_layouts: &bind_group_layouts,
                 immediate_size: 0,
-            });
+            },
+        );
         let vertex_layouts = [Vertex3D::desc(), secondary_uv_desc()];
         let create_pipeline = |label: &'static str, cull_mode: Option<gpu::Face>| {
-            MeshPipelines::lazy(
+            MeshPipelines::skinnable(
                 &self.device,
+                &shader,
+                &layout,
                 &gpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(&layout),
@@ -12744,8 +12785,15 @@ impl Renderer {
                             let mesh = &meshes[cmd.mesh_idx];
                             let draw = self.gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
                             let draw = self.morph.morph_vertex(draw, cmd);
-                            pass.set_pipeline(self.scene_pipeline.get(draw.layout));
-                            self.bind_joint_page(&mut pass, 3, cmd.joint_offset, &mut joint_page);
+                            pass.set_pipeline(
+                                self.scene_pipeline.get(draw.layout).for_skin(cmd.cor),
+                            );
+                            self.bind_skin(
+                                &mut pass,
+                                cmd.joint_offset,
+                                mesh.skin_group(cmd),
+                                &mut joint_page,
+                            );
                             pass.set_bind_group(
                                 0,
                                 &self.model_uniform_bind_groups[cmd.uniform_slot],
@@ -13933,7 +13981,7 @@ impl Renderer {
                 };
                 transmission.baked_thickness_scale *=
                     (axis_length(0) + axis_length(1) + axis_length(2)) / 3.0;
-                let ((local_min, local_max), joint_bounds, rigid_bounds) =
+                let ((local_min, local_max), joint_bounds, rigid_bounds, cor_bounds) =
                     model_cache::rest_bounds(mesh, is_skinned);
                 // whole vertices for the upload (the mesh keeps them compact)
                 let mut whole = mesh.vertices.to_vertices();
@@ -14225,6 +14273,8 @@ impl Renderer {
                 let strands =
                     strand_rows.map(|rows| strand_light::StrandMesh::new(&self.device, rows));
                 GpuMesh {
+                    cor: cor_skin::upload(&self.device, &mesh.vertices),
+                    cor_bounds,
                     profile_name,
                     strands,
                     skin_candidate,

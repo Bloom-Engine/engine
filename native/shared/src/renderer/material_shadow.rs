@@ -73,8 +73,8 @@ pub(crate) enum CasterStage {
 
 /// What a material's depth-only pipeline is made from, kept for a material that could cast.
 pub(crate) struct ShadowRecipe {
-    pub(crate) module: gpu::ShaderModule,
-    pub(crate) layout: gpu::PipelineLayout,
+    pub(crate) module: super::cor_pipeline::Shader,
+    pub(crate) layout: super::cor_pipeline::Layout,
     /// `None`: nothing is cut out, depth only.
     pub(crate) fragment: Option<&'static str>,
 }
@@ -92,6 +92,8 @@ impl ShadowRecipe {
     fn pipeline(&self, device: &gpu::Device) -> MeshPipelinePair {
         MeshPipelinePair::new(
             device,
+            &self.module,
+            &self.layout,
             &gpu::RenderPipelineDescriptor {
                 label: Some("material_shadow"),
                 layout: Some(&self.layout),
@@ -401,13 +403,27 @@ impl MaterialSystem {
                 pass.set_bind_group(0, frame, &[]);
                 pass.set_bind_group(1, &views.groups[cascade], &[]);
             }
-            if bound != Some((command.material, mesh.layout)) {
-                pass.set_pipeline(caster.pipeline.get(mesh.layout));
+            if bound
+                != Some((
+                    command.material,
+                    mesh.layout,
+                    self.cor_draws.contains_key(&command.draw_slot),
+                ))
+            {
+                pass.set_pipeline(
+                    caster
+                        .pipeline
+                        .draw(mesh.layout, self.cor_draws.contains_key(&command.draw_slot)),
+                );
                 pass.set_bind_group(2, self.per_material_bg_for(command.material), &[]);
-                bound = Some((command.material, mesh.layout));
+                bound = Some((
+                    command.material,
+                    mesh.layout,
+                    self.cor_draws.contains_key(&command.draw_slot),
+                ));
             }
             self.bind_per_draw(pass, command.draw_slot);
-            pass.set_vertex_buffer(0, mesh.vertex.slice(..));
+            pass.set_vertex_buffer(0, self.material_vertex(command, mesh.vertex).slice(..));
             let range = self.bind_instance_buffer(pass, &Some(instance));
             vertex_formats::bind_skin_zero(
                 pass,

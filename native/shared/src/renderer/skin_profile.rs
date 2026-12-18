@@ -155,9 +155,9 @@ impl Renderer {
         } else {
             source
         };
-        let layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("skin_material_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -166,19 +166,21 @@ impl Renderer {
                     Some(&self.joint_layout),
                 ],
                 immediate_size: 0,
-            });
+            },
+        );
         [false, true].map(|prepassed| {
             let code = if prepassed {
                 layered_pbr_scene::strip_prepassed_discard(&source)
             } else {
                 source.clone()
             };
-            let shader = self
-                .device
-                .create_shader_module(gpu::ShaderModuleDescriptor {
+            let shader = cor_pipeline::shader(
+                &self.device,
+                gpu::ShaderModuleDescriptor {
                     label: Some("skin_material_shader"),
                     source: gpu::ShaderSource::Wgsl(code.into()),
-                });
+                },
+            );
             layered_pbr_scene::opaque_material_pipeline(
                 &self.device,
                 &layout,
@@ -219,9 +221,9 @@ impl Renderer {
             self.shadow_map.virtual_map.requested(),
         );
         let source = crate::character_shadows::scene_shader(&base);
-        let layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        let layout = cor_pipeline::layout(
+            &self.device,
+            &gpu::PipelineLayoutDescriptor {
                 label: Some("character_tile_layout"),
                 bind_group_layouts: &[
                     Some(&self.uniform_3d_layout),
@@ -230,19 +232,21 @@ impl Renderer {
                     Some(&self.joint_layout),
                 ],
                 immediate_size: 0,
-            });
+            },
+        );
         self.character_tile_pipelines = Some([false, true].map(|prepassed| {
             let code = if prepassed {
                 layered_pbr_scene::strip_prepassed_discard(&source)
             } else {
                 source.clone()
             };
-            let shader = self
-                .device
-                .create_shader_module(gpu::ShaderModuleDescriptor {
+            let shader = cor_pipeline::shader(
+                &self.device,
+                gpu::ShaderModuleDescriptor {
                     label: Some("character_tile_shader"),
                     source: gpu::ShaderSource::Wgsl(code.into()),
-                });
+                },
+            );
             layered_pbr_scene::opaque_material_pipeline(
                 &self.device,
                 &layout,

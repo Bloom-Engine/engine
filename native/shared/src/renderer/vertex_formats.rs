@@ -336,9 +336,26 @@ impl<T: Clone> Clone for ByLayout<T> {
 pub type MeshPipelines = ByLayout<LazyRenderPipeline>;
 
 impl MeshPipelines {
+    pub(crate) fn skinnable(
+        device: &gpu::Device,
+        shader: &super::cor_pipeline::Shader,
+        layout: &super::cor_pipeline::Layout,
+        desc: &gpu::RenderPipelineDescriptor<'_>,
+    ) -> Self {
+        Self::variants(device, desc, Some((shader, layout)))
+    }
+
     /// Both layouts of `desc`, whose vertex buffers are the 96-byte list
     /// (see `layout_buffers`). The static one is labelled `<label>_static`.
     pub(crate) fn lazy(device: &gpu::Device, desc: &gpu::RenderPipelineDescriptor<'_>) -> Self {
+        Self::variants(device, desc, None)
+    }
+
+    fn variants(
+        device: &gpu::Device,
+        desc: &gpu::RenderPipelineDescriptor<'_>,
+        skin: Option<(&super::cor_pipeline::Shader, &super::cor_pipeline::Layout)>,
+    ) -> Self {
         ByLayout::new(|layout| {
             let buffers = layout_buffers(layout, desc.vertex.buffers);
             let label = match layout {
@@ -348,7 +365,12 @@ impl MeshPipelines {
             let mut variant = desc.clone();
             variant.label = label.as_deref();
             variant.vertex.buffers = &buffers;
-            LazyRenderPipeline::new(device, &variant)
+            match skin {
+                Some((shader, groups)) if layout == VertexLayout::Full96 => {
+                    LazyRenderPipeline::skinnable(device, shader, groups, &variant)
+                }
+                _ => LazyRenderPipeline::new(device, &variant),
+            }
         })
     }
 
@@ -375,7 +397,12 @@ pub struct LeafPipelines {
 impl LeafPipelines {
     /// Both sets of `desc`, whose fragment stage is the scene shader (it must declare
     /// `BLOOM_LEAF`), its constants none or the lean surface's only.
-    pub(crate) fn lazy(device: &gpu::Device, desc: &gpu::RenderPipelineDescriptor<'_>) -> Self {
+    pub(crate) fn skinnable(
+        device: &gpu::Device,
+        shader: &super::cor_pipeline::Shader,
+        layout: &super::cor_pipeline::Layout,
+        desc: &gpu::RenderPipelineDescriptor<'_>,
+    ) -> Self {
         const LEAF: &[(&str, f64)] = &[("BLOOM_LEAF", 1.0)];
         const LEAN_LEAF: &[(&str, f64)] = &[("BLOOM_DETAILED_SURFACE", 0.0), ("BLOOM_LEAF", 1.0)];
         let mut leaf = desc.clone();
@@ -389,8 +416,8 @@ impl LeafPipelines {
             other => unreachable!("constants a leaf twin does not know: {other:?}"),
         };
         Self {
-            plain: MeshPipelines::lazy(device, desc),
-            leaf: MeshPipelines::lazy(device, &leaf),
+            plain: MeshPipelines::skinnable(device, shader, layout, desc),
+            leaf: MeshPipelines::skinnable(device, shader, layout, &leaf),
         }
     }
 
@@ -427,11 +454,17 @@ pub struct MeshPipelinePair {
     eager_layout: VertexLayout,
     eager: gpu::RenderPipeline,
     lazy: LazyRenderPipeline,
+    skin: LazyRenderPipeline,
 }
 
 impl MeshPipelinePair {
     /// `desc`'s vertex buffers are the 96-byte list (see `layout_buffers`).
-    pub(crate) fn new(device: &gpu::Device, desc: &gpu::RenderPipelineDescriptor<'_>) -> Self {
+    pub(crate) fn new(
+        device: &gpu::Device,
+        shader: &super::cor_pipeline::Shader,
+        layout: &super::cor_pipeline::Layout,
+        desc: &gpu::RenderPipelineDescriptor<'_>,
+    ) -> Self {
         let eager_layout = VertexLayout::arena();
         let lazy_layout = match eager_layout {
             VertexLayout::Full96 => VertexLayout::Static,
@@ -456,9 +489,18 @@ impl MeshPipelinePair {
         lazy_desc.vertex.buffers = &lazy_buffers;
         let lazy = LazyRenderPipeline::new(device, &lazy_desc);
         Self {
+            skin: LazyRenderPipeline::skinnable(device, shader, layout, desc),
             eager_layout,
             eager,
             lazy,
+        }
+    }
+
+    pub(crate) fn draw(&self, layout: VertexLayout, cor: bool) -> &gpu::RenderPipeline {
+        if cor {
+            self.skin.for_skin(true)
+        } else {
+            self.get(layout)
         }
     }
 

@@ -369,6 +369,9 @@ impl Renderer {
             mat4_scale(IDENTITY_MAT4, [scale, scale, scale]),
         );
         let mvp = mat4_multiply(self.current_vp_matrix, model);
+        let Some(offset) = self.cor_material(material, mesh_handle, mesh_idx, &model) else {
+            return;
+        };
         self.material_system.submit_draw(
             &self.device,
             &self.joint_buffer,
@@ -379,7 +382,7 @@ impl Renderer {
             model,
             mvp,
             tint,
-            [0, 0, 0, 0],
+            [offset, 0, 0, 0],
         );
     }
 
@@ -397,6 +400,10 @@ impl Renderer {
             return;
         };
         let mvp = self.current_vp_matrix;
+        let Some(offset) = self.cor_material(material, mesh_handle, mesh_idx, &IDENTITY_MAT4)
+        else {
+            return;
+        };
         self.material_system.submit_draw(
             &self.device,
             &self.joint_buffer,
@@ -407,7 +414,7 @@ impl Renderer {
             IDENTITY_MAT4,
             mvp,
             [1.0; 4],
-            [0, 0, dissolve.to_bits(), 0],
+            [offset, 0, dissolve.to_bits(), 0],
         );
     }
 
@@ -446,6 +453,10 @@ impl Renderer {
         };
         let model = IDENTITY_MAT4;
         let mvp = self.current_vp_matrix;
+        let Some(offset) = self.cor_material(material, mesh_handle, mesh_idx, &IDENTITY_MAT4)
+        else {
+            return;
+        };
         self.material_system.submit_draw_instanced(
             &self.device,
             &self.joint_buffer,
@@ -458,7 +469,7 @@ impl Renderer {
             model,
             mvp,
             [1.0, 1.0, 1.0, 1.0],
-            [0, 0, 0, 0],
+            [offset, 0, 0, 0],
             keep,
         );
     }

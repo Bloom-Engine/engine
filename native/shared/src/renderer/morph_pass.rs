@@ -592,7 +592,18 @@ impl Renderer {
             let Some(mesh) = mesh else {
                 continue;
             };
-            if !selection.needed(i) {
+            if !selection.needed(i)
+                && !self
+                    .model_gpu_cache
+                    .get(&handle)
+                    .and_then(Option::as_ref)
+                    .and_then(|meshes| meshes.get(i))
+                    .is_some_and(|mesh| {
+                        mesh.cor.is_some()
+                            && mesh.profile_name.as_deref() == Some(super::RAY_PROXY_MATERIAL)
+                            && (self.immediate_local_cast || selection.rays)
+                    })
+            {
                 continue;
             }
             if !mesh.targets.needs_morph(current, previous) {

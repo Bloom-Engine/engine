@@ -55,7 +55,7 @@ impl Renderer {
     /// bounds (`GpuMesh::joint_bounds`), padded for the wind's sway, or None
     /// when a mesh names a joint past the model's palette (the rest-box union
     /// is used then). The palette is `frame_joint_data[jstart..]`.
-    fn skinned_bounds(
+    pub(super) fn skinned_bounds(
         &self,
         handle_bits: u64,
         model_matrix: &[[f32; 4]; 4],
@@ -73,16 +73,23 @@ impl Renderer {
                 hi[a] = hi[a].max(m1[a]);
             }
         };
-        for ((lo, hi), joints, rigid) in selection.base_bounds(meshes) {
+        for ((lo, hi), joints, rigid, centers) in selection.base_bounds(meshes) {
             if lo[0] > hi[0] {
                 continue;
             }
-            if joints.is_empty() || joints.len() > palette.len() {
+            if (joints.is_empty() && !meshes.iter().any(|m| m.cor.is_some()))
+                || joints.len() > palette.len()
+            {
                 return None;
             }
             for (j, &(b0, b1)) in joints.iter().enumerate() {
                 if b0[0] <= b1[0] {
                     grow(super::transform_aabb(&palette[j], b0, b1));
+                }
+            }
+            for (center, matrix) in centers.iter().zip(palette) {
+                if let Some(bounds) = center.posed(matrix) {
+                    grow(bounds);
                 }
             }
             let (r0, r1) = rigid;
@@ -411,6 +418,7 @@ impl Renderer {
                 mesh_idx,
                 model: mesh_model,
                 tint,
+                cor: false,
                 skinned: false,
                 joint_offset: 0.0,
                 bounds_override: None,
@@ -637,6 +645,7 @@ impl Renderer {
                 mesh_idx,
                 model: mesh_model,
                 tint,
+                cor: false,
                 skinned: false,
                 joint_offset: 0.0,
                 bounds_override: None,
@@ -733,6 +742,7 @@ impl Renderer {
                 mesh_idx,
                 model: mesh_model,
                 tint,
+                cor: false,
                 skinned: false,
                 joint_offset: 0.0,
                 bounds_override: None,
@@ -814,6 +824,7 @@ impl Renderer {
                 mesh_idx,
                 model: mesh_model,
                 tint,
+                cor: false,
                 skinned: false,
                 joint_offset: 0.0,
                 bounds_override: None,
@@ -877,15 +888,18 @@ impl Renderer {
             mat4_scale(IDENTITY_MAT4, [scale, scale, scale]),
         );
 
-        // Rigorous world AABB: a skinned vertex is a convex blend of its
-        // per-joint transforms of ONE rest position, so the union of every
-        // joint matrix applied to the rest AABB bounds all weighted verts
-        // (same argument as `finish_model_segment`). Union in the plain
-        // model-matrix transform too so rigid verts are covered. The
-        // model's joints occupy frame_joint_data[joint_offset..len] right
-        // now: its group was staged just above and the next model's group
-        // hasn't been staged yet.
+        // Linear blends stay inside the joint union. CoR also needs room for the rotated offset.
         let jstart = (joint_offset.max(0.0) as usize).min(self.frame_joint_data.len());
+        if self.model_gpu_cache[&handle_bits]
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|m| m.cor.is_some())
+        {
+            self.cor
+                .figures
+                .push((handle_bits, jstart, self.frame_joint_data.len()));
+        }
         let (wmin, wmax) = match self.skinned_bounds(handle_bits, &model_matrix, jstart, &selection)
         {
             Some(tight) => tight,
@@ -893,7 +907,7 @@ impl Renderer {
                 let mut rest_min = [f32::MAX; 3];
                 let mut rest_max = [f32::MIN; 3];
                 let meshes = self.model_gpu_cache[&handle_bits].as_ref().unwrap();
-                for ((lo, hi), _, _) in selection.base_bounds(meshes) {
+                for ((lo, hi), _, _, _) in selection.base_bounds(meshes) {
                     if lo[0] <= hi[0] {
                         for a in 0..3 {
                             rest_min[a] = rest_min[a].min(lo[a]);
@@ -994,6 +1008,7 @@ impl Renderer {
             self.has_layered_blend_model_draws |= blend && mesh.layered_pbr.is_active();
             self.has_refractive_model_draws |=
                 self.imported_refraction_enabled && mesh.transmission.is_active();
+            let use_cor = mesh.cor.is_some();
             let cloth = mesh
                 .fabric
                 .as_ref()
@@ -1030,6 +1045,7 @@ impl Renderer {
                 mesh_idx,
                 model: model_matrix,
                 tint,
+                cor: use_cor,
                 skinned: true,
                 joint_offset,
                 bounds_override,
