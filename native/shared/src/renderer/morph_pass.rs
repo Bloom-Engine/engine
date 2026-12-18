@@ -217,7 +217,7 @@ pub(super) struct MorphPass {
     instances: HashMap<(u64, u64, usize), MorphInstance>,
     /// In lockstep with `pending_skin_groups`: the morph state staged with
     /// each pose (`None` for a pose without morphs).
-    pending: Vec<Option<StagedMorph>>,
+    pending: Vec<(super::skin_lod::PoseKey, Option<StagedMorph>)>,
     /// The last staged pose has not had its weights yet.
     pose_open: bool,
     /// The morph state of the pose `take_staged_skin_offset` just popped.
@@ -228,10 +228,9 @@ pub(super) struct MorphPass {
     weights: Vec<f32>,
     jobs: Vec<Job>,
     arena_cursor: u32,
-    /// Morphed vertex buffers by (absolute joint offset, mesh index): those
-    /// recorded for the coming frame, and those of the frame being drawn.
-    pending_overrides: HashMap<(u32, usize), gpu::Buffer>,
-    overrides: HashMap<(u32, usize), gpu::Buffer>,
+    // Different models can share a pose and use the same local mesh index.
+    pending_overrides: HashMap<(u64, u32, usize), gpu::Buffer>,
+    overrides: HashMap<(u64, u32, usize), gpu::Buffer>,
     arena: gpu::Texture,
     arena_view: gpu::TextureView,
     arena_rows: u32,
@@ -372,9 +371,13 @@ impl MorphPass {
 
     /// A pose was staged (`pending_skin_groups.push`): keep step with it.
     #[inline]
-    pub(super) fn note_group(&mut self) {
-        self.pending.push(None);
+    pub(super) fn note_group(&mut self, key: super::skin_lod::PoseKey) {
+        self.pending.push((key, None));
         self.pose_open = true;
+    }
+
+    pub(super) fn next_pose_key(&self) -> Option<super::skin_lod::PoseKey> {
+        self.pending.first().map(|(key, _)| *key)
     }
 
     /// A pose was popped (`pending_skin_groups.remove(0)`): its morph state
@@ -384,7 +387,7 @@ impl MorphPass {
         self.current = if self.pending.is_empty() {
             None
         } else {
-            self.pending.remove(0)
+            self.pending.remove(0).1
         };
     }
 
@@ -404,12 +407,12 @@ impl MorphPass {
     pub(super) fn morph_vertex<'a>(
         &'a self,
         mut draw: MeshDrawRef<'a>,
-        skinned: bool,
-        joint_offset: f32,
-        mesh_idx: usize,
+        command: &super::CachedModelDraw,
     ) -> MeshDrawRef<'a> {
-        if skinned && !self.overrides.is_empty() {
-            if let Some(vb) = self.vertex_buffer(joint_offset, mesh_idx) {
+        if command.skinned {
+            if let Some(vb) =
+                self.vertex_buffer(command.cache_handle, command.joint_offset, command.mesh_idx)
+            {
                 draw.vertex = vb;
                 draw.layout = VertexLayout::Full96;
             }
@@ -419,12 +422,17 @@ impl MorphPass {
 
     /// The morphed vertex buffer of the draw at this joint offset and mesh.
     #[inline]
-    pub(super) fn vertex_buffer(&self, joint_offset: f32, mesh_idx: usize) -> Option<&gpu::Buffer> {
+    pub(super) fn vertex_buffer(
+        &self,
+        handle: u64,
+        joint_offset: f32,
+        mesh_idx: usize,
+    ) -> Option<&gpu::Buffer> {
         if self.overrides.is_empty() {
             return None;
         }
         self.overrides
-            .get(&(joint_offset.max(0.0) as u32, mesh_idx))
+            .get(&(handle, joint_offset.max(0.0) as u32, mesh_idx))
     }
 
     pub(super) fn forget_model(&mut self, cache_handle: u64) {
@@ -448,8 +456,7 @@ impl MorphPass {
 }
 
 impl Renderer {
-    /// Upload a just-cached model's morph deltas and grow its meshes' rest
-    /// bounds by what the targets can move (so an open jaw is never culled).
+    /// Upload a just-cached model's morph deltas.
     /// Only skinned models morph: weights travel with the pose.
     #[cfg(feature = "models3d")]
     pub(super) fn register_model_morphs(
@@ -470,7 +477,7 @@ impl Renderer {
         }
         let compute = self.morph.compute;
         let mut gpu = Vec::with_capacity(meshes.len());
-        for (i, mesh) in meshes.iter().enumerate() {
+        for mesh in meshes {
             let Some(targets) = mesh
                 .morph
                 .as_ref()
@@ -479,15 +486,6 @@ impl Renderer {
                 gpu.push(None);
                 continue;
             };
-            if let Some(Some(cached)) = self.model_gpu_cache.get_mut(&handle) {
-                if let Some(c) = cached.get_mut(i) {
-                    targets.grow_bounds(&mut c.local_min, &mut c.local_max);
-                    for (lo, hi) in c.joint_bounds.iter_mut() {
-                        targets.grow_bounds(lo, hi);
-                    }
-                    targets.grow_bounds(&mut c.rigid_bounds.0, &mut c.rigid_bounds.1);
-                }
-            }
             let upload = |label, contents: &[u8]| {
                 self.device
                     .create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -545,7 +543,7 @@ impl Renderer {
                 None => m.weights.extend_from_slice(weights),
             }
             m.weights.resize(offset + 2 * n, 0.0);
-            if let Some(last) = m.pending.last_mut() {
+            if let Some((_, last)) = m.pending.last_mut() {
                 *last = Some(StagedMorph {
                     key,
                     weights_offset: offset as u32,
@@ -568,6 +566,7 @@ impl Renderer {
         handle: u64,
         joint_offset: f32,
         mesh_count: usize,
+        selection: &super::skin_lod::Selection,
     ) -> Vec<f32> {
         let Some(staged) = self.morph.current.take() else {
             return Vec::new();
@@ -593,6 +592,9 @@ impl Renderer {
             let Some(mesh) = mesh else {
                 continue;
             };
+            if !selection.needed(i) {
+                continue;
+            }
             if !mesh.targets.needs_morph(current, previous) {
                 continue;
             }
@@ -620,7 +622,10 @@ impl Renderer {
             instance.last_frame = *frame;
             let base = *arena_cursor;
             *arena_cursor += vc;
-            pending_overrides.insert((joint_offset.max(0.0) as u32, i), instance.vertex.clone());
+            pending_overrides.insert(
+                (handle, joint_offset.max(0.0) as u32, i),
+                instance.vertex.clone(),
+            );
             jobs.push(Job {
                 key,
                 arena_base: base,

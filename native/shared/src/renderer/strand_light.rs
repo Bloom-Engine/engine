@@ -486,10 +486,11 @@ impl Renderer {
             .gpu_driven
             .mesh_draw_localized(&mesh.geometry, mesh.index_count);
         // A morphed draw's own vertices start at the start of their buffer.
-        let (vertex, vertex_offset) = match self
-            .morph
-            .vertex_buffer(command.joint_offset, command.mesh_idx)
-        {
+        let (vertex, vertex_offset) = match self.morph.vertex_buffer(
+            command.cache_handle,
+            command.joint_offset,
+            command.mesh_idx,
+        ) {
             Some(morphed) => (morphed, 0),
             None => (draw.vertex, vertex_offset),
         };

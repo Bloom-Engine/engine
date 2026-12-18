@@ -993,12 +993,7 @@ pub fn bloom_draw_model(
             (a / 255.0) as f32,
         ];
         let handle_bits = handle.to_bits();
-        eng.renderer
-            .note_model_joints(handle_bits, &model.mesh_joints);
-        if eng
-            .renderer
-            .cache_model_if_static(handle_bits, &model.meshes)
-        {
+        if eng.renderer.cache_model_data(handle_bits, model) {
             // Skinned models cache too (bind-pose VB with raw joint indices,
             // skinned in the scene VS) — they MUST take the skinned cached
             // draw, which pops the staged pose ONCE for the whole model and
@@ -1071,12 +1066,7 @@ pub fn bloom_draw_model_transform16(
     let eng = engine();
     if let Some(model) = eng.models.get(handle) {
         let handle_bits = handle.to_bits();
-        eng.renderer
-            .note_model_joints(handle_bits, &model.mesh_joints);
-        if eng
-            .renderer
-            .cache_model_if_static(handle_bits, &model.meshes)
-        {
+        if eng.renderer.cache_model_data(handle_bits, model) {
             if eng.renderer.is_model_skinned(handle_bits) {
                 return;
             }
@@ -1118,12 +1108,7 @@ pub fn bloom_draw_model_rotated(
         // the immediate path here: round 5 fixed native and the web copy was
         // never updated, so every tree in a browser rendered as torn opaque
         // sheets — the very artifact that fix was written for.
-        eng.renderer
-            .note_model_joints(handle_bits, &model.mesh_joints);
-        if eng
-            .renderer
-            .cache_model_if_static(handle_bits, &model.meshes)
-        {
+        if eng.renderer.cache_model_data(handle_bits, model) {
             if eng.renderer.is_model_skinned(handle_bits) {
                 eng.renderer
                     .draw_model_cached_skinned(handle_bits, position, scale, tint);

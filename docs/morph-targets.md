@@ -110,7 +110,8 @@ other draw) reads nothing.
 **Pose plumbing.** The morph state travels with the pose: `set_joint_matrices_*` opens a slot in a
 queue that runs in step with `pending_skin_groups`, `stage_morph_weights` (called by every posing
 FFI right after it) fills it, and `take_staged_skin_offset` pops it for the draw. A draw finds its
-morphed buffers by its joint offset, which is unique per posed instance in a frame.
+morphed buffers by model handle, joint offset and cached mesh index. A figure and an accessory
+can share a pose while using different vertex buffers.
 
 **Costs nothing when unused:** no buffer, job or texel for models without morphs or instances at
 zero. The frame an instance returns to zero is morphed once more (its velocity is not zero that

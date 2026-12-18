@@ -660,6 +660,8 @@ impl ShadowMap {
                 format: gpu::TextureFormat::Depth32Float,
                 usage: gpu::TextureUsages::RENDER_ATTACHMENT
                     | gpu::TextureUsages::COPY_SRC
+                    // (the far map's redraw is copied in: far_shadow.rs)
+                    | gpu::TextureUsages::COPY_DST
                     // Read by the restore draw at the head of the dynamic pass.
                     | gpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],

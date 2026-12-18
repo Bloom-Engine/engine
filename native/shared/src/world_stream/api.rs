@@ -166,11 +166,7 @@ pub fn draw_instances(
     } = *eng;
     let handle_bits = mesh_handle.to_bits();
     if let Some(model) = models.get(mesh_handle) {
-        renderer.cache_model_if_static_with_transforms(
-            handle_bits,
-            &model.meshes,
-            &model.mesh_transforms,
-        );
+        renderer.cache_model_data(handle_bits, model);
     }
     f64::from(world_stream.draw_instances(
         renderer,

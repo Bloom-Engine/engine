@@ -200,7 +200,7 @@ impl EngineState {
         }
 
         self.input.begin_frame();
-        self.renderer.begin_frame();
+        self.renderer.begin_frame_at(self.renderer_time());
         self.frame_count += 1;
 
         // the frame's share of the loading models (`loadModelAsync`), before

@@ -127,6 +127,7 @@ macro_rules! __bloom_ffi_app_services {
                     let eng = engine();
                     let bytes = if what == 32.0 {
                         figures::cpu_geometry_bytes(&eng.models, &eng.scene)
+                            + eng.renderer.cached_skin_geometry_bytes()
                     } else {
                         figures::wide_static_bytes(&eng.models, &eng.scene)
                     };

@@ -286,7 +286,9 @@ impl Renderer {
                 _ => continue,
             };
             // A morphed instance skins from its own morphed vertices.
-            let morph_vb = self.morph.vertex_buffer(w.joint_offset, w.mesh_idx);
+            let morph_vb = self
+                .morph
+                .vertex_buffer(w.cache_handle, w.joint_offset, w.mesh_idx);
             let morphed = w.morphed || morph_vb.is_some();
             let src_vb = morph_vb.unwrap_or(src_vb);
             let geometry = self.pt_geo_vertex_buffer.as_ref().unwrap();

@@ -202,8 +202,7 @@ pub fn bloom_submit_material_draw_instanced(
     let eng = engine();
     let handle_bits = mesh_handle.to_bits();
     if let Some(model) = eng.models.get(mesh_handle) {
-        eng.renderer
-            .cache_model_if_static(handle_bits, &model.meshes);
+        eng.renderer.cache_model_data(handle_bits, model);
     }
     eng.renderer.submit_material_draw_instanced(
         material as u32,
@@ -506,8 +505,7 @@ pub fn bloom_draw_material(
     let eng = engine();
     let handle_bits = mesh_handle.to_bits();
     if let Some(model) = eng.models.get(mesh_handle) {
-        eng.renderer
-            .cache_model_if_static(handle_bits, &model.meshes);
+        eng.renderer.cache_model_data(handle_bits, model);
     }
     eng.renderer.submit_material_draw(
         material as u32,

@@ -403,6 +403,15 @@ impl Renderer {
             return false;
         }
 
+        if !model.skin_lod.thresholds.is_empty() {
+            if !self.cache_lod_placements(handle_bits, model, source_indices.iter().copied()) {
+                return false;
+            }
+            self.model_virtual_compatibility_sources
+                .insert(handle_bits, source_indices);
+            return true;
+        }
+
         let meshes = source_indices
             .iter()
             .map(|&index| model.meshes[index].as_ref())

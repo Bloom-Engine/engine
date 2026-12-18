@@ -1204,6 +1204,27 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        #[no_mangle]
+        pub extern "C" fn bloom_set_skin_lod_bias(bias: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_skin_lod_bias", move || {
+                engine().renderer.set_skin_lod_bias(bias as f32);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_skin_lod_force(force: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_skin_lod_force", move || {
+                engine().renderer.set_skin_lod_force(force as i32);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_skin_lod_first(first: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_skin_lod_first", move || {
+                engine().renderer.set_skin_lod_first(first as u32);
+            })
+        }
+
         // bloom_set_blas_build_triangle_budget  [renderer/ray_scene_budget.rs]: triangles of new
         // BLAS admitted to the ray scene a frame (0, the default: one BLAS a frame). An open
         // streamed world's own budget holds until it closes.

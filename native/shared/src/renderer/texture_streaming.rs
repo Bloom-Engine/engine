@@ -1165,11 +1165,12 @@ impl Renderer {
     }
 
     /// A cached model drawn at `position` and `scale` asks for its textures.
-    pub(crate) fn texture_streaming_observe_model(
+    pub(super) fn texture_streaming_observe_model(
         &mut self,
         handle_bits: u64,
         position: [f32; 3],
         scale: f32,
+        selection: &super::skin_lod::Selection,
     ) {
         if self.texture_streaming.entries.is_empty() {
             return;
@@ -1179,7 +1180,9 @@ impl Renderer {
         let asks: Vec<([u32; 5], f32, f32)> = match self.model_gpu_cache.get(&handle_bits) {
             Some(Some(meshes)) => meshes
                 .iter()
-                .map(|mesh| {
+                .enumerate()
+                .filter(|(i, _)| selection.needed(*i))
+                .map(|(_, mesh)| {
                     // The mesh is drawn through translate(position) * scale *
                     // its own source transform: bounds and density follow it.
                     let t = &mesh.source_transform;
@@ -1526,5 +1529,34 @@ mod tests {
         assert_eq!(glb_view_file_range(&file, 4, 8), Some((40, 8)));
         assert_eq!(glb_view_file_range(&file, 12, 8), None, "past the chunk");
         assert_eq!(glb_view_file_range(b"not a glb at all....", 0, 4), None);
+    }
+}
+
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+impl StreamedTexture {
+    pub(super) fn test_entry() -> Self {
+        Self {
+            source: StreamSource {
+                path: PathBuf::new(),
+                offset: 0,
+                length: 0,
+            },
+            resident_level: 3,
+            floor_level: 3,
+            is_normal: false,
+            srgb: true,
+            chain_bytes: vec![4096, 1024, 256, 64],
+            full_dim: 2048,
+            wanted: u32::MAX,
+            planned: 3,
+            pending: None,
+            surplus_ticks: 0,
+            unseen_ticks: 0,
+            asked: None,
+        }
+    }
+
+    pub(super) fn was_requested(&self) -> bool {
+        self.wanted != u32::MAX
     }
 }

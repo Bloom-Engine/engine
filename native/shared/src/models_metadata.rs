@@ -39,3 +39,24 @@ pub use virtual_geometry_routing::{
     ModelVirtualCompatibilityPlacement, ModelVirtualCompatibilityRoute, ModelVirtualGeometryRoute,
     ModelVirtualGeometryRouteError, ModelVirtualPlacement,
 };
+
+/// Which raster levels use a placement. Zero is the original figure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkinLodPlacement {
+    Always,
+    Only(usize),
+}
+
+impl SkinLodPlacement {
+    pub(crate) fn visible(self, level: usize) -> bool {
+        self == Self::Always || self == Self::Only(level)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SkinLod {
+    /// Parallel to the model's meshes. Empty means all placements are always visible.
+    pub placements: Vec<SkinLodPlacement>,
+    /// Pixels per metre for levels 1 and up, in file order.
+    pub thresholds: Vec<f32>,
+}
