@@ -65,19 +65,60 @@ pub(crate) struct ShadowDrawEntry {
 /// redrawn from its new direction (0.15 degrees).
 const STAGGER_LIGHT_HOLD_COS: f64 = 0.999_996_573;
 
+/// The shadow pipeline of a caster of `kind` (0 opaque, 1 cutout, 2 skinned) whose vertex buffer
+/// holds `layout`. Skinned casters are always 96-byte.
+fn caster_pipeline(
+    sm: &crate::shadows::ShadowMap,
+    kind: u8,
+    layout: VertexLayout,
+) -> &gpu::RenderPipeline {
+    match kind {
+        1 => sm.pipeline_cutout.get(layout),
+        2 => {
+            debug_assert_eq!(layout, VertexLayout::Full96);
+            &sm.pipeline_skinned
+        }
+        _ => sm.pipeline.get(layout),
+    }
+}
+
+/// What drawing the frame's casters reads from the renderer, borrowed field by field so the
+/// passes can hold it while they change the shadow state.
+pub(super) struct CasterDraw<'a> {
+    pub queue: &'a gpu::Queue,
+    pub device: &'a gpu::Device,
+    pub material_system: &'a material_system::MaterialSystem,
+    pub gpu_driven: &'a gpu_driven::GpuDrivenRenderer,
+    pub model_gpu_cache: &'a std::collections::HashMap<u64, Option<Vec<GpuMesh>>>,
+    pub joint_pages: joint_pages::JointPageBindGroups<'a>,
+    pub wind: [f32; 4],
+    pub nodes: &'a [ShadowDrawEntry],
+    pub vbs: &'a [&'a gpu::Buffer],
+    pub ibs: &'a [&'a IndexBuffer],
+    pub cutout_bgs: &'a [&'a gpu::BindGroup],
+}
+
+/// The frame's plan the cascades and pages follow, worked out before them.
+pub(super) struct Plan<'a> {
+    pub cascade_indices: &'a [Vec<usize>; crate::shadows::NUM_CASCADES],
+    pub cascade_sigs: [u64; crate::shadows::NUM_CASCADES],
+    pub instanced_cached: [usize; crate::shadows::NUM_CASCADES],
+    pub instanced_moving: bool,
+    pub stagger_skip: [bool; crate::shadows::NUM_CASCADES],
+    pub force_all: bool,
+    pub far_cascade: usize,
+    pub far_on: bool,
+    pub far_due: bool,
+    pub vsm_level_vps: [[[f32; 4]; 4]; crate::virtual_shadows::VSM_CLIP_LEVELS as usize],
+    pub prepared_local_lights: &'a [crate::virtual_shadows::PreparedLocalShadowLight],
+}
+
 impl Renderer {
     /// The shadow pipeline of a caster of `kind` (0 opaque, 1 cutout, 2
     /// skinned) whose vertex buffer holds `layout`. Skinned casters are
     /// always 96-byte.
     fn shadow_caster_pipeline(&self, kind: u8, layout: VertexLayout) -> &gpu::RenderPipeline {
-        match kind {
-            1 => self.shadow_map.pipeline_cutout.get(layout),
-            2 => {
-                debug_assert_eq!(layout, VertexLayout::Full96);
-                &self.shadow_map.pipeline_skinned
-            }
-            _ => self.shadow_map.pipeline.get(layout),
-        }
+        caster_pipeline(&self.shadow_map, kind, layout)
     }
 
     pub(super) fn record_shadow_pass(
@@ -1036,746 +1077,49 @@ impl Renderer {
             // cascade's region, dynamic casters the reserved tail — the
             // ranges are disjoint because every write_buffer lands at
             // submit, before any encoded pass executes.
-            for cascade in 0..crate::shadows::NUM_CASCADES {
-                let stride = crate::shadows::SHADOW_UNIFORM_STRIDE as usize;
-                let max = crate::shadows::SHADOW_MAX_NODES as usize;
-                let max_dynamic = crate::shadows::SHADOW_MAX_DYNAMIC as usize;
-                let max_static = max - max_dynamic;
-                let cascade_base = cascade * stride * max;
-                let cascade_vp = self.shadow_map.light_vps[cascade];
-                let entries = &cascade_indices[cascade];
-
-                let vp_changed = self
-                    .shadow_map
-                    .rendered_light_vps
-                    .map(|vps| vps[cascade] != self.shadow_map.light_vps[cascade])
-                    .unwrap_or(true);
-                let is_far = far_on && cascade == far_cascade;
-                let static_stale = if is_far {
-                    far_due
-                } else {
-                    force_all
-                        || vp_changed
-                        || self.shadow_map.rendered_cascade_sig[cascade] != cascade_sigs[cascade]
-                };
-                let dyn_now = entries.iter().any(|&ei| shadow_nodes[ei].dynamic)
-                    || (cascade == 0 && instanced_moving);
-                if !static_stale && !dyn_now && !self.shadow_map.had_dynamic[cascade] {
-                    // Live texture already holds exactly this content.
-                    continue;
-                }
-                if stagger_skip[cascade] {
-                    continue;
-                }
-
-                if static_stale {
-                    // The far map has its own uniform buffer, sized to its casters.
-                    let cap = if is_far { usize::MAX } else { max_static };
-                    let static_entries: Vec<usize> = entries
-                        .iter()
-                        .copied()
-                        .filter(|&ei| !shadow_nodes[ei].dynamic)
-                        .take(cap)
-                        .collect();
-                    let mut far_batch = None;
-                    if is_far {
-                        self.shadow_map.far_state.uniforms_for(
-                            &self.device,
-                            &self.shadow_map.uniform_layout,
-                            static_entries.len(),
-                        );
-                        let state = &mut self.shadow_map.far_state;
-                        far_batch = Some(state.batch(&self.device, static_entries.len()));
-                    }
-                    // A cache that holds only the clear stays as it is while there is still
-                    // nothing to draw into it: no pass (issue 375, the empty cascades under a
-                    // full-screen card).
-                    let nothing_static =
-                        static_entries.is_empty() && instanced_cached[cascade] == 0;
-                    let keep_clear = nothing_static
-                        && self.shadow_map.static_cache_clear[cascade]
-                        && !self.shadow_map.always_fresh
-                        && !is_far;
-                    if !keep_clear {
-                        let (static_buffer, static_bind_group, static_base) =
-                            match (is_far, self.shadow_map.far_state.uniforms.as_ref()) {
-                                (true, Some(far_uniforms)) => {
-                                    (&far_uniforms.0, &far_uniforms.1, 0usize)
-                                }
-                                _ => (
-                                    &self.shadow_map.uniform_buffer,
-                                    &self.shadow_map.uniform_bind_group,
-                                    cascade_base,
-                                ),
-                            };
-                        let mut uniform_data: Vec<u8> =
-                            vec![0u8; stride * static_entries.len().max(1)];
-                        for (slot, &ei) in static_entries.iter().enumerate() {
-                            let uniforms = crate::shadows::ShadowUniforms {
-                                light_vp: far_batch.as_ref().map_or(cascade_vp, |b| b.vp),
-                                model: shadow_nodes[ei].transform,
-                                misc: [
-                                    joint_pages::joint_offset_in_page(
-                                        shadow_nodes[ei].joint_offset,
-                                    ),
-                                    0.0,
-                                    shadow_nodes[ei].foliage,
-                                    0.0,
-                                ],
-                                wind: self.lighting_uniforms.wind,
-                            };
-                            let off = slot * stride;
-                            uniform_data
-                                [off..off + std::mem::size_of::<crate::shadows::ShadowUniforms>()]
-                                .copy_from_slice(bytemuck::bytes_of(&uniforms));
-                        }
-                        // Each cascade owns its own slice of the uniform buffer —
-                        // all write_buffer calls execute at submit, BEFORE any of
-                        // the encoded passes run, so sharing one region would
-                        // leave every cascade rendering with the last cascade's
-                        // matrices (the no-near-shadows bug).
-                        if !static_entries.is_empty() {
-                            self.queue.write_buffer(
-                                static_buffer,
-                                static_base as u64,
-                                &uniform_data[..static_entries.len() * stride],
-                            );
-                        }
-                        {
-                            let shadow_ts = profiler.pass_timestamp_writes("shadow_pass");
-                            let mut shadow_pass = encoder.begin_render(&gpu::RenderTargets {
-                                label: Some("shadow_pass_static"),
-                                color: &[],
-                                depth: Some(crate::far_shadow::static_target(
-                                    &self.shadow_map,
-                                    cascade,
-                                    far_batch.as_ref(),
-                                )),
-                                timestamps: shadow_ts,
-                            });
-
-                            // Pipeline kind per caster: 0 opaque, 1 cutout, 2 skinned.
-                            // Only switch when the kind changes.
-                            let mut cur_kind: Option<(u8, VertexLayout)> = None;
-                            for (slot, &ei) in static_entries.iter().enumerate() {
-                                if far_batch.as_ref().is_some_and(|b| !b.range.contains(&slot)) {
-                                    continue;
-                                }
-                                let entry = &shadow_nodes[ei];
-                                let offset = (static_base + slot * stride) as u32;
-                                let kind: u8 = if entry.skinned {
-                                    2
-                                } else if entry.cutout_idx >= 0 {
-                                    1
-                                } else {
-                                    0
-                                };
-                                if cur_kind != Some((kind, entry.layout)) {
-                                    shadow_pass.set_pipeline(
-                                        self.shadow_caster_pipeline(kind, entry.layout),
-                                    );
-                                    cur_kind = Some((kind, entry.layout));
-                                }
-                                shadow_pass.set_bind_group(0, static_bind_group, &[offset]);
-                                if kind == 1 {
-                                    shadow_pass.set_bind_group(
-                                        1,
-                                        cutout_bgs[entry.cutout_idx as usize],
-                                        &[],
-                                    );
-                                } else if kind == 2 {
-                                    shadow_pass.set_bind_group(
-                                        1,
-                                        self.joint_page_bind_group(joint_pages::joint_page_of(
-                                            entry.joint_offset,
-                                        )),
-                                        &[],
-                                    );
-                                }
-                                shadow_pass
-                                    .set_vertex_buffer(0, shadow_vbs[entry.vb_idx].slice(..));
-                                bind_skin_zero(
-                                    &mut shadow_pass,
-                                    entry.layout,
-                                    1,
-                                    self.gpu_driven.skin_zero(),
-                                );
-                                shadow_pass.set_index_buffer(
-                                    shadow_ibs[entry.ib_idx].slice(..),
-                                    shadow_ibs[entry.ib_idx].format(),
-                                );
-                                shadow_pass.draw_indexed(
-                                    entry.index_start..entry.index_start + entry.index_count,
-                                    entry.base_vertex,
-                                    0..1,
-                                );
-                            }
-                            if far_batch.as_ref().is_none_or(|b| b.last) {
-                                self.material_system.draw_shadow_casters(
-                                    &self.queue,
-                                    &mut shadow_pass,
-                                    (cascade, material_shadow::CasterStage::Cached),
-                                    far_batch.as_ref().map_or(cascade_vp, |b| b.vp),
-                                    instanced_meshes,
-                                );
-                            }
-                        }
-                    }
-                    self.shadow_map.static_cache_clear[cascade] = nothing_static;
-                    self.shadow_map.rendered_cascade_sig[cascade] = cascade_sigs[cascade];
-                    if far_batch.as_ref().is_some_and(|b| b.last) {
-                        let casters = static_entries.len() + instanced_cached[cascade];
-                        crate::far_shadow::finish(
-                            &mut self.shadow_map,
-                            encoder,
-                            far_cascade,
-                            casters,
-                        );
-                    }
-                }
-
-                // A live layer that holds only the clear, from a clear cache with no
-                // dynamic caster since, needs neither the copy nor a pass.
-                if !dyn_now
-                    && !self.shadow_map.always_fresh
-                    && self.shadow_map.static_cache_clear[cascade]
-                    && self.shadow_map.live_layer_clear[cascade]
-                {
-                    continue;
-                }
-
-                // Refresh the live texture from the static cache, then draw
-                // dynamic casters on top. With dynamic casters the refresh is
-                // the first draw of their pass (`create_static_restore`): the
-                // copy and the pass's load of it are both spared.
-                let restore_in_pass = dyn_now && super::perf_ab::enabled("shadow_restore");
-                if !restore_in_pass {
-                    encoder.copy_texture_to_texture(
-                        self.shadow_map.static_depth_textures[cascade].as_image_copy(),
-                        gpu::TexelCopyTextureInfo {
-                            texture: &self.shadow_map.depth_texture,
-                            mip_level: 0,
-                            origin: gpu::Origin3d {
-                                x: 0,
-                                y: 0,
-                                z: cascade as u32,
-                            },
-                            aspect: gpu::TextureAspect::All,
-                        },
-                        gpu::Extent3d {
-                            width: crate::shadows::cascade_map_size(),
-                            height: crate::shadows::cascade_map_size(),
-                            depth_or_array_layers: 1,
-                        },
-                    );
-                }
-                if dyn_now {
-                    let dyn_base = cascade_base + stride * max_static;
-                    // EN-042 — the dynamic budget can overflow, and the overflow IS
-                    // dropped. Which caster gets dropped must not be an accident of
-                    // queue order. It was, and it cost this project twice: both times
-                    // the thing that silently vanished was the player's own shadow, and
-                    // both times the frame rate went UP and looked like a win.
-                    //
-                    // Rank them, so if we must lose a shadow we lose one nobody misses:
-                    // characters first (the shadow a player actually looks at), then
-                    // other movers, then foliage — a swaying canopy shadow is soft and
-                    // dappled and the most forgiving thing in the frame.
-                    let mut dyn_entries: Vec<usize> = entries
-                        .iter()
-                        .copied()
-                        .filter(|&ei| shadow_nodes[ei].dynamic)
-                        .collect();
-                    if dyn_entries.len() > max_dynamic {
-                        dyn_entries.sort_by_key(|&ei| {
-                            let e = &shadow_nodes[ei];
-                            if e.skinned {
-                                0u8
-                            } else if e.foliage > 0.0 {
-                                2u8
-                            } else {
-                                1u8
-                            }
-                        });
-                        dyn_entries.truncate(max_dynamic);
-                    }
-                    let mut uniform_data: Vec<u8> = vec![0u8; stride * dyn_entries.len().max(1)];
-                    for (slot, &ei) in dyn_entries.iter().enumerate() {
-                        let uniforms = crate::shadows::ShadowUniforms {
-                            light_vp: cascade_vp,
-                            model: shadow_nodes[ei].transform,
-                            misc: [
-                                joint_pages::joint_offset_in_page(shadow_nodes[ei].joint_offset),
-                                0.0,
-                                shadow_nodes[ei].foliage,
-                                0.0,
-                            ],
-                            wind: self.lighting_uniforms.wind,
-                        };
-                        let off = slot * stride;
-                        uniform_data
-                            [off..off + std::mem::size_of::<crate::shadows::ShadowUniforms>()]
-                            .copy_from_slice(bytemuck::bytes_of(&uniforms));
-                    }
-                    if !dyn_entries.is_empty() {
-                        self.queue.write_buffer(
-                            &self.shadow_map.uniform_buffer,
-                            dyn_base as u64,
-                            &uniform_data[..dyn_entries.len() * stride],
-                        );
-                    }
-                    {
-                        let shadow_ts = profiler.pass_timestamp_writes("shadow_pass");
-                        let mut shadow_pass = encoder.begin_render(&gpu::RenderTargets {
-                            label: Some("shadow_pass_dynamic"),
-                            color: &[],
-                            depth: Some(gpu::DepthTarget::new(
-                                &self.shadow_map.depth_views[cascade],
-                                // The restore draw below writes
-                                // every texel: nothing to load.
-                                if restore_in_pass {
-                                    gpu::LoadOp::Clear(1.0)
-                                } else {
-                                    gpu::LoadOp::Load
-                                },
-                                gpu::StoreOp::Store,
-                            )),
-                            timestamps: shadow_ts,
-                        });
-                        // The static depth is the base the casters draw on.
-                        if restore_in_pass {
-                            shadow_pass.set_pipeline(&self.shadow_map.restore_pipeline);
-                            shadow_pass.set_bind_group(
-                                0,
-                                &self.shadow_map.restore_bind_groups[cascade],
-                                &[],
-                            );
-                            shadow_pass.draw(0..3, 0..1);
-                        }
-                        let mut cur_kind: Option<(u8, VertexLayout)> = None;
-                        for (slot, &ei) in dyn_entries.iter().enumerate() {
-                            let entry = &shadow_nodes[ei];
-                            let offset = (dyn_base + slot * stride) as u32;
-                            let kind: u8 = if entry.skinned {
-                                2
-                            } else if entry.cutout_idx >= 0 {
-                                1
-                            } else {
-                                0
-                            };
-                            if cur_kind != Some((kind, entry.layout)) {
-                                shadow_pass
-                                    .set_pipeline(self.shadow_caster_pipeline(kind, entry.layout));
-                                cur_kind = Some((kind, entry.layout));
-                            }
-                            shadow_pass.set_bind_group(
-                                0,
-                                &self.shadow_map.uniform_bind_group,
-                                &[offset],
-                            );
-                            if kind == 1 {
-                                shadow_pass.set_bind_group(
-                                    1,
-                                    cutout_bgs[entry.cutout_idx as usize],
-                                    &[],
-                                );
-                            } else if kind == 2 {
-                                // Joint matrices for skinning the animated
-                                // characters in the immediate-mode batch.
-                                shadow_pass.set_bind_group(
-                                    1,
-                                    self.joint_page_bind_group(joint_pages::joint_page_of(
-                                        entry.joint_offset,
-                                    )),
-                                    &[],
-                                );
-                            }
-                            shadow_pass.set_vertex_buffer(0, shadow_vbs[entry.vb_idx].slice(..));
-                            bind_skin_zero(
-                                &mut shadow_pass,
-                                entry.layout,
-                                1,
-                                self.gpu_driven.skin_zero(),
-                            );
-                            shadow_pass.set_index_buffer(
-                                shadow_ibs[entry.ib_idx].slice(..),
-                                shadow_ibs[entry.ib_idx].format(),
-                            );
-                            shadow_pass.draw_indexed(
-                                entry.index_start..entry.index_start + entry.index_count,
-                                entry.base_vertex,
-                                0..1,
-                            );
-                        }
-                        if cascade == 0 && instanced_moving {
-                            self.material_system.draw_shadow_casters(
-                                &self.queue,
-                                &mut shadow_pass,
-                                (cascade, material_shadow::CasterStage::Moving),
-                                cascade_vp,
-                                instanced_meshes,
-                            );
-                        }
-                    }
-                }
-                self.shadow_map.had_dynamic[cascade] = dyn_now;
-                self.shadow_map.live_layer_clear[cascade] =
-                    self.shadow_map.static_cache_clear[cascade] && !dyn_now;
-                self.shadow_map.live_cascade_generation[cascade] =
-                    self.shadow_map.live_cascade_generation[cascade].wrapping_add(1);
-            }
+            let draw = CasterDraw {
+                queue: &self.queue,
+                device: &self.device,
+                material_system: &self.material_system,
+                gpu_driven: &self.gpu_driven,
+                model_gpu_cache: &self.model_gpu_cache,
+                joint_pages: joint_pages::JointPageBindGroups {
+                    first: &self.joint_bind_group,
+                    extra: &self.joint_extra_pages,
+                },
+                wind: self.lighting_uniforms.wind,
+                nodes: &shadow_nodes,
+                vbs: &shadow_vbs,
+                ibs: &shadow_ibs,
+                cutout_bgs: &cutout_bgs,
+            };
+            let plan = Plan {
+                cascade_indices: &cascade_indices,
+                cascade_sigs,
+                instanced_cached,
+                instanced_moving,
+                stagger_skip,
+                force_all,
+                far_cascade,
+                far_on,
+                far_due,
+                vsm_level_vps,
+                prepared_local_lights: &prepared_local_lights,
+            };
+            cascades::record(&mut self.shadow_map, &draw, &plan, encoder, profiler);
 
             // Issue #132 — render a bounded number of dirty directional
             // pages. Static pages persist. Up to four pages touched by bounded
             // dynamic/skinned casters are rebuilt with current-frame geometry;
             // excess work remains dirty and therefore samples live CSM.
-            self.vsm_gpu_casters.reset_stats();
-            let pending_vsm_pages = self.shadow_map.virtual_map.pending().to_vec();
-            if !pending_vsm_pages.is_empty() {
-                profiler.begin("virtual_shadow_pages");
-                let stride = crate::shadows::SHADOW_UNIFORM_STRIDE as usize;
-                let max_entries = crate::shadows::SHADOW_MAX_NODES as usize;
-                let max_dynamic = crate::shadows::SHADOW_MAX_DYNAMIC as usize;
-                let max_static = max_entries - max_dynamic;
-                let page_region = stride * max_entries;
-                let mut rendered_vsm_pages = Vec::with_capacity(pending_vsm_pages.len());
-                let mut dynamic_overlay_rendered_pages = 0usize;
-                let mut dynamic_overlay_draws = 0usize;
-                let mut dynamic_overlay_deferred_pages = 0usize;
-                let mut page_cutout_draws = 0usize;
-                let mut page_skinned_draws = 0usize;
-
-                struct VsmPageWork {
-                    request: crate::virtual_shadows::PageRequest,
-                    page_vp: [[f32; 4]; 4],
-                    page_entries: Vec<usize>,
-                    gpu_range: std::ops::Range<u32>,
-                    dynamic_overlay: bool,
-                    signature: u64,
-                }
-                let gpu_casters_enabled = self.vsm_gpu_casters.enabled();
-                let mut gpu_page_count = 0usize;
-                let mut gpu_casters = Vec::new();
-                let mut max_gpu_page_candidates = 0usize;
-                let mut page_work = Vec::with_capacity(pending_vsm_pages.len());
-
-                for request in pending_vsm_pages.iter() {
-                    if let Some(local_light_index) = request.page.local_light_index() {
-                        let Some(local) = prepared_local_lights
-                            .iter()
-                            .find(|local| local.request.light_index == local_light_index)
-                        else {
-                            continue;
-                        };
-                        let face = request.page.level as usize;
-                        let page_vp = local.face_vps[face];
-                        let page_planes = crate::scene::extract_frustum_planes(&page_vp);
-                        let page_entries: Vec<_> = shadow_nodes
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(entry_index, entry)| {
-                                (entry.wmin[0] > entry.wmax[0]
-                                    || !crate::scene::aabb_outside_frustum(
-                                        &page_planes,
-                                        entry.wmin,
-                                        entry.wmax,
-                                    ))
-                                .then_some(entry_index)
-                            })
-                            .collect();
-                        // Never publish a partial local shadow. The page stays
-                        // dirty and the light stays suppressed until its full
-                        // caster set fits the fixed per-page draw allocation.
-                        if page_entries.len() > max_entries {
-                            continue;
-                        }
-                        page_work.push(VsmPageWork {
-                            request: *request,
-                            page_vp,
-                            page_entries,
-                            gpu_range: 0..0,
-                            dynamic_overlay: false,
-                            signature: local.face_signatures[face],
-                        });
-                        continue;
-                    }
-                    let level = request.page.level as usize;
-                    let page_vp = crate::virtual_shadows::directional_page_vp(
-                        vsm_level_vps[level],
-                        request.page,
-                    );
-                    let page_planes = crate::scene::extract_frustum_planes(&page_vp);
-                    let dynamic_overlay = self
-                        .shadow_map
-                        .virtual_map
-                        .dynamic_overlay_contains(request.page);
-                    let gpu_scan = gpu_casters_enabled
-                        && !dynamic_overlay
-                        && cascade_indices[level].len() <= max_entries;
-                    let mut gpu_candidate_indices = Vec::new();
-                    let mut page_entries = Vec::new();
-                    if gpu_scan {
-                        gpu_candidate_indices.reserve(cascade_indices[level].len());
-                        page_entries.reserve(cascade_indices[level].len());
-                        for &entry_index in &cascade_indices[level] {
-                            let entry = &shadow_nodes[entry_index];
-                            if entry.dynamic
-                                || (entry.wmin[0] <= entry.wmax[0]
-                                    && crate::scene::aabb_outside_frustum(
-                                        &page_planes,
-                                        entry.wmin,
-                                        entry.wmax,
-                                    ))
-                            {
-                                continue;
-                            }
-                            if entry.gpu_opaque_shared {
-                                gpu_candidate_indices.push(entry_index);
-                            }
-                            page_entries.push(entry_index);
-                        }
-                    } else {
-                        page_entries.extend(
-                            cascade_indices[level]
-                                .iter()
-                                .copied()
-                                .filter(|&entry_index| {
-                                    let entry = &shadow_nodes[entry_index];
-                                    !entry.dynamic
-                                        && (entry.wmin[0] > entry.wmax[0]
-                                            || !crate::scene::aabb_outside_frustum(
-                                                &page_planes,
-                                                entry.wmin,
-                                                entry.wmax,
-                                            ))
-                                })
-                                .take(if dynamic_overlay {
-                                    max_static
-                                } else {
-                                    max_entries
-                                }),
-                        );
-                    }
-                    let use_gpu =
-                        gpu_candidate_indices.len() >= vsm_gpu_casters::VSM_GPU_CASTER_MIN_DRAWS;
-                    max_gpu_page_candidates =
-                        max_gpu_page_candidates.max(gpu_candidate_indices.len());
-                    if use_gpu {
-                        page_entries
-                            .retain(|&entry_index| !shadow_nodes[entry_index].gpu_opaque_shared);
-                    }
-                    if dynamic_overlay {
-                        let mut dynamic_entries: Vec<usize> = cascade_indices[level]
-                            .iter()
-                            .copied()
-                            .filter(|&entry_index| {
-                                let entry = &shadow_nodes[entry_index];
-                                entry.dynamic
-                                    && (entry.wmin[0] > entry.wmax[0]
-                                        || !crate::scene::aabb_outside_frustum(
-                                            &page_planes,
-                                            entry.wmin,
-                                            entry.wmax,
-                                        ))
-                            })
-                            .collect();
-                        dynamic_entries.sort_by_key(|&entry_index| {
-                            let entry = &shadow_nodes[entry_index];
-                            if entry.skinned {
-                                0u8
-                            } else if entry.foliage > 0.0 {
-                                2u8
-                            } else {
-                                1u8
-                            }
-                        });
-                        dynamic_entries.truncate(max_dynamic);
-                        page_entries.extend(dynamic_entries);
-                        if dynamic_overlay_draws + page_entries.len()
-                            > crate::virtual_shadows::VSM_DYNAMIC_OVERLAY_DRAW_BUDGET
-                        {
-                            dynamic_overlay_deferred_pages += 1;
-                            continue;
-                        }
-                        dynamic_overlay_draws += page_entries.len();
-                    }
-
-                    let mut gpu_range = 0..0;
-                    if use_gpu {
-                        gpu_page_count += 1;
-                        let gpu_start = gpu_casters.len() as u32;
-                        for entry_index in gpu_candidate_indices {
-                            let entry = &shadow_nodes[entry_index];
-                            gpu_casters.push(vsm_gpu_casters::VsmGpuCaster {
-                                clip_from_local: mat4_multiply(page_vp, entry.transform),
-                                draw: [
-                                    entry.index_count,
-                                    entry.gpu_index_start,
-                                    entry.gpu_base_vertex as u32,
-                                    0,
-                                ],
-                            });
-                        }
-                        gpu_range = gpu_start..gpu_casters.len() as u32;
-                    }
-                    page_work.push(VsmPageWork {
-                        request: *request,
-                        page_vp,
-                        page_entries,
-                        gpu_range,
-                        dynamic_overlay,
-                        signature: cascade_sigs[level],
-                    });
-                }
-                if gpu_page_count == 0 {
-                    gpu_casters.clear();
-                }
-                self.vsm_gpu_casters
-                    .record_scan(page_work.len(), max_gpu_page_candidates);
-                let gpu_active = self.vsm_gpu_casters.prepare(
-                    &self.device,
-                    &self.queue,
-                    gpu_page_count,
-                    &gpu_casters,
-                );
-                debug_assert!(
-                    gpu_active || gpu_casters.is_empty(),
-                    "qualified VSM GPU caster work must prepare successfully"
-                );
-
-                for (page_slot, work) in page_work.iter().enumerate() {
-                    let request = &work.request;
-                    let page_vp = work.page_vp;
-                    let page_entries = &work.page_entries;
-                    let mut uniform_data = vec![0u8; stride * page_entries.len().max(1)];
-                    for (slot, &entry_index) in page_entries.iter().enumerate() {
-                        let entry = &shadow_nodes[entry_index];
-                        let uniforms = crate::shadows::ShadowUniforms {
-                            light_vp: page_vp,
-                            model: entry.transform,
-                            misc: [
-                                joint_pages::joint_offset_in_page(entry.joint_offset),
-                                0.0,
-                                entry.foliage,
-                                0.0,
-                            ],
-                            wind: self.lighting_uniforms.wind,
-                        };
-                        let offset = slot * stride;
-                        uniform_data[offset
-                            ..offset + std::mem::size_of::<crate::shadows::ShadowUniforms>()]
-                            .copy_from_slice(bytemuck::bytes_of(&uniforms));
-                    }
-                    let page_base = page_slot * page_region;
-                    if !page_entries.is_empty() {
-                        self.queue.write_buffer(
-                            self.shadow_map
-                                .virtual_map
-                                .render_uniform_buffer()
-                                .expect("pending VSM pages require GPU resources"),
-                            page_base as u64,
-                            &uniform_data[..page_entries.len() * stride],
-                        );
-                    }
-
-                    {
-                        let page_view = self
-                            .shadow_map
-                            .virtual_map
-                            .physical_page_view(request.physical_page)
-                            .expect("resident VSM page requires a physical view");
-                        let vsm_uniforms = self
-                            .shadow_map
-                            .virtual_map
-                            .render_uniform_bind_group()
-                            .expect("pending VSM pages require render uniforms");
-                        let shadow_ts = profiler.pass_timestamp_writes("virtual_shadow_pages");
-                        let mut page_pass = encoder.begin_render(&gpu::RenderTargets {
-                            label: Some("virtual_shadow_page"),
-                            color: &[],
-                            depth: Some(gpu::DepthTarget::new(
-                                page_view,
-                                gpu::LoadOp::Clear(1.0),
-                                gpu::StoreOp::Store,
-                            )),
-                            timestamps: shadow_ts,
-                        });
-                        if gpu_active && !work.gpu_range.is_empty() {
-                            let (vertex, index) = self.gpu_driven.shared_geometry();
-                            self.vsm_gpu_casters.draw_page(
-                                &mut page_pass,
-                                work.gpu_range.clone(),
-                                vertex,
-                                index,
-                            );
-                        }
-                        let mut current_kind: Option<(u8, VertexLayout)> = None;
-                        for (slot, &entry_index) in page_entries.iter().enumerate() {
-                            let entry = &shadow_nodes[entry_index];
-                            let offset = (page_base + slot * stride) as u32;
-                            let kind = if entry.skinned {
-                                2
-                            } else if entry.cutout_idx >= 0 {
-                                1
-                            } else {
-                                0
-                            };
-                            page_cutout_draws += usize::from(kind == 1);
-                            page_skinned_draws += usize::from(kind == 2);
-                            if current_kind != Some((kind, entry.layout)) {
-                                page_pass
-                                    .set_pipeline(self.shadow_caster_pipeline(kind, entry.layout));
-                                current_kind = Some((kind, entry.layout));
-                            }
-                            page_pass.set_bind_group(0, vsm_uniforms, &[offset]);
-                            if kind == 1 {
-                                page_pass.set_bind_group(
-                                    1,
-                                    cutout_bgs[entry.cutout_idx as usize],
-                                    &[],
-                                );
-                            } else if kind == 2 {
-                                page_pass.set_bind_group(
-                                    1,
-                                    self.joint_page_bind_group(joint_pages::joint_page_of(
-                                        entry.joint_offset,
-                                    )),
-                                    &[],
-                                );
-                            }
-                            page_pass.set_vertex_buffer(0, shadow_vbs[entry.vb_idx].slice(..));
-                            bind_skin_zero(
-                                &mut page_pass,
-                                entry.layout,
-                                1,
-                                self.gpu_driven.skin_zero(),
-                            );
-                            page_pass.set_index_buffer(
-                                shadow_ibs[entry.ib_idx].slice(..),
-                                shadow_ibs[entry.ib_idx].format(),
-                            );
-                            page_pass.draw_indexed(
-                                entry.index_start..entry.index_start + entry.index_count,
-                                entry.base_vertex,
-                                0..1,
-                            );
-                        }
-                    }
-                    rendered_vsm_pages.push((request.page, work.signature));
-                    dynamic_overlay_rendered_pages += usize::from(work.dynamic_overlay);
-                }
-                self.shadow_map
-                    .virtual_map
-                    .finish_rendered_pages(&self.queue, &rendered_vsm_pages);
-                self.shadow_map.virtual_map.record_dynamic_overlay_work(
-                    dynamic_overlay_rendered_pages,
-                    dynamic_overlay_draws,
-                    dynamic_overlay_deferred_pages,
-                    page_cutout_draws,
-                    page_skinned_draws,
-                );
-                profiler.end("virtual_shadow_pages");
-            }
+            virtual_pages::record(
+                &mut self.shadow_map,
+                &mut self.vsm_gpu_casters,
+                &draw,
+                &plan,
+                encoder,
+                profiler,
+            );
             // Character shadow tiles (crate::character_shadows): every frame,
             // after joint_flush (this frame's poses), from the whole caster list.
             if let Some(tiles) = self.shadow_map.character.as_ref() {
@@ -1994,6 +1338,11 @@ impl Renderer {
         profiler.end("shadow_pass");
     }
 }
+
+#[path = "shadow_cascades.rs"]
+mod cascades;
+#[path = "shadow_virtual_pages.rs"]
+mod virtual_pages;
 
 #[cfg(test)]
 #[path = "shadow_empty_cascade_tests.rs"]
