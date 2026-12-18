@@ -172,3 +172,74 @@ fn taa_switched_on_later_draws_like_a_run_with_its_history_started_again() {
         "the frame TAA came on differs in {off} pixels from one on from the start"
     );
 }
+
+/// The screen-space effects with history: SSAO, SSR, SSGI.
+#[derive(Clone, Copy, Debug)]
+enum Screen {
+    Ssao,
+    Ssr,
+    Ssgi,
+}
+
+fn screen_on(r: &mut Renderer, effect: Screen, on: bool) {
+    match effect {
+        Screen::Ssao => r.set_ssao_enabled(on),
+        Screen::Ssr => r.set_ssr_enabled(on),
+        Screen::Ssgi => r.set_ssgi_enabled(on),
+    }
+}
+
+fn screen_sizes(r: &Renderer, effect: Screen) -> Vec<(u32, u32)> {
+    match effect {
+        Screen::Ssao => vec![
+            size(&r.ssao_rt_texture),
+            size(&r.ssao_blur_rt_texture),
+            size(&r.ssao_history_textures[1]),
+        ],
+        Screen::Ssr => vec![size(&r.ssr_rt_texture), size(&r.ssr_history_textures[1])],
+        Screen::Ssgi => vec![
+            size(&r.ssgi_rt_textures[1]),
+            size(&r.probe_trace_tex),
+            size(&r.probe_history_textures[1]),
+        ],
+    }
+}
+
+#[test]
+fn screen_effect_targets_are_1x1_while_off_and_switched_on_draw_like_a_run_that_had_them_on() {
+    for effect in [Screen::Ssao, Screen::Ssr, Screen::Ssgi] {
+        let (Some(mut reference), Some(mut later)) = (engine(), engine()) else {
+            return;
+        };
+        // The reference has the effect on all along; its history starts again (the switch's
+        // own reset) at the frame the other run switches it on.
+        screen_on(&mut reference.renderer, effect, true);
+        frame(&mut reference);
+        frame(&mut reference);
+        screen_on(&mut reference.renderer, effect, false);
+        screen_on(&mut reference.renderer, effect, true);
+        let first = frame(&mut reference);
+        for (w, h) in screen_sizes(&reference.renderer, effect) {
+            assert!(w > 1 && h > 1, "{effect:?} on: {w}x{h}");
+        }
+
+        for _ in 0..2 {
+            frame(&mut later);
+            for at in screen_sizes(&later.renderer, effect) {
+                assert_eq!(at, (1, 1), "{effect:?} off");
+            }
+        }
+        screen_on(&mut later.renderer, effect, true);
+        let switched = frame(&mut later);
+        assert_eq!(
+            screen_sizes(&later.renderer, effect),
+            screen_sizes(&reference.renderer, effect)
+        );
+        let pixels = first.len() / 4;
+        let off = differing(&first, &switched);
+        assert!(
+            off <= pixels / 1000,
+            "{effect:?}: the frame it came on differs in {off} pixels from the reference"
+        );
+    }
+}
