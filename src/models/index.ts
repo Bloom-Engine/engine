@@ -1034,10 +1034,11 @@ export function setMaterialShadingModel(material: number, model: number): boolea
 /// takes effect when `shading_model == SHADING_MODEL_FOLIAGE`.
 ///
 /// `transmissionR/G/B`: rgb tint for back-lit foliage (1,1,1 = neutral).
-/// `transmissionAmount`: 0..1 — how much sun bleeds through the leaf.
-/// `wrapFactor`: 0..1 — wrap-lambert intensity. 0 = standard lambert
-///   (back face goes pure black), 1 = light wraps fully around to the
-///   back face.
+/// `transmissionAmount`: the leaf's diffuse transmission as a share of a
+///   grass blade's (`LEAF_GRASS_THROUGH`): 1 a grass blade, 0.25 about an
+///   olive leaf, 0 none (`shade_foliage` in shaders/common/pbr.wgsl).
+/// `wrapFactor`: no longer used (the light through the leaf replaced the
+///   wrap); kept so callers need not change.
 export function setMaterialFoliage(
   material: number,
   transmissionR: number, transmissionG: number, transmissionB: number,
