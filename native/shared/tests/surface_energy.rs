@@ -30,6 +30,9 @@ fn engine() -> Option<EngineState> {
     }))
     .ok()?;
     let mut eng = EngineState::new(Renderer::new_headless(device, queue, SIZE, SIZE));
+    // The engine's fixed clock: time-driven content (the sky, wind, dither noise, drift) then
+    // depends on the frame count, not on how long a cold first run took.
+    eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
     let r = &mut eng.renderer;
     r.set_taa_enabled(false);
     r.set_render_scale(1.0);
@@ -211,6 +214,9 @@ fn diffuse_coupling_cost_at_1080p() {
         return;
     };
     let mut eng = EngineState::new(Renderer::new_headless(device, queue, 1920, 1080));
+    // The engine's fixed clock: time-driven content (the sky, wind, dither noise, drift) then
+    // depends on the frame count, not on how long a cold first run took.
+    eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
     assert!(eng.renderer.cache_model_if_static(PLANE, &[plane(0.4)]));
     eng.profiler.set_enabled(true);
     eng.profiler.set_serial_passes(Some(true));
