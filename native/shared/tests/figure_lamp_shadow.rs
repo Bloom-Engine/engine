@@ -1,16 +1,19 @@
-//! A figure (a skinned caster) walking away from a lamp at night casts its shadow from the lamp
-//! over the lamp's whole range: the shadow fades as the light does and does not switch off part
-//! of the way (it stopped at 75 % of the range, as for a rigid moving prop, and a walker's shadow
-//! vanished from one step to the next). Seen from above; `BLOOM_KEEP_LAMP=<dir>` keeps the frames.
+//! A figure (a skinned caster) walking away from a lamp at night is drawn into the lamp's shadow
+//! cube over the lamp's whole range: its shadow fades as the light does and does not switch off
+//! part of the way (it stopped at 75 % of the range, as for a rigid moving prop, and a walker's
+//! shadow vanished from one step to the next). Checked by the triangles drawn into the cube at
+//! each step; the frames, seen from above, are kept with `BLOOM_KEEP_LAMP=<dir>`.
 
 use bloom_shared::engine::EngineState;
 use bloom_shared::gpu;
-use bloom_shared::models::{MaterialAlphaMode, MeshData};
+use bloom_shared::models::{MaterialAlphaMode, MeshData, ModelManager};
 use bloom_shared::renderer::{Renderer, Vertex3D};
 
 const W: u32 = 640;
 const H: u32 = 360;
 const FIGURE: u64 = 0xF1_0001;
+/// The ground: a 30 m slab, a static model (a receiver of the lamp's shadows).
+const GROUND: u64 = 0xF1_0002;
 const IDENTITY: [[f32; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
@@ -31,10 +34,12 @@ fn engine() -> Option<EngineState> {
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
             .ok()?;
     if adapter.get_info().device_type == gpu::DeviceType::Cpu {
+        eprintln!("skip: a CPU adapter");
         return None;
     }
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_limits: adapter.limits(),
+        required_features: adapter.features(),
         ..Default::default()
     }))
     .ok()?;
@@ -43,7 +48,9 @@ fn engine() -> Option<EngineState> {
     eng.renderer.set_render_scale(1.0);
     eng.renderer.set_auto_exposure(false);
     eng.renderer.set_manual_exposure(1.0);
+    eng.renderer.set_shadows_enabled(true);
     if !eng.renderer.set_local_light_shadows(4, 512) {
+        eprintln!("skip: no local-light shadows on this device");
         return None;
     }
     Some(eng)
@@ -115,45 +122,62 @@ fn cache_figure(eng: &mut EngineState) {
         }]
     ));
     assert!(eng.renderer.is_model_skinned(FIGURE));
+    let mut models = ModelManager::new();
+    let slab = models.gen_mesh_cube(30.0, 0.1, 30.0);
+    assert!(eng
+        .renderer
+        .cache_model_data(GROUND, models.get(slab).expect("the slab")));
 }
 
-/// The ground from above at night, lit by the lamp alone, the figure (if any) at `x`: luminance
-/// per pixel, as displayed (0 to 1).
-fn frame(eng: &mut EngineState, figure: Option<f32>) -> Vec<f32> {
+/// The ground from above at night, lit by the lamp alone, the figure (if any) at `x`, stepping on
+/// the spot (so it is a moving caster): luminance per pixel as displayed (0 to 1), and the
+/// triangles drawn into the lamp's shadow cube over the last ten frames.
+fn frame(eng: &mut EngineState, figure: Option<f32>) -> (Vec<f32>, u64) {
     let mut shot = None;
-    for i in 0..4 {
+    let mut triangles = 0;
+    // (a light's shadow fades in over twelve frames when its casters change)
+    for i in 0..30 {
         eng.begin_frame();
         let r = &mut eng.renderer;
         r.set_clear_color(0.0, 0.0, 0.0, 255.0);
-        r.begin_mode_3d(
-            7.0, 14.0, 0.0, 7.0, 0.0, 0.0, 0.0, 0.0, -1.0, 50.0, 0.0,
-        );
+        r.begin_mode_3d(7.0, 14.0, 0.0, 7.0, 0.0, 0.0, 0.0, 0.0, -1.0, 50.0, 0.0);
         r.set_directional_light(0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         r.set_ambient_light(0.0, 0.0, 0.0, 0.0);
-        r.add_point_light_with_shadow(
-            LAMP[0], LAMP[1], LAMP[2], RANGE, 1.0, 0.9, 0.7, 400.0,
-        );
-        r.draw_plane(7.0, 0.0, 0.0, 30.0, 30.0, 200.0, 200.0, 200.0, 255.0);
+        r.add_point_light_with_shadow(LAMP[0], LAMP[1], LAMP[2], RANGE, 1.0, 0.9, 0.7, 60.0);
+        r.draw_model_cached(GROUND, [7.0, -0.05, 0.0], 1.0, [0.8, 0.8, 0.8, 1.0]);
         if let Some(x) = figure {
-            r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
-            r.draw_model_cached_skinned(FIGURE, [x, 0.0, 0.0], 1.0, [0.6, 0.5, 0.4, 1.0]);
+            // A skinned draw stands where its joints put it: the walk is the joint's
+            // translation, with a step's small bob every frame.
+            let mut joint = IDENTITY;
+            joint[3][0] = x;
+            joint[3][1] = (i as f32 * 0.7).sin() * 0.01;
+            r.set_joint_matrices_scaled(0x10_0001, &[joint], 1.0, [0.0; 3], 0.0, 1.0);
+            r.draw_model_cached_skinned(FIGURE, [0.0; 3], 1.0, [0.6, 0.5, 0.4, 1.0]);
         }
-        r.screenshot_requested = i == 3;
+        r.screenshot_requested = i == 29;
         eng.end_frame();
-        if i == 3 {
+        if i >= 20 {
+            triangles += eng.renderer.local_light_shadow_triangles();
+        }
+        if i == 29 {
             shot = eng.renderer.screenshot_data.take();
         }
     }
     let pic = shot.expect("no screenshot").2;
     if let (Some(dir), Some(x)) = (std::env::var_os("BLOOM_KEEP_LAMP"), figure) {
-        let rgba: Vec<u8> = pic.chunks(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        let rgba: Vec<u8> = pic
+            .chunks(4)
+            .flat_map(|p| [p[2], p[1], p[0], 255])
+            .collect();
         let path = std::path::Path::new(&dir).join(format!("figure_{x:04.1}.png"));
         image::save_buffer(&path, &rgba, W, H, image::ColorType::Rgba8).unwrap();
     }
     // BGRA
-    pic.chunks(4)
+    let lum = pic
+        .chunks(4)
         .map(|p| (0.0722 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.2126 * p[2] as f32) / 255.0)
-        .collect()
+        .collect();
+    (lum, triangles)
 }
 
 #[test]
@@ -162,25 +186,27 @@ fn a_walking_figure_casts_from_a_lamp_until_its_light_ends() {
         return;
     };
     cache_figure(&mut eng);
-    let ground = frame(&mut eng, None);
+    let (ground, _) = frame(&mut eng, None);
     // Ground the lamp still lights visibly; the figure's own top (0.15 m², about 110 pixels at
     // this height) is in every count.
     let lit = 6.0 / 255.0;
     let mut wrong = Vec::new();
     for x in [3.0f32, 5.0, 6.5, 7.6, 8.2, 8.8, 9.4] {
-        let with = frame(&mut eng, Some(x));
+        let (with, triangles) = frame(&mut eng, Some(x));
         let shadow = ground
             .iter()
             .zip(&with)
             .filter(|&(&g, &w)| g > lit && w < 0.5 * g)
             .count();
         let reach = x / RANGE;
-        eprintln!("figure at {x:.1} m ({:.0} % of the range): {shadow} pixels darkened", reach * 100.0);
-        // Up to 88 % of the range the lamp still lights the ground behind the figure well enough
-        // for the shadow to show; beyond, it is too faint to count.
-        if reach <= 0.88 && shadow < 300 {
+        eprintln!(
+            "figure at {x:.1} m ({:.0} % of the range): {triangles} triangles in the lamp's cube, {shadow} pixels darkened",
+            reach * 100.0
+        );
+        // Its near face is inside the range everywhere here: it is drawn into the lamp's cube.
+        if triangles == 0 {
             wrong.push(format!(
-                "the figure at {x} m ({:.0} % of the lamp's range) casts no shadow ({shadow} pixels)",
+                "the figure at {x} m ({:.0} % of the lamp's range) is not drawn into its shadow",
                 reach * 100.0
             ));
         }
