@@ -149,8 +149,10 @@ fn fabric_border_colour(own: vec3<f32>, tiles: vec2<f32>, cell: vec2<f32>, at: v
                         gx: vec2<f32>, gy: vec2<f32>) -> vec3<f32> {
     let local = tiles - cell;
     let distance = min(local, 1.0 - local);
-    // Keep opposite bands apart even on tiles with very few yarns.
-    let band = min(1.5 / fabric.threads.zw, vec2<f32>(0.5));
+    // A fifth of the tile, or a yarn and a half if wider: narrower bands left most of the step
+    // (measured at 0.3 m: the border 1.5 times the step inside a cell, 1.34 with a band of a yarn
+    // and a half, 1.19 with a fifth); never past the cell's middle.
+    let band = min(max(1.5 / fabric.threads.zw, vec2<f32>(0.2)), vec2<f32>(0.5));
     let inside = distance < band;
     if (!any(inside)) { return own; }
 
