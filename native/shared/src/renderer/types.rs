@@ -38,12 +38,10 @@ pub(crate) struct Uniforms3D {
     pub(crate) model: [[f32; 4]; 4],
     pub(crate) prev_mvp: [[f32; 4]; 4],
     pub(crate) model_tint: [f32; 4],
-    /// x = joint-buffer base offset for this draw (added to vertex joint
-    /// indices by the scene VS), y = 1.0 for skinned cached draws else
-    /// 0.0, zw unused. Lets GPU-resident skinned models share the static
-    /// cached-model path: the VB keeps RAW joint indices and the per-draw
-    /// uniform carries the frame's pose offset instead.
+    /// Skinned draws need all four lanes for joints, skinning, fabric and morphs.
     pub(crate) misc: [f32; 4],
+    /// Only skinned levels use x. Static draws keep their dissolve in misc.x.
+    pub(crate) fade: [f32; 4],
 }
 
 /// Scene-pipeline per-material factors — the scalar parts of a glTF

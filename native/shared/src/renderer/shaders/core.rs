@@ -22,6 +22,7 @@ struct Uniforms3D {
     // the first morph-arena texel of a morphed draw (0 = not morphed).
     // Static draws: z = foliage amount.
     misc: vec4<f32>,
+    fade: vec4<f32>,
 };
 
 struct JointMatrices {
@@ -351,6 +352,7 @@ fn vs_main_scene(in: VertexInputScene) -> VertexOutputScene {
         o.world_pos = world4.xyz;
         o.normal = normalize(nrm4.xyz);
         o.color = in.color * u.model_tint;
+        o.dissolve = u.fade.x;
         o.uv = in.uv;
         o.tangent = vec4<f32>(safe_scene_tangent(tan4.xyz), in.tangent.w);
         return o;

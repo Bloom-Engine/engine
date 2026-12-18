@@ -224,6 +224,8 @@ fn strand_texel(in: VertexInputScene, face: u32) -> vec4<f32> {
 @fragment
 fn fs_strand_light(unrolled: VertexOutputScene) -> @location(0) vec4<f32> {
     var in = unrolled;
+    // Keep every light sample. Only screen pixels share the dither.
+    in.dissolve = 0.0;
     // Four columns a ribbon, from a multiple of four: two of its front, two of its back.
     let front = (u32(unrolled.clip_position.x) & 2u) == 0u;
     // Lit at 0.36 and 0.64 of the way across, near the shaft's sides, not at the columns' middles.
@@ -261,6 +263,7 @@ fn strand_color(in: VertexOutputScene, front: bool) -> vec4<f32> {
     let base_alpha = textureSampleBias(
         base_color_tex, base_color_samp, base_uv, lighting.shadow_cascade_splits.w).a * in.color.a;
     let alpha = base_alpha * ribbon_coverage(in.uv, fwidth(in.uv.x));
+    if (dissolved(in.dissolve, in.clip_position.xy)) { discard; }
     let last = max(floor(in.strand.z * strand_place.y - 0.51), 0.0);
     let at = clamp(in.strand.y * strand_place.y - 0.5, 0.0, last);
     let low = floor(at);

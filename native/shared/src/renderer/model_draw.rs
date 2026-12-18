@@ -401,6 +401,7 @@ impl Renderer {
                     prev_mvp: previous_mvp,
                     model_tint: tint,
                     misc: [self.immediate_dissolve, 0.0, foliage, sheet],
+                    fade: [0.0; 4],
                 },
             );
 
@@ -411,6 +412,7 @@ impl Renderer {
                 model: mesh_model,
                 tint,
                 skinned: false,
+                fading: false,
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
@@ -628,6 +630,7 @@ impl Renderer {
                     prev_mvp: previous_mvp,
                     model_tint: tint,
                     misc: [self.immediate_dissolve, 0.0, foliage, sheet],
+                    fade: [0.0; 4],
                 },
             );
             self.model_draw_commands.push(CachedModelDraw {
@@ -637,6 +640,7 @@ impl Renderer {
                 model: mesh_model,
                 tint,
                 skinned: false,
+                fading: false,
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
@@ -723,6 +727,7 @@ impl Renderer {
                     prev_mvp: previous_mvp,
                     model_tint: tint,
                     misc: [self.immediate_dissolve, 0.0, foliage, sheet],
+                    fade: [0.0; 4],
                 },
             );
 
@@ -733,6 +738,7 @@ impl Renderer {
                 model: mesh_model,
                 tint,
                 skinned: false,
+                fading: false,
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
@@ -804,6 +810,7 @@ impl Renderer {
                     prev_mvp: previous_mvp,
                     model_tint: tint,
                     misc: [self.immediate_dissolve, 0.0, foliage, sheet],
+                    fade: [0.0; 4],
                 },
             );
 
@@ -814,6 +821,7 @@ impl Renderer {
                 model: mesh_model,
                 tint,
                 skinned: false,
+                fading: false,
                 joint_offset: 0.0,
                 bounds_override: None,
                 cast_shadow: self.immediate_cast_shadows,
@@ -948,9 +956,9 @@ impl Renderer {
                     morphed: morph_bases.get(mesh_idx).copied().unwrap_or(0.0) > 0.0,
                 });
             }
-            if !selection.raster(mesh_idx) {
+            let Some(raster) = selection.raster(mesh_idx) else {
                 continue;
-            }
+            };
             let slot = self.next_model_uniform_slot;
             self.next_model_uniform_slot += 1;
             self.ensure_model_uniform_slot(slot);
@@ -982,6 +990,7 @@ impl Renderer {
                     model: model_matrix,
                     prev_mvp: self.velocity_ref_vp,
                     model_tint: tint,
+                    fade: [raster.dissolve, 0.0, 0.0, 0.0],
                     misc: [
                         joint_pages::joint_offset_in_page(joint_offset),
                         1.0,
@@ -998,10 +1007,11 @@ impl Renderer {
                 model: model_matrix,
                 tint,
                 skinned: true,
+                fading: raster.dissolve != 0.0,
                 joint_offset,
                 bounds_override,
-                cast_shadow: self.immediate_cast_shadows,
-                local_cast: self.immediate_local_cast,
+                cast_shadow: self.immediate_cast_shadows && raster.casts,
+                local_cast: self.immediate_local_cast && raster.casts,
             });
         }
     }

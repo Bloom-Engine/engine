@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     gpu,
     models::{load_gltf_staged, skin_lod_glb, ModelManager, SkinLodPlacement::*},
-    renderer::{Vertex3D, IDENTITY_MAT4},
+    renderer::{Uniforms3D, Vertex3D, IDENTITY_MAT4, MODEL_UNIFORM_STRIDE},
 };
 
 fn renderer() -> Option<Renderer> {
@@ -25,6 +25,11 @@ fn renderer() -> Option<Renderer> {
     Some(Renderer::new_headless(device, queue, 100, 100))
 }
 
+fn uniform(r: &Renderer, slot: usize) -> Uniforms3D {
+    let start = slot * MODEL_UNIFORM_STRIDE;
+    bytemuck::pod_read_unaligned(&r.model_uniform_scratch[start..start + size_of::<Uniforms3D>()])
+}
+
 fn draw(r: &mut Renderer, handle: u64, key: u64, distance: f32) -> Vec<usize> {
     r.begin_frame_at(r.skin_lod.time);
     r.begin_mode_3d(0., 0., 0., 0., 0., -1., 0., 1., 0., 90., 0.);
@@ -38,7 +43,14 @@ fn draw(r: &mut Renderer, handle: u64, key: u64, distance: f32) -> Vec<usize> {
         .enumerate()
         .map(|(i, d)| {
             assert_eq!(d.uniform_slot, i);
-            assert!(d.skinned && d.cast_shadow && d.local_cast);
+            assert!(d.skinned);
+            let u = uniform(r, i);
+            assert_eq!(u.fade[1..], [0.; 3]);
+            assert_eq!(d.fading, u.fade[0] != 0.);
+            assert_eq!(d.cast_shadow, d.local_cast);
+            if !d.fading {
+                assert!(d.cast_shadow);
+            }
             assert_eq!(d.cache_handle, handle);
             assert_eq!(d.joint_offset, 0.);
             d.mesh_idx
@@ -46,6 +58,41 @@ fn draw(r: &mut Renderer, handle: u64, key: u64, distance: f32) -> Vec<usize> {
         .collect();
     r.flush_joint_matrices();
     indices
+}
+
+#[test]
+fn skin_lod_draws_both_levels_but_only_one_shadow() {
+    let Some(mut r) = renderer() else { return };
+    let model = load_gltf_staged(&skin_lod_glb(Some(true))).unwrap().model;
+    assert!(r.cache_model_data(1, &model));
+    r.hw_rt_enabled = true;
+    r.ray_scene_allowed = true;
+    r.ssgi_enabled = true;
+    let base = [0, 1, 2, 3, 4, 5, 8];
+    assert_eq!(draw(&mut r, 1, 12, 2.), base);
+    for (time, t) in [(1., 0.), (1.0625, 0.25), (1.125, 0.5), (1.1875, 0.75)] {
+        r.begin_skin_lod_frame(time);
+        assert_eq!(draw(&mut r, 1, 12, 20.), [0, 1, 2, 3, 4, 5, 7, 8]);
+        assert_eq!(rays(&r), base);
+        assert_eq!(r.morph_frame_stats().jobs, 8);
+        for cmd in &r.model_draw_commands {
+            let (d, casts) = match cmd.mesh_idx {
+                0 | 3 | 8 => (0., true),
+                7 => (1. - t, t >= 0.5),
+                _ => (-t, t < 0.5),
+            };
+            let u = uniform(&r, cmd.uniform_slot);
+            assert_eq!(u.fade, [d, 0., 0., 0.]);
+            assert_eq!(u.misc[..2], [0., 1.]);
+            assert!(u.misc[3] > 0.);
+            assert_eq!(cmd.cast_shadow, casts);
+        }
+    }
+    r.set_skin_lod_force(1);
+    assert_eq!(draw(&mut r, 1, 12, 20.), [0, 3, 6, 8]);
+    assert!(r.model_draw_commands.iter().all(|cmd| !cmd.fading));
+    r.set_skin_lod_force(-1);
+    assert_eq!(draw(&mut r, 1, 12, 2.), base);
 }
 
 fn rays(r: &Renderer) -> Vec<usize> {
@@ -132,6 +179,9 @@ fn skin_lod_draws_only_selected_placements_and_keeps_base_bounds() {
     let plain = load_gltf_staged(&skin_lod_glb(None)).unwrap().model;
     assert!(r.cache_model_data(3, &plain));
     assert_eq!(draw(&mut r, 3, 12, 100.), (0..9).collect::<Vec<_>>());
+    for slot in 0..9 {
+        assert_eq!(uniform(&r, slot).fade, [0.; 4]);
+    }
     let uniforms = r.model_uniform_scratch.clone();
     r.set_skin_lod_force(0);
     assert_eq!(draw(&mut r, 3, 12, 100.), (0..9).collect::<Vec<_>>());
@@ -146,11 +196,16 @@ fn skin_lod_draws_only_selected_placements_and_keeps_base_bounds() {
     assert_eq!(draw(&mut r, 1, 21, 5.), [0, 3, 6, 8]);
     assert_eq!(draw(&mut r, 1, 20, 5.), base);
     r.set_skin_lod_bias(0.25);
-    assert_eq!(draw(&mut r, 1, 20, 4.), [0, 3, 7, 8]);
+    let both = [0, 1, 2, 3, 4, 5, 7, 8];
+    assert_eq!(draw(&mut r, 1, 20, 4.), both);
     r.set_skin_lod_bias(1.);
+    r.begin_skin_lod_frame(1.25);
+    assert_eq!(draw(&mut r, 1, 20, 4.), [0, 3, 7, 8]);
     r.begin_skin_lod_frame(1.49);
     assert_eq!(draw(&mut r, 1, 20, 4.), [0, 3, 7, 8]);
     r.begin_skin_lod_frame(1.5);
+    assert_eq!(draw(&mut r, 1, 20, 4.), both);
+    r.begin_skin_lod_frame(1.75);
     assert_eq!(draw(&mut r, 1, 20, 4.), base);
     r.forget_animation(20);
     assert!(!r

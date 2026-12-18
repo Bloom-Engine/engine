@@ -190,11 +190,8 @@ impl Renderer {
                     attributes: &gpu::vertex_attr_array![7 => Float32x2],
                 }),
                 prepassed,
-                if prepassed {
-                    None
-                } else {
-                    Some(gpu::Face::Back)
-                },
+                // Keep the same faces when a fade bypasses the prepass.
+                (!scene_pass::depth_prepass_draws_default()).then_some(gpu::Face::Back),
                 scattering,
                 if scattering {
                     "skin_scattering_material"
@@ -250,11 +247,8 @@ impl Renderer {
                 &shader,
                 None,
                 prepassed,
-                if prepassed {
-                    None
-                } else {
-                    Some(gpu::Face::Back)
-                },
+                // Keep the same faces when a fade bypasses the prepass.
+                (!scene_pass::depth_prepass_draws_default()).then_some(gpu::Face::Back),
                 false,
                 "character_tile_material",
             )

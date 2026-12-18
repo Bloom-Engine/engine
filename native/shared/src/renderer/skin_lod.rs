@@ -1,8 +1,21 @@
-//! One choice per figure. Raster and shadows share it, rays stay at the finest resident level.
+//! Each figure fades independently. Rays stay at the finest resident level.
 
-use super::{model_cache::Box3, GpuMesh, Renderer};
-use crate::models::SkinLodPlacement;
+use super::{model_cache::Box3, vertex_formats::LeafPipelines, GpuMesh, Renderer};
+use crate::{gpu, models::SkinLodPlacement};
 use std::{collections::HashMap, sync::Arc};
+
+// The prepass shows both sides. Keep them visible when a fade writes its own depth.
+pub(super) fn scene_pipelines(
+    device: &gpu::Device,
+    desc: &gpu::RenderPipelineDescriptor<'_>,
+) -> ((LeafPipelines, LeafPipelines), [LeafPipelines; 2]) {
+    let ordinary = super::surface_profile::variants(device, desc, LeafPipelines::lazy);
+    let mut fade = desc.clone();
+    fade.label = Some("skin_fade");
+    fade.primitive.cull_mode = None;
+    let (lean, full) = super::surface_profile::variants(device, &fade, LeafPipelines::lazy);
+    (ordinary, [lean, full])
+}
 
 pub(super) struct CachedLod {
     thresholds: Vec<f32>,
@@ -50,14 +63,62 @@ impl CachedLod {
 pub(super) struct Selection {
     model: Option<Arc<CachedLod>>,
     level: usize,
+    fade: Option<Fade>,
     rays: bool,
 }
 
+#[derive(Clone, Copy)]
+struct Fade {
+    outgoing: usize,
+    t: f32,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Raster {
+    pub(super) dissolve: f32,
+    pub(super) casts: bool,
+}
+
+impl Raster {
+    const SOLID: Self = Self {
+        dissolve: 0.0,
+        casts: true,
+    };
+}
+
+impl Fade {
+    fn at(outgoing: usize, elapsed: f64) -> Self {
+        let t = (elapsed / FADE).clamp(0.0, 1.0) as f32;
+        Self { outgoing, t }
+    }
+
+    fn incoming(self) -> Raster {
+        Raster {
+            dissolve: 1.0 - self.t,
+            casts: self.t >= 0.5,
+        }
+    }
+
+    fn outgoing(self) -> Raster {
+        Raster {
+            dissolve: -self.t,
+            casts: self.t < 0.5,
+        }
+    }
+}
+
 impl Selection {
-    pub(super) fn raster(&self, index: usize) -> bool {
-        self.model
-            .as_ref()
-            .is_none_or(|m| m.placements[index].visible(self.level))
+    pub(super) fn raster(&self, index: usize) -> Option<Raster> {
+        let Some(model) = &self.model else {
+            return Some(Raster::SOLID);
+        };
+        match model.placements[index] {
+            SkinLodPlacement::Always => Some(Raster::SOLID),
+            SkinLodPlacement::Only(k) if k == self.level => {
+                Some(self.fade.map_or(Raster::SOLID, Fade::incoming))
+            }
+            SkinLodPlacement::Only(k) => self.fade.filter(|f| f.outgoing == k).map(Fade::outgoing),
+        }
     }
 
     pub(super) fn ray(&self, index: usize) -> bool {
@@ -69,7 +130,7 @@ impl Selection {
     }
 
     pub(super) fn needed(&self, index: usize) -> bool {
-        self.raster(index) || self.ray(index)
+        self.raster(index).is_some() || self.ray(index)
     }
 
     pub(super) fn base_bounds<'a>(
@@ -110,13 +171,40 @@ pub(super) enum PoseKey {
 #[derive(Clone, Copy)]
 struct History {
     level: usize,
-    hold_until: f64,
+    switched_at: Option<f64>,
+    outgoing: Option<usize>,
     seen: f64,
+}
+
+const HOLD: f64 = 0.5;
+const FADE: f64 = 0.25;
+
+fn transition(previous: Option<History>, level: usize, now: f64, forced: bool) -> History {
+    let (switched_at, outgoing) = match previous {
+        None => (None, None),
+        Some(last) if last.level == level => (last.switched_at, last.outgoing),
+        // A second switch finishes the first fade before starting another.
+        Some(last) => (Some(now), Some(last.level)),
+    };
+    History {
+        level,
+        switched_at,
+        outgoing: if forced { None } else { outgoing },
+        seen: now,
+    }
+}
+
+impl History {
+    fn fade(self) -> Option<Fade> {
+        let outgoing = self.outgoing?;
+        let elapsed = self.seen - self.switched_at?;
+        (elapsed < FADE).then(|| Fade::at(outgoing, elapsed))
+    }
 }
 
 fn choose(thresholds: &[f32], ppm: f32, now: f64, previous: Option<History>) -> usize {
     if let Some(last) = previous {
-        if now < last.hold_until {
+        if last.switched_at.is_some_and(|start| now < start + HOLD) {
             return last.level;
         }
     }
@@ -190,6 +278,10 @@ impl Renderer {
 
     /// Pin raster and shadows to an uploaded level. Negative restores distance selection.
     pub fn set_skin_lod_force(&mut self, force: i32) {
+        // Resuming automatic selection starts at the current distance.
+        if self.skin_lod.force >= 0 && force < 0 {
+            self.skin_lod.figures.clear();
+        }
         self.skin_lod.force = force;
     }
 
@@ -264,24 +356,72 @@ impl Renderer {
             choose(&model.thresholds, ppm, now, previous)
         }
         .max(model.first);
-        let hold_until = match previous {
-            Some(last) if last.level == level => last.hold_until,
-            Some(_) => now + 0.5,
-            None => now,
-        };
-        lod.figures.insert(
-            key,
-            History {
-                level,
-                hold_until,
-                seen: now,
-            },
-        );
+        let state = transition(previous, level, now, lod.force >= 0);
+        lod.figures.insert(key, state);
         Selection {
             model: Some(model),
             level,
+            fade: state.fade(),
             rays,
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn skin_lod_uniform_layout() {
+    use super::{
+        material_system::{PerDrawSlot, PerDrawUniforms},
+        Uniforms3D, MODEL_UNIFORM_STRIDE,
+    };
+    use std::mem::{offset_of, size_of};
+    assert_eq!(MODEL_UNIFORM_STRIDE, 256);
+    assert!(size_of::<Uniforms3D>() <= MODEL_UNIFORM_STRIDE);
+    assert_eq!(offset_of!(Uniforms3D, misc), 208);
+    assert_eq!(offset_of!(Uniforms3D, fade), 224);
+    assert_eq!(offset_of!(PerDrawUniforms, fade), 224);
+    assert_eq!(size_of::<PerDrawUniforms>(), size_of::<Uniforms3D>());
+    assert_eq!(size_of::<PerDrawSlot>(), MODEL_UNIFORM_STRIDE);
+}
+
+#[cfg(test)]
+#[test]
+fn skin_lod_fade_schedule() {
+    for (elapsed, incoming, outgoing, new_shadow) in [
+        (0.0, 1.0, 0.0, false),
+        (0.0625, 0.75, -0.25, false),
+        (0.125, 0.5, -0.5, true),
+        (0.25, 0.0, -1.0, true),
+    ] {
+        let fade = Fade::at(0, elapsed);
+        assert_eq!(
+            fade.incoming(),
+            Raster {
+                dissolve: incoming,
+                casts: new_shadow
+            }
+        );
+        assert_eq!(
+            fade.outgoing(),
+            Raster {
+                dissolve: outgoing,
+                casts: !new_shadow
+            }
+        );
+    }
+    let first = transition(None, 0, 0.0, false);
+    assert!(first.fade().is_none());
+    let switch = transition(Some(first), 1, 1.0, false);
+    let middle = transition(Some(switch), 1, 1.125, false);
+    assert_eq!(middle.fade().unwrap().t, 0.5);
+    assert!(transition(Some(middle), 1, 1.25, false).fade().is_none());
+    let interrupted = transition(Some(middle), 2, 1.125, false);
+    let fade = interrupted.fade().unwrap();
+    assert_eq!((fade.outgoing, fade.t), (1, 0.0));
+    for forced in [1, 2] {
+        assert!(transition(Some(middle), forced, 1.125, true)
+            .fade()
+            .is_none());
     }
 }
 
@@ -295,7 +435,8 @@ fn skin_lod_hysteresis_and_hold() {
             now,
             level.map(|level| History {
                 level,
-                hold_until: 0.5,
+                switched_at: Some(0.0),
+                outgoing: None,
                 seen: 0.0,
             }),
         )

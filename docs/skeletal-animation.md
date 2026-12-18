@@ -427,14 +427,16 @@ Every level mesh must contribute drawable triangles. Explicit replacement pairs 
 
 The example targets 8 and 16 metres at a picture height of 1080 pixels and a vertical field of view of 60 degrees. Bloom compares pixels per metre at the figure's draw position with each threshold, `picture_px / (2 * from_m * tan(vfov_deg * π / 360))`. These thresholds must strictly decrease in file order. If several nodes supply levels for one figure, use the same thresholds on each.
 
-Bloom switches to coarser geometry below 90% of a threshold and finer geometry above 110%, then holds the choice for half a second. Figures that share both model and animation handles keep separate histories by draw order. Draw them in the same relative order each frame, even as they move.
+Bloom switches to coarser geometry below 90% of a threshold and finer geometry above 110%, then holds the choice for half a second from the start of the switch. During the first 0.25 seconds, the two levels draw complementary pixel patterns. Shared placements draw once at full coverage. Shadows switch from the old level to the new one at 0.125 seconds, without dithering.
+
+Figures that share both model and animation handles keep separate histories by draw order. Draw them in the same relative order each frame, even as they move.
 
 Set split cameras before drawing the figures. All views share the detail required by the highest pixels per metre across the recording camera and active split cameras.
 
 | TypeScript control | Default | Effect |
 | --- | --- | --- |
 | `setSkinLodBias(value)` | 1 | Multiplies pixels per metre. Values below 1 switch sooner. |
-| `setSkinLodForce(level)` | -1 | Pins the camera and shadow cascades to the nearest uploaded level. Use -1 to resume automatic selection. |
+| `setSkinLodForce(level)` | -1 | Pins the camera and shadows to the nearest uploaded level immediately. Use -1 to resume automatic selection at the current distance. Neither change fades. |
 | `setSkinLodFirst(level)` | 0 | Skips finer placements when a model first enters the renderer cache. Call before the first draw. Existing caches and figures without levels are unaffected. |
 
 Rays use the finest uploaded level. Culling always uses the level 0 bounds, so keep the coarser silhouette inside them. CPU model data retains all levels. The renderer allocates geometry buffers and ray-scene copies only for the uploaded placements.
