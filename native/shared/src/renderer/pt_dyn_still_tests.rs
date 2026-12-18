@@ -266,6 +266,61 @@ fn a_skinned_mesh_past_the_cut_keeps_its_pose_and_moves_with_its_body() {
     }
 }
 
+/// In turns (`set_ray_skin_turns`), a skinned mesh past the turns' distance whose pose changes
+/// every frame is posed one frame in three and held on the other two; without turns, posed every
+/// frame. The square is 6 m off, the turns from 1 m.
+#[test]
+fn a_skinned_mesh_past_the_turns_is_posed_one_frame_in_every() {
+    let run = |every: u32| -> Option<Vec<bool>> {
+        let mut eng = engine()?;
+        eng.renderer.set_ray_skin_turns(1.0, every);
+        cache_square(&mut eng);
+        Some(
+            (0..13)
+                .map(|n| frame_at(&mut eng, 0.1 * n as f32, 0.0).0)
+                .collect(),
+        )
+    };
+    let (Some(turns), Some(not)) = (run(3), run(0)) else {
+        return;
+    };
+    eprintln!("turns: kept {turns:?}");
+    assert!(!turns[0], "the first frame was kept");
+    assert!(not.iter().all(|&k| !k), "kept without turns: {not:?}");
+    // After the first, every window of three frames holds one turn and two held frames.
+    for (n, three) in turns[1..].chunks(3).enumerate() {
+        let posed = three.iter().filter(|&&k| !k).count();
+        assert_eq!(
+            posed,
+            1,
+            "frames {}..{}: posed {posed} times: {turns:?}",
+            1 + 3 * n,
+            4 + 3 * n
+        );
+    }
+}
+
+#[test]
+fn turns_take_neighbouring_frames_and_every_window_its_turn() {
+    for every in [2u32, 3, 4] {
+        for turn in 0..8usize {
+            let posed = (0..every * 5)
+                .filter(|&f| super::is_turn(f, turn, every))
+                .count();
+            assert_eq!(posed, 5, "window {turn}, one in {every}");
+        }
+        // Neighbours differ in frame.
+        assert!(
+            (0..every).all(|f| !(super::is_turn(f, 0, every) && super::is_turn(f, 1, every))),
+            "windows 0 and 1 share a turn, one in {every}"
+        );
+    }
+    assert!(
+        (0..10).all(|f| super::is_turn(f, 3, 1)),
+        "every 1 is every frame"
+    );
+}
+
 /// Cloth with a fabric carries a second UV set the ray scene never reads: the pool keeps its
 /// window. A layered material may read it, and there the pool still steps aside.
 #[test]

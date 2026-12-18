@@ -109,6 +109,7 @@ impl Renderer {
 
     pub(super) fn begin_cached_model_frame(&mut self) {
         self.model_draw_commands.clear();
+        self.lamp_proxy_draws.clear();
         std::mem::swap(
             &mut self.cached_model_motion.previous,
             &mut self.cached_model_motion.current,
@@ -945,11 +946,29 @@ impl Renderer {
             (0, 0)
         };
 
+        // A mesh whose material is `RAY_PROXY_MATERIAL` is a coarse copy of the figure for the ray
+        // scene alone: never drawn, and with one the figure's own meshes stay out of the ray
+        // scene (its refit costs per triangle, ~30 ns on an M1 Max).
+        let proxy =
+            |renderer: &Self, mesh_idx: usize| match renderer.model_gpu_cache.get(&handle_bits) {
+                Some(Some(meshes)) => meshes.get(mesh_idx).is_some_and(|mesh| {
+                    mesh.profile_name.as_deref() == Some(super::RAY_PROXY_MATERIAL)
+                }),
+                _ => false,
+            };
+        let has_proxy = (0..mesh_count).any(|mesh_idx| proxy(self, mesh_idx));
         let vp = self.current_vp_matrix;
         let figure = self.next_model_uniform_slot;
         for mesh_idx in 0..mesh_count {
-            // The ray scene keeps a stable set of placements across raster switches.
-            if selection.ray(mesh_idx) {
+            // The ray scene keeps a stable set of placements across raster switches; a model's
+            // proxy, if it has one, stands in for all of them at every level.
+            let is_proxy = has_proxy && proxy(self, mesh_idx);
+            let in_rays = if has_proxy {
+                is_proxy && rays
+            } else {
+                selection.ray(mesh_idx)
+            };
+            if in_rays {
                 let (wmin, wmax) = bounds_override.unwrap_or(([0.0; 3], [-1.0; 3]));
                 self.pt_dynamic_draws.push(super::PtDynamicDraw {
                     cache_handle: handle_bits,
@@ -961,6 +980,24 @@ impl Renderer {
                     pose,
                     morphed: morph_bases.get(mesh_idx).copied().unwrap_or(0.0) > 0.0,
                 });
+            }
+            // (and the lamps' cubes, which then take it in its figure's stead)
+            // (not once the game has dissolved the figure away)
+            if is_proxy && self.immediate_local_cast && self.immediate_dissolve.abs() < 1.0 {
+                let (wmin, wmax) = bounds_override.unwrap_or(([0.0; 3], [-1.0; 3]));
+                self.lamp_proxy_draws.push(super::PtDynamicDraw {
+                    cache_handle: handle_bits,
+                    mesh_idx,
+                    joint_offset,
+                    model: model_matrix,
+                    wmin,
+                    wmax,
+                    pose,
+                    morphed: false,
+                });
+            }
+            if is_proxy {
+                continue;
             }
             let Some(raster) = selection.raster(mesh_idx) else {
                 continue;
@@ -1023,7 +1060,7 @@ impl Renderer {
                 joint_offset,
                 bounds_override,
                 cast_shadow: self.immediate_cast_shadows && casts,
-                local_cast: self.immediate_local_cast && casts,
+                local_cast: self.immediate_local_cast && casts && !has_proxy,
             });
         }
     }

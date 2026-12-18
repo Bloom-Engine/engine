@@ -376,18 +376,18 @@ fn compute_motion_vector(curr_clip: vec4<f32>, prev_clip: vec4<f32>) -> vec2<f32
   return (curr_ndc - prev_ndc) * 0.5;
 }
 
-// Linearise a hardware depth value given the bound projection. Useful
-// for materials that read `scene_depth_tex` (group 4 binding 2).
+// The eye-space z (negative: the camera looks down -Z) of a depth-buffer value, for materials that
+// read `scene_depth_tex` (group 4 binding 2) or their own `@builtin(position).z`. The engine's
+// perspective projection (renderer/util.rs `mat4_perspective`) goes to the depth buffer as it is,
+// no remap: the stored value is the projection's own z / w, so z_eye = -b / (depth + a). (This
+// helper used to remap depth to -1..1 first, as for OpenGL, and gave about half the distance.)
+// With the far plane at infinity the sky's depth makes `depth + a` zero: test it before dividing.
+// A soft particle's fade: `clamp((linearize_depth(own) - linearize_depth(scene)) / range, 0, 1)`,
+// the metres from the particle back to the scene behind it (docs/soft-particles.md).
 fn linearize_depth(z_ndc: f32) -> f32 {
-  // Standard reverse-depth linearisation: the engine uses a standard
-  // depth range (0..1) with proj.z mapping near→0, far→1.
-  // Derived from the inv_proj mat4; this cheap form works for our
-  // perspective projections. Override in shaders that don't match.
-  let z_clip = z_ndc * 2.0 - 1.0;
   let a = view.proj[2][2];
   let b = view.proj[3][2];
-  // z_eye = b / (z_clip + a). Result is negative (camera looks down -Z).
-  return -b / (z_clip + a);
+  return -b / (z_ndc + a);
 }
 
 // =====================================================================

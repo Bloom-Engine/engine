@@ -644,6 +644,13 @@ pub fn bloom_set_ray_skin_cut(far: f64, behind: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_ray_skin_turns(from: f64, every: f64) -> f64 {
+    engine()
+        .renderer
+        .set_ray_skin_turns(from as f32, every.max(0.0) as u32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_skin_lod_bias(bias: f64) -> f64 {
     engine().renderer.set_skin_lod_bias(bias as f32);
     1.0

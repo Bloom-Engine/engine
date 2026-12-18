@@ -26,6 +26,11 @@
 //! `BLOOM_PT_SKIN_STILL=0` turns this off.
 
 use crate::gpu;
+
+/// The material name of a skinned model's ray-scene proxy: a coarse copy of the figure, on the
+/// same skeleton, that only the ray scene draws (`draw_model_cached_skinned`). With one in a
+/// model, the model's other meshes stay out of the ray scene; without, every mesh is in it.
+pub const RAY_PROXY_MATERIAL: &str = "_ray_proxy";
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What a window was last skinned from.
@@ -72,6 +77,12 @@ pub(super) struct Still {
     /// past `cut_behind`, a window keeps its last pose and moves with its body. 0: off.
     pub(super) cut_far: f32,
     pub(super) cut_behind: f32,
+    /// Posing in turns (`set_ray_skin_turns`): past `turn_from` metres a window is posed one frame
+    /// in `turn_every`, its turn staggered by window, and held as past the cut in between. 0: off.
+    pub(super) turn_from: f32,
+    pub(super) turn_every: u32,
+    /// Frames since the start, for the turns.
+    frame: u32,
     /// This frame's camera: where it is and where it looks.
     eye: ([f32; 3], [f32; 3]),
     /// This frame, by slot: the TLAS instance transform, rows of 3×4 (identity unless cut).
@@ -132,6 +143,12 @@ pub(super) fn is_cut(far: f32, behind: f32, eye: ([f32; 3], [f32; 3]), centre: [
     let distance = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     let ahead = d[0] * eye.1[0] + d[1] * eye.1[1] + d[2] * eye.1[2];
     (far > 0.0 && distance > far) || (behind > 0.0 && ahead < 0.0 && distance > behind)
+}
+
+/// Whether it is window `turn`'s frame to be posed, one in `every`: neighbouring windows take
+/// neighbouring frames, so the work is spread evenly.
+pub(super) fn is_turn(frame: u32, turn: usize, every: u32) -> bool {
+    every <= 1 || frame.wrapping_add(turn as u32) % every == 0
 }
 
 /// Where a palette puts the body: the mean translation of its matrices. The whole skeleton moved
@@ -308,17 +325,24 @@ impl Still {
         self.transforms.clear();
         self.transforms.resize(windows, IDENTITY_ROWS);
         self.eye = eye;
+        self.frame = self.frame.wrapping_add(1);
     }
 
-    /// Whether a window drawn with `model` and its palette at `pose` is past the cut this frame.
-    pub(super) fn cuts(&self, model: &[[f32; 4]; 4], pose: (u32, u32)) -> bool {
-        if self.cut_far <= 0.0 && self.cut_behind <= 0.0 {
+    /// Whether a window drawn with `model` and its palette at `pose` is held this frame: past the
+    /// cut, or past the turns' distance and not its turn (`turn`: the window's place, staggering
+    /// the turns).
+    pub(super) fn cuts(&self, model: &[[f32; 4]; 4], pose: (u32, u32), turn: usize) -> bool {
+        let turns = self.turn_from > 0.0 && self.turn_every > 1;
+        if self.cut_far <= 0.0 && self.cut_behind <= 0.0 && !turns {
             return false;
         }
         let (from, len) = (pose.0 as usize, pose.1 as usize);
         let palette = self.pose_frame.get(from..from + len).unwrap_or(&[]);
         let centre = body_centre(model, palette);
         is_cut(self.cut_far, self.cut_behind, self.eye, centre)
+            || (turns
+                && !is_turn(self.frame, turn, self.turn_every)
+                && is_cut(self.turn_from, 0.0, self.eye, centre))
     }
 
     /// Slot `i`'s TLAS instance transform this frame.
@@ -420,6 +444,17 @@ impl super::Renderer {
     pub fn set_ray_skin_cut(&mut self, far: f32, behind: f32) {
         self.pt_dyn_still.cut_far = far.max(0.0);
         self.pt_dyn_still.cut_behind = behind.max(0.0);
+    }
+
+    /// Posing skinned meshes in the ray scene in turns: past `from` metres from the camera (and
+    /// short of the cut, past which nothing is posed), a skinned mesh is skinned and its BLAS
+    /// refitted one frame in `every`, neighbours on different frames; in between it is held as
+    /// past the cut, at its last pose moved with its body, a pose at most `every - 1` frames old.
+    /// `from` 0 or `every` under 2 turns it off (the default). Morphed meshes, a mesh's first
+    /// frame and a new BLAS are never held.
+    pub fn set_ray_skin_turns(&mut self, from: f32, every: u32) {
+        self.pt_dyn_still.turn_from = from.max(0.0);
+        self.pt_dyn_still.turn_every = every.max(1);
     }
 }
 

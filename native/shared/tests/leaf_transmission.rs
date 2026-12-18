@@ -631,3 +631,52 @@ fn a_custom_foliage_material_matches_the_judge() {
         }
     }
 }
+
+/// `shade_foliage` (common/pbr.wgsl), the helper behind a custom material's foliage shading model:
+/// with a white transmission colour and amount 1 it is the thin-leaf model with a grass blade's
+/// share, so one leaf lit from in front or behind matches the judge. (It was a wrap-lambert
+/// without 1/pi: pi times too bright in front.)
+#[test]
+fn the_foliage_shading_model_matches_the_judge() {
+    let Some(mut eng) = engine() else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    let source = FOLIAGE.replace(
+        "let lit = leaf_through_light(facing, l, in.color, LEAF_GRASS_THROUGH, sun);",
+        "let lit = shade_foliage(n, l, v, vec3<f32>(0.0), sun, in.color);",
+    );
+    assert_ne!(source, FOLIAGE, "the shader's line to replace moved");
+    let material = eng
+        .renderer
+        .compile_material_with_options(
+            &source,
+            bloom_shared::renderer::material_pipeline::FragmentProfile::Opaque,
+            bloom_shared::renderer::material_pipeline::Bucket::Cutout,
+            false,
+            false,
+        )
+        .expect("the material compiles");
+    eng.renderer.set_material_shading_model(material, 1);
+    eng.renderer
+        .set_material_foliage(material, [1.0; 3], 1.0, 0.0);
+    assert!(eng
+        .renderer
+        .cache_model_if_static(0x1EAF_0021, &[mesh(&one_leaf(), GRASS)]));
+    for (l, name) in [
+        ([0.0, 0.0, 1.0], "front, square on"),
+        ([0.866, 0.0, 0.5], "front, 60 degrees"),
+        ([0.0, 0.0, -1.0], "behind, square on"),
+    ] {
+        let picture = raster_with(&mut eng, 0x1EAF_0021, Light::Sun(l, 3.0), false, move |r| {
+            r.submit_material_draw(material, 0x1EAF_0021, 0, [0.0; 3], 1.0, [1.0; 4])
+        });
+        let mid = picture[(SIZE / 2 * SIZE + SIZE / 2) as usize];
+        let want = mul(leaf([0.0, 0.0, 1.0], norm(l), GRASS), 3.0);
+        let ratio: V3 = std::array::from_fn(|c| mid[c] / want[c]);
+        println!("shade_foliage, one leaf, sun {name}: ratio {ratio:.3?}");
+        for c in 0..2 {
+            assert!((ratio[c] - 1.0).abs() < 0.03, "{name}: {ratio:?}");
+        }
+    }
+}

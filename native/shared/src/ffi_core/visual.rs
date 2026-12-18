@@ -1204,6 +1204,17 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_ray_skin_turns  [renderer/pt_dyn_still.rs]: past `from` metres a skinned mesh
+        // is posed in the ray scene one frame in `every`, held in between (0 / under 2: off).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_ray_skin_turns(from: f64, every: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_ray_skin_turns", move || {
+                engine()
+                    .renderer
+                    .set_ray_skin_turns(from as f32, every.max(0.0) as u32);
+            })
+        }
+
         #[no_mangle]
         pub extern "C" fn bloom_set_skin_lod_bias(bias: f64) -> f64 {
             $crate::ffi::guard_applied("bloom_set_skin_lod_bias", move || {

@@ -79,7 +79,7 @@ fn textures_name_the_map_and_the_edge() {
         parts(json),
         [
             "texture coordinate set 2 of the occlusion map in material \"Wall\" (set 0 is used, so the map sits in the wrong place)",
-            "textures that clamp or mirror at their edge in material \"Sign\" (they repeat)",
+            "textures that clamp or mirror at their edge in material \"Sign\" (the textures are used, repeating at their edge instead)",
             "textures with hard pixels in material \"Pixel\" (they are smoothed)",
         ]
     );
@@ -145,4 +145,31 @@ fn threads_that_read_one_model_report_it_once() {
         threads.into_iter().map(|t| t.join().unwrap()).sum()
     });
     assert_eq!(said, 1);
+}
+
+#[test]
+fn vertex_colours_are_named_only_where_they_tint_a_texture() {
+    let white = [[1.0, 1.0, 1.0, 1.0]; 4];
+    let red_top = [
+        [0.6, 0.15, 0.1, 1.0],
+        [1.0; 4],
+        [0.6, 0.15, 0.1, 1.0],
+        [1.0; 4],
+    ];
+    assert_eq!(super::tint(None, true), None, "no colours");
+    assert_eq!(
+        super::tint(Some(&white), true),
+        None,
+        "white colours change nothing"
+    );
+    assert_eq!(
+        super::tint(Some(&red_top), false),
+        None,
+        "an untextured material is coloured so"
+    );
+    let mean = super::tint(Some(&red_top), true).expect("a red top on a texture is named");
+    assert!(
+        (mean[0] - 0.8).abs() < 1e-5 && (mean[1] - 0.575).abs() < 1e-5,
+        "{mean:?}"
+    );
 }

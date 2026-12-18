@@ -61,7 +61,7 @@ export { setSceneCovered, isSceneReady, setCoverWarmupFrames, setCoverBudgets } 
 // When a moving sun re-bakes the sky and redraws the shadows (core/light_thresholds.ts).
 export { setSkyRebakeThreshold, setShadowLightHold } from './core/light_thresholds';
 // Skinned meshes in the ray scene (core/ray_skin.ts).
-export { setRaySkinCut } from './core/ray_skin';
+export { setRaySkinCut, setRaySkinTurns } from './core/ray_skin';
 export { setSkinLodBias, setSkinLodForce, setSkinLodFirst } from './core/skin_lod';
 // Whether the ray scene is kept, and how fast new meshes join it (core/ray_scene.ts).
 export { setRayScene, setBlasBuildTriangleBudget, getBlasPending } from './core/ray_scene';

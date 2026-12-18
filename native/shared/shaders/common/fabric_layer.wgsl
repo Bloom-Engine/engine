@@ -140,6 +140,45 @@ fn fabric_cell_shift(cell: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(vec2<u32>(h % repeats.x, (h >> 16u) % repeats.y)) / vec2<f32>(repeats);
 }
 
+fn fabric_colour_at(at: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
+    let colour = textureSampleGrad(fabric_colour_tex, fabric_samp, at, gx, gy);
+    return vec4<f32>(colour.rgb * fabric.range.rgb, colour.a);
+}
+
+fn fabric_border_colour(own: vec3<f32>, tiles: vec2<f32>, cell: vec2<f32>, at: vec2<f32>,
+                        gx: vec2<f32>, gy: vec2<f32>) -> vec3<f32> {
+    let local = tiles - cell;
+    let distance = min(local, 1.0 - local);
+    // A fifth of the tile, or a yarn and a half if wider: narrower bands left most of the step
+    // (measured at 0.3 m: the border 1.5 times the step inside a cell, 1.34 with a band of a yarn
+    // and a half, 1.19 with a fifth); never past the cell's middle.
+    let band = min(max(1.5 / fabric.threads.zw, vec2<f32>(0.2)), vec2<f32>(0.5));
+    let inside = distance < band;
+    if (!any(inside)) { return own; }
+
+    let w = 0.5 * (1.0 - smoothstep(vec2<f32>(0.0), band, distance));
+    let side = sign(local - 0.5);
+    let du = vec2<f32>(side.x, 0.0);
+    let dv = vec2<f32>(0.0, side.y);
+    var shade = own - 1.0;
+    if (inside.x) {
+        let u = fabric_colour_at(at + fabric_cell_shift(cell + du), gx, gy);
+        shade = mix(shade, u.rgb - 1.0, w.x);
+    }
+    if (inside.y) {
+        var across = fabric_colour_at(at + fabric_cell_shift(cell + dv), gx, gy).rgb - 1.0;
+        // All four cells must agree at a corner.
+        if (inside.x) {
+            let diagonal = fabric_colour_at(at + fabric_cell_shift(cell + side), gx, gy);
+            across = mix(across, diagonal.rgb - 1.0, w.x);
+        }
+        shade = mix(shade, across, w.y);
+    }
+    // Restore the variation lost to each blend so the band keeps its contrast.
+    let kept = w * w + (1.0 - w) * (1.0 - w);
+    return max(1.0 + shade * inverseSqrt(kept.x * kept.y), vec3<f32>(0.0));
+}
+
 // Four uniform bytes of one hash give a nearly normal sum. Centre it on zero
 // and divide by its standard deviation, sqrt(4 * 65535 / 12).
 fn fabric_deviate(seed: u32) -> f32 {
@@ -246,18 +285,23 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
         map_gx *= slope;
         map_gy *= slope;
     }
+    let unshifted = at;
+    let cell = floor(tiles);
     if (fabric.tile.w > 0.5) {
-        at += fabric_cell_shift(floor(tiles));
+        at += fabric_cell_shift(cell);
     }
     // (the colour one level sharper than the footprint's: a texel of that level under bilinear
     // filtering covers the pixel, where the footprint's own level blends two pixels' worth and
     // loses a third of the cloth's grain at a distance; its mean is the same at every level)
-    let colour = textureSampleGrad(fabric_colour_tex, fabric_samp, at, map_gx * 0.5, map_gy * 0.5);
+    let colour = fabric_colour_at(at, map_gx * 0.5, map_gy * 0.5);
+    var multiplier = colour.rgb;
+    if (fabric.tile.w > 0.5) {
+        multiplier = fabric_border_colour(multiplier, tiles, cell, unshifted, map_gx * 0.5, map_gy * 0.5);
+    }
     let packed = textureSampleGrad(fabric_packed_tex, fabric_samp, at, map_gx, map_gy);
     let height = packed.g;
     // (worn cloth: at full wear the garment's colour alone; before that the hollows first)
     let shown = wear * (1.0 - height * (1.0 - wear));
-    var multiplier = colour.rgb * fabric.range.rgb;
     let contrast = fabric.look.x;
     if (contrast != 1.0) {
         // Every mip averages to one. Match the slope there without going below black.

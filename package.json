@@ -3261,6 +3261,14 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_ray_skin_turns",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_skin_lod_bias",
           "params": [
             "f64"

@@ -185,7 +185,7 @@ fn textures(material: &gltf::Material<'_>, on: &str, occlusion: bool, parts: &mu
         if sampler.wrap_s() != WrappingMode::Repeat || sampler.wrap_t() != WrappingMode::Repeat {
             parts.add(
                 "textures that clamp or mirror at their edge",
-                "they repeat",
+                "the textures are used, repeating at their edge instead",
                 on.to_owned(),
             );
         }
@@ -297,6 +297,37 @@ pub(super) fn report(gltf: &gltf::Gltf, file: Option<&str>) {
         }
     };
     let line = format!("bloom: model {model}: ignored: {}", parts.join("; "));
+    if first_time(&line) {
+        log::warn!(target: MODELS, "{line}");
+    }
+}
+
+/// The mean of vertex colours that tint a textured material, when they are not about white: the
+/// loader multiplies the base colour by them, and a scan's own colours left in its file paint over
+/// its texture. `None` when there is nothing to say.
+pub(super) fn tint(colours: Option<&[[f32; 4]]>, textured: bool) -> Option<[f32; 3]> {
+    let colours = colours.filter(|c| textured && !c.is_empty())?;
+    let mut mean = [0.0f32; 3];
+    for c in colours {
+        for k in 0..3 {
+            mean[k] += c[k];
+        }
+    }
+    let mean = mean.map(|m| m / colours.len() as f32);
+    mean.iter().any(|&m| m < 0.9).then_some(mean)
+}
+
+/// Says that vertex colours tint a textured material (`tint`), once a model and material.
+pub(super) fn tinted(file: Option<&str>, material: &gltf::Material<'_>, mean: [f32; 3]) {
+    let line = format!(
+        "bloom: model {}: vertex colours (COLOR_0) tint the base colour texture of {}, mean RGB \
+         {:.2} {:.2} {:.2}; strip them if the texture holds the colour",
+        file.unwrap_or("(no file name)"),
+        named("material", material.name(), material.index()),
+        mean[0],
+        mean[1],
+        mean[2],
+    );
     if first_time(&line) {
         log::warn!(target: MODELS, "{line}");
     }

@@ -211,9 +211,21 @@ fn town_grid(g: usize) -> [f32; 3] {
 
 /// (accel_rebuild's GPU ms, bodies cut a frame), over the last frames of `frames`.
 fn timed_in_town(eng: &mut EngineState, cut: f32, frames: usize, clock: &mut f32) -> (f64, f64) {
+    timed_in_town_turns(eng, cut, (0.0, 0), frames, clock)
+}
+
+/// `timed_in_town` with posing in turns (`set_ray_skin_turns(from, every)`).
+fn timed_in_town_turns(
+    eng: &mut EngineState,
+    cut: f32,
+    turns: (f32, u32),
+    frames: usize,
+    clock: &mut f32,
+) -> (f64, f64) {
     const GRIDS: usize = TOWN_GRIDS;
     eng.renderer
         .set_ray_skin_cut(cut, if cut > 0.0 { 3.0 } else { 0.0 });
+    eng.renderer.set_ray_skin_turns(turns.0, turns.1);
     eng.profiler.set_enabled(false);
     eng.profiler.set_enabled(true);
     let _ = bloom_shared::renderer::take_skins_cut();
@@ -310,4 +322,48 @@ fn the_skin_cut_spares_the_far_bodies_in_a_town_far_from_the_origin() {
         at1 > 0.8 * TOWN_GRIDS as f64,
         "the cut at 1 m took only {at1:.1} of {TOWN_GRIDS} bodies a frame"
     );
+}
+
+/// Posing in turns (`setRaySkinTurns`): with turns from 12 m one frame in three, the bodies past
+/// 12 m are held two frames in three, the nearer ones posed every frame.
+#[test]
+fn turns_pose_the_bodies_past_their_distance_one_frame_in_three() {
+    let _guard = lock_rt_goldens();
+    let Some((mut eng, _)) = try_engine_rt().expect("a high-tier GPU device") else {
+        eprintln!("skip: no high-tier GPU device");
+        return;
+    };
+    eng.renderer.set_shadows_enabled(false);
+    cache_grid(&mut eng);
+    let mut clock = 0.0;
+    if timed_in_town(&mut eng, 0.0, 30, &mut clock).0 <= 0.0 {
+        eprintln!("skip: no ray scene rebuild timed here");
+        return;
+    }
+    let eye = [TOWN[0], TOWN[1] + 1.5, TOWN[2]];
+    let far = (0..TOWN_GRIDS)
+        .filter(|&g| {
+            let at = town_grid(g);
+            let d: f32 = (0..3).map(|k| (at[k] - eye[k]).powi(2)).sum::<f32>().sqrt();
+            d > 12.0
+        })
+        .count() as f64;
+    let mut pairs = Vec::new();
+    for _ in 0..2 {
+        let whole = timed_in_town_turns(&mut eng, 0.0, (0.0, 0), 60, &mut clock);
+        let turns = timed_in_town_turns(&mut eng, 0.0, (12.0, 3), 60, &mut clock);
+        pairs.push((whole, turns));
+    }
+    eprintln!(
+        "skin turns: {far} of {TOWN_GRIDS} bodies past 12 m; (accel_rebuild ms, held a frame) \
+         without / with turns: {pairs:?}"
+    );
+    for ((_, none), (_, held)) in &pairs {
+        assert!(*none < 0.5, "held without turns: {none}");
+        let want = far * 2.0 / 3.0;
+        assert!(
+            (held - want).abs() <= far * 0.05 + 1.0,
+            "held {held:.1} a frame, want about {want:.1} (two thirds of {far})"
+        );
+    }
 }
