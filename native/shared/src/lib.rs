@@ -13,6 +13,9 @@ pub(crate) use web_time::Instant;
 #[cfg(any(feature = "image-extras", feature = "models3d"))]
 mod adapter_profile;
 pub mod app_services;
+/// Rumble on GameController pads' own haptics.
+#[cfg(target_vendor = "apple")]
+pub mod apple_pad_haptics;
 /// Every pad from GameController.
 #[cfg(target_vendor = "apple")]
 pub mod apple_pads;
