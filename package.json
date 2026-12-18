@@ -3425,6 +3425,22 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_dof_bokeh",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_dof_lens",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_dof_range",
           "params": [
             "f64",

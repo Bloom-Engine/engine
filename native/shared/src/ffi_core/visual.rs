@@ -1332,6 +1332,28 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        #[no_mangle]
+        pub extern "C" fn bloom_set_dof_bokeh(enabled: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_dof_bokeh", move || {
+                engine().renderer.set_dof_bokeh(enabled != 0.0);
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_dof_lens(
+            focal_mm: f64,
+            f_number: f64,
+            sensor_height_mm: f64,
+        ) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_dof_lens", move || {
+                engine().renderer.set_dof_lens(
+                    focal_mm as f32,
+                    f_number as f32,
+                    sensor_height_mm as f32,
+                );
+            })
+        }
+
         // bloom_set_dof_range — the band around the focus distance that
         // stays sharp, and the largest blur radius.
         #[no_mangle]

@@ -58,6 +58,7 @@ impl Renderer {
         let (rw, rh) = self.render_extent();
         let sized = |t: &gpu::Texture, (w, h): (u32, u32)| t.width() == w && t.height() == h;
         let mut remade = false;
+        self.ensure_bokeh_targets(width, height);
         let want = demand_size(self.dof_on(), width, height);
         if !sized(&self.dof_rt_texture, want) {
             (self.dof_rt_texture, self.dof_rt_view) = create_dof_rt(&self.device, want.0, want.1);
@@ -184,6 +185,7 @@ impl Renderer {
         self.taa_reactive_bind_group_cache = [None, None];
         self.taa_reactive_bind_group_cache_keys = [None, None];
         self.upscale_bind_group_cache = [None, None, None];
+        self.bokeh.invalidate();
         self.dof_bind_group_cache = std::array::from_fn(|_| None);
         self.motion_blur_bind_group_cache = std::array::from_fn(|_| None);
         self.sss_bind_group_cache = std::array::from_fn(|_| None);

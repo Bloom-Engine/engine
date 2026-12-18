@@ -56,6 +56,8 @@ export type {
   TransparencyCompositionMode, ActiveTransparencyCompositionMode,
 } from './core/index';
 
+export { setDepthOfField, setDepthOfFieldRange } from './core/index';
+export { setDepthOfFieldBokeh, setDepthOfFieldLens } from './core/depth_of_field';
 // An opaque full-screen card over the 3D scene (core/cover.ts).
 export { setSceneCovered, isSceneReady, setCoverWarmupFrames, setCoverBudgets } from './core/cover';
 // When a moving sun re-bakes the sky and redraws the shadows (core/light_thresholds.ts).

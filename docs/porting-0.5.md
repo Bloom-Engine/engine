@@ -169,3 +169,7 @@ Physics has no new API.
   - Windows adds `hid` and `setupapi`, and Jolt is now inside the engine's library.
 - **Windows:** Direct3D 12 compiles shaders with DXC unless the game ships a cooked shader pack
   ([d3d12-backend-known-issues.md](d3d12-backend-known-issues.md)).
+
+## 0.5.1
+
+- [Bokeh depth of field](depth-of-field.md) is opt-in with `setDepthOfFieldBokeh(true)`. Use `setDepthOfFieldLens` for a physical lens. Existing games keep the 16-tap gather.

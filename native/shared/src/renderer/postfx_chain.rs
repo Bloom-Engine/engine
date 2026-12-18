@@ -1087,7 +1087,17 @@ impl Renderer {
         // ============================================================
         let pre_dof_source = self.resolved_postfx_source(taa_dst_idx, PostFxSource::Hdr);
 
-        if self.dof_enabled && self.dof_aperture > 0.0 {
+        if self.bokeh_active() {
+            let source = self.resolved_postfx_source(taa_dst_idx, PostFxSource::Composed);
+            // The TAA MRT above just wrote this destination. The other key belongs to last frame.
+            self.record_bokeh(
+                encoder,
+                profiler,
+                source,
+                self.postfx_source_view_for(source),
+                taa_dst_idx,
+            );
+        } else if self.dof_enabled && self.dof_aperture > 0.0 {
             let proj = self.current_proj_matrix;
             let dp = DofParams {
                 params: [

@@ -54,6 +54,7 @@ mod card_atlas_demand;
 mod card_capture_pass;
 mod instance_emission;
 use card_capture_pass::CardCaptureDraw;
+mod bokeh;
 mod color_grade;
 pub(crate) mod cor_pipeline;
 mod cor_scene;
@@ -1415,6 +1416,7 @@ pub struct Renderer {
     pub dof_layout: gpu::BindGroupLayout,
     dof_uniform_buffer: gpu::FrameBuffer<DofParams>,
     dof_bind_group_cache: [Option<gpu::BindGroup>; postfx_chain::PostFxSource::COUNT],
+    bokeh: bokeh::Bokeh,
     /// DoF master switch. Default false — no perf cost when off.
     pub dof_enabled: bool,
     /// Focus distance in world units from the camera. Objects at
@@ -2704,6 +2706,7 @@ impl Renderer {
                 | gpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        let bokeh = bokeh::Bokeh::new(&device);
         let (dof_rt_texture, dof_rt_view) = create_dof_rt(&device, 1, 1);
         let (velocity_rt_texture, velocity_rt_view) =
             create_velocity_rt(&device, surface_config.width, surface_config.height);
@@ -8283,6 +8286,7 @@ impl Renderer {
             dof_layout,
             dof_uniform_buffer,
             dof_bind_group_cache: std::array::from_fn(|_| None),
+            bokeh,
             dof_enabled: false,
             dof_focus_distance: 10.0,
             dof_aperture: 0.0,

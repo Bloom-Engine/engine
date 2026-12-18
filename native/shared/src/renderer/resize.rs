@@ -91,6 +91,7 @@ impl Renderer {
             self.taa_reactive_bind_group_cache = [None, None];
             self.taa_reactive_bind_group_cache_keys = [None, None];
             self.upscale_bind_group_cache = [None, None, None];
+            self.bokeh.invalidate();
             self.dof_bind_group_cache = std::array::from_fn(|_| None);
             self.motion_blur_bind_group_cache = std::array::from_fn(|_| None);
             self.sss_bind_group_cache = std::array::from_fn(|_| None);
@@ -159,6 +160,7 @@ impl Renderer {
             });
             self.probe_world_cache_signature = 0;
             // (A target an effect reads is 1x1 while the effect is off: target_demand.rs.)
+            self.ensure_bokeh_targets(width, height);
             let (dof_w, dof_h) = target_demand::demand_size(self.dof_on(), width, height);
             if !sized(&self.dof_rt_texture, dof_w, dof_h) {
                 let (dof_t, dof_v) = create_dof_rt(&self.device, dof_w, dof_h);
