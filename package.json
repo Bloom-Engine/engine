@@ -906,6 +906,16 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_update_texture_rgba8_scratch",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_unload_texture",
           "params": [
             "f64"

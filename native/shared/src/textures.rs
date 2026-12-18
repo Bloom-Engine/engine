@@ -156,6 +156,40 @@ impl TextureManager {
         })
     }
 
+    /// Rewrite the texels of a texture made by `load_texture_rgba8` (same size, same `kind`), every
+    /// frame if need be: the handle stays, and what draws with it shows the new texels from the next
+    /// pass that reads it. False for an unknown handle, another size or an unknown kind.
+    pub fn update_texture_rgba8(
+        &mut self,
+        renderer: &mut Renderer,
+        handle: f64,
+        width: u32,
+        height: u32,
+        data: &[u8],
+        kind: u32,
+    ) -> bool {
+        let (normal_map, srgb_rgb) = match kind {
+            0 => (false, true),
+            1 => (true, false),
+            2 => (false, false),
+            _ => return false,
+        };
+        let Some(tex) = self.textures.get(handle) else {
+            return false;
+        };
+        if (tex.width, tex.height) != (width, height) {
+            return false;
+        }
+        renderer.update_texture_rgba8(
+            tex.bind_group_idx,
+            width,
+            height,
+            data,
+            normal_map,
+            srgb_rgb,
+        )
+    }
+
     /// Upload a worker-validated indexed DDS without falling back to source
     /// decode or regenerating mips. Adapter-owned requests are expected to
     /// select a directly uploadable package; a mismatch therefore fails
