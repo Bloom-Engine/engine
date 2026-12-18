@@ -95,7 +95,7 @@ export {
 } from './audio/index';
 
 export {
-  loadTexture, createTextureRgba8, unloadTexture, drawTexture, drawTexturePro, drawTextureRec,
+  loadTexture, createTextureRgba8, updateTextureRgba8, unloadTexture, drawTexture, drawTexturePro, drawTextureRec,
   getTextureWidth, getTextureHeight, loadImage,
   imageResize, imageCrop, imageFlipH, imageFlipV, loadTextureFromImage,
   genTextureMipmaps, setTextureFilter, FILTER_LINEAR, FILTER_NEAREST,

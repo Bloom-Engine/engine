@@ -156,6 +156,9 @@
 #[no_mangle] pub extern "C" fn bloom_load_texture_rgba8_scratch(_p0: f64, _p1: f64, _p2: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_update_texture_rgba8_scratch(_p0: f64, _p1: f64, _p2: f64, _p3: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_load_image(_p0: i64) -> f64 {
     0.0
 }
