@@ -268,6 +268,7 @@ function buildFfiImports() {
     bloom.bloom_measure_text_str(String(text), size);
   imports.bloom_measure_text_ex = (font, text, size, spacing) =>
     bloom.bloom_measure_text_ex_str(font, String(text), size, spacing);
+  imports.bloom_text_line_breaks = (text) => bloom.bloom_text_line_breaks_str(String(text));
 
   // --- Materials & post-FX: shader source strings route to _str variants ---
   const materialVariants = [

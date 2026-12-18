@@ -80,7 +80,7 @@ export {
 } from './shapes/index';
 
 export {
-  drawText, measureText, loadFont, loadFontEx, unloadFont, drawTextEx, measureTextEx,
+  drawText, measureText, loadFont, loadFontEx, unloadFont, drawTextEx, measureTextEx, lineBreaks,
 } from './text/index';
 
 export {
@@ -128,6 +128,7 @@ export {
 } from './models/index';
 
 export type { DrawCubeOpts, ProceduralSkyOptions } from './models/index';
+export type { LineBreak } from './text/index';
 
 export {
   vec2, vec2Add, vec2Sub, vec2Scale, vec2Length, vec2LengthSq,
