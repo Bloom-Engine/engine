@@ -476,6 +476,20 @@ impl Renderer {
         true
     }
 
+    /// How strongly the environment lights surfaces diffusely, on its own: by default (a negative
+    /// value) as `set_env_intensity`, which scales its reflections and the sky as well. A game that
+    /// lights the shade from the sky itself (its own ambient, from a physical sky) can take the
+    /// environment's diffuse light down here, so the sky's light is counted once, and keep its
+    /// reflections.
+    pub fn set_env_diffuse_intensity(&mut self, intensity: f32) {
+        self.env_diffuse_intensity = if intensity.is_finite() && intensity >= 0.0 {
+            intensity.min(1.0e4)
+        } else {
+            -1.0
+        };
+        self.lighting_uniforms.point_light_count[2] = self.env_diffuse_intensity;
+    }
+
     /// The share of the sun a surface in the sun's shadow still gets, 0 to 0.03 (default 0.03).
     /// The 3 % stands in for light the scene does not otherwise bring into the shade; a game that
     /// lights its shade itself (the sky, its own bounce light, SSGI) can lower it so sun and shade
@@ -514,8 +528,14 @@ impl Renderer {
             0.0
         };
         self.lighting_uniforms.dir_light_count = [0.0, shadows_flag, ssr_share, filter_4tap];
-        // y: the sun's shadow floor (set_sun_shadow_floor)
-        self.lighting_uniforms.point_light_count = [0.0, self.shadow_map.sun_floor, 0.0, 0.0];
+        // y: the sun's shadow floor (set_sun_shadow_floor); z: the environment's diffuse
+        // intensity, negative to follow its intensity (set_env_diffuse_intensity)
+        self.lighting_uniforms.point_light_count = [
+            0.0,
+            self.shadow_map.sun_floor,
+            self.env_diffuse_intensity,
+            0.0,
+        ];
         // y: the diffuse coupling switched off, for the in-run cost comparison (issue 671).
         let coupling_off = if self.diffuse_coupling_off { 1.0 } else { 0.0 };
         self.lighting_uniforms.spot_light_count = [0.0, coupling_off, 0.0, 0.0];

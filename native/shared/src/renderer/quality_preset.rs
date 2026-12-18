@@ -353,6 +353,7 @@ impl Renderer {
                 }
             }
             13 => self.set_sun_shadow_floor(value),
+            14 => self.set_env_diffuse_intensity(value),
             _ => return false,
         }
         true

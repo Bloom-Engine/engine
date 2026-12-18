@@ -1041,6 +1041,9 @@ pub struct Renderer {
     pub(super) traced_gi: bool,
     /// `set_env_specular(false)`: the forward IBL specular left out (traced_gi.rs).
     pub(super) env_specular_off: bool,
+    /// The environment's diffuse light alone (`set_env_diffuse_intensity`); negative: as the
+    /// environment's intensity (`set_env_intensity`), the default.
+    pub(super) env_diffuse_intensity: f32,
     /// Lazy one-layer physical-transmission continuation for the HW ray-query
     /// and SW SDF GI paths. The ordinary shader/pipeline stays selected when
     /// false, so opaque scenes execute the historical first-hit kernel.
@@ -2051,7 +2054,7 @@ fn specialized_scene_shader_source_from(
             (Some(begin), Some(end)) if end > begin => {
                 let end = end + "//IBL_STRIP_END".len();
                 format!(
-                    "{}\n    let ibl_diffuse = base_color * (1.0 - metallic) * occlusion\n        * lighting.camera_pos.w * 0.35;\n    let ibl_spec = vec3<f32>(0.0);\n    let ibl_clearcoat = vec3<f32>(0.0);\n{}",
+                    "{}\n    let ibl_diffuse = base_color * (1.0 - metallic) * occlusion\n        * select(lighting.point_light_count.z, lighting.camera_pos.w, lighting.point_light_count.z < 0.0) * 0.35;\n    let ibl_spec = vec3<f32>(0.0);\n    let ibl_clearcoat = vec3<f32>(0.0);\n{}",
                     &source[..begin],
                     &source[end..]
                 )
@@ -8103,6 +8106,7 @@ impl Renderer {
             ssgi_enabled: true,
             traced_gi: false,
             env_specular_off: false,
+            env_diffuse_intensity: -1.0,
             // BLOOM_PT env seeds the initial mode for headless/batch
             // verification runs (keypresses don't reach batch runs);
             // the game overrides it live via set_path_tracing.

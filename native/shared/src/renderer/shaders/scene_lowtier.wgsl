@@ -115,7 +115,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // Ambient from the irradiance map only: one sample, no reflection of the sky.
     let irradiance = textureSampleLevel(
         env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(n)), 0.0,
-    ).rgb * lighting.camera_pos.w;
+    ).rgb * select(lighting.point_light_count.z, lighting.camera_pos.w, lighting.point_light_count.z < 0.0);   // (set_env_diffuse_intensity)
     let indirect_shadow = mix(0.35, 1.0, shadow_factor);
     let hdr_raw = lit + irradiance * light_diffuse * indirect_shadow + emissive;
     let hdr = select(vec3<f32>(0.0), hdr_raw, hdr_raw == hdr_raw);

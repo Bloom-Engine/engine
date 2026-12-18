@@ -206,7 +206,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     if (room_surface) {
         irr_raw = 0.5 * (irr_raw + textureSampleLevel(env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(-n)), 0.0).rgb);
     }
-    let irradiance = irr_raw * lighting.camera_pos.w;
+    let irradiance = irr_raw * select(lighting.point_light_count.z, lighting.camera_pos.w, lighting.point_light_count.z < 0.0);   // (set_env_diffuse_intensity)
     let ibl_diffuse = irradiance * light_diffuse * (vec3<f32>(1.0) - env_brdf) * occlusion;
     let max_spec_mip = max(f32(textureNumLevels(env_tex)) - 1.0, 0.0);
     let prefiltered_env = env_sample_lod(reflect(-v, n), roughness * max_spec_mip);
