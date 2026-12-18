@@ -131,7 +131,8 @@ pub(crate) fn reach(lmin: [f32; 3], lmax: [f32; 3]) -> f32 {
 
 /// The CPU twin of the shader's test, for the unit tests: whether a sphere is inside or straddles
 /// every plane.
-pub(crate) fn sphere_survives(planes: &[[f32; 4]; 6], centre: [f32; 3], radius: f32) -> bool {
+#[cfg(test)]
+fn sphere_survives(planes: &[[f32; 4]; 6], centre: [f32; 3], radius: f32) -> bool {
     planes.iter().all(|p| {
         let n = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
         n <= 0.0 || p[0] * centre[0] + p[1] * centre[1] + p[2] * centre[2] + p[3] >= -radius * n
