@@ -123,7 +123,10 @@ rumble reports, with no I/O, for any platform that can read HID
   (`native/shared/assets/gamepads/macos_mappings.txt`, zlib licence, notice
   inside); an unknown gamepad gets the common layout, and an unknown joystick is
   left alone. GUIDE is read here. A PlayStation pad read over HID rumbles
-  (the reports of `native/shared/src/hid_pads.rs`); the others do not.
+  (the reports of `native/shared/src/hid_pads.rs`); the others do not. Such a
+  pad keeps its last report, so its motors stop while another app is in front
+  (a request still running resumes when the game is back) and when the game
+  exits; a crash cannot stop them.
   `BLOOM_PAD_HID_DUMP=1` prints each pad HID lists, once: its ids, its report
   descriptor and its output and feature elements (what rumble would be written
   to). It opens nothing, so it asks for no permission.
