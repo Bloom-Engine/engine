@@ -81,6 +81,8 @@
     "native/web/Cargo.lock",
     "native/web/src/**",
     "native/web/build.sh",
+    "native/web/use_bloom_gpu.py",
+    "tools/bgpu_source.py",
     "native/web/splice_game.py",
     "native/web/index.html",
     "native/web/bloom_glue.js",
