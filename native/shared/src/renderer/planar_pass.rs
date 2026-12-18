@@ -324,6 +324,8 @@ impl Renderer {
             shadow_splits: self.lighting_uniforms.shadow_cascade_splits,
             shadow_view: self.lighting_uniforms.shadow_view_matrix,
             shadow_cascades: self.lighting_uniforms.shadow_cascade_vps,
+            impulse_rect: self.impulse_field.rect,
+            impulse_prev_rect: self.impulse_field.prev_rect,
         };
 
         // Iterate probes by index — we mutate `material_system`'s
@@ -610,12 +612,12 @@ impl Renderer {
                 if let Some((maps, params)) = self.shadow_map.local_lights.material_resources() {
                     local_light_shadows::push_material_bind_entries(&mut entries, maps, params);
                 }
-                self.planar_probe_view_bgs[i] =
-                    Some(self.device.create_bind_group(&gpu::BindGroupDescriptor {
-                        label: Some("planar_probe_per_view_bg_live"),
-                        layout: &self.material_system.layouts.per_view,
-                        entries: &entries,
-                    }));
+                self.planar_probe_view_bgs[i] = Some(self.material_system.layouts.view_groups(
+                    &self.device,
+                    "planar_probe_per_view_bg_live",
+                    entries,
+                    &self.impulse_field.views,
+                ));
             }
             let probe_view_bg = self.planar_probe_view_bgs[i].as_ref().unwrap();
 

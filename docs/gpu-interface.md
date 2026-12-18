@@ -29,7 +29,7 @@ Every frame, while the feature is in use:
 | `renderer/pt_dynamic_skin.rs:242` | one bind group **per skinned mesh**, with ray tracing on | keep per mesh; rebuild when a buffer is replaced |
 | `renderer/material_system.rs:2199` | scene inputs, with translucent draws | key by plan and allocation epoch, as the weighted resolve does |
 | `renderer/refractive_reflections.rs:160` | refraction inputs | same |
-| `renderer/impulse_field.rs:253` | impulse field | two, one per ping-pong side |
+| `renderer/impulse_field.rs` | [impulse field](impulse-field.md) | one cached group with stable current and previous views |
 | `renderer/mod.rs:13253`, `12963` | view of the surface image | the surface hands out the view (below) |
 | `renderer/mod.rs:12969` | view of the depth texture, 2D path | keep it with the texture |
 
@@ -473,7 +473,7 @@ builds and a second run of wgpu in turns, other work on the Mac at the same time
 |---|---|
 | `ssr_rt`, `ssgi_rt`, `bloom_mip_tex`, `aerial_perspective_lut` | `scene_compose_pass`; `ssgi_rt` also in `probe_resolve_pass` |
 | `exposure_a` | `exposure_pass`, `bloom_composite_pass` |
-| `taa_b`, `taa_depth_history_b`, `ssr_history`, `ssao_history_b`, `probe_history_1`, `vfog_scatter_0`, `impulse_field_a` | their own passes, first frame |
+| `taa_b`, `taa_depth_history_b`, `ssr_history`, `ssao_history_b`, `probe_history_1`, `vfog_scatter_0` | their own passes, first frame |
 | `shadow_depth_cascades` | every pass with the lighting group, when nothing has cast a shadow yet |
 | `morph_prev_displacement` | every pass with the joints, without morphs |
 | `wsrc_atlas`, `mesh_card_radiance_atlas` | `probe_trace_hw_pass` |
