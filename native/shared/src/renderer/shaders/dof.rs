@@ -100,11 +100,11 @@ const POISSON_16: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let view_z = view_distance(in.uv);
     let coc = circle(view_z);
-    let center_color = textureSampleLevel(color_tex, color_samp, in.uv, 0.0).rgb;
+    let center_color = textureSampleLevel(color_tex, color_samp, in.uv, 0.0);
 
     // In focus: the source pixel, untouched.
     if (coc < 0.0005) {
-        return vec4<f32>(center_color, 1.0);
+        return center_color;
     }
 
     // The disc is the same for every pixel. Turning it per pixel (interleaved
@@ -112,7 +112,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // the noise's row structure showed as horizontal stripes in the blur.
     let to_uv = vec2<f32>(u.range.z, 1.0);
 
-    var color_sum = center_color;
+    var color_sum = center_color.rgb;
     var weight_sum = 1.0;
     for (var i = 0u; i < 16u; i = i + 1u) {
         let sample_uv = in.uv + POISSON_16[i] * coc * to_uv;
@@ -129,7 +129,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         color_sum += sample_color * w;
         weight_sum += w;
     }
-    return vec4<f32>(color_sum / weight_sum, 1.0);
+    // AO needs the centre pixel's indirect-light weight at full resolution.
+    return vec4<f32>(color_sum / weight_sum, center_color.a);
 }
 ";
 
