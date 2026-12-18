@@ -244,7 +244,12 @@ def leaf_names(words):
             depth += 1 if w == "{" else -1
         elif depth == 1 and prev in ("{", ","):
             out.add(w)
-    return {w for w in out if re.match(r"\w", w)}
+    # `self` in a group (`use crate::gpu::{self, X}`) is the module itself, no name in it
+    return {w for w in out if re.match(r"\w", w) and w != "self"}
+
+
+assert leaf_names(["{", "self", ",", "util", "::", "DeviceExt", ",", "X", "}"]) == {"util", "X"}, \
+    "leaf_names reads `self` in a use group as a name"
 
 
 def rustfmt(src):
