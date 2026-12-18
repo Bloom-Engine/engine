@@ -9,7 +9,7 @@
 //! Two passes, recorded right after the scene compose (before the lit fog):
 //!
 //! 1. **march** (compute, half width by half height): per pixel a ray through the slab, up to 96
-//!    steps placed by a per-frame offset, each lit by six steps toward the sun (with the
+//!    steps placed by a per-frame offset, each lit by seven steps toward the sun (with the
 //!    multiple-scattering approximation of a second, slower extinction) and by the sky's ambient.
 //!    The ray stops at the scene's farthest depth in its 2x2 block, so clouds behind a hill are not
 //!    marched. Each frame one of these pixels in sixteen is marched, in turn (Bayer order over
@@ -54,6 +54,44 @@ pub(super) struct Settings {
     pub sun_strength: f32,
     /// How far the march reaches, metres.
     pub range: f32,
+    /// How much work a frame does (`Quality`), by device unless the game sets it.
+    pub quality: Quality,
+}
+
+/// The clouds' work per frame. `High`: a march target of half the render resolution each way, one
+/// pixel in 4x4 marched a frame, 48 to 96 long steps and seven toward the sun. `Low` (phones, the TV,
+/// the web): the same half-resolution target, one pixel in 8x8 a frame and two thirds of the long
+/// steps (the seven toward the sun stay: fewer reached too short a way and lit every cloud through):
+/// about a sixth of the march's work. (A quarter-resolution target, a sixteenth of the work, drew
+/// clouds too soft for the edges' antialiasing to keep them crisp.)
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Quality {
+    Low,
+    High,
+}
+
+impl Quality {
+    /// The device's own: low where a phone's, the TV's or a browser's GPU draws.
+    pub fn for_device() -> Self {
+        if cfg!(any(
+            target_arch = "wasm32",
+            target_os = "android",
+            target_os = "ios",
+            target_os = "tvos"
+        )) {
+            Quality::Low
+        } else {
+            Quality::High
+        }
+    }
+
+    /// (march target divisor, log2 of the turn block's side, share of the steps, sun steps)
+    pub(super) fn plan(self) -> (u32, u32, f32, f32) {
+        match self {
+            Quality::High => (2, 2, 1.0, 7.0),
+            Quality::Low => (2, 3, 0.67, 7.0),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -67,6 +105,7 @@ impl Default for Settings {
             ambient_strength: 1.0,
             sun_strength: 1.0,
             range: 30_000.0,
+            quality: Quality::for_device(),
         }
     }
 }
@@ -97,6 +136,8 @@ struct CloudParams {
     misc: [f32; 4],
     /// proj[2][2], proj[3][2] of the scene's projection, for its depth.
     lin: [f32; 4],
+    /// log2 of the turn block's side, share of the long steps, sun steps, the target's divisor.
+    tier: [f32; 4],
 }
 
 const COMMON_WGSL: &str = "
@@ -114,6 +155,7 @@ struct CloudParams {
     ambient: vec4<f32>,
     misc: vec4<f32>,
     lin: vec4<f32>,
+    tier: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> p: CloudParams;
 
@@ -129,6 +171,14 @@ fn view_ray(uv: vec2<f32>) -> vec3<f32> {
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     return vec3<f32>((ndc.x + p.proj.z) / p.proj.x, (ndc.y + p.proj.w) / p.proj.y, -1.0);
 }
+// Where a point of cloud at `world` was last frame: the deck drifts with the wind (the shapes ride
+// on it), so a cloud's history and motion follow that drift as well as the camera. Without it a
+// drifting edge moved in jumps of the 4x4 blocks its pixels are marched in, one frame in sixteen.
+fn cloud_then(world: vec3<f32>) -> vec3<f32> {
+    let moved = cloud_drift(p.wind.xy, p.wind.w, p.deck.w) - cloud_drift(p.wind.xy, p.wind.z, p.deck.w);
+    return world - vec3<f32>(moved.x, 0.0, moved.y);
+}
+
 // Metres from the camera along the pixel's ray to the scene, or a very long way for the sky.
 fn scene_distance(depth: f32, ray_len: f32) -> f32 {
     if (depth >= SKY_DEPTH) {
@@ -218,19 +268,21 @@ fn hg(cos_t: f32, g: f32) -> f32 {
 }
 
 // Optical depth from `pos` toward the sun through the cloud above it. The deck's cover is taken as
-// `cov` all along the way (it changes over kilometres; the six steps span a few hundred metres),
-// which spares six evaluations of its field per step.
+// `cov` all along the way (it changes over kilometres; the seven steps span a kilometre),
+// which spares seven evaluations of its field per step.
 fn sun_depth(pos: vec3<f32>, cov: f32) -> f32 {
     let thick = p.slab.y - p.slab.x;
     var od = 0.0;
     var t = 0.0;
-    // From 8 m, doubling (8 to 256 m, half a kilometre in all): the first step decides how bright
+    // From 8 m, doubling (8 to 512 m, a kilometre in all): the first step decides how bright
     // the sunlit skin of a cloud is (a long one, 3 % of the layer, put every sample a few optical
     // depths deep and the sun never reached the clouds). Longer reaches, with one sample standing
     // for hundreds of metres, found some neighbouring cloud from nearly every point and put every
-    // cloud in full shadow.
+    // cloud in full shadow. The last, 512 m, reaches through a tower to its top: with half a
+    // kilometre a base under a kilometre of cloud saw half its optical depth and stayed as bright
+    // as a thin cloud's (base against sunlit top 0.54 seen from the ground; 0.48 with it).
     var dt = 8.0;
-    for (var i = 0; i < 6; i = i + 1) {
+    for (var i = 0; i < i32(p.tier.z); i = i + 1) {
         let s = pos + p.sun_dir.xyz * (t + dt * 0.5);
         od += density_at(s, cov, false) * dt;
         t += dt;
@@ -293,20 +345,36 @@ fn history_at(uv: vec2<f32>) -> vec4<f32> {
 // The march's view of pixel `px`: its ray, from the camera.
 struct Ray { dir: vec3<f32>, cam: vec3<f32>, ray_len: f32 };
 fn pixel_ray(px: vec2<u32>) -> Ray {
-    let uv = (vec2<f32>(px) + vec2<f32>(0.5)) / p.misc.zw;
+    return ray_at(px, vec2<f32>(0.5));
+}
+
+// A ray through `at` inside pixel `px` (0..1 each way).
+fn ray_at(px: vec2<u32>, at: vec2<f32>) -> Ray {
+    let uv = (vec2<f32>(px) + at) / p.misc.zw;
     let rv = view_ray(uv);
     return Ray(normalize((p.inv_view * vec4<f32>(rv, 0.0)).xyz), p.inv_view[3].xyz, length(rv));
 }
 
-// The pixel marched this frame in each 4x4 block, in the order of a Bayer matrix: every frame's
-// pixel lies far from the last few frames'.
+// The side of the block one pixel of which is marched a frame (4 or 8), as a mask.
+fn block_mask() -> u32 {
+    return (1u << u32(p.tier.x)) - 1u;
+}
+
+// The pixel marched this frame in each block, in the order of a Bayer matrix (every frame's pixel
+// lies far from the last few frames'): the frame's index within the block, its bits reversed,
+// de-interleaved into x ^ y (even bits) and y (odd bits). For 4x4 it gives the table
+// (0,0) (2,2) (2,0) (0,2) (1,1) ... (`bayer_offset` in Rust, tested against it).
 fn turn_offset() -> vec2<u32> {
-    var order = array<vec2<u32>, 16>(
-        vec2<u32>(0u, 0u), vec2<u32>(2u, 2u), vec2<u32>(2u, 0u), vec2<u32>(0u, 2u),
-        vec2<u32>(1u, 1u), vec2<u32>(3u, 3u), vec2<u32>(3u, 1u), vec2<u32>(1u, 3u),
-        vec2<u32>(1u, 0u), vec2<u32>(3u, 2u), vec2<u32>(3u, 0u), vec2<u32>(1u, 2u),
-        vec2<u32>(0u, 1u), vec2<u32>(2u, 3u), vec2<u32>(2u, 1u), vec2<u32>(0u, 3u));
-    return order[u32(p.misc.x) % 16u];
+    let bits = u32(p.tier.x);
+    let k = u32(p.misc.x) % (1u << (2u * bits));
+    let r = reverseBits(k) >> (32u - 2u * bits);
+    var a = 0u;
+    var y = 0u;
+    for (var i = 0u; i < bits; i = i + 1u) {
+        a |= ((r >> (2u * i)) & 1u) << i;
+        y |= ((r >> (2u * i + 1u)) & 1u) << i;
+    }
+    return vec2<u32>(a ^ y, y);
 }
 
 // One pixel in sixteen is marched each frame, in turn (4x4); `cs_carry` gives the others last
@@ -316,7 +384,7 @@ fn turn_offset() -> vec2<u32> {
 @compute @workgroup_size(8, 8, 1)
 fn cs_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
     let size = vec2<u32>(p.misc.zw);
-    if (gid.x >= size.x || gid.y >= size.y || all((gid.xy & vec2<u32>(3u)) == turn_offset())) {
+    if (gid.x >= size.x || gid.y >= size.y || all((gid.xy & vec2<u32>(block_mask())) == turn_offset())) {
         return;
     }
     let r = pixel_ray(gid.xy);
@@ -325,7 +393,7 @@ fn cs_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
     {
         let was = textureLoad(history_depth, vec2<i32>(gid.xy), 0).r;
         let reach0 = select(min(p.slab.w, 20000.0), was, was < 1.0e8);
-        let prev_clip0 = p.prev_view_proj * vec4<f32>(cam + dir * reach0, 1.0);
+        let prev_clip0 = p.prev_view_proj * vec4<f32>(cloud_then(cam + dir * reach0), 1.0);
         if (prev_clip0.w > 0.0) {
             let ndc0 = prev_clip0.xy / prev_clip0.w;
             let prev_uv0 = vec2<f32>(ndc0.x * 0.5 + 0.5, 0.5 - ndc0.y * 0.5);
@@ -343,16 +411,24 @@ fn cs_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 fn march_pixel(px: vec2<u32>) {
     let gid = vec3<u32>(px, 0u);
-    let r = pixel_ray(gid.xy);
+    // A different place inside the pixel each time it is marched (an R2 sequence over its turns):
+    // the history then holds the cloud's cover of the whole pixel, not of its centre, so an edge
+    // comes out antialiased and the upsample has no steps to blow up. Marched at the centre every
+    // time, a sharp edge followed the march grid in steps of a pixel of it.
+    let turns = floor(p.misc.x / f32((block_mask() + 1u) * (block_mask() + 1u)));
+    let sub = fract(vec2<f32>(0.5) + turns * vec2<f32>(0.7548777, 0.5698403));
+    let r = ray_at(gid.xy, sub);
     let dir = r.dir;
     let cam = r.cam;
     let ray_len = r.ray_len;
     // The farthest scene depth under this block of full-resolution pixels: past it nothing shows.
     let full = vec2<i32>(textureDimensions(depth_tex));
-    let at = vec2<i32>(gid.xy) * 2;
+    // (the block is the march target's divisor to the side, 2 or 4: tier.w)
+    let div = i32(p.tier.w);
+    let at = vec2<i32>(gid.xy) * div;
     var far_depth = 0.0;
-    for (var k = 0; k < 4; k = k + 1) {
-        let q = min(at + vec2<i32>(k & 1, k >> 1u), full - vec2<i32>(1));
+    for (var k = 0; k < div * div; k = k + 1) {
+        let q = min(at + vec2<i32>(k % div, k / div), full - vec2<i32>(1));
         far_depth = max(far_depth, textureLoad(depth_tex, q, 0));
     }
     let scene_t = scene_distance(far_depth, ray_len);
@@ -383,9 +459,12 @@ fn march_pixel(px: vec2<u32>) {
         // in short ones (a tenth, 12 to 60 m) until well past it. With long steps only, the first
         // sample in a cloud lay hundreds of metres inside: its sunlit skin was never seen, and
         // every cloud was the even grey of its depths, soft at the edge.
-        let coarse = (t1 - t0) / mix(48.0, 96.0, 1.0 - abs(dir.y));
+        let coarse = (t1 - t0) / (mix(48.0, 96.0, 1.0 - abs(dir.y)) * p.tier.y);
         let fine = clamp(coarse * 0.1, 12.0, 60.0);
-        let jitter = fract(ign(vec2<f32>(gid.xy)) + p.misc.x * 0.61803399);
+        // The offset advances by the golden ratio each time THIS pixel is marched (one frame in
+        // sixteen), not each frame: stepped per frame, a pixel saw only a few offsets, each pixel
+        // of a 4x4 block a different few, and the clouds' edges showed the blocks as steps.
+        let jitter = fract(ign(vec2<f32>(gid.xy)) + floor(p.misc.x / f32((block_mask() + 1u) * (block_mask() + 1u))) * 0.61803399);
         let cos_t = dot(dir, p.sun_dir.xyz);
         // The sky's light from above and the ground's from below (radiance: irradiance / pi).
         let sky_up = textureSampleLevel(sky_irradiance, lin_samp, vec2<f32>(0.25, 0.02), 0.0).rgb;
@@ -427,8 +506,10 @@ fn march_pixel(px: vec2<u32>) {
             // sky, and a cloud's base and shaded side were as bright as its top.
             let od_sun = sun_depth(pos, cov);
             let sky_seen = 1.0 / (1.0 + 0.1125 * od_sun);
+            // The game's ambient stands for the same light all around and fades in the same way:
+            // taken whole at every depth, it lit a cloud's inside and base as its skin.
             var src = (sky_up * sky_seen * h + sky_down * (1.0 - h)) * p.lin.z / 3.14159265
-                + p.ambient.rgb * mix(0.5, 1.0, h);
+                + p.ambient.rgb * mix(0.5, 1.0, h) * sky_seen;
             if (p.sun_dir.w > 0.0) {
                 src += p.sun_color.rgb * sun_scatter(od_sun, cos_t, sigma);
             }
@@ -457,7 +538,7 @@ fn march_pixel(px: vec2<u32>) {
     // Last frame's value where this pixel's cloud was then (or where the sky far away was).
     let reach = select(min(p.slab.w, 20000.0), dist, dist < 1.0e8);
     let world = cam + dir * reach;
-    let prev_clip = p.prev_view_proj * vec4<f32>(world, 1.0);
+    let prev_clip = p.prev_view_proj * vec4<f32>(cloud_then(world), 1.0);
     if (p.misc.y > 0.0 && prev_clip.w > 0.0) {
         let prev_ndc = prev_clip.xy / prev_clip.w;
         let prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
@@ -475,7 +556,7 @@ fn cs_march(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = vec2<u32>(p.misc.zw);
     var px = id.xy;
     if (p.misc.y > 0.0) {
-        px = id.xy * 4u + turn_offset();
+        px = id.xy * (block_mask() + 1u) + turn_offset();
     }
     if (px.x >= size.x || px.y >= size.y) {
         return;
@@ -525,7 +606,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> ApplyOut {
     let dir = normalize((p.inv_view * vec4<f32>(rv, 0.0)).xyz);
     let world = vec4<f32>(p.inv_view[3].xyz + dir * reach, 1.0);
     let now = p.view_proj * world;
-    let then = p.prev_view_proj * world;
+    let then = p.prev_view_proj * vec4<f32>(cloud_then(world.xyz), 1.0);
     // As the material ABI's compute_motion_vector: NDC motion, halved.
     out.velocity = (now.xy / now.w - then.xy / then.w) * 0.5;
     return out;
@@ -565,6 +646,8 @@ pub(super) struct VolumetricClouds {
     prev_view_proj: [[f32; 4]; 4],
     history_valid: bool,
     frame: u32,
+    /// Last frame's time (the deck's clock), for its drift since (`cloud_then`).
+    prev_time: f32,
 }
 
 impl VolumetricClouds {
@@ -575,6 +658,7 @@ impl VolumetricClouds {
             prev_view_proj: [[0.0; 4]; 4],
             history_valid: false,
             frame: 0,
+            prev_time: 0.0,
         }
     }
 
@@ -584,15 +668,21 @@ impl VolumetricClouds {
     }
 }
 
-/// Desktop only, as the lit fog.
+/// Every platform with a GPU that computes: phones, the TV and the web at `Quality::Low`.
 fn platform_supported() -> bool {
-    cfg!(not(any(
-        target_arch = "wasm32",
-        target_os = "android",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "watchos"
-    )))
+    cfg!(not(target_os = "watchos"))
+}
+
+/// The Bayer order's offset of turn `k` in a block of side 2^`bits` (the shader's `turn_offset`).
+#[cfg(test)]
+fn bayer_offset(k: u32, bits: u32) -> (u32, u32) {
+    let r = k.reverse_bits() >> (32 - 2 * bits);
+    let (mut a, mut y) = (0, 0);
+    for i in 0..bits {
+        a |= ((r >> (2 * i)) & 1) << i;
+        y |= ((r >> (2 * i + 1)) & 1) << i;
+    }
+    (a ^ y, y)
 }
 
 // --- the noise volume ---------------------------------------------------------
@@ -1207,6 +1297,17 @@ impl Renderer {
         deck
     }
 
+    /// How much work the clouds do a frame (`Quality`): 0 low (phones, the TV, the web by
+    /// default), 1 high (the desktop's default). Anything else: the device's own.
+    pub fn set_volumetric_cloud_quality(&mut self, quality: u32) {
+        self.volumetric_clouds.settings.quality = match quality {
+            0 => Quality::Low,
+            1 => Quality::High,
+            _ => Quality::for_device(),
+        };
+        self.volumetric_clouds.history_valid = false;
+    }
+
     /// The slab's bottom and top this frame, metres.
     fn cloud_slab(&self) -> (f32, f32) {
         let s = &self.volumetric_clouds.settings;
@@ -1240,7 +1341,8 @@ impl Renderer {
             self.volumetric_clouds.gpu = Some(Gpu::new(&self.device, &self.queue));
         }
         let (rw, rh) = self.render_extent();
-        let size = (rw.div_ceil(2).max(1), rh.div_ceil(2).max(1));
+        let (divisor, block_bits, step_share, sun_steps) = s.quality.plan();
+        let size = (rw.div_ceil(divisor).max(1), rh.div_ceil(divisor).max(1));
         let view = self.current_view_matrix;
         let proj = self.current_proj_matrix_unjittered;
         let inv_view = rigid_inverse(&view);
@@ -1260,6 +1362,12 @@ impl Renderer {
         };
         let thickness = (top - base).max(1.0);
         let clouds = &mut self.volumetric_clouds;
+        let prev_time = if clouds.history_valid {
+            clouds.prev_time
+        } else {
+            lu.wind[3]
+        };
+        clouds.prev_time = lu.wind[3];
         let history_ok = clouds.history_valid
             && clouds
                 .gpu
@@ -1284,7 +1392,8 @@ impl Renderer {
                 0.35,
             ],
             deck: self.cloud_params,
-            wind: [lu.wind[0], lu.wind[1], 0.0, lu.wind[3]],
+            // z: last frame's time, for the deck's drift since then (cloud_then)
+            wind: [lu.wind[0], lu.wind[1], prev_time, lu.wind[3]],
             sun_dir: [
                 sun_dir[0],
                 sun_dir[1],
@@ -1321,6 +1430,7 @@ impl Renderer {
                 lu.camera_pos[3] * s.ambient_strength,
                 0.0,
             ],
+            tier: [block_bits as f32, step_share, sun_steps, divisor as f32],
         };
         clouds.prev_view_proj = super::util::mat4_multiply(proj, view);
         clouds.history_valid = true;
@@ -1361,9 +1471,10 @@ impl Renderer {
             });
             pass.set_bind_group(0, bg, &[]);
             pass.set_pipeline(&gpu.march);
-            // With history one pixel in each 4x4 block; without, all.
+            // With history one pixel in each block (4x4 or 8x8); without, all.
+            let block = 1u32 << block_bits;
             let (w, h) = if history_ok {
-                (size.0.div_ceil(4), size.1.div_ceil(4))
+                (size.0.div_ceil(block), size.1.div_ceil(block))
             } else {
                 size
             };
@@ -1408,8 +1519,47 @@ mod tests {
 
     #[test]
     fn params_match_the_wgsl_layout() {
-        // 3 mat4 + 10 vec4.
-        assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 10 * 16);
+        // 3 mat4 + 11 vec4.
+        assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 11 * 16);
+    }
+
+    #[test]
+    fn the_turn_order_is_the_bayer_matrix_and_visits_every_pixel() {
+        let table = [
+            (0, 0),
+            (2, 2),
+            (2, 0),
+            (0, 2),
+            (1, 1),
+            (3, 3),
+            (3, 1),
+            (1, 3),
+            (1, 0),
+            (3, 2),
+            (3, 0),
+            (1, 2),
+            (0, 1),
+            (2, 3),
+            (2, 1),
+            (0, 3),
+        ];
+        for (k, want) in table.iter().enumerate() {
+            assert_eq!(bayer_offset(k as u32, 2), *want, "turn {k}");
+        }
+        for bits in [2, 3] {
+            let side = 1u32 << bits;
+            let mut seen = std::collections::HashSet::new();
+            for k in 0..side * side {
+                let (x, y) = bayer_offset(k, bits);
+                assert!(x < side && y < side);
+                seen.insert((x, y));
+            }
+            assert_eq!(
+                seen.len() as u32,
+                side * side,
+                "{side}x{side} misses pixels"
+            );
+        }
     }
 
     #[test]

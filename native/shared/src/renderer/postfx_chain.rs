@@ -356,6 +356,10 @@ impl Renderer {
 }
 
 #[cfg(test)]
+#[path = "dof_tests.rs"]
+mod dof_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         bloom_mip_extent, bloom_threshold, exposure_update_rate, reactive_taa_cache_key,
@@ -1081,11 +1085,10 @@ impl Renderer {
             }
         }
 
-        // ============================================================
-        // DoF pass: variable-radius Poisson disc blur driven by CoC
-        // Reads TAA output / upscale_rt / hdr_rt + depth → dof_rt
-        // ============================================================
-        let pre_dof_source = self.resolved_postfx_source(taa_dst_idx, PostFxSource::Hdr);
+        // Keep the composite's bloom and fog when neither TAA nor upscaling runs.
+        let pre_dof_source = self.resolved_postfx_source(taa_dst_idx, PostFxSource::Composed);
+        #[cfg(test)]
+        let pre_dof_source = dof_tests::REFERENCE_SOURCE.take().unwrap_or(pre_dof_source);
 
         if self.dof_enabled && self.dof_aperture > 0.0 {
             let proj = self.current_proj_matrix;
@@ -1381,7 +1384,7 @@ impl Renderer {
 
     /// The view the composite pass reads: the output of the LAST enabled
     /// stage in chain order CAS > SSS > motion blur > DoF > TAA >
-    /// upscale > raw HDR. Must mirror the `pre_*_view` cascade in
+    /// upscale > composed scene. Must mirror the `pre_*_view` cascade in
     /// record_postfx_tail.
     pub(super) fn composite_source(&self) -> CompositeSource {
         if self.cas_strength > 0.0 {

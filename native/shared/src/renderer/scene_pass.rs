@@ -86,6 +86,18 @@ pub(super) fn depth_prepass_draws_default() -> bool {
 }
 
 impl Renderer {
+    /// Whether a static cached draw was made with a dissolve (`set_immediate_dissolve`): its
+    /// uniforms' misc.x. (A skinned draw's misc.x is its joint offset; those fade by `fading`.)
+    fn static_dissolve(&self, cmd: &CachedModelDraw) -> bool {
+        if cmd.skinned {
+            return false;
+        }
+        let at = cmd.uniform_slot * MODEL_UNIFORM_STRIDE;
+        self.model_uniform_scratch
+            .get(at..at + std::mem::size_of::<Uniforms3D>())
+            .is_some_and(|b| bytemuck::pod_read_unaligned::<Uniforms3D>(b).misc[0] != 0.0)
+    }
+
     pub(super) fn record_hdr_scene_pass(
         &mut self,
         encoder: &mut gpu::CommandEncoder,
@@ -266,8 +278,13 @@ impl Renderer {
                         if let Some(Some(meshes)) = self.model_gpu_cache.get(&cmd.cache_handle) {
                             if cmd.mesh_idx < meshes.len() {
                                 let mesh = &meshes[cmd.mesh_idx];
+                                // (a static draw with a dissolve: its depth takes the
+                                // dither its colour does, through the stage that can
+                                // discard; solid, it cut the pixels the main pass
+                                // dithers out into holes, and a cross-fade popped)
                                 let cutout = mesh.alpha_mode != MaterialAlphaMode::Opaque
-                                    || mesh.shadow_cutout_bg.is_some();
+                                    || mesh.shadow_cutout_bg.is_some()
+                                    || self.static_dissolve(cmd);
                                 if cutout != cutout_round {
                                     continue;
                                 }
@@ -1311,11 +1328,6 @@ impl Renderer {
             profiler.begin("translucent_pass");
             let (swap_w, swap_h) = self.pipeline_size();
             self.transient_pool.begin_frame(swap_w, swap_h);
-
-            // Phase 7 — run the impulse decay + splat compute BEFORE
-            // we build scene_inputs so the front view reflects this
-            // frame's submissions.
-            self.impulse_field.update(&self.queue, &mut *encoder);
 
             // Does any queued translucent material need the scene
             // colour snapshot?

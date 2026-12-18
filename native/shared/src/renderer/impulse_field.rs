@@ -1,39 +1,14 @@
-//! Phase 7 — world-space impulse field.
-//!
-//! A small R32Float texture covering the playable world as a top-down
-//! XZ projection. Games call `submit_splat(x, z, radius, strength)` on
-//! events of interest (player enters water, explosion lands, footstep
-//! on mud), and a per-frame compute pass decays the previous frame's
-//! value and adds the new splats. Materials in the translucent pass
-//! sample it from `@group(4) @binding(4)` for ripples, decals, snow,
-//! wet spots — whatever decays-over-time, localised-in-world
-//! phenomenon the material wants to express.
-//!
-//! Texture is ping-ponged to avoid a read/write alias on a single
-//! storage resource; read side is a plain sampled `texture_2d<f32>`
-//! so games don't need the read_write storage feature flag.
-//!
-//! World footprint is a hardcoded 128 m square centred on origin at
-//! 256×256 texels = 0.5 m/texel for now. A later phase can replace
-//! that with a per-game descriptor.
+//! Both texture views stay bound. Copying history lets every pass use the same groups.
 use super::lazy_pipeline::LazyComputePipeline;
 use crate::gpu;
 use crate::renderer::shader_include::ShaderSource;
 use crate::renderer::shader_library::library;
 
-/// Max splats accumulated in a single frame. Extra submissions are
-/// dropped silently — games should batch their own impulses.
-pub const MAX_SPLATS_PER_FRAME: usize = 16;
-
-/// Pixel side of the impulse texture. Power-of-two, workgroup-divisible.
+pub const MAX_SPLATS_PER_FRAME: usize = 48;
 pub const IMPULSE_SIZE: u32 = 256;
-
-/// Default world footprint — a centred square. Half-extent in metres.
 pub const IMPULSE_WORLD_HALF_EXTENT: f32 = 64.0;
-
-/// Per-frame decay multiplier. A splat with strength 1.0 fades to
-/// ~2% after 120 frames @ 60 fps (two seconds) — matches the RFC's
-/// acceptance criterion.
+const DEFAULT_DECAY_SECONDS: f32 = 2.0;
+/// Legacy 60 Hz value for callers comparing the two curves.
 pub const IMPULSE_DECAY_PER_FRAME: f32 = 0.968;
 
 #[repr(C)]
@@ -50,33 +25,36 @@ struct InfoUniforms {
     world_min: [f32; 2],  // meters
     world_size: [f32; 2], // meters
     decay: f32,
-    _pad0: f32,
     splat_count: u32,
-    _pad1: u32,
+    shift: [i32; 2],
     splats: [SplatData; MAX_SPLATS_PER_FRAME],
 }
 
 pub struct ImpulseField {
     pipeline: LazyComputePipeline,
-    a_to_b: gpu::BindGroup,
-    b_to_a: gpu::BindGroup,
+    group: gpu::BindGroup,
     info_buf: gpu::FrameBuffer<InfoUniforms>,
-    /// Backing textures for view_a/view_b — kept alive so the views
-    /// don't dangle. Sampling and binding go through the views; these
-    /// fields are write-only handles.
-    _tex_a: gpu::Texture,
-    _tex_b: gpu::Texture,
-    view_a: gpu::TextureView,
-    view_b: gpu::TextureView,
+    current: gpu::Texture,
+    previous: gpu::Texture,
+    pub(super) views: [gpu::TextureView; 2],
     sampler: gpu::Sampler,
-    /// When true, view_a is the "front" that scene_inputs reads and
-    /// the next compute pass reads-from. After dispatch we swap.
-    front_is_a: bool,
+    size: u32,
+    extent: f32,
+    pub(super) follow: bool,
+    decay_seconds: f32,
+    initialized: bool,
+    pub(super) rect: [f32; 4],
+    pub(super) prev_rect: [f32; 4],
+    last_rect: [f32; 4],
     splats: Vec<SplatData>,
 }
 
 impl ImpulseField {
     pub fn new(device: &gpu::Device) -> Self {
+        Self::with_size(device, IMPULSE_SIZE, IMPULSE_WORLD_HALF_EXTENT * 2.0)
+    }
+
+    fn with_size(device: &gpu::Device, size: u32, extent: f32) -> Self {
         let bg_layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
             label: Some("impulse_field_bg_layout"),
             entries: &[
@@ -148,8 +126,8 @@ impl ImpulseField {
             let tex = device.create_texture(&gpu::TextureDescriptor {
                 label: Some(label),
                 size: gpu::Extent3d {
-                    width: IMPULSE_SIZE,
-                    height: IMPULSE_SIZE,
+                    width: size,
+                    height: size,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -158,14 +136,15 @@ impl ImpulseField {
                 format: gpu::TextureFormat::R32Float,
                 usage: gpu::TextureUsages::TEXTURE_BINDING
                     | gpu::TextureUsages::STORAGE_BINDING
-                    | gpu::TextureUsages::COPY_SRC,
+                    | gpu::TextureUsages::COPY_SRC
+                    | gpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             let view = tex.create_view(&Default::default());
             (tex, view)
         };
-        let (tex_a, view_a) = make_tex("impulse_field_a");
-        let (tex_b, view_b) = make_tex("impulse_field_b");
+        let (current, cur) = make_tex("impulse_current");
+        let (previous, prev) = make_tex("impulse_previous");
 
         let sampler = device.create_sampler(&gpu::SamplerDescriptor {
             label: Some("impulse_field_sampler"),
@@ -197,28 +176,36 @@ impl ImpulseField {
                 ],
             })
         };
-        let a_to_b = make_bg(&view_a, &view_b);
-        let b_to_a = make_bg(&view_b, &view_a);
-
+        let group = make_bg(&prev, &cur);
+        let rect = [-extent * 0.5, -extent * 0.5, extent.recip(), extent.recip()];
         Self {
             pipeline,
-            a_to_b,
-            b_to_a,
+            group,
             info_buf,
-            _tex_a: tex_a,
-            _tex_b: tex_b,
-            view_a,
-            view_b,
+            current,
+            previous,
+            views: [cur, prev],
             sampler,
-            front_is_a: true,
+            size,
+            extent,
+            follow: false,
+            decay_seconds: DEFAULT_DECAY_SECONDS,
+            initialized: false,
+            rect,
+            prev_rect: rect,
+            last_rect: rect,
             splats: Vec::with_capacity(MAX_SPLATS_PER_FRAME),
         }
     }
 
-    /// Gameplay API — queue a splat at world xz with given radius (m)
-    /// and peak strength. Silently drops overflow.
     pub fn submit_splat(&mut self, world_x: f32, world_z: f32, radius: f32, strength: f32) {
         if self.splats.len() >= MAX_SPLATS_PER_FRAME {
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| {
+                log::warn!(
+                    "Impulse field dropped splats beyond {MAX_SPLATS_PER_FRAME} in one frame"
+                )
+            });
             return;
         }
         self.splats.push(SplatData {
@@ -228,65 +215,86 @@ impl ImpulseField {
         });
     }
 
-    /// Run the decay + splat compute pass. Caller encodes just before
-    /// the translucent pass so scene_inputs sees the latest field.
-    /// After this, `front_view()` returns the view containing the new
-    /// field and `update_scene_inputs` should bind it at group 4
-    /// binding 4.
-    pub fn update(&mut self, queue: &gpu::Queue, encoder: &mut gpu::CommandEncoder) {
-        // Ping-pong: read from the CURRENT front (last frame's output),
-        // write into the other side, then flip `front_is_a`.
-        let bg = if self.front_is_a {
-            &self.a_to_b
-        } else {
-            &self.b_to_a
-        };
-
-        // Build info UBO from the queued splats.
-        let mut info = InfoUniforms {
-            world_min: [-IMPULSE_WORLD_HALF_EXTENT, -IMPULSE_WORLD_HALF_EXTENT],
-            world_size: [
-                IMPULSE_WORLD_HALF_EXTENT * 2.0,
-                IMPULSE_WORLD_HALF_EXTENT * 2.0,
-            ],
-            decay: IMPULSE_DECAY_PER_FRAME,
-            _pad0: 0.0,
-            splat_count: self.splats.len() as u32,
-            _pad1: 0,
-            splats: [SplatData {
-                pos: [0.0; 2],
-                radius: 0.0,
-                strength: 0.0,
-            }; MAX_SPLATS_PER_FRAME],
-        };
-        for (i, s) in self.splats.iter().enumerate() {
-            info.splats[i] = *s;
+    // A skipped frame must not advance the transform of the last completed texture.
+    pub(super) fn prepare(&mut self, eye: [f32; 3]) {
+        self.prev_rect = self.last_rect;
+        let step = self.extent / self.size as f32;
+        for (i, x) in [eye[0], eye[2]].into_iter().enumerate() {
+            let center = if self.follow {
+                (x / step).round() * step
+            } else {
+                0.0
+            };
+            self.rect[i] = center - self.extent * 0.5;
         }
-        self.info_buf.write(queue, &info);
-        self.splats.clear();
-
-        {
-            let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
-                label: Some("impulse_field_pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, bg, &[]);
-            let groups = IMPULSE_SIZE / 8;
-            pass.dispatch_workgroups(groups, groups, 1);
-        }
-
-        self.front_is_a = !self.front_is_a;
     }
 
-    /// The view containing the latest impulse field — what materials
-    /// should sample. Available AFTER `update` ran this frame.
-    pub fn front_view(&self) -> &gpu::TextureView {
-        if self.front_is_a {
-            &self.view_a
+    pub fn update(&mut self, queue: &gpu::Queue, encoder: &mut gpu::CommandEncoder) {
+        self.advance(queue, encoder, 1.0 / 60.0, None);
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        dt: f32,
+        timestamps: Option<gpu::ComputePassTimestampWrites<'_>>,
+    ) {
+        let size = self.current.size();
+        let previous = self.previous.as_image_copy();
+        if self.initialized {
+            encoder.copy_texture_to_texture(self.current.as_image_copy(), previous, size);
         } else {
-            &self.view_b
+            // Native heaps can contain old pixels on the first frame.
+            queue.write_texture(
+                previous,
+                &vec![0; (self.size * self.size * 4) as usize],
+                gpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.size * 4),
+                    rows_per_image: Some(self.size),
+                },
+                size,
+            );
+            self.initialized = true;
         }
+        let n = self.size as f32;
+        let mut info = InfoUniforms {
+            world_min: [self.rect[0], self.rect[1]],
+            world_size: [self.extent; 2],
+            decay: 0.02f32.powf(dt.clamp(0.0, 0.25) / self.decay_seconds),
+            splat_count: self.splats.len() as u32,
+            shift: std::array::from_fn(|i| {
+                ((self.rect[i] - self.prev_rect[i]) * n / self.extent)
+                    .round()
+                    .clamp(-n, n) as i32
+            }),
+            splats: bytemuck::Zeroable::zeroed(),
+        };
+        info.splats[..self.splats.len()].copy_from_slice(&self.splats);
+        self.info_buf.write(queue, &info);
+        self.splats.clear();
+        self.last_rect = self.rect;
+        self.dispatch(encoder, timestamps);
+    }
+
+    fn dispatch(
+        &self,
+        encoder: &mut gpu::CommandEncoder,
+        timestamps: Option<gpu::ComputePassTimestampWrites<'_>>,
+    ) {
+        let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
+            label: Some("impulse_field_pass"),
+            timestamp_writes: timestamps,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+        let groups = self.size / 8;
+        pass.dispatch_workgroups(groups, groups, 1);
+    }
+
+    pub fn front_view(&self) -> &gpu::TextureView {
+        &self.views[0]
     }
 
     pub fn sampler(&self) -> &gpu::Sampler {
@@ -294,33 +302,60 @@ impl ImpulseField {
     }
 }
 
-// =====================================================================
-// Tests
-// =====================================================================
+impl super::Renderer {
+    pub fn set_impulse_decay_seconds(&mut self, seconds: f32) -> bool {
+        if !seconds.is_finite() || seconds <= 0.0 {
+            return false;
+        }
+        self.impulse_field.decay_seconds = seconds;
+        true
+    }
+
+    pub fn set_impulse_field(&mut self, extent: f32, texels: f64, follow: bool) -> bool {
+        let size = texels as u32;
+        if !extent.is_finite()
+            || extent <= 0.0
+            || !extent.recip().is_finite()
+            || size as f64 != texels
+            || !size.is_power_of_two()
+            || !(128..=1024).contains(&size)
+        {
+            return false;
+        }
+        let field = &mut self.impulse_field;
+        if size != field.size || extent != field.extent {
+            let mut next = ImpulseField::with_size(&self.device, size, extent);
+            next.decay_seconds = field.decay_seconds;
+            next.splats = std::mem::take(&mut field.splats);
+            *field = next;
+            self.material_system.set_impulse_views(&self.device, field);
+            self.material_per_view_bg_live = false;
+            self.planar_probe_view_bgs.fill_with(|| None);
+        }
+        field.follow = follow;
+        true
+    }
+}
+
+#[cfg(test)]
+#[path = "impulse_frame_bench.rs"]
+mod frame_bench;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Headless wgpu device for tests. Mirrors the helper in
-    /// `transient.rs` — falls back to a low-power adapter and returns
-    /// `None` when no adapter is available so CI runners without a GPU
-    /// skip the test instead of failing.
-    ///
-    /// The impulse field uses a `R32Float` storage texture (writeOnly).
-    /// `downlevel_defaults` does **not** allow R32Float storage, so we
-    /// request the explicit `Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`
-    /// upgrade. If the adapter doesn't expose it, return `None` — the
-    /// test then skips gracefully (matches the "skipped on adapters
-    /// without storage textures" doc-comment contract).
+    // R32Float storage writes are core. Only the benchmark needs timestamps.
     fn try_create_device() -> Option<(gpu::Device, gpu::Queue)> {
         crate::test_device::found(
             "impulse_field.rs: no device from try_create_device",
-            try_create_device_or_none(),
+            try_create_device_or_none(gpu::Limits::downlevel_defaults()),
         )
     }
 
-    fn try_create_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
+    fn try_create_device_or_none(
+        required_limits: gpu::Limits,
+    ) -> Option<(gpu::Device, gpu::Queue)> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::all(),
             ..crate::gpu_env::descriptor()
@@ -328,19 +363,15 @@ mod tests {
         let adapter = pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions {
             power_preference: gpu::PowerPreference::LowPower,
             compatible_surface: None,
-            force_fallback_adapter: true,
+            force_fallback_adapter: false,
         }))
         .ok()?;
-        // Only proceed if the adapter advertises R32Float storage support.
-        let needed = gpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        eprintln!("impulse GPU: {}", adapter.get_info().name);
         let supported = adapter.features();
-        if !supported.contains(needed) {
-            return None;
-        }
         let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some("impulse-test-device"),
-            required_features: needed,
-            required_limits: gpu::Limits::downlevel_defaults(),
+            required_features: supported & gpu::Features::TIMESTAMP_QUERY,
+            required_limits,
             ..Default::default()
         }))
         .ok()?;
@@ -363,12 +394,7 @@ mod tests {
             usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        // Pull the actual texture handle that backs `front_view`.
-        let front_tex = if field.front_is_a {
-            &field._tex_a
-        } else {
-            &field._tex_b
-        };
+        let front_tex = &field.current;
         let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
             label: Some("impulse_test_readback"),
         });
@@ -515,22 +541,182 @@ mod tests {
         }
     }
 
-    /// EN-006 — guard: `submit_splat` silently drops when the
-    /// per-frame queue is full. Pure CPU; runs everywhere.
     #[test]
-    fn submit_splat_caps_at_max_per_frame() {
-        // Construct only the CPU-side state we need to assert on.
-        // Avoid `ImpulseField::new` here so this runs without a GPU.
-        let mut splats: Vec<SplatData> = Vec::with_capacity(MAX_SPLATS_PER_FRAME);
-        for _ in 0..(MAX_SPLATS_PER_FRAME + 5) {
-            if splats.len() < MAX_SPLATS_PER_FRAME {
-                splats.push(SplatData {
-                    pos: [0.0, 0.0],
-                    radius: 1.0,
-                    strength: 1.0,
-                });
+    fn decay_is_in_seconds_and_stalls_are_capped() {
+        let Some((device, queue)) = try_create_device() else {
+            return;
+        };
+        for fps in [30, 60, 144] {
+            let mut field = ImpulseField::new(&device);
+            field.submit_splat(0.25, 0.25, 0.5, 1.0);
+            let dt = 1.0 / fps as f32;
+            for _ in 0..=2 * fps {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                field.advance(&queue, &mut encoder, dt, None);
+                queue.submit([encoder.finish()]);
+            }
+            let center = 128 * 256 + 128;
+            let value = read_front_texture(&device, &queue, &field)[center];
+            let one_frame = 0.02f32.powf(dt / 2.0);
+            assert!(
+                (0.02 * one_frame..=0.02 / one_frame).contains(&value),
+                "{fps} fps: {value}"
+            );
+            field.decay_seconds = 0.25;
+            let mut encoder = device.create_command_encoder(&Default::default());
+            field.advance(&queue, &mut encoder, 2.0, None);
+            queue.submit([encoder.finish()]);
+            let clamped = read_front_texture(&device, &queue, &field)[center];
+            assert!((clamped / value - 0.02).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    #[ignore = "GPU timestamp benchmark"]
+    fn impulse_gpu_time() {
+        let Some((device, queue)) = try_create_device() else {
+            return;
+        };
+        if !device.features().contains(gpu::Features::TIMESTAMP_QUERY) {
+            eprintln!("skipped: adapter has no GPU timestamps");
+            return;
+        }
+        // Keep the GPU busy and read the timestamps only after the last frame.
+        const FRAMES: usize = 65;
+        const WARMUP: usize = 8;
+        const QUERIES: u32 = 2 * (WARMUP + FRAMES) as u32;
+        let queries = device.create_query_set(&gpu::QuerySetDescriptor {
+            label: None,
+            ty: gpu::QueryType::Timestamp,
+            count: QUERIES,
+        });
+        let bytes = u64::from(QUERIES) * 8;
+        let buffer = |usage| {
+            device.create_buffer(&gpu::BufferDescriptor {
+                label: None,
+                size: bytes,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let resolve = buffer(gpu::BufferUsages::QUERY_RESOLVE | gpu::BufferUsages::COPY_SRC);
+        let readback = buffer(gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ);
+        let median_us = |mut ticks: Vec<u64>| {
+            ticks.sort_unstable();
+            let median = ticks[FRAMES / 2];
+            assert!(median > 0, "missing GPU timestamps");
+            median as f64 * queue.get_timestamp_period() as f64 / 1000.0
+        };
+        eprintln!("GPU medians in µs/frame over {FRAMES} frames");
+        for size in [256, 512] {
+            let mut field = ImpulseField::with_size(&device, size, 128.0);
+            for (count, copies) in [(0, 1), (MAX_SPLATS_PER_FRAME, 1), (0, 33)] {
+                for i in 0..count {
+                    field.submit_splat(
+                        (i % 8) as f32 * 16.0 - 56.0,
+                        (i / 8) as f32 * 20.0 - 50.0,
+                        2.0,
+                        1.0,
+                    );
+                }
+                let mut encoder = device.create_command_encoder(&Default::default());
+                // Reuse the same splats and decay for every frame in the batch.
+                field.update(&queue, &mut encoder);
+                for frame in 0..WARMUP + FRAMES {
+                    // The copy has no timestamp slots. Its producer and consumer bracket it.
+                    // A longer chain amortizes the cost of switching passes.
+                    for i in 0..copies {
+                        let (src, dst) = if i % 2 == 0 {
+                            (&field.current, &field.previous)
+                        } else {
+                            (&field.previous, &field.current)
+                        };
+                        encoder.copy_texture_to_texture(
+                            src.as_image_copy(),
+                            dst.as_image_copy(),
+                            src.size(),
+                        );
+                    }
+                    field.dispatch(
+                        &mut encoder,
+                        Some(gpu::ComputePassTimestampWrites {
+                            query_set: &queries,
+                            beginning_of_pass_write_index: Some(2 * frame as u32),
+                            end_of_pass_write_index: Some(2 * frame as u32 + 1),
+                        }),
+                    );
+                }
+                encoder.resolve_query_set(&queries, 0..QUERIES, &resolve, 0);
+                encoder.copy_buffer_to_buffer(&resolve, 0, &readback, 0, bytes);
+                queue.submit([encoder.finish()]);
+                let slice = readback.slice(..);
+                slice.map_async(gpu::MapMode::Read, |r| r.unwrap());
+                let _ = device.poll(gpu::PollType::wait_indefinitely());
+                let data = slice.get_mapped_range();
+                let ticks: &[u64] = bytemuck::cast_slice(&data);
+                let mut compute = Vec::new();
+                let mut history = Vec::new();
+                for frame in WARMUP..WARMUP + FRAMES {
+                    let i = frame * 2;
+                    compute.push(ticks[i + 1].saturating_sub(ticks[i]));
+                    history.push(ticks[i].saturating_sub(ticks[i - 1]));
+                }
+                drop(data);
+                readback.unmap();
+                if copies == 1 {
+                    eprintln!(
+                        "{size}², {count} splats, compute {:.2}, history copy with sync {:.2}",
+                        median_us(compute),
+                        median_us(history)
+                    );
+                } else {
+                    eprintln!(
+                        "{size}², history copy {:.2} ({copies} chained copies, amortized)",
+                        median_us(history) / copies as f64
+                    );
+                }
             }
         }
-        assert_eq!(splats.len(), MAX_SPLATS_PER_FRAME);
+    }
+
+    #[test]
+    #[ignore = "whole-frame GPU timestamp benchmark"]
+    fn impulse_grass_frame_gpu_time() {
+        let mut limits = gpu::Limits::downlevel_defaults();
+        limits.max_bind_groups = 5;
+        limits.max_uniform_buffer_binding_size = 64 << 10;
+        let Some((device, queue)) = crate::test_device::found(
+            "impulse grass benchmark: no device",
+            try_create_device_or_none(limits),
+        ) else {
+            return;
+        };
+        if !device.features().contains(gpu::Features::TIMESTAMP_QUERY) {
+            eprintln!("skipped: adapter has no GPU timestamps");
+            return;
+        }
+        frame_bench::time_grass_frames(&device, &queue);
+    }
+
+    #[test]
+    fn impulse_accepts_48_splats_then_drops_overflow() {
+        let Some((device, queue)) = try_create_device() else {
+            return;
+        };
+        let mut field = ImpulseField::new(&device);
+        for _ in 0..47 {
+            field.submit_splat(0.25, 0.25, 1.0, 0.1);
+        }
+        field.submit_splat(2.25, 0.25, 1.0, 0.5);
+        field.submit_splat(4.25, 0.25, 1.0, 1.0);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        field.update(&queue, &mut encoder);
+        queue.submit([encoder.finish()]);
+        let pixels = read_front_texture(&device, &queue, &field);
+        let center = 128 * 256 + 128;
+        assert_eq!(pixels[center], 1.);
+        assert_eq!(pixels[center + 4], 0.5);
+        assert_eq!(pixels[center + 8], 0.);
+        assert!(field.splats.is_empty());
     }
 }

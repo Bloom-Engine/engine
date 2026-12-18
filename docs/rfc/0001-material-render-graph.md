@@ -161,13 +161,15 @@ struct PerView {
   sun_color:     vec4<f32>,    // rgb + 0
 
   dir_light_count:   vec4<f32>, // x = count, yzw unused
-  dir_lights:        array<DirLight,  4>,
+  dir_lights:        array<DirLight,  8>,
   point_light_count: vec4<f32>,
-  point_lights:     array<PointLight, 16>,
+  point_lights:     array<PointLight, 256>,
 
   shadow_splits:    vec4<f32>,
   shadow_view:      mat4x4<f32>,
   shadow_cascades:  array<mat4x4<f32>, 3>,
+  impulse_rect:      vec4<f32>,
+  impulse_prev_rect: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> view: PerView;
@@ -180,6 +182,9 @@ struct PerView {
 @group(1) @binding(7) var shadow_tex_1:    texture_depth_2d;
 @group(1) @binding(8) var shadow_tex_2:    texture_depth_2d;
 @group(1) @binding(9) var shadow_samp:     sampler_comparison;
+// ABI 4, reads_impulse only
+@group(1) @binding(10) var impulse_tex: texture_2d<f32>;
+@group(1) @binding(11) var impulse_prev_tex: texture_2d<f32>;
 ```
 
 This is essentially the current `LightingUniforms` + env + shadow bindings
@@ -469,6 +474,7 @@ JSON or programmatic, loaded alongside a `.wgsl` file:
   "shader": "materials/water.wgsl",
   "bucket": "refractive",
   "reads_scene": true,
+  "reads_impulse": false,
   "writes_profile": "translucent",
   "parameters": {
     "flow_dir":     [1.0, 0.0],
@@ -719,21 +725,25 @@ on-screen water visibly switched colour without a crash.
 
 ### Phase 7 — Impulse texture ✅
 
-- [x] `R32Float` 256×256 world-space texture (ping-pong pair) in
-      `renderer::impulse_field::ImpulseField`, persistent across
-      frames rather than transient — splats need to decay for ~2 s,
-      which straddles multiple frames.
-- [x] `splat_impulse(world_pos, radius, strength)` gameplay API via
-      `bloom_splat_impulse` FFI / `splatImpulse()` TS helper.
-- [x] Decay + splat combined in one compute pass
-      (`impulse_field.wgsl`, 8×8 workgroup): reads previous field,
-      multiplies by per-frame decay (~0.968 for a 2 s half-life at
-      60 fps), then adds every queued splat with quadratic falloff.
-- [x] Bound at `@group(4) @binding(4)` in scene_inputs whenever a
-      translucent material declares `reads_scene` — the scene_inputs
-      layout switched binding 4 to `Float { filterable: false }` and
-      binding 5 to `NonFiltering` sampler (R32Float is non-filterable
-      without a feature flag).
+ABI 4 adds `reads_impulse` for opaque and cutout materials, including instanced draws.
+Group 1 bindings 10 and 11 are non-filterable R32Float textures visible in both stages.
+The rectangles at the end of `PerView` store minimum XZ and reciprocal sizes. Each
+texture has its own rectangle so a motion vector can sample the previous frame at the
+previous world position. See [Impulse field](../impulse-field.md) for the API and helpers.
+
+The full fragment layout has six view textures, nine material textures and four scene
+inputs. Folding the latter into group 0 on web and Android still costs four. Adding two
+would raise 19 to 21, before optional local (+1) and virtual (+2) shadows. Field readers
+use just the frame UBO, five PBR maps, material uniforms and the view textures including
+both fields. This costs two vertex and 13–16 fragment textures. Their VSM textures move
+to 15 and 16. The scene-reading layout and its `impulse_tex` and `impulse_samp` names
+stay unchanged.
+
+Before shadows, probes and depth, the renderer copies current to previous and computes
+the new field in place from that copy. The initial history is zero. Camera following
+scrolls by whole texels and clears the exposed area. Each frame decays by
+`0.02 ^ (min(dt, 0.25) / decaySeconds)`, adds up to 48 quadratic splats and caps the
+result at one. Defaults are 2 seconds and 256² texels covering 128 m centred on the origin.
 
 **Acceptance:** ✅ shooter water shader samples `impulse_tex` via
 `textureLoad`; walking across the river submits a splat per frame
@@ -815,9 +825,7 @@ closed-out before the relevant phase begins.
    `run`. Closures are simpler for migration; trait objects are easier to
    unit-test. Lean: closures now, trait refactor deferred.
 
-4. **Impulse texture coordinate system.** World XZ projected top-down (good
-   for water / snow / mud), or per-material UV (good for walls)? Lean:
-   world XZ for the first version; wall decals are a later RFC.
+4. **Impulse texture coordinate system.** Resolved in ABI 4. The field uses world XZ.
 
 5. **Material JSON vs TOML vs pure Rust registration.** JSON is the least
    friction for game authors; Rust registration is zero-runtime-cost and
