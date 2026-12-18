@@ -472,6 +472,7 @@ struct PtDynWindow {
     /// Its palette in `pt_dyn_still` (start, length), and whether it is morphed.
     pose: (u32, u32),
     morphed: bool,
+    cor: bool,
 }
 
 /// PT-6 — one skinned mesh drawn this frame, registered by
@@ -492,6 +493,7 @@ pub(crate) struct PtDynamicDraw {
     /// Its palette in `pt_dyn_still` (start, length), and whether it is morphed.
     pose: (u32, u32),
     morphed: bool,
+    cor: bool,
 }
 
 struct CachedModelDraw {
@@ -9901,6 +9903,7 @@ impl Renderer {
                 fresh: pool_win.is_some_and(|w| w.1),
                 pose: d.pose,
                 morphed: d.morphed,
+                cor: d.cor,
             });
         }
         let geometry_uploaded = if reuse_dyn_geometry {
@@ -13731,6 +13734,12 @@ impl Renderer {
         let mut shared_static_geometry = std::collections::HashMap::new();
         let flagged = is_skinned
             && (self.has_centers(handle_bits) || meshes.iter().any(|m| m.vertices.cor.is_some()));
+        if flagged {
+            self.skin_lod
+                .models
+                .entry(handle_bits)
+                .or_insert_with(|| std::sync::Arc::new(skin_lod::CachedLod::cor_only(meshes)));
+        }
         meshes
             .iter()
             .enumerate()

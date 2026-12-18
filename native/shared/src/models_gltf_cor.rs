@@ -11,7 +11,7 @@ thread_local! {
     pub(super) static FALLBACKS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
 }
 
-fn level_count(skin: &gltf::Skin<'_>, all: bool) -> usize {
+fn settings(skin: &gltf::Skin<'_>, all: bool) -> (usize, Option<f32>) {
     let extras = skin
         .extras()
         .as_ref()
@@ -28,9 +28,9 @@ fn level_count(skin: &gltf::Skin<'_>, all: bool) -> usize {
                 skin.index()
             );
         }
-        return 0;
+        return (0, None);
     }
-    match extras.get("bloomCenterOfRotationLevels") {
+    let count = match extras.get("bloomCenterOfRotationLevels") {
         None => 1,
         Some(value) => match value.as_u64() {
             Some(n) if n > 0 => usize::try_from(n).unwrap_or(usize::MAX),
@@ -42,7 +42,12 @@ fn level_count(skin: &gltf::Skin<'_>, all: bool) -> usize {
                 1
             }
         },
-    }
+    };
+    let min_ppm = extras["bloomCenterOfRotationMinPixelsPerMetre"]
+        .as_f64()
+        .map(|n| n as f32)
+        .filter(|n| n.is_finite() && *n >= 0.0);
+    (count, min_ppm)
 }
 
 fn skinned(p: &gltf::Primitive<'_>) -> bool {
@@ -266,25 +271,26 @@ fn streams(
 
 // A mesh can be placed with more than one skin.
 pub(super) struct Skins {
+    settings: Vec<(usize, Option<f32>)>,
     affected: HashSet<usize>,
     centers: HashMap<usize, HashSet<usize>>,
 }
 
 impl Skins {
     pub(super) fn new(gltf: &gltf::Gltf, levels: &skin_lod::Levels, all: bool) -> Self {
-        let counts: Vec<_> = gltf.skins().map(|s| level_count(&s, all)).collect();
+        let settings: Vec<_> = gltf.skins().map(|s| settings(&s, all)).collect();
         let mut affected = HashSet::new();
         let mut centers = HashMap::<usize, HashSet<usize>>::new();
-        if counts.iter().any(|&count| count > 0) {
+        if settings.iter().any(|&(count, _)| count > 0) {
             for node in gltf.nodes() {
                 let (Some(mesh), Some(skin)) = (node.mesh(), node.skin()) else {
                     continue;
                 };
-                if counts[skin.index()] == 0 {
+                if settings[skin.index()].0 == 0 {
                     continue;
                 }
                 affected.insert(mesh.index());
-                if levels.mesh_level(mesh.index()) < counts[skin.index()] {
+                if levels.mesh_level(mesh.index()) < settings[skin.index()].0 {
                     centers
                         .entry(mesh.index())
                         .or_default()
@@ -292,7 +298,11 @@ impl Skins {
                 }
             }
         }
-        Self { affected, centers }
+        Self {
+            settings,
+            affected,
+            centers,
+        }
     }
 
     pub(super) fn uses_mesh(&self, mesh: usize) -> bool {
@@ -367,6 +377,7 @@ impl Skins {
                     continue;
                 };
                 let data = Arc::make_mut(&mut meshes[i]);
+                (data.vertices.cor_levels, data.vertices.cor_min_ppm) = self.settings[skin];
                 if let Some(centers) = expanded.get(&primitive) {
                     data.vertices.cor = Some(Arc::clone(centers));
                     continue;

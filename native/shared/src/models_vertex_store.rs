@@ -60,6 +60,11 @@ pub struct VertexStore {
     positions: Vec<[f32; 3]>,
     #[cfg(feature = "models3d")]
     pub cor: Option<Arc<crate::models_cor::Centers>>,
+    // Placements can share centre data but use different skins.
+    #[cfg(feature = "models3d")]
+    pub(crate) cor_levels: usize,
+    #[cfg(feature = "models3d")]
+    pub(crate) cor_min_ppm: Option<f32>,
     pub(super) external_buffers: Option<Arc<Vec<(String, u64)>>>,
     normals: Column<[f32; 3]>,
     colors: Column<[f32; 4]>,
@@ -83,6 +88,10 @@ impl VertexStore {
         Self {
             #[cfg(feature = "models3d")]
             cor: None,
+            #[cfg(feature = "models3d")]
+            cor_levels: 1,
+            #[cfg(feature = "models3d")]
+            cor_min_ppm: None,
             external_buffers: None,
             positions: vertices.iter().map(|v| v.position).collect(),
             normals: column(vertices, |v| v.normal),

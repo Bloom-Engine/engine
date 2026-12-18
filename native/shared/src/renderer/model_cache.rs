@@ -172,10 +172,10 @@ impl Renderer {
                 .models
                 .insert(handle);
         }
-        self.upload_model_meshes(handle, &meshes, &transforms, true);
         self.skin_lod
             .models
             .insert(handle, std::sync::Arc::new(lod));
+        self.upload_model_meshes(handle, &meshes, &transforms, true);
         true
     }
 

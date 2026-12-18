@@ -9,7 +9,7 @@ Bloom Engine supports GPU-accelerated skeletal animation via glTF/GLB models wit
 - [TypeScript API](#typescript-api)
 - [Blender Export Pipeline](#blender-export-pipeline)
 - [Common Pitfalls](#common-pitfalls)
-- [Centre-of-rotation data](#centre-of-rotation-data)
+- [Centre-of-rotation skinning](#centre-of-rotation-skinning)
 - [Distance levels for skinned figures](#distance-levels-for-skinned-figures)
 - [Morph targets](#morph-targets)
 - [Key Engine Files](#key-engine-files)
@@ -412,16 +412,37 @@ See `scripts/export_mixamo_glb.py` for full documentation.
 Set `skins[i].extras.bloomCenterOfRotation` to the boolean `true` in glTF to opt in a skin.
 Omit the flag or set it to `false` to keep ordinary linear blend skinning.
 
-By default only level 0, the finest level, uses CoR. A figure without
-`extras.skin_lod` has just that level. Set `skins[i].extras.bloomCenterOfRotationLevels`
-to an integer N of at least 1 to use CoR on the N finest levels. For example, 2
-selects levels 0 and 1. An invalid count falls back to 1. Shared base primitives
-keep their centres across switches. Skipping uploads does not renumber levels.
+Bloom selects detail once per figure (one placement of a model) each frame.
+Two figures using the same model can use different skinning methods.
 
-Coarser replacement meshes and `_ray_proxy` primitives use LBS. The cooker and
-loader skip their centres, and the renderer allocates no centre buffer for them.
-During a cross-fade each level uses its own skinning method. Rays keep the finest
-uploaded level unless a ray proxy replaces it.
+If any node supplies `extras.skin_lod`, the figure's selected level applies to
+every opted-in mesh. By default CoR runs only at level 0. Set
+`skins[i].extras.bloomCenterOfRotationLevels` to a positive integer N for the
+N finest levels. For example, 2 selects levels 0 and 1. Invalid counts default
+to 1. Skipping uploads does not renumber levels.
+
+When clothes change level, a shared body switches skinning as soon as the new
+level is selected. It draws once and keeps its centres for the return trip.
+During the fade the outgoing clothes retain their old method and the incoming
+clothes use the new one. Shadows use the same method as their raster draw and
+switch replacement geometry halfway through the fade.
+
+Without `skin_lod`, CoR starts at **117 pixels per metre** or higher, rounded
+from the 8 metre threshold in the example below. Change the renderer default
+with `setSkinCorMinPixelsPerMetre(value)` or override it in the file with
+`skins[i].extras.bloomCenterOfRotationMinPixelsPerMetre`. If several flagged
+skins specify a threshold, the highest explicit value applies to the figure.
+Zero keeps CoR at every distance. Negative or non-finite settings reset the
+default, and invalid file values are ignored. Bloom uses the same camera
+projection, split views and bias as skin levels. It switches to LBS below 90%
+of the threshold and back to CoR above 110%, holding each change for half a
+second. There is no geometry fade. Level counts and forced levels have no
+effect on this threshold.
+
+Rays keep the finest uploaded geometry but use the figure's current skinning
+method, even during a fade. Coarser replacements outside the CoR levels and
+`_ray_proxy` primitives always use LBS. The cooker and loader skip their
+centres, and the renderer allocates no centre buffer for them.
 
 ```sh
 bloom-cook cor character.glb character-cor.glb
@@ -448,7 +469,7 @@ Native import reads the attribute or computes and caches missing or invalid cent
 Native and WebGPU evaluate the same CoR function in each supported shader.
 watchOS continues to use linear blend skinning (LBS). Each opted-in mesh
 stores a read-only 16-byte centre and fallback marker per vertex on the GPU.
-Only figures with an opted-in skin need rotations and scales alongside their
+Only figures drawing with CoR need rotations and scales alongside their
 current and previous joint matrices. Ordinary meshes keep their LBS pipelines.
 
 Morph targets move the bind-space vertex and leave its centre fixed. The shader
@@ -468,16 +489,18 @@ Raster, shadows and the ray skin dispatch evaluate the pose inline.
 multi-material figure, wrap the draws in `beginMaterialFigure(model)` and
 `endMaterialFigure(model)`. The first skinned `drawModel` or weighted material
 draw that reaches `world_position_from_skinned` takes the pose for the entire
-scope, including instanced draws and world tiles. All instances in a batch share the same pose.
+scope, including instanced draws and world tiles. All instances in a batch
+share the same pose and detail selection. The first weighted draw supplies
+the figure position. Material calls without a position use the origin.
 
-The renderer discards ordinary shader source after compilation. A material
-compiled before the first opted-in mesh reaches the renderer gets posed
-positions from a compute pass and an identity joint palette. Pass
+The renderer discards ordinary shader source after compilation. For CoR draws,
+a material compiled before the first opted-in mesh reaches the renderer gets
+posed positions from a compute pass and an identity joint palette. Pass
 `vertex.position` directly to the helper in these materials. Compile after
 caching an opted-in mesh for inline skinning if the shader edits the bind
 position before calling the helper or reads joint matrices itself.
 
-Level selection and proxy substitution are unchanged. Culling includes transformed joint centre boxes expanded by the
+Culling includes transformed joint centre boxes expanded by the
 largest scaled vertex offset and morph displacement, plus the linear and rigid bounds.
 
 ## Distance levels for skinned figures
@@ -509,11 +532,12 @@ Set split cameras before drawing the figures. All views share the detail require
 
 | TypeScript control | Default | Effect |
 | --- | --- | --- |
+| `setSkinCorMinPixelsPerMetre(value)` | 117 | Sets the default CoR threshold for figures without skin levels. |
 | `setSkinLodBias(value)` | 1 | Multiplies pixels per metre. Values below 1 switch sooner. |
 | `setSkinLodForce(level)` | -1 | Pins the camera and shadows to the nearest uploaded level immediately. Use -1 to resume automatic selection at the current distance. Neither change fades. |
 | `setSkinLodFirst(level)` | 0 | Skips finer placements when a model first enters the renderer cache. Call before the first draw. Existing caches and figures without levels are unaffected. |
 
-Rays use the finest uploaded level and ignore both fades. Culling always uses the level 0 bounds, so keep the coarser silhouette inside them. CPU model data retains all levels. The renderer allocates geometry buffers and ray-scene copies only for the uploaded placements.
+Rays use the finest uploaded geometry and ignore both fades. Their skinning follows the selected detail. Culling always uses the level 0 bounds, so keep the coarser silhouette inside them. CPU model data retains all levels. The renderer allocates geometry buffers and ray-scene copies only for the uploaded placements.
 
 ### Dissolving a figure
 

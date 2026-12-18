@@ -900,7 +900,7 @@ impl Renderer {
                         (previous.offset, previous.end)
                     } else {
                         // Allocate bindings without adopting another model's joints.
-                        self.cor.as_mut().unwrap().figures.push((handle_bits, 0, 0));
+                        self.cor.as_mut().unwrap().record_pose(handle_bits, 0, 0);
                         (0., 0)
                     }
                 }
@@ -908,11 +908,10 @@ impl Renderer {
                 StagedSkin::At(offset) => {
                     let end = self.frame_joint_data.len();
                     if flagged {
-                        self.cor.as_mut().unwrap().figures.push((
-                            handle_bits,
-                            offset as usize,
-                            end,
-                        ));
+                        self.cor
+                            .as_mut()
+                            .unwrap()
+                            .record_pose(handle_bits, offset as usize, end);
                     }
                     (offset, end)
                 }
@@ -920,7 +919,11 @@ impl Renderer {
             (offset, end, key, None)
         };
         let rays = self.ray_scene_wants_skins();
-        let selection = self.select_skin_lod(handle_bits, position, pose_key, rays);
+        let selection = if bases.is_some() {
+            self.scoped_selection(handle_bits, position, rays)
+        } else {
+            self.select_skin_lod(handle_bits, position, pose_key, rays)
+        };
         self.texture_streaming_observe_model(handle_bits, position, scale, &selection);
         let morph_bases = bases
             .unwrap_or_else(|| self.morph_draw(handle_bits, joint_offset, mesh_count, &selection));
@@ -997,6 +1000,7 @@ impl Renderer {
         let has_proxy = (0..mesh_count).any(|mesh_idx| proxy(self, mesh_idx));
         let vp = self.current_vp_matrix;
         let figure = self.next_model_uniform_slot;
+        let mut needs_rotations = false;
         for mesh_idx in 0..mesh_count {
             // The ray scene keeps a stable set of placements across raster switches; a model's
             // proxy, if it has one, stands in for all of them at every level.
@@ -1007,6 +1011,9 @@ impl Renderer {
                 selection.ray(mesh_idx)
             };
             if in_rays {
+                let cor =
+                    selection.cor(&self.model_gpu_cache[&handle_bits].as_ref().unwrap()[mesh_idx]);
+                needs_rotations |= cor;
                 let (wmin, wmax) = bounds_override.unwrap_or(([0.0; 3], [-1.0; 3]));
                 self.pt_dynamic_draws.push(super::PtDynamicDraw {
                     cache_handle: handle_bits,
@@ -1016,6 +1023,7 @@ impl Renderer {
                     wmin,
                     wmax,
                     pose,
+                    cor,
                     morphed: morph_bases.get(mesh_idx).copied().unwrap_or(0.0) > 0.0,
                 });
             }
@@ -1031,6 +1039,7 @@ impl Renderer {
                     wmin,
                     wmax,
                     pose,
+                    cor: false,
                     morphed: false,
                 });
             }
@@ -1051,7 +1060,8 @@ impl Renderer {
             self.has_layered_blend_model_draws |= blend && mesh.layered_pbr.is_active();
             self.has_refractive_model_draws |=
                 self.imported_refraction_enabled && mesh.transmission.is_active();
-            let use_cor = mesh.cor.is_some();
+            let use_cor = selection.raster_cor(mesh_idx, mesh);
+            needs_rotations |= use_cor;
             let cloth = mesh
                 .fabric
                 .as_ref()
@@ -1102,6 +1112,12 @@ impl Renderer {
                 cast_shadow: self.immediate_cast_shadows && casts,
                 local_cast: self.immediate_local_cast && casts && !has_proxy,
             });
+        }
+        if needs_rotations {
+            self.cor
+                .as_mut()
+                .unwrap()
+                .need_rotations(handle_bits, jstart);
         }
     }
 

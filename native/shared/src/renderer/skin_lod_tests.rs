@@ -575,16 +575,72 @@ fn cor_skin_lod_fade_shares_pose_and_switches_shadow_at_midpoint() {
             r.begin_skin_lod_frame(start + 1. + dt);
             assert_eq!(draw(&mut r, h, 12, 7.), [0, 1, 2, 3, 4, 5, 6, 8]);
             assert_eq!(rays(&r), base);
+            for ray in &r.pt_dynamic_draws {
+                assert_eq!(ray.cor, n == 2 && ray.mesh_idx != 8);
+            }
             for cmd in &r.model_draw_commands {
                 let (d, casts) = match cmd.mesh_idx {
                     0 | 3 | 8 => (0., true),
                     6 => (1. - t, t >= 0.5),
                     _ => (-t, t < 0.5),
                 };
-                assert_eq!(cmd.cor, cmd.mesh_idx < 6 || (cmd.mesh_idx == 6 && n == 2));
+                let outgoing = matches!(cmd.mesh_idx, 1 | 2 | 4 | 5);
+                assert_eq!(cmd.cor, outgoing || (cmd.mesh_idx != 8 && n == 2));
                 assert_eq!(uniform(&r, cmd.uniform_slot).fade, [d, 0., 0., 0.]);
                 assert_eq!(cmd.cast_shadow, casts);
             }
         }
     }
+}
+
+#[test]
+fn cor_without_levels_uses_the_pixel_threshold_and_separate_histories() {
+    let Some(mut r) = renderer() else { return };
+    for (handle, limit) in [
+        (1, serde_json::Value::Null),
+        (2, 10.into()),
+        (3, (-1).into()),
+    ] {
+        let bytes = crate::models::edit_skin_lod_glb(None, |doc| {
+            doc["skins"][0]["extras"] = serde_json::json!({
+                "bloomCenterOfRotation":true,
+                "bloomCenterOfRotationLevels":3,
+                "bloomCenterOfRotationMinPixelsPerMetre":limit
+            });
+        });
+        let model = load_gltf_staged(&bytes).unwrap().model;
+        assert!(r.cache_model_data(handle, &model));
+    }
+    let check = |r: &mut Renderer, h, time, values: &[(f32, bool)]| {
+        r.begin_frame_at(time);
+        r.begin_mode_3d(0., 0., 0., 0., 0., -1., 0., 1., 0., 90., 0.);
+        for &(ppm, expected) in values {
+            let at = [0., 0., -50. / ppm];
+            r.set_joint_matrices_scaled(7, &[IDENTITY_MAT4], 1., at, 0., 1.);
+            let first = r.model_draw_commands.len();
+            r.draw_model_cached_skinned(h, at, 1., [1.; 4]);
+            let draws = &r.model_draw_commands[first..];
+            assert_eq!(draws.len(), 9);
+            for draw in draws {
+                assert!(!draw.fading && draw.cast_shadow);
+                assert_eq!(
+                    draw.cor,
+                    expected && draw.mesh_idx != 8,
+                    "h={h} t={time} ppm={ppm} mesh={}",
+                    draw.mesh_idx
+                );
+            }
+        }
+        r.flush_joint_matrices();
+    };
+    check(&mut r, 1, 0., &[(118., true), (116., false)]);
+    r.set_skin_cor_min_pixels_per_metre(20.);
+    check(&mut r, 1, 1., &[(19., true), (21., false)]);
+    check(&mut r, 1, 1.1, &[(17., false), (23., true)]);
+    check(&mut r, 1, 1.59, &[(40., false), (5., true)]);
+    check(&mut r, 1, 1.61, &[(23., true), (17., false)]);
+    check(&mut r, 2, 2., &[(10., true), (9., false)]);
+    check(&mut r, 3, 2., &[(15., false)]);
+    r.set_skin_lod_bias(2.);
+    check(&mut r, 3, 3., &[(15., true)]);
 }

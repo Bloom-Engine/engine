@@ -335,7 +335,7 @@ impl Renderer {
                             vertex,
                             layout: super::VertexLayout::Full96,
                             ..
-                        } => (vertex, m.cor.as_deref()),
+                        } => (vertex, m.cor.as_deref().filter(|_| w.cor)),
                         _ => continue,
                     },
                     None => continue,
@@ -360,6 +360,7 @@ impl Renderer {
                 cut,
                 super::pt_dyn_still::Inputs {
                     pose: w.pose,
+                    cor: w.cor,
                     model: &w.model,
                     source: src_vb,
                     geometry,

@@ -54,6 +54,11 @@ pub(super) fn stage(r: &mut Renderer, cor: bool, pose: [Matrix; 2]) {
     r.velocity_ref_vp = IDENTITY_MAT4;
     r.set_joint_matrices(&pose);
     r.draw_model_cached_skinned(handle(cor), [0.; 3], 1., [1.; 4]);
+    assert_eq!(r.model_draw_commands[0].cor, cor);
+    flush_capture(r);
+}
+
+fn flush_capture(r: &mut Renderer) {
     r.flush_joint_matrices();
     r.flush_model_uniforms();
     let shadow = crate::shadows::ShadowUniforms {
@@ -64,7 +69,6 @@ pub(super) fn stage(r: &mut Renderer, cor: bool, pose: [Matrix; 2]) {
     };
     r.queue
         .write_buffer(&r.shadow_map.uniform_buffer, 0, bytemuck::bytes_of(&shadow));
-    assert_eq!(r.model_draw_commands[0].cor, cor);
 }
 
 pub(super) fn buffer(r: &Renderer, size: u64, usage: gpu::BufferUsages) -> gpu::Buffer {
@@ -112,7 +116,7 @@ pub(super) fn bind<'a>(r: &'a Renderer, pass: &mut gpu::RenderPass<'a>, shadow: 
     let offset = r.model_draw_commands[0].joint_offset;
     let geo = r.morph.morph_vertex(geo, &r.model_draw_commands[0]);
     let joints = m
-        .cor_group(offset)
+        .skin_group(&r.model_draw_commands[0])
         .unwrap_or_else(|| r.joint_page_bind_group(joint_pages::joint_page_of(offset)));
     if shadow {
         pass.set_bind_group(0, &r.shadow_map.uniform_bind_group, &[0]);
@@ -140,7 +144,11 @@ pub(super) fn ray(r: &Renderer, cor: bool, count: u32) -> Ray {
         .first()
         .map_or(cmd.mesh_idx, |d| d.mesh_idx);
     let m = &r.model_gpu_cache[&handle(cor)].as_ref().unwrap()[index];
-    let (layout, pipeline) = pt_dynamic_skin::skin_pipeline(&r.device, m.cor.is_some());
+    let centers = m
+        .cor
+        .as_deref()
+        .filter(|_| r.pt_dynamic_draws.first().is_none_or(|d| d.cor));
+    let (layout, pipeline) = pt_dynamic_skin::skin_pipeline(&r.device, centers.is_some());
     let src = r
         .morph
         .vertex_buffer(handle(cor), cmd.joint_offset, index)
@@ -173,7 +181,7 @@ pub(super) fn ray(r: &Renderer, cor: bool, count: u32) -> Ray {
         &dst,
         (0, dst.size()),
         cmd.joint_offset,
-        m.cor.as_deref(),
+        centers,
     );
     Ray {
         pipeline,
@@ -353,12 +361,20 @@ pub(super) fn pipeline(
 }
 
 pub(super) fn points(r: &Renderer, shadow: bool, cor: bool, count: u32) -> [Vec<Point>; 2] {
-    measure(r, shadow, cor, count, point_source(shadow, cor, count))
+    let use_cor = cor && r.model_draw_commands[0].cor;
+    measure(r, shadow, cor, count, point_source(shadow, use_cor, count))
 }
 
 fn measure(r: &Renderer, shadow: bool, cor: bool, count: u32, source: String) -> [Vec<Point>; 2] {
     assert_eq!(count % 16, 0);
-    let pipeline = pipeline(r, shadow, cor, source, "measure", true);
+    let pipeline = pipeline(
+        r,
+        shadow,
+        cor && r.model_draw_commands[0].cor,
+        source,
+        "measure",
+        true,
+    );
     let textures = [(); 2].map(|_| texture(r, count, 1, gpu::TextureFormat::Rgba32Float));
     let views = textures
         .each_ref()
@@ -630,6 +646,9 @@ fn cor_widened_levels_keep_centers_but_ray_proxies_are_linear() {
             placements: vec![Only(0), Only(1)],
         },
     };
+    for m in &mut model.meshes {
+        Arc::make_mut(m).vertices.cor_levels = 2;
+    }
     // Exercise ray submission and its compute window even without hardware ray queries.
     r.hw_rt_enabled = true;
     r.ray_scene_allowed = true;
@@ -1416,6 +1435,156 @@ fn cor_rigid_morph_shadow_keeps_whole_figure_dynamic() {
             if !flagged {
                 assert_eq!(entry.kind(), 2);
             }
+        }
+    }
+}
+
+#[test]
+fn cor_body_follows_clothes_and_rays_keep_the_finest_geometry() {
+    use crate::models::{ModelData, SkinLod, SkinLodPlacement::*};
+    let Some(mut r) = renderer(false) else { return };
+    let body = Arc::new(cylinder(32, 17));
+    let mut coarse = cylinder(8, 5);
+    coarse.vertices.cor = None;
+    let model = ModelData {
+        meshes: vec![body.clone(), Arc::new(cylinder(16, 9)), Arc::new(coarse)],
+        mesh_transforms: vec![],
+        mesh_sources: vec![],
+        mesh_joints: vec![],
+        mesh_cast_shadows: vec![],
+        source_geometry_sha256: None,
+        bbox_min: [-1.; 3],
+        bbox_max: [1.; 3],
+        skin_lod: SkinLod {
+            thresholds: vec![64.],
+            placements: vec![Always, Only(0), Only(1)],
+        },
+    };
+    assert!(r.cache_model_data(handle(true), &model));
+    r.hw_rt_enabled = true;
+    r.ray_scene_allowed = true;
+    r.ssgi_enabled = true;
+    let count = body.vertices.len() as u32;
+    let mut extracted = 0;
+    for (time, distance, near) in [
+        (0., 1., true),
+        (1., 4., false),
+        (1.25, 4., false),
+        (2., 1., true),
+        (2.25, 1., true),
+    ] {
+        r.begin_frame_at(time);
+        r.begin_mode_3d(0., 0., distance, 0., 0., 0., 0., 1., 0., 90., 0.);
+        r.current_vp_matrix = IDENTITY_MAT4;
+        r.velocity_ref_vp = IDENTITY_MAT4;
+        r.set_joint_matrices(&[IDENTITY_MAT4, rotation(1, 170.)]);
+        r.draw_model_cached_skinned(handle(true), [0.; 3], 1., [1.; 4]);
+        flush_capture(&mut r);
+        let draws = &r.model_draw_commands;
+        let switching = time == 1. || time == 2.;
+        assert_eq!(draws.len(), if switching { 3 } else { 2 });
+        assert!(!draws[0].fading && draws[0].cast_shadow);
+        for cmd in draws {
+            let expected = match cmd.mesh_idx {
+                0 => near,
+                1 => true,
+                2 => false,
+                _ => unreachable!(),
+            };
+            assert_eq!(cmd.cor, expected);
+            let mesh = &r.model_gpu_cache[&cmd.cache_handle].as_ref().unwrap()[cmd.mesh_idx];
+            let geo = r.gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
+            let caster =
+                shadow_pass::ShadowDrawEntry::cached_skin(cmd, mesh, &geo, 0, -1, 0).unwrap();
+            assert_eq!(caster.cor.is_some(), expected);
+            for pipeline in [
+                r.scene_pipeline.get(geo.layout),
+                r.scene_depth_opaque_pipeline.get(geo.layout),
+                &r.shadow_map.pipeline_skinned,
+            ] {
+                assert_eq!(
+                    std::ptr::eq(pipeline.for_skin(cmd.cor), pipeline.get()),
+                    !expected
+                );
+            }
+        }
+        let rays: Vec<_> = r
+            .pt_dynamic_draws
+            .iter()
+            .map(|d| (d.mesh_idx, d.cor))
+            .collect();
+        assert_eq!(rays, [(0, near), (1, near)]);
+        if near || switching {
+            extracted += 2;
+        }
+        assert_eq!(r.cor.as_ref().unwrap().extracted, extracted);
+        if !switching {
+            assert_eq!(draws[1].mesh_idx, if near { 1 } else { 2 });
+            let expected = reference(&body, 1, 170., near);
+            compare(&points(&r, false, true, count)[0], &expected);
+            compare(&points(&r, true, true, count)[0], &expected);
+            compare(&ray_points(&r, true, count), &expected);
+        }
+    }
+}
+
+#[test]
+fn cor_material_scope_uses_one_distance_for_early_and_inline_shaders() {
+    let Some(mut r) = renderer(false) else { return };
+    let early = r.compile_material(SKIN_MATERIAL).unwrap();
+    cache(&mut r, &cylinder(8, 5), true);
+    let inline = r.compile_material(SKIN_MATERIAL).unwrap();
+    r.begin_frame_at(0.);
+    r.begin_mode_3d(0., 0., 0., 0., 0., -1., 0., 1., 0., 90., 0.);
+    for distance in [4., 0.5] {
+        r.set_joint_matrices(&[IDENTITY_MAT4, rotation(1, 90.)]);
+        assert!(r.begin_material_figure(handle(true)));
+        for mat in [early, inline] {
+            r.submit_material_draw(mat, handle(true), 0, [0., 0., -distance], 1., [1.; 4]);
+        }
+        r.draw_model_cached_skinned(handle(true), [0., 0., -distance], 1., [1.; 4]);
+        r.end_material_figure(handle(true));
+    }
+    r.flush_joint_matrices();
+    for (i, cmd) in r.material_system.commands.iter().enumerate() {
+        let skin = cmd.skin.as_ref().unwrap();
+        assert_eq!(skin.cor, i >= 2);
+        assert_eq!(skin.posed.is_some(), i == 2);
+        assert_eq!(skin.shader.is_some(), i == 3);
+        assert_eq!(skin.cor, r.model_draw_commands[i / 2].cor);
+    }
+    assert_eq!(r.cor.as_ref().unwrap().extracted, 2);
+}
+
+#[test]
+fn cor_change_invalidates_still_and_cut_ray_windows() {
+    let Some(r) = renderer(false) else { return };
+    let source = buffer(&r, 96, gpu::BufferUsages::STORAGE);
+    let geometry = buffer(&r, 96, gpu::BufferUsages::STORAGE);
+    for pooled in [false, true] {
+        let mut still = pt_dyn_still::Still::default();
+        for (cor, cut, expected) in [
+            (true, false, false),
+            (true, false, true),
+            (false, false, false),
+            (false, true, true),
+            (true, true, false),
+        ] {
+            still.begin(1, ([0.; 3], [0.; 3]));
+            let inputs = pt_dyn_still::Inputs {
+                cor,
+                pose: (0, 0),
+                model: &IDENTITY_MAT4,
+                source: &source,
+                geometry: &geometry,
+                v_base: 0,
+                v_count: 1,
+                written: (0, 0),
+            };
+            assert_eq!(
+                still.decide(0, pooled, 0, false, false, cut, inputs),
+                expected
+            );
         }
     }
 }

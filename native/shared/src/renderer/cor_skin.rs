@@ -80,6 +80,7 @@ pub(super) fn extract(m: &Matrix) -> Joint {
 }
 
 pub(super) struct Mesh {
+    pub levels: usize,
     pub centers: gpu::Buffer,
     groups: HashMap<usize, gpu::BindGroup>,
 }
@@ -110,6 +111,7 @@ pub(super) fn upload(
         return None;
     }
     Some(Box::new(Mesh {
+        levels: vertices.cor_levels,
         centers: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("cor_centers"),
             contents: bytemuck::cast_slice(&pack(data)),
@@ -122,7 +124,7 @@ pub(super) fn upload(
 #[derive(Default)]
 pub(super) struct State {
     pub models: std::collections::HashSet<u64>,
-    pub figures: Vec<(u64, usize, usize)>,
+    pub figures: Vec<PendingFigure>,
     scopes: HashMap<u64, Scope>,
     morph_offsets: Vec<Option<f32>>,
     #[cfg(test)]
@@ -166,13 +168,16 @@ impl Renderer {
         if state.figures.is_empty() && state.morph_offsets.is_empty() {
             return;
         }
-        for &(handle, start, end) in &state.figures {
+        for figure in &state.figures {
+            if !figure.rotations {
+                continue;
+            }
+            let PendingFigure {
+                handle, start, end, ..
+            } = *figure;
             let Some(Some(meshes)) = self.model_gpu_cache.get_mut(&handle) else {
                 continue;
             };
-            if !meshes.iter().any(|mesh| mesh.cor.is_some()) {
-                continue;
-            }
             let page = start / JOINTS_PER_PAGE;
             let rotations = state.pages.entry(page).or_insert_with(|| {
                 self.device.create_buffer(&gpu::BufferDescriptor {
@@ -289,23 +294,53 @@ struct Scope {
     tile: Option<(u32, usize)>,
     pose: Option<Result<Figure, ()>>,
     key: Option<skin_lod::PoseKey>,
+    selection: Option<skin_lod::Selection>,
     morph_bases: Vec<f32>,
     morph_slot: Option<usize>,
 }
 
+pub(super) struct PendingFigure {
+    handle: u64,
+    start: usize,
+    end: usize,
+    rotations: bool,
+}
+
 impl State {
+    pub(super) fn record_pose(&mut self, handle: u64, start: usize, end: usize) {
+        self.figures.push(PendingFigure {
+            handle,
+            start,
+            end,
+            rotations: false,
+        });
+    }
+
+    // A later draw may reuse a linear pose up close.
+    pub(super) fn need_rotations(&mut self, handle: u64, start: usize) {
+        if let Some(figure) = self
+            .figures
+            .iter_mut()
+            .rev()
+            .find(|f| f.handle == handle && f.start == start)
+        {
+            figure.rotations = true;
+        }
+    }
+
     pub(super) fn forget(&mut self, handle: u64) -> bool {
         if !self.models.remove(&handle) {
             return false;
         }
         self.scopes.remove(&handle);
-        self.figures.retain(|f| f.0 != handle);
+        self.figures.retain(|f| f.handle != handle);
         true
     }
 }
 
 #[derive(Default)]
 pub(super) struct MaterialDraw {
+    pub cor: bool,
     morph_slot: Option<usize>,
     pub shader: Option<gpu::ShaderModule>,
     pub offset: f32,
@@ -338,13 +373,13 @@ impl Renderer {
     }
 
     pub(super) fn last_figure(&self, handle: u64) -> Option<Figure> {
-        let &(_, start, end) = self
+        let &PendingFigure { start, end, .. } = self
             .cor
             .as_ref()?
             .figures
             .iter()
             .rev()
-            .find(|f| f.0 == handle)?;
+            .find(|f| f.handle == handle)?;
         Some(Figure {
             offset: start as f32,
             end,
@@ -458,6 +493,19 @@ impl Renderer {
         let Some(figure) = self.scoped_pose(handle, mesh_count)? else {
             return Ok(None);
         };
+        let selection = self.scoped_selection(
+            handle,
+            model[3][..3].try_into().unwrap(),
+            self.ray_scene_wants_skins(),
+        );
+        let mesh = &self.model_gpu_cache[&handle].as_ref().unwrap()[index];
+        let cor = selection.cor(mesh);
+        if cor {
+            self.cor
+                .as_mut()
+                .unwrap()
+                .need_rotations(handle, figure.offset as usize);
+        }
         let bounds = self.skinned_bounds(
             handle,
             model,
@@ -468,7 +516,8 @@ impl Renderer {
         #[cfg(test)]
         count(3);
         Ok(Some(Box::new(MaterialDraw {
-            shader,
+            cor,
+            shader: shader.filter(|_| cor),
             offset: figure.offset,
             bounds,
             ..Default::default()
@@ -489,8 +538,7 @@ impl Renderer {
                 self.cor
                     .as_mut()
                     .unwrap()
-                    .figures
-                    .push((handle, offset as usize, end));
+                    .record_pose(handle, offset as usize, end);
                 Ok(Figure { offset, end })
             }
             model_draw::StagedSkin::Nothing => {
@@ -508,8 +556,31 @@ impl Renderer {
         }
         scope.pose = Some(pose);
         scope.key = key;
+        scope.selection = None;
         scope.morph_bases = bases;
         pose.map(Some)
+    }
+
+    // Per-mesh material calls and a scoped drawModel share one history entry.
+    pub(super) fn scoped_selection(
+        &mut self,
+        handle: u64,
+        position: [f32; 3],
+        rays: bool,
+    ) -> skin_lod::Selection {
+        let scope = &self.cor.as_ref().unwrap().scopes[&handle];
+        if let Some(selection) = &scope.selection {
+            return selection.clone();
+        }
+        let selection = self.select_skin_lod(handle, position, scope.key, rays);
+        self.cor
+            .as_mut()
+            .unwrap()
+            .scopes
+            .get_mut(&handle)
+            .unwrap()
+            .selection = Some(selection.clone());
+        selection
     }
 
     pub(super) fn scoped_model_pose(
@@ -665,7 +736,7 @@ impl Renderer {
             if draw.morph_slot.is_some() || draw.posed.is_some() {
                 continue;
             }
-            if draw.shader.is_some() {
+            if !draw.cor || draw.shader.is_some() {
                 continue;
             }
             let mesh = &self.model_gpu_cache[&cmd.mesh_handle].as_ref().unwrap()[cmd.mesh_idx];

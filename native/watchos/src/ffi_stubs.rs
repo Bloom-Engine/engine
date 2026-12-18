@@ -675,6 +675,9 @@
 #[no_mangle] pub extern "C" fn bloom_set_ray_skin_turns(_p0: f64, _p1: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_skin_cor_min_pixels_per_metre(_p0: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_skin_lod_bias(_p0: f64) -> f64 {
     0.0
 }

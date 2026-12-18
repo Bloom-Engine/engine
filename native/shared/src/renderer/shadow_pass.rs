@@ -851,7 +851,7 @@ impl Renderer {
                             wmax,
                             cutout_idx,
                             cor: skin
-                                .filter(|_| !mesh.joint_bounds.is_empty())
+                                .filter(|s| s.cor)
                                 .and_then(|s| mesh.cor_group(s.offset))
                                 .cloned(),
                             skinned: skin.is_some() && !mesh.joint_bounds.is_empty(),

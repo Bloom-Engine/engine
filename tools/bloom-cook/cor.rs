@@ -147,12 +147,12 @@ mod tests {
             doc["meshes"]
                 .as_array_mut()
                 .unwrap()
-                .push(json!({"primitives":[part]}));
+                .extend([json!({"primitives":[part]}), json!({"primitives":[part]})]);
             doc["nodes"]
                 .as_array_mut()
                 .unwrap()
-                .push(json!({"mesh":1,"skin":0}));
-            doc["scenes"][0]["nodes"] = json!([0, 1, 2, 3]);
+                .extend([json!({"mesh":1,"skin":0}), json!({"mesh":2,"skin":0})]);
+            doc["scenes"][0]["nodes"] = json!([0, 1, 2, 3, 4]);
             doc["nodes"][2]["extras"]["skin_lod"] = json!([
                 {"mesh":1,"from_m":5,"picture_px":100,"vfov_deg":90,"replaces":[[0,0]]}
             ]);
@@ -160,12 +160,18 @@ mod tests {
                 doc["skins"][0]["extras"]["bloomCenterOfRotationLevels"] = json!(n);
             }
             let (out, count) = cook(&assemble_glb(&doc, bin, &other).unwrap(), !flag).unwrap();
-            assert_eq!(count, expected);
+            // The body stays visible at both levels and needs centres up close.
+            assert_eq!(count, expected + 1);
             let (root, _, _) = split_glb(&out).unwrap();
             let model = load_gltf_staged(&out).unwrap().model;
-            for (i, (m, p, enabled)) in [(0, 0, true), (0, 1, false), (1, 0, expected == 2)]
-                .into_iter()
-                .enumerate()
+            for (i, (m, p, enabled)) in [
+                (0, 0, true),
+                (0, 1, false),
+                (1, 0, expected == 2),
+                (2, 0, true),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 let attrs = &root["meshes"][m]["primitives"][p]["attributes"];
                 assert_eq!(attrs.get("_BLOOM_COR_CENTER").is_some(), enabled);

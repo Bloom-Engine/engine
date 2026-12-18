@@ -35,6 +35,7 @@ pub(super) fn scene_pipelines(
 
 pub(super) struct CachedLod {
     thresholds: Vec<f32>,
+    cor_min_ppm: Option<f32>,
     first: usize,
     placements: Vec<SkinLodPlacement>,
     sources: Vec<usize>,
@@ -47,9 +48,27 @@ impl CachedLod {
     pub(super) fn new(lod: &crate::models::SkinLod, first: u32) -> Self {
         Self {
             thresholds: lod.thresholds.clone(),
+            cor_min_ppm: None,
             first: (first as usize).min(lod.thresholds.len()),
             placements: Vec::new(),
             sources: Vec::new(),
+            omitted_base: Vec::new(),
+        }
+    }
+
+    pub(super) fn cor_only(meshes: &[&crate::models::MeshData]) -> Self {
+        // Use one switch for the whole figure, even if several skins specify a limit.
+        let cor_min_ppm = meshes
+            .iter()
+            .filter(|m| m.vertices.cor.is_some())
+            .filter_map(|m| m.vertices.cor_min_ppm)
+            .reduce(f32::max);
+        Self {
+            thresholds: Vec::new(),
+            cor_min_ppm,
+            first: 0,
+            placements: vec![SkinLodPlacement::Always; meshes.len()],
+            sources: (0..meshes.len()).collect(),
             omitted_base: Vec::new(),
         }
     }
@@ -75,7 +94,7 @@ impl CachedLod {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Selection {
     model: Option<Arc<CachedLod>>,
     level: usize,
@@ -124,6 +143,26 @@ impl Fade {
 }
 
 impl Selection {
+    pub(super) fn cor(&self, mesh: &GpuMesh) -> bool {
+        mesh.cor.as_ref().is_some_and(|c| {
+            if self.model.as_ref().is_some_and(|m| m.thresholds.is_empty()) {
+                self.level == 0
+            } else {
+                self.level < c.levels
+            }
+        })
+    }
+
+    pub(super) fn raster_cor(&self, index: usize, mesh: &GpuMesh) -> bool {
+        // Only the outgoing replacement keeps its old method through the fade.
+        if self.fade.is_some_and(|fade| {
+            self.model.as_ref().unwrap().placements[index] == SkinLodPlacement::Only(fade.outgoing)
+        }) {
+            return mesh.cor.is_some();
+        }
+        self.cor(mesh)
+    }
+
     pub(super) fn raster(&self, index: usize) -> Option<Raster> {
         let Some(model) = &self.model else {
             return Some(Raster::SOLID);
@@ -236,7 +275,11 @@ fn choose(thresholds: &[f32], ppm: f32, now: f64, previous: Option<History>) -> 
         .map_or(0, |(i, _)| i + 1)
 }
 
+// 1080 pixels high, 60 degree vertical field of view, 8 metres away.
+const DEFAULT_COR_MIN_PPM: f32 = 117.0;
+
 pub(super) struct SkinLods {
+    cor_min_ppm: f32,
     // Standalone renderers have no engine clock.
     pub(super) start: crate::Instant,
     bias: f32,
@@ -252,6 +295,7 @@ impl Default for SkinLods {
     fn default() -> Self {
         Self {
             start: crate::Instant::now(),
+            cor_min_ppm: DEFAULT_COR_MIN_PPM,
             bias: 1.0,
             force: -1,
             first: 0,
@@ -288,6 +332,15 @@ impl SkinLods {
 }
 
 impl Renderer {
+    /// Default for opted-in figures without skin levels. Zero keeps CoR at any distance.
+    pub fn set_skin_cor_min_pixels_per_metre(&mut self, value: f32) {
+        self.skin_lod.cor_min_ppm = if value.is_finite() && value >= 0. {
+            value
+        } else {
+            DEFAULT_COR_MIN_PPM
+        };
+    }
+
     /// Scale apparent pixels per metre. Values below one switch sooner.
     pub fn set_skin_lod_bias(&mut self, bias: f32) {
         self.skin_lod.bias = if bias.is_finite() { bias.max(0.0) } else { 1.0 };
@@ -361,7 +414,8 @@ impl Renderer {
         let ordinal = lod.draws.entry((handle, pose)).or_default();
         let key = (handle, pose, *ordinal);
         *ordinal += 1;
-        if lod.force >= 0 {
+        let cor_only = model.thresholds.is_empty();
+        if !cor_only && lod.force >= 0 {
             // Only this figure should start fresh when automatic selection resumes.
             lod.figures.remove(&key);
             return Selection {
@@ -372,13 +426,20 @@ impl Renderer {
             };
         }
         let previous = lod.figures.get(&key).copied();
-        let level = choose(&model.thresholds, ppm, lod.time, previous).max(model.first);
+        // A figure without replacements switches methods without fading geometry.
+        let limit = [model.cor_min_ppm.unwrap_or(lod.cor_min_ppm)];
+        let thresholds = if cor_only {
+            &limit[..]
+        } else {
+            &model.thresholds
+        };
+        let level = choose(thresholds, ppm, lod.time, previous).max(model.first);
         let state = transition(previous, level, lod.time);
         lod.figures.insert(key, state);
         Selection {
             model: Some(model),
             level,
-            fade: state.fade(),
+            fade: if cor_only { None } else { state.fade() },
             rays,
         }
     }
