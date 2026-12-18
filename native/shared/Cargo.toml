@@ -104,6 +104,8 @@ fontdue = "0.9"
 rustybuzz = "0.14"
 unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data"] }
 unicode-script = "0.5"
+# Where a line may end (UAX #14): text_breaks.rs.
+unicode-linebreak = "0.1"
 libc = "0.2"
 # min_const_generics: Pod for arrays of any length (renderer/types.rs).
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }

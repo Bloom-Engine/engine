@@ -588,6 +588,27 @@
           "returns": "void"
         },
         {
+          "name": "bloom_text_line_breaks",
+          "params": [
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_text_line_break_at",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_text_line_break_mandatory",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_measure_text",
           "params": [
             "string",

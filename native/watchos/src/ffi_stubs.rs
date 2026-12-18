@@ -1594,3 +1594,6 @@
 #[no_mangle] pub extern "C" fn bloom_ws_load(_p0: i64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_text_line_breaks(_text: i64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_text_line_break_at(_index: f64) -> f64 { -1.0 }
+#[no_mangle] pub extern "C" fn bloom_text_line_break_mandatory(_index: f64) -> f64 { 0.0 }

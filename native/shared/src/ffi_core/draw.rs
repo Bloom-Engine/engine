@@ -181,6 +181,33 @@ macro_rules! __bloom_ffi_draw {
             })
         }
 
+        // bloom_text_line_breaks  [source: shared]: the places where a line of the text may end
+        // (text_breaks.rs); returns how many, for bloom_text_line_break_at / _mandatory to read.
+        #[no_mangle]
+        pub extern "C" fn bloom_text_line_breaks(text_ptr: *const u8) -> f64 {
+            $crate::ffi::guard("bloom_text_line_breaks", move || {
+                let text = $crate::string_header::str_from_header(text_ptr);
+                $crate::text_breaks::ask(text) as f64
+            })
+        }
+
+        // bloom_text_line_break_at: break `index`'s position in UTF-16 code units; -1 past the last.
+        #[no_mangle]
+        pub extern "C" fn bloom_text_line_break_at(index: f64) -> f64 {
+            $crate::ffi::guard("bloom_text_line_break_at", move || {
+                $crate::text_breaks::at(index.max(0.0) as usize).map_or(-1.0, |b| f64::from(b.at))
+            })
+        }
+
+        // bloom_text_line_break_mandatory: 1 when the line must end there (after a line feed).
+        #[no_mangle]
+        pub extern "C" fn bloom_text_line_break_mandatory(index: f64) -> f64 {
+            $crate::ffi::guard("bloom_text_line_break_mandatory", move || {
+                let found = $crate::text_breaks::at(index.max(0.0) as usize);
+                f64::from(u8::from(found.is_some_and(|b| b.mandatory)))
+            })
+        }
+
         // bloom_draw_text_ex  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_draw_text_ex(

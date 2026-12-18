@@ -21,6 +21,35 @@ export function drawTextRgba(text: string, x: number, y: number, size: number, r
   bloom_draw_text(text as any, x, y, size, r, g, b, a);
 }
 
+declare function bloom_text_line_breaks(text: string): number;
+declare function bloom_text_line_break_at(index: number): number;
+declare function bloom_text_line_break_mandatory(index: number): number;
+
+/** A place where a line of text may end: before the UTF-16 code unit `at` (as `text.slice` counts). */
+export interface LineBreak {
+  at: number;
+  /** The line must end here: after a line feed. */
+  mandatory: boolean;
+}
+
+/**
+ * Every place inside `text` where a line may end, in order, by the Unicode line breaking rules:
+ * after a space, between two Chinese, Japanese or Korean characters, after a hyphen; a line must end
+ * after a line feed. The end of the text is not listed. To wrap, measure from the line's start to each
+ * break and end the line at the last one that fits.
+ *
+ * Thai, Lao and Khmer write no space between words: put a zero-width space (U+200B) between the
+ * words when preparing the texts, and a line may end there.
+ */
+export function lineBreaks(text: string): LineBreak[] {
+  const count = bloom_text_line_breaks(text);
+  const out: LineBreak[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    out[i] = { at: bloom_text_line_break_at(i), mandatory: bloom_text_line_break_mandatory(i) !== 0 };
+  }
+  return out;
+}
+
 export function measureText(text: string, size: number): number {
   return bloom_measure_text(text as any, size);
 }

@@ -364,6 +364,8 @@ pub use input_ffi::*;
 mod parity_ffi;
 // App lifecycle, key-value store, gravity and split-screen calls.
 mod phone_ffi;
+// Where a line of text may end.
+mod text_ffi;
 #[cfg(feature = "models3d")]
 pub use parity_ffi::*;
 #[cfg(all(feature = "jolt", feature = "models3d"))]
