@@ -481,11 +481,13 @@ impl Renderer {
     /// lights its shade itself (the sky, its own bounce light, SSGI) can lower it so sun and shade
     /// differ as much as they should. Rooms and traced diffuse light already take none.
     pub fn set_sun_shadow_floor(&mut self, floor: f32) {
-        self.lighting_uniforms.point_light_count[1] = if floor.is_finite() {
+        // (kept with the shadow settings: the lighting block is reset every frame)
+        self.shadow_map.sun_floor = if floor.is_finite() {
             floor.clamp(0.0, SUN_SHADOW_FLOOR)
         } else {
             SUN_SHADOW_FLOOR
         };
+        self.lighting_uniforms.point_light_count[1] = self.shadow_map.sun_floor;
     }
 
     /// Clear all additional lights (called at begin_frame).
@@ -512,8 +514,8 @@ impl Renderer {
             0.0
         };
         self.lighting_uniforms.dir_light_count = [0.0, shadows_flag, ssr_share, filter_4tap];
-        // (y, the sun's shadow floor, stays: set_sun_shadow_floor)
-        self.lighting_uniforms.point_light_count[0] = 0.0;
+        // y: the sun's shadow floor (set_sun_shadow_floor)
+        self.lighting_uniforms.point_light_count = [0.0, self.shadow_map.sun_floor, 0.0, 0.0];
         // y: the diffuse coupling switched off, for the in-run cost comparison (issue 671).
         let coupling_off = if self.diffuse_coupling_off { 1.0 } else { 0.0 };
         self.lighting_uniforms.spot_light_count = [0.0, coupling_off, 0.0, 0.0];
