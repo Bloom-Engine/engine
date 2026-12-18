@@ -46,6 +46,7 @@ export {
   splatImpulse, setMaterialParams,
 } from './core/index';
 export { setImpulseField, setImpulseDecaySeconds } from './core/impulse';
+export { setWhiteBalance } from './core/white_balance';
 
 export type {
   Rect, Camera2D, Camera3D,

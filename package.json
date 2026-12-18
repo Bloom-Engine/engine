@@ -3515,6 +3515,14 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_white_balance",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_color_saturation",
           "params": [
             "f64"

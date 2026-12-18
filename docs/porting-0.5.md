@@ -25,6 +25,8 @@ See [Impulse field](impulse-field.md) for an example.
 
 Depth of field with TAA off at native resolution now keeps bloom, SSR, SSGI, fog and light shafts.
 
+[`setWhiteBalance(kelvin, strength)`](quality-presets.md#white-balance) neutralises a light's colour before exposure and defaults to off.
+
 ## Must do
 
 1. **Clear Perry's cache.** The native manifest gained 218 functions. Delete the game's

@@ -71,6 +71,7 @@ impl Renderer {
                 self.night_vision[2],
                 0.0,
             ],
+            white_balance: self.white_balance,
         };
         self.composite_uniform_buffer.write(&self.queue, &params);
 

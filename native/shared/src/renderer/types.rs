@@ -1434,6 +1434,7 @@ pub(super) struct CompositeParams {
     /// Night vision: x = cd/m2 per unit of scene radiance (0 = off),
     /// y = the blue shift's strength.
     pub(super) night: [f32; 4],
+    pub(super) white_balance: [[f32; 4]; 3],
 }
 #[cfg(test)]
 mod physical_uv_tests {
