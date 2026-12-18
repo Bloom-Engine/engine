@@ -218,14 +218,25 @@ pub fn poll(listed: &[(String, u8)]) -> Vec<OtherPad> {
 
 /// Rumble for the PlayStation pads read here, from each one's request (`numbered`: this frame's pads by id
 /// and number, from `poll_pads_and`), counting its seconds down by `dt`. A report is written only when
-/// the motors change, on a thread of its own (a write over Bluetooth can take a while).
+/// the motors change, on a thread of its own (a write over Bluetooth can take a while). A pad keeps
+/// its last report, so the motors stop while another app is in front (a request still running
+/// resumes when the game is back), and at exit (`stop_at_exit`).
 pub fn rumble(input: &mut InputState, numbered: &[(u32, usize)], dt: f32) {
+    static AT_EXIT: Once = Once::new();
+    AT_EXIT.call_once(|| {
+        extern "C" {
+            fn atexit(hook: extern "C" fn()) -> i32;
+        }
+        // SAFETY: a plain function, registered once.
+        unsafe { atexit(stop_at_exit) };
+    });
+    let in_front = app_is_active();
     for &(id, number) in numbered {
         let Some(request) = input.pad_rumble_mut(number) else {
             continue;
         };
         let level = |motor: f32| (motor.clamp(0.0, 1.0) * 255.0) as u8;
-        let want = if request[2] > 0.0 {
+        let want = if request[2] > 0.0 && in_front {
             (level(request[0]), level(request[1]))
         } else {
             (0, 0)
@@ -249,8 +260,51 @@ pub fn rumble(input: &mut InputState, numbered: &[(u32, usize)], dt: f32) {
         let report = rumble_report(model, bluetooth, pad.seq, want.0, want.1);
         // (kept until written: the pad may go from the list meanwhile)
         unsafe { CFRetain(pad.device as Ref) };
-        let _ = writer().send((pad.device, report));
+        if let Err(unsent) = writer().send((pad.device, report)) {
+            // no writer thread: nothing will write it or let go of the device
+            unsafe { CFRelease(unsent.0 .0 as Ref) };
+        }
     }
+}
+
+/// At exit: every pad whose motors run is told to stop, on this thread (the writer's may not run
+/// again). A pad keeps its last report and would rumble on until it is switched off.
+extern "C" fn stop_at_exit() {
+    // (not waiting for a lock another thread may hold while the process ends)
+    let Ok(mut pads) = PADS.try_lock() else {
+        return;
+    };
+    for pad in pads
+        .iter_mut()
+        .filter(|pad| pad.open && pad.motors != (0, 0))
+    {
+        let Reader::Reports {
+            model, bluetooth, ..
+        } = pad.reader
+        else {
+            continue;
+        };
+        pad.motors = (0, 0);
+        pad.seq = pad.seq.wrapping_add(1);
+        let report = rumble_report(model, bluetooth, pad.seq, 0, 0);
+        // SAFETY: the list holds the device until the pad is removed, and the lock is held.
+        unsafe { write_report(pad.device, &report) };
+    }
+}
+
+/// Write an output report to a device (`IOHIDDeviceSetReport`); its result, 0 when written.
+///
+/// # Safety
+/// `device` is an IOHIDDeviceRef the caller holds.
+unsafe fn write_report(device: usize, report: &[u8]) -> i32 {
+    const OUTPUT: u32 = 1; // kIOHIDReportTypeOutput
+    IOHIDDeviceSetReport(
+        device as Ref,
+        OUTPUT,
+        isize::from(report[0]),
+        report.as_ptr(),
+        report.len() as isize,
+    )
 }
 
 /// The thread that writes output reports, and lets go of each device once written to.
@@ -264,16 +318,8 @@ fn writer() -> &'static std::sync::mpsc::Sender<(usize, Vec<u8>)> {
             .spawn(move || {
                 let mut said = false;
                 for (device, report) in receive {
-                    const OUTPUT: u32 = 1; // kIOHIDReportTypeOutput
-                    let result = unsafe {
-                        IOHIDDeviceSetReport(
-                            device as Ref,
-                            OUTPUT,
-                            isize::from(report[0]),
-                            report.as_ptr(),
-                            report.len() as isize,
-                        )
-                    };
+                    // SAFETY: retained by `rumble` until released just below.
+                    let result = unsafe { write_report(device, &report) };
                     unsafe { CFRelease(device as Ref) };
                     if result != 0 && !said {
                         said = true;
