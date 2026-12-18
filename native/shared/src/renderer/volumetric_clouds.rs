@@ -129,6 +129,14 @@ fn view_ray(uv: vec2<f32>) -> vec3<f32> {
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     return vec3<f32>((ndc.x + p.proj.z) / p.proj.x, (ndc.y + p.proj.w) / p.proj.y, -1.0);
 }
+// Where a point of cloud at `world` was last frame: the deck drifts with the wind (the shapes ride
+// on it), so a cloud's history and motion follow that drift as well as the camera. Without it a
+// drifting edge moved in jumps of the 4x4 blocks its pixels are marched in, one frame in sixteen.
+fn cloud_then(world: vec3<f32>) -> vec3<f32> {
+    let moved = cloud_drift(p.wind.xy, p.wind.w, p.deck.w) - cloud_drift(p.wind.xy, p.wind.z, p.deck.w);
+    return world - vec3<f32>(moved.x, 0.0, moved.y);
+}
+
 // Metres from the camera along the pixel's ray to the scene, or a very long way for the sky.
 fn scene_distance(depth: f32, ray_len: f32) -> f32 {
     if (depth >= SKY_DEPTH) {
@@ -325,7 +333,7 @@ fn cs_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
     {
         let was = textureLoad(history_depth, vec2<i32>(gid.xy), 0).r;
         let reach0 = select(min(p.slab.w, 20000.0), was, was < 1.0e8);
-        let prev_clip0 = p.prev_view_proj * vec4<f32>(cam + dir * reach0, 1.0);
+        let prev_clip0 = p.prev_view_proj * vec4<f32>(cloud_then(cam + dir * reach0), 1.0);
         if (prev_clip0.w > 0.0) {
             let ndc0 = prev_clip0.xy / prev_clip0.w;
             let prev_uv0 = vec2<f32>(ndc0.x * 0.5 + 0.5, 0.5 - ndc0.y * 0.5);
@@ -385,7 +393,10 @@ fn march_pixel(px: vec2<u32>) {
         // every cloud was the even grey of its depths, soft at the edge.
         let coarse = (t1 - t0) / mix(48.0, 96.0, 1.0 - abs(dir.y));
         let fine = clamp(coarse * 0.1, 12.0, 60.0);
-        let jitter = fract(ign(vec2<f32>(gid.xy)) + p.misc.x * 0.61803399);
+        // The offset advances by the golden ratio each time THIS pixel is marched (one frame in
+        // sixteen), not each frame: stepped per frame, a pixel saw only a few offsets, each pixel
+        // of a 4x4 block a different few, and the clouds' edges showed the blocks as steps.
+        let jitter = fract(ign(vec2<f32>(gid.xy)) + floor(p.misc.x / 16.0) * 0.61803399);
         let cos_t = dot(dir, p.sun_dir.xyz);
         // The sky's light from above and the ground's from below (radiance: irradiance / pi).
         let sky_up = textureSampleLevel(sky_irradiance, lin_samp, vec2<f32>(0.25, 0.02), 0.0).rgb;
@@ -457,7 +468,7 @@ fn march_pixel(px: vec2<u32>) {
     // Last frame's value where this pixel's cloud was then (or where the sky far away was).
     let reach = select(min(p.slab.w, 20000.0), dist, dist < 1.0e8);
     let world = cam + dir * reach;
-    let prev_clip = p.prev_view_proj * vec4<f32>(world, 1.0);
+    let prev_clip = p.prev_view_proj * vec4<f32>(cloud_then(world), 1.0);
     if (p.misc.y > 0.0 && prev_clip.w > 0.0) {
         let prev_ndc = prev_clip.xy / prev_clip.w;
         let prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
@@ -525,7 +536,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> ApplyOut {
     let dir = normalize((p.inv_view * vec4<f32>(rv, 0.0)).xyz);
     let world = vec4<f32>(p.inv_view[3].xyz + dir * reach, 1.0);
     let now = p.view_proj * world;
-    let then = p.prev_view_proj * world;
+    let then = p.prev_view_proj * vec4<f32>(cloud_then(world.xyz), 1.0);
     // As the material ABI's compute_motion_vector: NDC motion, halved.
     out.velocity = (now.xy / now.w - then.xy / then.w) * 0.5;
     return out;
@@ -565,6 +576,8 @@ pub(super) struct VolumetricClouds {
     prev_view_proj: [[f32; 4]; 4],
     history_valid: bool,
     frame: u32,
+    /// Last frame's time (the deck's clock), for its drift since (`cloud_then`).
+    prev_time: f32,
 }
 
 impl VolumetricClouds {
@@ -575,6 +588,7 @@ impl VolumetricClouds {
             prev_view_proj: [[0.0; 4]; 4],
             history_valid: false,
             frame: 0,
+            prev_time: 0.0,
         }
     }
 
@@ -1260,6 +1274,12 @@ impl Renderer {
         };
         let thickness = (top - base).max(1.0);
         let clouds = &mut self.volumetric_clouds;
+        let prev_time = if clouds.history_valid {
+            clouds.prev_time
+        } else {
+            lu.wind[3]
+        };
+        clouds.prev_time = lu.wind[3];
         let history_ok = clouds.history_valid
             && clouds
                 .gpu
@@ -1284,7 +1304,8 @@ impl Renderer {
                 0.35,
             ],
             deck: self.cloud_params,
-            wind: [lu.wind[0], lu.wind[1], 0.0, lu.wind[3]],
+            // z: last frame's time, for the deck's drift since then (cloud_then)
+            wind: [lu.wind[0], lu.wind[1], prev_time, lu.wind[3]],
             sun_dir: [
                 sun_dir[0],
                 sun_dir[1],
