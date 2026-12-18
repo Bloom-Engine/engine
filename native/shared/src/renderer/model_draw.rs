@@ -941,8 +941,36 @@ impl Renderer {
             (0, 0)
         };
 
+        // A mesh whose material is `RAY_PROXY_MATERIAL` is a coarse copy of the figure for the ray
+        // scene alone: never drawn, and with one the figure's own meshes stay out of the ray
+        // scene (its refit costs per triangle, ~30 ns on an M1 Max).
+        let proxy =
+            |renderer: &Self, mesh_idx: usize| match renderer.model_gpu_cache.get(&handle_bits) {
+                Some(Some(meshes)) => meshes.get(mesh_idx).is_some_and(|mesh| {
+                    mesh.profile_name.as_deref() == Some(super::RAY_PROXY_MATERIAL)
+                }),
+                _ => false,
+            };
+        let has_proxy = (0..mesh_count).any(|mesh_idx| proxy(self, mesh_idx));
         let vp = self.current_vp_matrix;
         for mesh_idx in 0..mesh_count {
+            let is_proxy = has_proxy && proxy(self, mesh_idx);
+            if self.ray_scene_wants_skins() && is_proxy == has_proxy {
+                let (wmin, wmax) = bounds_override.unwrap_or(([0.0; 3], [-1.0; 3]));
+                self.pt_dynamic_draws.push(super::PtDynamicDraw {
+                    cache_handle: handle_bits,
+                    mesh_idx,
+                    joint_offset,
+                    model: model_matrix,
+                    wmin,
+                    wmax,
+                    pose,
+                    morphed: morph_bases.get(mesh_idx).copied().unwrap_or(0.0) > 0.0,
+                });
+            }
+            if is_proxy {
+                continue;
+            }
             let slot = self.next_model_uniform_slot;
             self.next_model_uniform_slot += 1;
             self.ensure_model_uniform_slot(slot);
@@ -991,24 +1019,6 @@ impl Renderer {
                 cast_shadow: self.immediate_cast_shadows,
                 local_cast: self.immediate_local_cast,
             });
-
-            // PT-6 — register the mesh for the dynamic TLAS path: a
-            // compute pass skins it into the PT megabuffer and a
-            // per-frame BLAS build makes it visible to every ray
-            // (traced shadows, bounce light, reflections).
-            if self.ray_scene_wants_skins() {
-                let (wmin, wmax) = bounds_override.unwrap_or(([0.0; 3], [-1.0; 3]));
-                self.pt_dynamic_draws.push(super::PtDynamicDraw {
-                    cache_handle: handle_bits,
-                    mesh_idx,
-                    joint_offset,
-                    model: model_matrix,
-                    wmin,
-                    wmax,
-                    pose,
-                    morphed: morph_bases.get(mesh_idx).copied().unwrap_or(0.0) > 0.0,
-                });
-            }
         }
     }
 

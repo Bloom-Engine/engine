@@ -95,7 +95,7 @@ mod platform_upscale;
 mod postfx_chain;
 mod pt_dyn_pool;
 mod pt_dyn_still;
-pub use pt_dyn_still::{take_skins_cut, take_skins_kept};
+pub use pt_dyn_still::{take_skins_cut, take_skins_kept, RAY_PROXY_MATERIAL};
 mod ray_scene_budget;
 mod ray_scene_switch;
 pub use ray_scene_budget::blas_pending;
