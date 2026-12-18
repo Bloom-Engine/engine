@@ -208,6 +208,66 @@ macro_rules! __bloom_ffi_draw {
             })
         }
 
+        // bloom_draw_text_wrapped  [source: shared]: the text wrapped to max_width (text_wrap.rs), a
+        // line every line_height down; returns how many lines. Font 0 is the default font.
+        #[no_mangle]
+        pub extern "C" fn bloom_draw_text_wrapped(
+            font_handle: f64,
+            text_ptr: *const u8,
+            x: f64,
+            y: f64,
+            size: f64,
+            spacing: f64,
+            max_width: f64,
+            line_height: f64,
+            r: f64,
+            g: f64,
+            b: f64,
+            a: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_draw_text_wrapped", move || {
+                let text = $crate::string_header::str_from_header(text_ptr);
+                let eng = engine();
+                let mut text_renderer =
+                    std::mem::replace(&mut eng.text, $crate::text_renderer::TextRenderer::empty());
+                let lines = text_renderer.draw_text_wrapped(
+                    &mut eng.renderer,
+                    font_handle as usize,
+                    text,
+                    (x, y),
+                    size as u32,
+                    spacing as f32,
+                    (max_width as f32, line_height),
+                    (r, g, b, a),
+                );
+                eng.text = text_renderer;
+                lines as f64
+            })
+        }
+
+        // bloom_measure_text_wrapped  [source: shared]: how many lines the text takes wrapped to
+        // max_width, as bloom_draw_text_wrapped draws it.
+        #[no_mangle]
+        pub extern "C" fn bloom_measure_text_wrapped(
+            font_handle: f64,
+            text_ptr: *const u8,
+            size: f64,
+            spacing: f64,
+            max_width: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_measure_text_wrapped", move || {
+                let text = $crate::string_header::str_from_header(text_ptr);
+                let lines = engine().text.wrap_text(
+                    font_handle as usize,
+                    text,
+                    size as u32,
+                    spacing as f32,
+                    max_width as f32,
+                );
+                lines.len() as f64
+            })
+        }
+
         // bloom_draw_text_ex  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_draw_text_ex(

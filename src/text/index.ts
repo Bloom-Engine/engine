@@ -50,6 +50,33 @@ export function lineBreaks(text: string): LineBreak[] {
   return out;
 }
 
+declare function bloom_draw_text_wrapped(font: number, text: string, x: number, y: number, size: number, spacing: number, maxWidth: number, lineHeight: number, r: number, g: number, b: number, a: number): number;
+declare function bloom_measure_text_wrapped(font: number, text: string, size: number, spacing: number, maxWidth: number): number;
+
+/**
+ * `text` wrapped to `maxWidth`, a line every `lineHeight` down from `y`; returns how many lines.
+ * Lines end where `lineBreaks` allows, as late as still fits, and always after a line feed; a word
+ * too wide for a line on its own is cut between characters. `maxWidth` 0 wraps only at line feeds.
+ */
+export function drawTextWrapped(text: string, x: number, y: number, size: number, maxWidth: number, lineHeight: number, color: Color): number {
+  return bloom_draw_text_wrapped(0, text, x, y, size, 0, maxWidth, lineHeight, color.r, color.g, color.b, color.a);
+}
+
+/** As `drawTextWrapped`, in `font` with letter `spacing`. */
+export function drawTextWrappedEx(font: Font, text: string, pos: Vec2, size: number, spacing: number, maxWidth: number, lineHeight: number, color: Color): number {
+  return bloom_draw_text_wrapped(font.handle, text, pos.x, pos.y, size, spacing, maxWidth, lineHeight, color.r, color.g, color.b, color.a);
+}
+
+/** How many lines `drawTextWrapped` draws `text` in: its height is that many `lineHeight`s. */
+export function measureTextWrapped(text: string, size: number, maxWidth: number): number {
+  return bloom_measure_text_wrapped(0, text, size, 0, maxWidth);
+}
+
+/** As `measureTextWrapped`, in `font` with letter `spacing`. */
+export function measureTextWrappedEx(font: Font, text: string, size: number, spacing: number, maxWidth: number): number {
+  return bloom_measure_text_wrapped(font.handle, text, size, spacing, maxWidth);
+}
+
 export function measureText(text: string, size: number): number {
   return bloom_measure_text(text as any, size);
 }

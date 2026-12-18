@@ -58,6 +58,7 @@ pub mod text_renderer;
 pub mod text_shaping;
 #[cfg(feature = "thai-words")]
 pub mod text_thai;
+pub mod text_wrap;
 pub mod textures;
 pub mod upload_gate;
 #[cfg(feature = "models3d")]

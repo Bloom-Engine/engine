@@ -1597,3 +1597,5 @@
 #[no_mangle] pub extern "C" fn bloom_text_line_breaks(_text: i64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_text_line_break_at(_index: f64) -> f64 { -1.0 }
 #[no_mangle] pub extern "C" fn bloom_text_line_break_mandatory(_index: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_draw_text_wrapped(_font: f64, _text: i64, _x: f64, _y: f64, _size: f64, _spacing: f64, _max_width: f64, _line_height: f64, _r: f64, _g: f64, _b: f64, _a: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_measure_text_wrapped(_font: f64, _text: i64, _size: f64, _spacing: f64, _max_width: f64) -> f64 { 0.0 }
