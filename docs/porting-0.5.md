@@ -23,6 +23,8 @@ Use a power of two from 128 to 1024. Changing extent or resolution clears the fi
 `setImpulseDecaySeconds(s)` sets the time to reach 2% strength, initially 2 seconds.
 See [Impulse field](impulse-field.md) for an example.
 
+Depth of field with TAA off at native resolution now keeps bloom, SSR, SSGI, fog and light shafts.
+
 ## Must do
 
 1. **Clear Perry's cache.** The native manifest gained 218 functions. Delete the game's
