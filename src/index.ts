@@ -45,6 +45,7 @@ export {
   setMaterialBindingTierOverride,
   splatImpulse, setMaterialParams,
 } from './core/index';
+export { setImpulseField, setImpulseDecaySeconds } from './core/impulse';
 
 export type {
   Rect, Camera2D, Camera3D,

@@ -332,6 +332,8 @@ impl Renderer {
                 formats::DEPTH_FORMAT,
             ) {
                 Ok(new_handle) => {
+                    let old_impulse = self.material_system.reads_impulse(handle);
+                    let new_impulse = self.material_system.reads_impulse(new_handle);
                     let new_idx = (new_handle - 1) as usize;
                     let old_idx = (handle - 1) as usize;
                     if let Some(pipeline) = self
@@ -342,7 +344,21 @@ impl Renderer {
                     {
                         if let Some(slot) = self.material_system.pipelines.get_mut(old_idx) {
                             *slot = Some(pipeline);
-                            self.material_system.reload_caster(&self.device, handle);
+                            if !old_impulse && !new_impulse {
+                                self.material_system.reload_caster(&self.device, handle);
+                            }
+                        }
+                    }
+                    if old_impulse || new_impulse {
+                        self.material_system
+                            .reload_impulse_caster(handle, new_handle);
+                        if old_impulse != new_impulse {
+                            let probe = self.resolve_probe_view_for_material(handle);
+                            self.material_system.rebuild_per_material_bg(
+                                &self.device,
+                                old_idx,
+                                &probe,
+                            );
                         }
                     }
                     eprintln!("[hot_reload] reloaded {:?} (handle {handle})", desc.path);
@@ -798,6 +814,9 @@ impl Renderer {
             wind: self.wind,
             cloud: self.cloud_params,
         };
+        if !self.split.active || self.split.index == 0 {
+            self.impulse_field.prepare(self.current_camera_pos);
+        }
         let per_view = material_system::PerViewUniforms {
             view: self.current_view_matrix,
             proj: self.current_proj_matrix,
@@ -833,6 +852,8 @@ impl Renderer {
             shadow_splits: self.lighting_uniforms.shadow_cascade_splits,
             shadow_view: self.lighting_uniforms.shadow_view_matrix,
             shadow_cascades: self.lighting_uniforms.shadow_cascade_vps,
+            impulse_rect: self.impulse_field.rect,
+            impulse_prev_rect: self.impulse_field.prev_rect,
         };
         self.material_system.update_frame_uniforms(
             &self.device,
