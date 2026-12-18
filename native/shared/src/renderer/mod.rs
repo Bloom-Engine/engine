@@ -678,6 +678,8 @@ pub struct Renderer {
     /// The game's colour grade (color_grade.rs), read by the composite.
     color_grade: color_grade::ColorGrade,
     volumetric_clouds: volumetric_clouds::VolumetricClouds,
+    /// `set_diffuse_coupling_study`: the diffuse coupling off, for a cost comparison.
+    diffuse_coupling_off: bool,
     volumetric_fog: volumetric_fog::VolumetricFog,
     scene_cover: scene_cover::SceneCover,
     pub composite_sampler: gpu::Sampler,
@@ -8137,6 +8139,7 @@ impl Renderer {
             tonemap_lut,
             color_grade,
             volumetric_clouds: volumetric_clouds::VolumetricClouds::new(),
+            diffuse_coupling_off: false,
             volumetric_fog: volumetric_fog::VolumetricFog::new(),
             scene_cover: Default::default(),
             composite_sampler,
