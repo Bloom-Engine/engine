@@ -2137,6 +2137,11 @@ impl Renderer {
             && !surface_config.view_formats.contains(&output_format)
         {
             surface_config.view_formats.push(output_format);
+            // Configured here, with the view format: the first resize used to do it, and a resize
+            // that keeps the surface's size no longer reconfigures it (resize.rs).
+            if let Some(surface) = surface.as_ref() {
+                surface.configure(&device, &surface_config);
+            }
         }
 
         // Ticket 007b: HW ray-tracing availability is a device-feature
