@@ -748,3 +748,125 @@ fn skin_lod_thresholds_must_decrease_after_projection() {
         });
     }
 }
+
+fn cor_fixture(flag: &str, stored: &[[f32; 3]]) -> Vec<u8> {
+    let mut file = File::default();
+    let pos = file.floats(&ROOF);
+    let joints = file.bones(&[[0, 1, 0, 0]; 4]);
+    let weights = file.floats(&[[0.5, 0.5, 0., 0.]; 4]);
+    let indices = file.indices(&[0, 1, 2, 0, 2, 3]);
+    let mut attribute = String::new();
+    if !stored.is_empty() {
+        let id = file.add(
+            stored
+                .iter()
+                .flatten()
+                .flat_map(|x| x.to_le_bytes())
+                .collect(),
+            5126,
+            "VEC3",
+            stored.len(),
+            "",
+        );
+        attribute = format!(r#","_BLOOM_COR_CENTER":{id}"#);
+    }
+    file.glb(&format!(
+        r#""meshes":[{{"primitives":[{{"indices":{indices},"attributes":{{
+        "POSITION":{pos},"JOINTS_0":{joints},"WEIGHTS_0":{weights}{attribute}}}}}]}}],
+        "skins":[{{"joints":[0,1]{flag}}},{{"joints":[1,0]}}],
+        "nodes":[{{}},{{}},{{"mesh":0,"skin":0}},{{"mesh":0,"skin":1}}],
+        "scenes":[{{"nodes":[0,1,2,3]}}]"#
+    ))
+}
+
+const COR_ON: &str = r#","extras":{"bloomCenterOfRotation":true}"#;
+
+#[test]
+fn cor_opt_in_preserves_ordinary_bytes_and_skips_fallback() {
+    cor::FALLBACKS.set(0);
+    let plain = loaded(&cor_fixture("", &[]));
+    for flag in [
+        "",
+        r#","extras":{"bloomCenterOfRotation":false}"#,
+        r#","extras":{"bloomCenterOfRotation":"true"}"#,
+    ] {
+        let with_attr = loaded(&cor_fixture(flag, &[[8.; 3]; 4]));
+        for (a, b) in plain.iter().zip(with_attr) {
+            for (p, q) in a.meshes.iter().zip(b.meshes) {
+                assert!(p.vertices.cor.is_none() && q.vertices.cor.is_none());
+                assert_eq!(
+                    bytemuck::cast_slice::<_, u8>(&p.vertices.to_vertices()),
+                    bytemuck::cast_slice::<_, u8>(&q.vertices.to_vertices())
+                );
+                assert_eq!(p.indices, q.indices);
+            }
+        }
+    }
+    assert_eq!(cor::FALLBACKS.get(), 0);
+}
+
+#[test]
+fn cor_stored_centers_follow_flat_corners_and_skin_placements() {
+    cor::FALLBACKS.set(0);
+    let data = cor_fixture(COR_ON, &[[1.; 3], [2.; 3], [3.; 3], [4.; 3]]);
+    for model in loaded(&data) {
+        let a = &model.meshes[0].vertices;
+        let b = &model.meshes[1].vertices;
+        let c = a.cor.as_ref().unwrap();
+        assert_eq!(
+            c.positions,
+            [[1.; 3], [2.; 3], [3.; 3], [1.; 3], [3.; 3], [4.; 3]]
+        );
+        assert_eq!(c.linear, [false; 6]);
+        assert!(b.cor.is_none());
+        assert_eq!(a.joint(0)[0], 0.);
+        assert_eq!(b.joint(0)[0], 1.);
+    }
+    assert_eq!(cor::FALLBACKS.get(), 0);
+}
+
+#[test]
+fn cor_missing_wrong_count_or_nonfinite_recomputes() {
+    cor::FALLBACKS.set(0);
+    let mut invalid = [[0.; 3]; 4];
+    invalid[1][0] = f32::NAN;
+    for attr in [&[][..], &[[2.; 3]; 3], &invalid] {
+        let [a, b] = loaded(&cor_fixture(COR_ON, attr));
+        let c = a.meshes[0].vertices.cor.as_ref().unwrap();
+        assert_eq!(Some(c), b.meshes[0].vertices.cor.as_ref());
+        assert_eq!(c.linear, [false; 6]);
+        assert!(c.positions.iter().flatten().all(|x| x.is_finite()));
+        assert_eq!(c.positions[0], [-1. / 6., -1. / 3., -1. / 6.]);
+    }
+    assert_eq!(cor::FALLBACKS.get(), 6);
+}
+
+#[test]
+fn cor_external_buffer_changes_invalidate_centers() {
+    let dir = std::env::temp_dir().join(format!("bloom-cor-external-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = cor_fixture(COR_ON, &[]);
+    let (json, bin) = super::parse::split_glb(&data).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(json).unwrap();
+    doc["buffers"][0]["uri"] = "mesh.bin".into();
+    let json = serde_json::to_vec(&doc).unwrap();
+    let path = dir.join("skin.gltf");
+    let mut buffer = bin.unwrap().to_vec();
+    let load = |buffer: &[u8]| {
+        std::fs::write(dir.join("mesh.bin"), buffer).unwrap();
+        load_gltf_staged_from_source_path(&json, &path)
+            .unwrap()
+            .model
+    };
+    let original = load(&buffer);
+    let mut cache = source_cache::SourceModelCache::default();
+    cache.remember(&path, &json, &original);
+    buffer[12..16].copy_from_slice(&(-2_f32).to_le_bytes());
+    assert!(cache.share(&path, &json).is_none());
+    let changed = load(&buffer);
+    assert_ne!(
+        original.meshes[0].vertices.cor,
+        changed.meshes[0].vertices.cor
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

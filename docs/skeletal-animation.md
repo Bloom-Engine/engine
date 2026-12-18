@@ -9,6 +9,7 @@ Bloom Engine supports GPU-accelerated skeletal animation via glTF/GLB models wit
 - [TypeScript API](#typescript-api)
 - [Blender Export Pipeline](#blender-export-pipeline)
 - [Common Pitfalls](#common-pitfalls)
+- [Centre-of-rotation data](#centre-of-rotation-data)
 - [Distance levels for skinned figures](#distance-levels-for-skinned-figures)
 - [Morph targets](#morph-targets)
 - [Key Engine Files](#key-engine-files)
@@ -405,6 +406,25 @@ See `scripts/export_mixamo_glb.py` for full documentation.
 - **Inverse Bind Matrices**: May contain 100x scale from Blender's cm-to-m conversion. The engine detects this and compensates (see `skin_vertex_scale` in `load_gltf_with_textures`).
 
 ---
+
+## Centre-of-rotation data
+
+Set `skins[i].extras.bloomCenterOfRotation` to the boolean `true` in glTF to opt in a skin.
+Omit the flag or set it to `false` to keep ordinary linear blend skinning.
+
+```sh
+bloom-cook cor character.glb character-cor.glb
+```
+
+Add `--all-skins` to set the flag on every skin. The cooker writes
+`_BLOOM_COR_CENTER` on each selected skinned primitive, one bind-space
+`VEC3` of 32-bit floats per source vertex. It computes centres across material
+boundaries within each mesh. Separate LOD and ray proxy meshes get their own centres.
+For multi-joint vertices with negligible similarity, the cooker lists their indices
+in the accessor's `extras.bloomCorLinear` so import can restore the linear fallback.
+
+Native import reads the attribute or computes and caches missing or invalid centres.
+This prepares CPU data only. Rendering support will follow.
 
 ## Distance levels for skinned figures
 

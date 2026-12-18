@@ -192,6 +192,7 @@ dependencies = [
  "raw-window-handle",
  "rustybuzz",
  "serde_json",
+ "sha2",
  "unicode-bidi",
  "unicode-script",
  "web-sys",

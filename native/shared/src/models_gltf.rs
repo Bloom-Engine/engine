@@ -29,6 +29,9 @@ mod animation;
 use animation::animation_from;
 #[path = "models_gltf_bake.rs"]
 mod bake;
+#[path = "models_gltf_cor.rs"]
+mod cor;
+pub use cor::cook_cor;
 #[path = "models_gltf_keys.rs"]
 mod keys;
 #[path = "models_gltf_morph.rs"]
@@ -507,6 +510,7 @@ fn import_gltf_with_textures(
     }
 
     let morph_slots = morph::morph_slots(&gltf);
+    let cor_skins = cor::Skins::new(&gltf);
     let mut released_bounds = ([f32::MAX; 3], [f32::MIN; 3]);
     // a skinned vertex's joints are its skin's: numbered as the file's skeleton (models_gltf_skeleton.rs)
     let bones = skeleton::layout(&gltf, &buffer_data);
@@ -769,7 +773,10 @@ fn import_gltf_with_textures(
                     texture_params: standard_texture_params(&mat),
                     morph,
                 };
-                if source.releasable() {
+                // Even an entirely weightless CoR primitive needs its fallback flags.
+                if source.releasable()
+                    && !(weight_vals.is_some() && cor_skins.uses_mesh(&gltf, mesh.index()))
+                {
                     // The model's box is taken from its positions, so before they go.
                     for placement in &placements {
                         let (low, high) = &mut released_bounds;
@@ -795,6 +802,14 @@ fn import_gltf_with_textures(
     if meshes.is_empty() {
         return None;
     }
+    cor_skins.attach(
+        &gltf,
+        &buffer_data,
+        &bones,
+        &mesh_sources,
+        &mut meshes,
+        skin_vertex_scale,
+    )?;
     let skin_lod = skin_lod::placements(&gltf, &mesh_sources, source_label)?;
     let (mut bbox_min, mut bbox_max) = model_bounds(&meshes, &mesh_transforms, &skin_lod);
     for axis in 0..3 {
@@ -1306,11 +1321,19 @@ fn load_gltf_staged_impl(
         }
     }
 
-    let (meshes, mesh_transforms, mesh_cast_shadows, mesh_sources) =
+    let (mut meshes, mesh_transforms, mesh_cast_shadows, mesh_sources) =
         share_scene_mesh_instances(&gltf, source_meshes);
     if meshes.is_empty() {
         return None;
     }
+    cor::Skins::new(&gltf).attach(
+        &gltf,
+        &buffer_data,
+        &bones,
+        &mesh_sources,
+        &mut meshes,
+        skin_vertex_scale,
+    )?;
     let skin_lod = skin_lod::placements(&gltf, &mesh_sources, source_label)?;
     let (bbox_min, bbox_max) = model_bounds(&meshes, &mesh_transforms, &skin_lod);
     Some(StagedModel {
@@ -1501,11 +1524,12 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
         }
     }
 
-    let (meshes, mesh_transforms, mesh_cast_shadows, mesh_sources) =
+    let (mut meshes, mesh_transforms, mesh_cast_shadows, mesh_sources) =
         share_scene_mesh_instances(&gltf, source_meshes);
     if meshes.is_empty() {
         return None;
     }
+    cor::Skins::new(&gltf).attach(&gltf, &buffer_data, &bones, &mesh_sources, &mut meshes, 1.0)?;
     let skin_lod = skin_lod::placements(&gltf, &mesh_sources, None)?;
     let (bbox_min, bbox_max) = model_bounds(&meshes, &mesh_transforms, &skin_lod);
     Some(ModelData {

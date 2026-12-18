@@ -839,3 +839,43 @@ fn a_models_textures_come_in_when_asked_for_and_stay_until_released() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cor_sync_and_staged_keep_the_same_lod_centers() {
+    let bytes = crate::models::edit_skin_lod_glb(Some(true), |doc| {
+        doc["skins"][0]["extras"] = serde_json::json!({"bloomCenterOfRotation":true});
+        doc["materials"][2]["name"] = "_ray_proxy".into();
+        doc["nodes"][0]["scale"] = serde_json::json!([0.5, 0.5, 0.5]);
+        // Use the existing position accessor as a known valid centre stream.
+        let p = &mut doc["meshes"][0]["primitives"][0]["attributes"];
+        p["_BLOOM_COR_CENTER"] = p["POSITION"].clone();
+    });
+    let staged = crate::models::load_gltf_staged(&bytes).unwrap().model;
+    assert_eq!(staged.meshes.len(), 9);
+    for (i, a) in staged.meshes.iter().enumerate() {
+        if i == 8 {
+            assert!(a.vertices.cor.is_none());
+        } else {
+            let c = a.vertices.cor.as_ref().unwrap();
+            assert_eq!(c.positions, a.vertices.positions());
+            assert_eq!(c.linear, [true; 3]);
+        }
+    }
+    assert_eq!(
+        staged.meshes[0].vertices.cor.as_ref().unwrap().positions[1][0],
+        2.0
+    );
+
+    let Some(mut engine) = try_engine() else {
+        eprintln!("skipped synchronous comparison: no non-CPU GPU adapter");
+        return;
+    };
+    let handle = engine
+        .models
+        .load_model_with_textures(&bytes, &mut engine.renderer);
+    let sync = engine.models.get(handle).unwrap();
+    assert_eq!(sync.meshes.len(), staged.meshes.len());
+    for (a, b) in sync.meshes.iter().zip(&staged.meshes) {
+        assert_eq!(a.vertices.cor, b.vertices.cor);
+    }
+}

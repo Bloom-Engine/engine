@@ -53,6 +53,10 @@ impl MeshData {
 
     /// Whether `release` would take the mesh's CPU geometry.
     pub(crate) fn releasable(&self) -> bool {
+        #[cfg(feature = "models3d")]
+        if self.vertices.cor.is_some() {
+            return false;
+        }
         !KEPT.load(Relaxed)
             && self.gpu_only().is_none()
             && !self.vertices.is_empty()

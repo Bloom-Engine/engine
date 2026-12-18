@@ -156,6 +156,12 @@ impl SourceModelCache {
 
     /// As [`remember`](Self::remember), of a file identified already.
     pub(crate) fn remember_id(&mut self, source_path: &Path, id: SourceId, model: &ModelData) {
+        // A changed external buffer can invalidate centres without touching the document.
+        #[cfg(feature = "models3d")]
+        if model.meshes.iter().any(|mesh| mesh.vertices.cor.is_some()) {
+            self.entries.remove(&source_path.display().to_string());
+            return;
+        }
         self.entries.insert(
             source_path.display().to_string(),
             Entry {

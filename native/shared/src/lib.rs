@@ -77,6 +77,8 @@ pub mod geometry;
 pub mod models;
 #[cfg(feature = "models3d")]
 pub mod models_async;
+#[cfg(feature = "models3d")]
+pub mod models_cor;
 pub mod morph_targets;
 /// Each platform's raw pad values as the one `PadFrame` (mapping only, no I/O).
 pub mod pad_maps;
