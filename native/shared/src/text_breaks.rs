@@ -2,9 +2,11 @@
 //! `unicode-linebreak`): after a space, between two Chinese or Japanese characters, after a hyphen,
 //! and so on; a line must end after a line feed.
 //!
-//! Thai, Lao and Khmer write no space between words. The rules leave a line no place to end inside
-//! such a run, so it breaks only at a zero-width space (U+200B) put between the words when the
-//! texts are prepared (the same rules break after it).
+//! Thai, Lao and Khmer write no space between words, and the rules leave a line no place to end
+//! inside such a run. Thai breaks between its words, found in a word list (text_thai.rs, the
+//! `thai-words` feature, on by default). Without it, and for Lao and Khmer, a run breaks only at a
+//! zero-width space (U+200B) put between the words when the texts are prepared (the same rules
+//! break after it).
 //!
 //! Positions are counted in UTF-16 code units, as a string's `length` and `slice` count in a game's
 //! TypeScript. They cross to the game as numbers, one call each (EN-020): `lineBreaks` in
@@ -35,7 +37,38 @@ pub fn line_breaks(text: &str) -> Vec<LineBreak> {
             mandatory: opportunity == BreakOpportunity::Mandatory,
         });
     }
+    #[cfg(feature = "thai-words")]
+    thai_words(text, &mut out);
     out
+}
+
+/// Adds the breaks between the words of each run of Thai (text_thai.rs).
+#[cfg(feature = "thai-words")]
+fn thai_words(text: &str, out: &mut Vec<LineBreak>) {
+    let mut added = false;
+    let (mut run, mut run_at, mut utf16) = (Vec::new(), 0u32, 0u32);
+    for c in text.chars().chain(std::iter::once('\0')) {
+        if crate::text_thai::is_thai(c) {
+            if run.is_empty() {
+                run_at = utf16;
+            }
+            run.push(c);
+        } else if !run.is_empty() {
+            for at in crate::text_thai::word_breaks(&run) {
+                out.push(LineBreak {
+                    at: run_at + at as u32,
+                    mandatory: false,
+                });
+                added = true;
+            }
+            run.clear();
+        }
+        utf16 += c.len_utf16() as u32;
+    }
+    if added {
+        out.sort_by_key(|b| (b.at, !b.mandatory));
+        out.dedup_by_key(|b| b.at);
+    }
 }
 
 /// The breaks of the text last asked for (`ask`), read one at a time by the FFI.
@@ -91,6 +124,7 @@ mod tests {
         assert_eq!(positions("안녕 세계"), [(1, false), (3, false), (4, false)]);
     }
 
+    #[cfg(not(feature = "thai-words"))]
     #[test]
     fn thai_breaks_only_at_a_zero_width_space() {
         assert!(
@@ -98,6 +132,18 @@ mod tests {
             "no place inside the word run"
         );
         // สวัสดี + U+200B + ครับ: after the mark, at code unit 7
+        assert_eq!(positions("สวัสดี\u{200B}ครับ"), [(7, false)]);
+    }
+
+    #[cfg(feature = "thai-words")]
+    #[test]
+    fn thai_breaks_between_its_words_inside_other_text() {
+        // "Thai: ภาษาไทย ok": after the colon's space (6), between ภาษา|ไทย (10), after its space (14)
+        assert_eq!(
+            positions("Thai: ภาษาไทย ok"),
+            [(6, false), (10, false), (14, false)]
+        );
+        // a zero-width space where the words part anyway: one break, after it
         assert_eq!(positions("สวัสดี\u{200B}ครับ"), [(7, false)]);
     }
 

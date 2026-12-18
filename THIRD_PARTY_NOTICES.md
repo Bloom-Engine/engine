@@ -20,3 +20,16 @@ licences screen or as files beside the game.
 - Modified: yes. The table's 32 by 32 entries are sampled between entries at ten roughnesses and
   eight view cosines and rounded to five decimals; entries that reflect under 0.0001 are replaced by a
   cosine lobe that reflects nothing.
+
+## ICU's Thai word list (`thaidict.txt`)
+
+- Copyright © 1991-2026 Unicode, Inc.; the file also names International Business Machines
+  Corporation, Apple Inc., and others.
+- Source: https://github.com/unicode-org/icu, commit 929cf40ecbf464bb133113995185c7353f2e106d,
+  `icu4c/source/data/brkitr/dictionaries/thaidict.txt`
+- Licence: Unicode License v3; its text is in `licenses/icu/LICENSE`, copied from the source.
+- Used in: `native/shared/assets/thai_words.bin`, read by `native/shared/src/text_thai.rs` to break
+  Thai lines between words. Only in builds with the `thai-words` feature, which is on by default; a
+  game built without it need not pass this section on.
+- Modified: yes. `tools/thai_words.py` keeps all 26,383 words, drops the comment lines, and stores
+  the words sorted in its own compact form.
