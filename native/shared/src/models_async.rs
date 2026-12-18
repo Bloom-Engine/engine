@@ -62,11 +62,11 @@ fn loads_at_once() -> usize {
 }
 
 /// Models finished (their geometry made GPU buffers, their CPU copies freed) in one frame: one on
-/// an Apple TV, where each frees and allocates a model's geometry at once, else no limit.
-const FINISHES_A_FRAME: usize = if cfg!(target_os = "tvos") {
-    1
+/// an Apple TV, where each frees and allocates a model's geometry at once; elsewhere no limit (`None`).
+const FINISHES_A_FRAME: Option<usize> = if cfg!(target_os = "tvos") {
+    Some(1)
 } else {
-    usize::MAX
+    None
 };
 
 /// What a finished model freed goes back to the system now (Apple's allocator keeps freed
@@ -977,7 +977,7 @@ impl AsyncModels {
             self.finish(bits, models, renderer, scene);
             give_back_freed();
             finished_now += 1;
-            if finished_now >= FINISHES_A_FRAME {
+            if FINISHES_A_FRAME.is_some_and(|most| finished_now >= most) {
                 break;
             }
         }
