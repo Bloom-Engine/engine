@@ -427,7 +427,7 @@ Every level mesh must contribute drawable triangles. Explicit replacement pairs 
 
 The example targets 8 and 16 metres at a picture height of 1080 pixels and a vertical field of view of 60 degrees. Bloom compares pixels per metre at the figure's draw position with each threshold, `picture_px / (2 * from_m * tan(vfov_deg * π / 360))`. These thresholds must strictly decrease in file order. If several nodes supply levels for one figure, use the same thresholds on each.
 
-Bloom switches to coarser geometry below 90% of a threshold and finer geometry above 110%, then holds the choice for half a second from the start of the switch. During the first 0.25 seconds, the two levels draw complementary pixel patterns. Shared placements draw once at full coverage. Shadows switch from the old level to the new one at 0.125 seconds, without dithering.
+Bloom switches to coarser geometry below 90% of a threshold and finer geometry above 110%, then holds the choice for half a second from the start of the switch. During the first 0.25 seconds, the two levels draw complementary pixel patterns. Shared placements draw once. Shadows switch from the old level to the new one at 0.125 seconds, without dithering.
 
 Figures that share both model and animation handles keep separate histories by draw order. Draw them in the same relative order each frame, even as they move.
 
@@ -439,7 +439,25 @@ Set split cameras before drawing the figures. All views share the detail require
 | `setSkinLodForce(level)` | -1 | Pins the camera and shadows to the nearest uploaded level immediately. Use -1 to resume automatic selection at the current distance. Neither change fades. |
 | `setSkinLodFirst(level)` | 0 | Skips finer placements when a model first enters the renderer cache. Call before the first draw. Existing caches and figures without levels are unaffected. |
 
-Rays use the finest uploaded level. Culling always uses the level 0 bounds, so keep the coarser silhouette inside them. CPU model data retains all levels. The renderer allocates geometry buffers and ray-scene copies only for the uploaded placements.
+Rays use the finest uploaded level and ignore both fades. Culling always uses the level 0 bounds, so keep the coarser silhouette inside them. CPU model data retains all levels. The renderer allocates geometry buffers and ray-scene copies only for the uploaded placements.
+
+### Dissolving a figure
+
+Call `setDrawDissolve(d)` to set the dissolve for all subsequent `drawModel`, `drawModelRotated` and static `drawModelTransform` calls. It applies to every mesh, including figures without detail levels, until you change it or the next frame starts. Zero is solid and is the default at the start of each frame. Bloom clamps finite values to [-1, 1] and rounds to the nearest 1/32, just as it does for scene nodes. Non-finite values become zero.
+
+To cross-fade two levels, decrease `d` from 1 to 0. Draw the incoming level with `d` and the outgoing level with `d - 1`. Their complementary patterns cover each shared pixel exactly once. Reset the dissolve before drawing other models at full coverage.
+
+```ts
+setDrawDissolve(d);
+drawModel(incoming, position, scale, tint);
+setDrawDissolve(d - 1);
+drawModel(outgoing, position, scale, tint);
+setDrawDissolve(0);
+```
+
+For skinned draws, `Uniforms3D.fade.x` holds the automatic level cross-fade and `fade.y` holds the game's signed dissolve. Both use the same noise sample at each pixel. Either can discard the pixel, so the two levels cover each surviving pixel exactly once. Sun cascades and lamp shadow cubes keep the selected level's full shadow while `abs(fade.y) < 1` and drop it at either endpoint, -1 or 1.
+
+Static draws carry the dissolve in `misc.x`. Their shadows stay whole at every value.
 
 ## Morph targets
 

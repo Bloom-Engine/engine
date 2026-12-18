@@ -100,6 +100,96 @@ fn rays(r: &Renderer) -> Vec<usize> {
 }
 
 #[test]
+fn draw_dissolve_persists_in_static_uniforms_until_reset() {
+    let Some(mut r) = renderer() else { return };
+    let mut models = ModelManager::new();
+    let cube = models.gen_mesh_cube(1., 1., 1.);
+    assert!(r.cache_model_data(2, models.get(cube).unwrap()));
+    r.begin_frame_at(0.);
+    for (input, expected) in [
+        (-2., -1.),
+        (2., 1.),
+        (0.35, 11. / 32.),
+        (f32::INFINITY, 0.),
+        (f32::NEG_INFINITY, 0.),
+        (f32::NAN, 0.),
+    ] {
+        r.set_immediate_dissolve(input);
+        assert_eq!(r.immediate_dissolve, expected);
+    }
+
+    r.set_immediate_dissolve(0.35 - 1.);
+    r.draw_model_cached(99, [0.; 3], 1., [1.; 4]);
+    r.draw_model_cached(2, [0.; 3], 1., [1.; 4]);
+    r.draw_model_cached_rotated(2, [0.; 3], 1., 0., [1.; 4]);
+    r.draw_model_cached_transform(2, IDENTITY_MAT4, [1.; 4]);
+    assert!(r.draw_model_cached_meshes(2, [0.; 3], 1., [1.; 4], &[0]));
+    let expected = Uniforms3D {
+        mvp: IDENTITY_MAT4,
+        model: IDENTITY_MAT4,
+        prev_mvp: IDENTITY_MAT4,
+        model_tint: [1.; 4],
+        misc: [-21. / 32., 0., 0., 0.],
+        fade: [0.; 4],
+    };
+    assert_eq!(r.model_draw_commands.len(), 4);
+    for cmd in &r.model_draw_commands {
+        let u = uniform(&r, cmd.uniform_slot);
+        assert_eq!(bytemuck::bytes_of(&u), bytemuck::bytes_of(&expected));
+        assert!(!cmd.fading);
+        assert!(cmd.cast_shadow && cmd.local_cast);
+    }
+    assert_eq!(r.immediate_dissolve, -21. / 32.);
+    r.set_immediate_dissolve(0.);
+    r.draw_model_cached(2, [0.; 3], 1., [1.; 4]);
+    assert_eq!(uniform(&r, 4).misc[0], 0.);
+    r.set_immediate_dissolve(0.5);
+    r.begin_frame_at(1.);
+    assert_eq!(r.immediate_dissolve, 0.);
+}
+
+#[test]
+fn skinned_draw_dissolve_preserves_joints_and_casts_until_fully_gone() {
+    let Some(mut r) = renderer() else { return };
+    let model = load_gltf_staged(&skin_lod_glb(None)).unwrap().model;
+    assert!(r.cache_model_data(1, &model));
+    r.hw_rt_enabled = true;
+    r.ray_scene_allowed = true;
+    r.ssgi_enabled = true;
+    r.begin_frame_at(0.);
+    for (offset, (input, expected)) in [
+        (Some(-0.97), -31. / 32.),
+        (None, -31. / 32.),
+        (Some(0.97), 31. / 32.),
+        (Some(-1.), -1.),
+        (Some(1.), 1.),
+        (Some(0.), 0.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let Some(d) = input {
+            r.set_immediate_dissolve(d);
+        }
+        let start = r.model_draw_commands.len();
+        let ray_start = r.pt_dynamic_draws.len();
+        r.set_joint_matrices(&[IDENTITY_MAT4]);
+        r.draw_model_cached_skinned(1, [0.; 3], 1., [1.; 4]);
+        let commands = &r.model_draw_commands[start..];
+        assert_eq!(commands.len(), model.meshes.len());
+        assert_eq!(r.pt_dynamic_draws.len() - ray_start, model.meshes.len());
+        for cmd in commands {
+            let u = uniform(&r, cmd.uniform_slot);
+            assert_eq!(u.misc[..2], [offset as f32, 1.]);
+            assert_eq!(u.fade, [0., expected, 0., 0.]);
+            assert_eq!(cmd.fading, expected != 0.);
+            assert_eq!(cmd.cast_shadow, expected.abs() < 1.);
+            assert_eq!(cmd.local_cast, expected.abs() < 1.);
+        }
+    }
+}
+
+#[test]
 fn skin_lod_draws_only_selected_placements_and_keeps_base_bounds() {
     let Some(mut r) = renderer() else { return };
     let mut models = ModelManager::new();
@@ -256,8 +346,10 @@ fn skin_lod_skipped_draw_discards_its_pose() {
             r.stage_morph_weights(key, &[0.5; 4]);
         }
     }
+    r.set_immediate_dissolve(1.);
     r.draw_model_cached_skinned(99, [0.; 3], 1., [1.; 4]);
     r.draw_model_cached_skinned(1, [0.; 3], 1., [1.; 4]);
+    assert_eq!(uniform(&r, 0).fade, [0., 1., 0., 0.]);
     assert_eq!(r.frame_joint_data[0][3][0], 12.);
     assert!(r.pending_skin_groups_prev.is_empty());
     r.flush_joint_matrices();

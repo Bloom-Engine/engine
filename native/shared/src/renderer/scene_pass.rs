@@ -255,7 +255,7 @@ impl Renderer {
                     };
                     let mut current_layout = None;
                     for cmd in &self.model_draw_commands {
-                        // Equal depth cannot distinguish coincident levels.
+                        // Solid depth would fill the holes left by the dither.
                         if cmd.fading {
                             continue;
                         }

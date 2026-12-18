@@ -225,7 +225,7 @@ fn strand_texel(in: VertexInputScene, face: u32) -> vec4<f32> {
 fn fs_strand_light(unrolled: VertexOutputScene) -> @location(0) vec4<f32> {
     var in = unrolled;
     // Keep every light sample. Only screen pixels share the dither.
-    in.dissolve = 0.0;
+    in.dissolve = vec2<f32>(0.0);
     // Four columns a ribbon, from a multiple of four: two of its front, two of its back.
     let front = (u32(unrolled.clip_position.x) & 2u) == 0u;
     // Lit at 0.36 and 0.64 of the way across, near the shaft's sides, not at the columns' middles.

@@ -24,6 +24,7 @@ impl Renderer {
     /// every pixel exactly once (the scene shader's `dissolved`, the same
     /// screen-door a streamed tile's levels change with). Quantised to 1/32 as
     /// a scene node's is. Shadows are cast whole.
+    /// Skinned draws take the same value in their `fade.y` lane.
     pub fn set_immediate_dissolve(&mut self, dissolve: f32) {
         self.immediate_dissolve = if dissolve.is_finite() {
             (dissolve.clamp(-1.0, 1.0) * 32.0).round() / 32.0

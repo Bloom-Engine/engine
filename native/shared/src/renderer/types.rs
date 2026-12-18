@@ -40,7 +40,7 @@ pub(crate) struct Uniforms3D {
     pub(crate) model_tint: [f32; 4],
     /// Skinned draws need all four lanes for joints, skinning, fabric and morphs.
     pub(crate) misc: [f32; 4],
-    /// Only skinned levels use x. Static draws keep their dissolve in misc.x.
+    /// Skinned draws use x for the level and y for the whole draw. Static draws use misc.x.
     pub(crate) fade: [f32; 4],
 }
 

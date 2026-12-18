@@ -463,18 +463,23 @@ export function setDrawLocalShadowCasting(on: boolean): boolean {
 }
 
 /**
- * The cross-fade amount of the static model draws that follow (`drawModel`,
- * `drawModelRotated`, `drawModelTransform`): 0 solid (the default; reset at
- * the start of every frame), d in (0, 1] a level of detail coming in, d in
- * [-1, 0) one going out. Draw the incoming level with `d` (falling from 1 to
- * 0) and the outgoing with `d - 1`: the two cover every pixel exactly once
- * with a screen-door that moves each frame, which the temporal filter
- * resolves into a blend (the same dissolve a streamed tile's levels use).
- * Skinned draws ignore it; shadows are cast whole.
+ * Set the dissolve for all following `drawModel`, `drawModelRotated` and static
+ * `drawModelTransform` calls until changed or reset to 0 (solid) at frame start.
+ * Bloom clamps finite values to [-1, 1] and rounds to the nearest 1/32,
+ * as it does for scene nodes. Non-finite values become 0.
  *
- *   setDrawDissolve(t);        drawModelRotated(near, p, s, yaw, tint);
- *   setDrawDissolve(t - 1.0);  drawModelRotated(far, p, s, yaw, tint);
- *   setDrawDissolve(0.0);
+ * As d falls from 1 to 0, draw the incoming level with d and the outgoing
+ * level with d - 1. Together they cover every shared pixel exactly once.
+ * The pattern moves each frame so the temporal filter can blend the levels.
+ *
+ *   setDrawDissolve(d);      drawModelRotated(near, p, s, yaw, tint);
+ *   setDrawDissolve(d - 1);  drawModelRotated(far, p, s, yaw, tint);
+ *   setDrawDissolve(0);
+ *
+ * Static draws use `misc.x` and keep their full shadows. Skinned draws use
+ * `fade.y` alongside the automatic level fade in `fade.x`. Either can discard
+ * a pixel. Skinned sun and lamp shadows disappear at -1 and 1 after rounding.
+ * Rays ignore both fades.
  *
  * Returns false when the renderer did not apply it.
  */

@@ -959,6 +959,7 @@ impl Renderer {
             let Some(raster) = selection.raster(mesh_idx) else {
                 continue;
             };
+            let casts = raster.casts && self.immediate_dissolve.abs() < 1.0;
             let slot = self.next_model_uniform_slot;
             self.next_model_uniform_slot += 1;
             self.ensure_model_uniform_slot(slot);
@@ -990,7 +991,7 @@ impl Renderer {
                     model: model_matrix,
                     prev_mvp: self.velocity_ref_vp,
                     model_tint: tint,
-                    fade: [raster.dissolve, 0.0, 0.0, 0.0],
+                    fade: [raster.dissolve, self.immediate_dissolve, 0.0, 0.0],
                     misc: [
                         joint_pages::joint_offset_in_page(joint_offset),
                         1.0,
@@ -1007,11 +1008,11 @@ impl Renderer {
                 model: model_matrix,
                 tint,
                 skinned: true,
-                fading: raster.dissolve != 0.0,
+                fading: raster.dissolve != 0.0 || self.immediate_dissolve != 0.0,
                 joint_offset,
                 bounds_override,
-                cast_shadow: self.immediate_cast_shadows && raster.casts,
-                local_cast: self.immediate_local_cast && raster.casts,
+                cast_shadow: self.immediate_cast_shadows && casts,
+                local_cast: self.immediate_local_cast && casts,
             });
         }
     }
