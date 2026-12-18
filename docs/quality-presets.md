@@ -67,3 +67,39 @@ jitter already follow the selected render extent. Catmull-Rom is used for Low,
 and the TAA resolve performs temporal upscaling for Medium and High. Ultra
 renders at native resolution and uses TAA only for anti-aliasing and
 sub-pixel accumulation.
+
+## Device classes (phones, tablets, TVs)
+
+On Android, iOS, tvOS and visionOS the engine puts the device in a class when it starts
+(`native/shared/src/device_class.rs`, issue 769): **low**, **mid** or **high**. The class is
+decided from the GPU, the hardware model and the memory. Anything else is **desktop**, and
+there the class changes nothing.
+
+| Class | Output pixels at most | Starting preset | Shadows | Texture cap | Lens effects | Target |
+|---|---:|---|---|---:|---|---:|
+| low | 1.2 MP | Low | on: 1024 maps, 40 m, staggered | 1024 (under 4.5 GiB), else 2048 | off | 30 fps |
+| mid | 2.1 MP | Medium | 2048 maps | 2048 | as the preset | 60 fps |
+| high | 3.7 MP | High | 2048 maps | 2048 (under 4.5 GiB), else 4096 | as the preset | 60 fps |
+
+How the table is used:
+
+- **Output pixels.** The output scale is chosen so the surface holds at most that many pixels,
+  and is never below 0.5. A Pixel 4a's 1080 x 2340 panel gets 0.68; a 4K TV of the low class
+  gets 1080p.
+- **Lens effects.** On the low class these are chromatic aberration, motion blur and film grain.
+  They stay off in every preset the game picks later, too.
+- **Skin LOD.** The low class also sets the skin LOD bias to 0.7.
+
+A game changes nothing to get this. Anything a game sets itself wins, and only that one setting:
+
+- A setter called before the window opens is kept: `setShadowMapSize` and `setMaxTextureSize`.
+- A setter called after it overrides the class.
+- Either way the setting is pinned. Neither the class nor the run-time governor touches it again.
+
+To try a class on another device, set `BLOOM_DEVICE_CLASS=low|mid|high|desktop` (Android:
+`adb shell setprop debug.bloom.class low`). To print what was chosen and why, set
+`BLOOM_QUALITY_LOG=1` or `BLOOM_MEM_STATS=1` (Android: `debug.bloom.qualitylog 1`). The output
+is one line for the class and one line for what it set:
+
+    bloom quality: class low (GPU family) gpu 'Adreno (TM) 618' model '' memory 5.5 GiB panel 1080x2340
+    bloom quality: class low sets preset 1 output-scale 0.68 (1080x2340, at most 1.2 MP) shadows on ... target 30 fps; pinned by the game: []

@@ -181,19 +181,39 @@ pub fn gpu_class(name: &str) -> GpuClass {
 /// 4a (Adreno 618) at render scale 0.5, the sharpen alone was 6 ms and SSAO
 /// 7 ms of a ~70 ms frame, more than the rest of the post chain together.
 /// TAA, shadows and bloom stay as the tier sets them.
+/// On the mobile-low device class (`crate::device_class`, issue 769) also no chromatic
+/// aberration or motion blur: at the full output resolution of a Pixel 4a the aberration
+/// alone was 6.5 ms of the composite (16 ms with it, 9.3 ms without).
 fn device_profile(mut config: QualityPresetConfig, class: GpuClass) -> QualityPresetConfig {
     if class == GpuClass::Low {
-        config.composite_sharpen = 0.0;
-        config.cas_sharpen = 0.0;
-        config.ssao = false;
-        config.ssr = false;
-        config.ssgi = false;
-        config.array_anisotropy = 1;
+        config = low_gpu_profile(config);
+    }
+    if crate::device_class::device_class() == crate::device_class::DeviceClass::MobileLow {
+        config = mobile_low_profile(config);
     }
     // Not measured in a browser yet: a game can ask for more there.
     if cfg!(target_arch = "wasm32") {
         config.array_anisotropy = 1;
     }
+    config
+}
+
+/// What a low-class GPU takes out of every preset (see `device_profile`).
+fn low_gpu_profile(mut config: QualityPresetConfig) -> QualityPresetConfig {
+    config.composite_sharpen = 0.0;
+    config.cas_sharpen = 0.0;
+    config.ssao = false;
+    config.ssr = false;
+    config.ssgi = false;
+    config.array_anisotropy = 1;
+    config
+}
+
+/// What the mobile-low device class takes out of every preset, on top of the low GPU class.
+fn mobile_low_profile(mut config: QualityPresetConfig) -> QualityPresetConfig {
+    config = low_gpu_profile(config);
+    config.chromatic_aberration = 0.0;
+    config.motion_blur = false;
     config
 }
 
@@ -508,6 +528,21 @@ mod tests {
             );
             assert_eq!(low.render_scale, tier.render_scale);
             assert_eq!(device_profile(tier, GpuClass::Standard), tier);
+        }
+    }
+
+    #[test]
+    fn the_mobile_low_class_also_drops_aberration_and_motion_blur() {
+        for preset in 0..=4 {
+            let tier = quality_preset_config(preset);
+            let low = super::mobile_low_profile(tier);
+            assert_eq!(low.chromatic_aberration, 0.0);
+            assert!(!low.motion_blur);
+            assert!(!low.ssao && !low.ssr && !low.ssgi);
+            assert_eq!(
+                (low.render_scale, low.taa, low.shadows, low.bloom),
+                (tier.render_scale, tier.taa, tier.shadows, tier.bloom)
+            );
         }
     }
 
