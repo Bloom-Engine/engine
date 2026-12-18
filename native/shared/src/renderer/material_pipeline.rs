@@ -558,6 +558,7 @@ impl MaterialPipeline {
                 "__user_material.wgsl",
                 &[("__user_material.wgsl", &source)],
                 false,
+                self.reads_scene,
             )
             .expect("custom material source was validated by its ordinary pipeline"),
         };
@@ -696,6 +697,7 @@ fn expand_material_source(
     entry_path: &str,
     extra_sources: &[(&str, &str)],
     reads_impulse: bool,
+    reads_scene: bool,
 ) -> Result<String, IncludeError> {
     let mut entries: Vec<(&str, &str)> = BAKED_ENTRIES_SNAPSHOT.to_vec();
     // Specialize only the baked header. ABI 3 shaders keep their exact scene names.
@@ -705,13 +707,13 @@ fn expand_material_source(
             .iter_mut()
             .find(|e| e.0 == "material_abi.wgsl")
             .unwrap();
-        legacy = header
-            .1
-            .split_once("// BEGIN reads_impulse")
-            .unwrap()
-            .0
-            .replace("impulse_scene_tex", "impulse_tex");
-        header.1 = &legacy;
+        header.1 = header.1.split_once("// BEGIN reads_impulse").unwrap().0;
+        // Only scene readers have the ABI 3 alias. Otherwise a stray impulse_tex
+        // reference would resolve to an unbound group 4 texture.
+        if reads_scene {
+            legacy = header.1.replace("impulse_scene_tex", "impulse_tex");
+            header.1 = &legacy;
+        }
     }
     entries.extend(extra_sources.iter().copied());
     if super::local_light_shadows::supported() {
@@ -878,7 +880,12 @@ pub fn compile_material(
             "reads_impulse requires opaque or cutout without reads_scene".into(),
         ));
     }
-    let expanded = expand_material_source(desc.entry_path, desc.extra_sources, desc.reads_impulse)?;
+    let expanded = expand_material_source(
+        desc.entry_path,
+        desc.extra_sources,
+        desc.reads_impulse,
+        desc.reads_scene,
+    )?;
 
     // 2. Create shader module. wgpu's WGSL parser surfaces errors as
     //    panics through the default handler; we catch them by pushing
@@ -1279,7 +1286,7 @@ mod tests {
     let xz = vec2<f32>(0.0);
     return vec4<f32>(impulse_push(xz), impulse_at(xz), impulse_prev_at(xz));
 }"#;
-        let expanded = expand_material_source("grass", &[("grass", source)], true).unwrap();
+        let expanded = expand_material_source("grass", &[("grass", source)], true, false).unwrap();
         for wgsl in [
             expanded.as_str(),
             include_str!("../../shaders/impulse_field.wgsl"),
@@ -1292,6 +1299,27 @@ mod tests {
             )
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(wgsl)));
+        }
+    }
+
+    #[test]
+    fn ordinary_material_has_no_impulse_bindings_or_helpers() {
+        for expr in [
+            "textureDimensions(impulse_tex)",
+            "textureDimensions(impulse_prev_tex)",
+            "impulse_at(vec2<f32>(0.0))",
+            "impulse_prev_at(vec2<f32>(0.0))",
+            "impulse_push(vec2<f32>(0.0))",
+        ] {
+            let source =
+                format!("#include \"material_abi.wgsl\"\nfn check() {{ let v = {expr}; }}");
+            let expanded =
+                expand_material_source("grass", &[("grass", &source)], false, false).unwrap();
+            let err = naga::front::wgsl::parse_str(&expanded).unwrap_err();
+            assert!(
+                err.message().contains("identifier") && err.message().contains("impulse_"),
+                "{expr}: {err}"
+            );
         }
     }
 

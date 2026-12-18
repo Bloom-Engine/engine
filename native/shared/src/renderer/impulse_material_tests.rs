@@ -219,15 +219,16 @@ fn impulse_push_points_away_from_a_single_splat() {
 struct Out {
     @builtin(position) clip: vec4<f32>,
     @location(0) push: vec2<f32>,
+    @location(1) strength: f32,
 }
 @vertex fn vs_main(@location(0) pos: vec3<f32>, @location(7) root: vec3<f32>,
                    @builtin(instance_index) index: u32) -> Out {
     let x = -1.0 + (pos.x + 1.0 + 2.0 * f32(index)) / 64.0;
-    return Out(vec4<f32>(x, pos.y, 0.5, 1.0), impulse_push(root.xz));
+    return Out(vec4<f32>(x, pos.y, 0.5, 1.0), impulse_push(root.xz), impulse_at(root.xz));
 }
 @fragment fn fs_main(i: Out) -> OpaqueOut {
     var o: OpaqueOut;
-    o.hdr = vec4<f32>(i.push, 0.0, 1.0);
+    o.hdr = vec4<f32>(i.push, i.strength, 1.0);
     return o;
 }
 "#,
@@ -245,6 +246,13 @@ struct Out {
     }
     add(64.0, cz);
     add(64.01, cz);
+    // At this off-grid centre the peak clamps to 1, but the left neighbour
+    // is just below 1. Normalizing that tiny slope used to give a unit push.
+    let plateau = (0.3375, 0.25);
+    for _ in 0..2 {
+        field.submit_splat(plateau.0, plateau.1, 2.0, 1.0);
+    }
+    add(plateau.0, plateau.1);
     let count = (roots.len() / 9) as u32;
     let instances = sys.create_instance_buffer(&device, &queue, &roots, count);
     let id = IDENTITY_MAT4;
@@ -260,7 +268,10 @@ struct Out {
         let (x, z) = (sample(0), sample(1));
         let (dx, dz) = (root[0] - cx, root[2] - cz);
         let magnitude = x.hypot(z);
-        if dx.hypot(dz) > 2.0 || root[0] >= 64.0 {
+        if (root[0], root[2]) == plateau {
+            assert_eq!(sample(2), 1.0, "missing plateau");
+            assert!(magnitude < 0.002, "plateau centre push ({x}, {z})");
+        } else if dx.hypot(dz) > 2.0 || root[0] >= 64.0 {
             assert_eq!(magnitude, 0.0, "outside sample {i}");
         } else {
             let cosine = (dx * x + dz * z) / (dx.hypot(dz) * magnitude);

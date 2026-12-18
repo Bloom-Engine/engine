@@ -338,6 +338,10 @@ impl super::Renderer {
 }
 
 #[cfg(test)]
+#[path = "impulse_frame_bench.rs"]
+mod frame_bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -345,11 +349,13 @@ mod tests {
     fn try_create_device() -> Option<(gpu::Device, gpu::Queue)> {
         crate::test_device::found(
             "impulse_field.rs: no device from try_create_device",
-            try_create_device_or_none(),
+            try_create_device_or_none(gpu::Limits::downlevel_defaults()),
         )
     }
 
-    fn try_create_device_or_none() -> Option<(gpu::Device, gpu::Queue)> {
+    fn try_create_device_or_none(
+        required_limits: gpu::Limits,
+    ) -> Option<(gpu::Device, gpu::Queue)> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor {
             backends: gpu::Backends::all(),
             ..crate::gpu_env::descriptor()
@@ -365,7 +371,7 @@ mod tests {
         let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some("impulse-test-device"),
             required_features: supported & gpu::Features::TIMESTAMP_QUERY,
-            required_limits: gpu::Limits::downlevel_defaults(),
+            required_limits,
             ..Default::default()
         }))
         .ok()?;
@@ -671,6 +677,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[ignore = "whole-frame GPU timestamp benchmark"]
+    fn impulse_grass_frame_gpu_time() {
+        let mut limits = gpu::Limits::downlevel_defaults();
+        limits.max_bind_groups = 5;
+        limits.max_uniform_buffer_binding_size = 64 << 10;
+        let Some((device, queue)) = crate::test_device::found(
+            "impulse grass benchmark: no device",
+            try_create_device_or_none(limits),
+        ) else {
+            return;
+        };
+        if !device.features().contains(gpu::Features::TIMESTAMP_QUERY) {
+            eprintln!("skipped: adapter has no GPU timestamps");
+            return;
+        }
+        frame_bench::run(&device, &queue);
     }
 
     #[test]

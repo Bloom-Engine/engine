@@ -439,6 +439,7 @@ fn linearize_depth(z_ndc: f32) -> f32 {
 // can dim/colour an entire instanced batch without re-uploading.
 
 // BEGIN reads_impulse
+// Opaque/cutout materials need reads_impulse (compileMaterial(source, true) / compileMaterialInstanced(source, true)) for impulse_tex, impulse_prev_tex and the impulse_* helpers. Otherwise naming them gives an unknown identifier error.
 @group(1) @binding(10) var impulse_tex: texture_2d<f32>;
 @group(1) @binding(11) var impulse_prev_tex: texture_2d<f32>;
 
@@ -494,5 +495,10 @@ fn impulse_push(xz: vec2<f32>) -> vec2<f32> {
   let middle = vec2<f32>(mix(v, z, f.y), mix(v, x, f.x));
   let ahead = vec2<f32>(mix(x, diagonal, f.y), mix(z, diagonal, f.x));
   let away = vec2<f32>(dir) * mix(0.5 * (behind - ahead), middle - ahead, 2.0 * f);
-  return away * (strength / max(length(away), 1e-6));
+  // away measures change per texel. Fade slopes below 0.1 strength per metre
+  // (a unit change over 10 m), independent of the square field's resolution.
+  let step_m = 1.0 / (view.impulse_rect.z * f32(dims.x));
+  let slope = length(away);
+  if (slope == 0.0) { return vec2<f32>(0.0); }
+  return away * (strength * smoothstep(0.0, 0.1 * step_m, slope) / slope);
 }

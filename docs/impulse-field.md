@@ -48,7 +48,8 @@ updates the field deformation even when the wind is still.
 
 - `impulse_at(xz)` interpolates four texels and returns zero outside the window.
 - `impulse_push(xz)` points downhill from a peak, scaled by the local strength.
-  It is zero where the field is flat.
+  It fades smoothly to zero as the slope drops from 0.1 strength per metre
+  to flat, regardless of field resolution.
 - `impulse_prev_at(previousXZ)` samples the previous texture with its own window.
   Use it to reconstruct previous displacement for motion vectors.
 
@@ -60,8 +61,12 @@ The last optional argument `readsImpulse` is available on `compileMaterial`,
 materials put `// bloom: reads_impulse` on its own line. Both routes set
 `MaterialCompileDesc.reads_impulse`.
 
-Use this option on opaque and cutout materials. Both shader stages can read
-`impulse_tex` and `impulse_prev_tex` using `textureLoad`. The layout retains
+In opaque and cutout materials, `impulse_tex`, `impulse_prev_tex` and the
+`impulse_*` helpers exist only with `reads_impulse` enabled. Use
+`compileMaterial(source, true)` or `compileMaterialInstanced(source, true)`.
+Without it, naming any of them causes an unknown identifier error.
+
+Both shader stages can read the textures using `textureLoad`. The layout retains
 the five PBR maps and omits the planar reflection texture and terrain arrays
 to fit WebGPU's texture budget. The material can still appear in a reflection.
 
