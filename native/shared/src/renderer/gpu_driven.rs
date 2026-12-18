@@ -22,6 +22,17 @@ use geometry_arena::GeometryArena;
 pub const GPU_DRIVEN_FEATURES: gpu::Features = gpu::Features::INDIRECT_FIRST_INSTANCE;
 pub(crate) const DRAW_FLAG_DOUBLE_SIDED: u32 = 1 << 0;
 pub(crate) const DRAW_FLAG_VISIBILITY_ELIGIBLE: u32 = 1 << 1;
+/// A cut-out material's draw: drawn after the others, with the leaf pipeline (`BLOOM_LEAF`).
+pub(crate) const DRAW_FLAG_LEAF: u32 = 1 << 2;
+
+/// `DRAW_FLAG_LEAF` for a cut-out material, else nothing.
+pub(crate) fn leaf_flag(alpha_mode: crate::models::MaterialAlphaMode) -> u32 {
+    if alpha_mode == crate::models::MaterialAlphaMode::Mask {
+        DRAW_FLAG_LEAF
+    } else {
+        0
+    }
+}
 
 pub(crate) const fn draw_flags(double_sided: bool, visibility_eligible: bool) -> u32 {
     (if double_sided {
@@ -121,10 +132,12 @@ pub struct GpuDrivenRenderer {
     draw_bind_group: gpu::BindGroup,
     cull_pipeline: Option<LazyComputePipeline>,
     depth_pipeline: Option<LazyRenderPipeline>,
-    main_pipeline: Option<LazyRenderPipeline>,
-    main_prepassed_pipeline: Option<LazyRenderPipeline>,
-    main_visibility_compat_pipeline: Option<LazyRenderPipeline>,
-    main_visibility_compat_prepassed_pipeline: Option<LazyRenderPipeline>,
+    main_pipeline: Option<[LazyRenderPipeline; 2]>,
+    main_prepassed_pipeline: Option<[LazyRenderPipeline; 2]>,
+    main_visibility_compat_pipeline: Option<[LazyRenderPipeline; 2]>,
+    main_visibility_compat_prepassed_pipeline: Option<[LazyRenderPipeline; 2]>,
+    /// Where the leaves begin in `draw_scratch` (`prepare` puts them last).
+    leaf_start: usize,
     visibility: super::visibility_buffer::VisibilityBufferRuntime,
     /// Zero joints/weights for static draws (`vertex_formats.rs`).
     skin_zero: gpu::Buffer,
@@ -135,16 +148,14 @@ pub struct GpuDrivenRenderer {
 impl GpuDrivenRenderer {
     /// The pipelines a frame with GPU-driven draws uses, for `Renderer::prewarm_pipelines`.
     pub(crate) fn warm_handles(&self) -> Vec<super::lazy_pipeline::WarmHandle> {
-        [
-            self.depth_pipeline.as_ref(),
-            self.main_pipeline.as_ref(),
-            self.main_prepassed_pipeline.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|p| p.warm_handle())
-        .chain(self.cull_pipeline.as_ref().map(|p| p.warm_handle()))
-        .collect()
+        let main = [&self.main_pipeline, &self.main_prepassed_pipeline];
+        main.into_iter()
+            .flatten()
+            .flatten()
+            .chain(self.depth_pipeline.as_ref())
+            .map(|p| p.warm_handle())
+            .chain(self.cull_pipeline.as_ref().map(|p| p.warm_handle()))
+            .collect()
     }
 }
 
@@ -280,13 +291,12 @@ impl GpuDrivenRenderer {
                 ],
                 immediate_size: 0,
             });
-            let visibility_compat_pipeline = visibility_compat_shader.as_ref().map(|fragment| {
-                create_main_pipeline(device, &render_layout, &shader, fragment, false)
-            });
-            let visibility_compat_prepassed_pipeline =
-                visibility_compat_prepassed_shader.as_ref().map(|fragment| {
-                    create_main_pipeline(device, &render_layout, &shader, fragment, true)
-                });
+            let visibility_compat_pipeline = visibility_compat_shader
+                .as_ref()
+                .map(|fragment| main_pipelines(device, &render_layout, &shader, fragment, false));
+            let visibility_compat_prepassed_pipeline = visibility_compat_prepassed_shader
+                .as_ref()
+                .map(|fragment| main_pipelines(device, &render_layout, &shader, fragment, true));
             (
                 Some(cull_pipeline),
                 Some(create_depth_pipeline(
@@ -295,14 +305,14 @@ impl GpuDrivenRenderer {
                     visibility_depth_shader.as_ref().unwrap_or(&shader),
                     routed_visibility,
                 )),
-                Some(create_main_pipeline(
+                Some(main_pipelines(
                     device,
                     &render_layout,
                     &shader,
                     &shader,
                     false,
                 )),
-                Some(create_main_pipeline(
+                Some(main_pipelines(
                     device,
                     &render_layout,
                     &shader,
@@ -349,6 +359,7 @@ impl GpuDrivenRenderer {
             main_prepassed_pipeline,
             main_visibility_compat_pipeline,
             main_visibility_compat_prepassed_pipeline,
+            leaf_start: 0,
             visibility,
             draw_scratch: Vec::with_capacity(draw_capacity),
             stats: SubmissionStats::default(),
@@ -542,6 +553,11 @@ impl GpuDrivenRenderer {
             return;
         }
         self.ensure_draw_capacity(device, self.draw_scratch.len());
+        // The leaves last (a stable sort keeps each part's order, which the commands follow), so
+        // `draw_main` draws them apart with the pipeline that carries the leaf terms.
+        let leaf = |draw: &GpuDrawRecord| bitcast_draw_flags(draw.bounds_min[3]) & DRAW_FLAG_LEAF;
+        self.draw_scratch.sort_by_key(leaf);
+        self.leaf_start = self.draw_scratch.partition_point(|draw| leaf(draw) == 0);
         queue.write_buffer(
             &self.draw_buffer,
             0,
@@ -626,7 +642,16 @@ impl GpuDrivenRenderer {
             return false;
         }
         pass.set_pipeline(pipeline);
-        self.bind_and_draw(pass, lighting, global_materials, joints, IndirectRoute::All);
+        let all = 0..self.draw_scratch.len();
+        self.bind_and_draw(
+            pass,
+            lighting,
+            global_materials,
+            joints,
+            IndirectRoute::All,
+            all,
+            true,
+        );
         self.visibility.shading_requested()
     }
 
@@ -644,24 +669,37 @@ impl GpuDrivenRenderer {
             (true, false) => self.main_prepassed_pipeline.as_ref(),
             (false, false) => self.main_pipeline.as_ref(),
         };
-        let Some(pipeline) = pipeline else {
+        let Some([plain, leaf]) = pipeline else {
             return;
         };
         if self.draw_scratch.is_empty() {
             return;
         }
-        pass.set_pipeline(pipeline);
-        self.bind_and_draw(
-            pass,
-            lighting,
-            global_materials,
-            joints,
-            if self.visibility.shading_active() {
-                IndirectRoute::Compatibility
-            } else {
-                IndirectRoute::All
-            },
-        );
+        let route = if self.visibility.shading_active() {
+            IndirectRoute::Compatibility
+        } else {
+            IndirectRoute::All
+        };
+        // The draws without a cut-out material, then the leaves (`prepare` sorted them so): only
+        // the leaves' pipeline carries the leaf terms, which cost the others a fifth of the pass.
+        let all = self.draw_scratch.len();
+        let split = self.leaf_start.min(all);
+        for (pipeline, range) in [(plain, 0..split), (leaf, split..all)] {
+            if range.is_empty() {
+                continue;
+            }
+            pass.set_pipeline(pipeline);
+            let whole = range.len() == all;
+            self.bind_and_draw(
+                pass,
+                lighting,
+                global_materials,
+                joints,
+                route,
+                range,
+                whole,
+            );
+        }
     }
 
     pub(crate) fn visibility_diagnostic_enabled(&self) -> bool {
@@ -866,6 +904,8 @@ impl GpuDrivenRenderer {
         global_materials: &'a gpu::BindGroup,
         joints: &'a gpu::BindGroup,
         route: IndirectRoute,
+        range: std::ops::Range<usize>,
+        whole: bool,
     ) {
         pass.set_bind_group(0, &self.draw_bind_group, &[]);
         pass.set_bind_group(1, lighting, &[]);
@@ -881,11 +921,14 @@ impl GpuDrivenRenderer {
                 .as_ref()
                 .expect("active visibility shading owns a compatibility command stream"),
         };
-        let count = self.draw_scratch.len() as u32;
-        if self.count_supported {
+        let count = range.len() as u32;
+        if self.count_supported && whole {
             pass.multi_draw_indexed_indirect_count(indirect, 0, &self.counter_buffer, 0, count);
         } else {
-            pass.multi_draw_indexed_indirect(indirect, 0, count);
+            // (a part of the ordered commands: its own offset and count)
+            let at =
+                (range.start * std::mem::size_of::<gpu::util::DrawIndexedIndirectArgs>()) as u64;
+            pass.multi_draw_indexed_indirect(indirect, at, count);
         }
     }
 
@@ -1280,12 +1323,34 @@ fn create_depth_pipeline(
     )
 }
 
+/// The main pipeline without the leaf terms and with them (`BLOOM_LEAF`), for the draws before
+/// `leaf_start` and after it.
+fn main_pipelines(
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
+    vertex_shader: &gpu::ShaderModule,
+    fragment_shader: &gpu::ShaderModule,
+    prepassed: bool,
+) -> [LazyRenderPipeline; 2] {
+    [false, true].map(|leaf| {
+        create_main_pipeline(
+            device,
+            layout,
+            vertex_shader,
+            fragment_shader,
+            prepassed,
+            leaf,
+        )
+    })
+}
+
 fn create_main_pipeline(
     device: &gpu::Device,
     layout: &gpu::PipelineLayout,
     vertex_shader: &gpu::ShaderModule,
     fragment_shader: &gpu::ShaderModule,
     prepassed: bool,
+    leaf: bool,
 ) -> LazyRenderPipeline {
     #[cfg(lean_mrt)]
     let targets = &[
@@ -1328,10 +1393,11 @@ fn create_main_pipeline(
     LazyRenderPipeline::new(
         device,
         &gpu::RenderPipelineDescriptor {
-            label: Some(if prepassed {
-                "gpu_driven_main_prepassed_pipeline"
-            } else {
-                "gpu_driven_main_pipeline"
+            label: Some(match (prepassed, leaf) {
+                (true, false) => "gpu_driven_main_prepassed_pipeline",
+                (true, true) => "gpu_driven_main_prepassed_leaf_pipeline",
+                (false, false) => "gpu_driven_main_pipeline",
+                (false, true) => "gpu_driven_main_leaf_pipeline",
             }),
             layout: Some(layout),
             vertex: gpu::VertexState {
@@ -1344,10 +1410,9 @@ fn create_main_pipeline(
                 module: fragment_shader,
                 entry_point: Some("fs_main_scene"),
                 targets: &super::skin_scattering::main_targets(targets, false),
-                // Its batches hold leaves and walls together: the leaf terms stay compiled in
-                // (`LeafPipelines` for the other paths) until they are drawn apart.
+                // (the leaves' twin; `LeafPipelines` for the other paths)
                 compilation_options: gpu::PipelineCompilationOptions {
-                    constants: &[("BLOOM_LEAF", 1.0)],
+                    constants: if leaf { &[("BLOOM_LEAF", 1.0)] } else { &[] },
                     ..Default::default()
                 },
             }),

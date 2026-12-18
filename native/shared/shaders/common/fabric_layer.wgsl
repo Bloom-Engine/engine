@@ -41,6 +41,8 @@ struct FabricUniforms {
     seen_sky_hi: vec4<f32>,
     // xy = variation in width and shade, zw = yarns per tile along u and v
     threads: vec4<f32>,
+    // xy = yarn contrast and relief, zw unused
+    look: vec4<f32>,
     // At level 0 the tile stands in for the sum over the yarns.
     level0_diffuse: array<vec4<f32>, 8>,
     level0_diffuse_turn: array<vec4<f32>, 8>,
@@ -77,9 +79,9 @@ var<private> fabric_occlusion: f32;
 var<private> fabric_kept: f32;
 // (the same over the map's own mean: its pattern without its level)
 var<private> fabric_hollows: f32;
-// How much of the yarns' relief is left by wear, 1 all of it; and for the light in hand the factor
-// on its diffuse part (`fabric_seen`).
+// Wear and softer yarns weaken the shading at shallow angles.
 var<private> fabric_raised: f32 = 1.0;
+// The factor on the light's diffuse part (`fabric_seen`).
 var<private> fabric_base_seen: f32 = 1.0;
 // The factor on the fuzz under light from all around, at the pixel.
 var<private> fabric_sky_seen: f32 = 1.0;
@@ -256,6 +258,15 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
     // (worn cloth: at full wear the garment's colour alone; before that the hollows first)
     let shown = wear * (1.0 - height * (1.0 - wear));
     var multiplier = colour.rgb * fabric.range.rgb;
+    let contrast = fabric.look.x;
+    if (contrast != 1.0) {
+        // Every mip averages to one. Match the slope there without going below black.
+        let one = vec3<f32>(1.0);
+        let dark = pow(multiplier, vec3<f32>(contrast));
+        let bright = one + contrast * (multiplier - one);
+        let cap = max(vec3<f32>(1.55), multiplier);
+        multiplier = select(dark, min(bright, cap), multiplier >= one);
+    }
     if (fabric.threads.y > 0.0) {
         // Read the thread's centre, but filter over every thread the pixel covers.
         let across = (index + 0.5) / 1024.0;
@@ -283,9 +294,10 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
     fabric_thread = height;
     fabric_sheen_weight = packed.b;
     let relief = 1.0 - wear;
-    fabric_raised = relief;
+    let slopes = relief * fabric.look.y;
+    fabric_raised = relief * min(fabric.look.y, 1.0);
     // (without the normal map the yarns' slopes are still there, unseen: the whole tile's)
-    fabric_spread = fabric.relief.xy * relief;
+    fabric_spread = fabric.relief.xy * slopes;
     fabric_mean = vec3<f32>(0.0, 0.0, sqrt(max(1.0 - dot(fabric_spread, fabric_spread), 0.05)));
     if (FABRIC_NORMAL) {
         // xy: the mean normal's, as the mip averaged them; zw: the spread about it
@@ -302,8 +314,8 @@ fn fabric_begin(uv1: vec2<f32>, world_pos: vec3<f32>, geo_normal: vec3<f32>, mr:
         let wide_mean = wide.xy * 2.0 - 1.0;
         let sharp_mean = nm.xy * 2.0 - 1.0;
         let second = wide_mean * wide_mean + wide.zw * wide.zw;
-        let mean = sharp_mean * relief;
-        fabric_spread = sqrt(max(second - sharp_mean * sharp_mean, nm.zw * nm.zw)) * relief;
+        let mean = sharp_mean * slopes;
+        fabric_spread = sqrt(max(second - sharp_mean * sharp_mean, nm.zw * nm.zw)) * slopes;
         fabric_mean = vec3<f32>(mean, sqrt(max(1.0 - dot(mean, mean) - dot(fabric_spread, fabric_spread), 0.0025)));
     }
     fabric_tangent_normal = normalize(fabric_mean);

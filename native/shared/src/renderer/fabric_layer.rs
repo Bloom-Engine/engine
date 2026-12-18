@@ -187,6 +187,7 @@ struct FabricUniforms {
     seen_fuzz_turn: [[f32; 4]; 8],
     seen_sky: [f32; 8],
     threads: [f32; 4],
+    look: [f32; 4],
     level0_diffuse: [[f32; 4]; 8],
     level0_diffuse_turn: [[f32; 4]; 8],
     level0_fuzz: [[f32; 4]; 8],
@@ -945,6 +946,12 @@ impl Renderer {
                         fabric.yarns[0],
                         fabric.yarns[1],
                     ],
+                    look: [
+                        mesh.asked.thread_contrast,
+                        mesh.asked.thread_relief,
+                        0.0,
+                        0.0,
+                    ],
                     level0_diffuse: fabric.light.level0_diffuse[0],
                     level0_diffuse_turn: fabric.light.level0_diffuse[1],
                     level0_fuzz: fabric.light.level0_fuzz[0],
@@ -1599,7 +1606,7 @@ mod tests {
             panic!("expected a uniform struct");
         };
         assert_eq!(align_of::<FabricUniforms>(), 16);
-        assert_eq!(size_of::<FabricUniforms>(), 1488);
+        assert_eq!(size_of::<FabricUniforms>(), 1504);
         assert_eq!(*span as usize, size_of::<FabricUniforms>());
         let offsets = [
             offset_of!(FabricUniforms, tile),
@@ -1621,6 +1628,7 @@ mod tests {
             offset_of!(FabricUniforms, seen_sky),
             offset_of!(FabricUniforms, seen_sky) + 16,
             offset_of!(FabricUniforms, threads),
+            offset_of!(FabricUniforms, look),
             offset_of!(FabricUniforms, level0_diffuse),
             offset_of!(FabricUniforms, level0_diffuse_turn),
             offset_of!(FabricUniforms, level0_fuzz),
