@@ -124,6 +124,9 @@ rumble reports, with no I/O, for any platform that can read HID
   inside); an unknown gamepad gets the common layout, and an unknown joystick is
   left alone. GUIDE is read here. A PlayStation pad read over HID rumbles
   (the reports of `native/shared/src/hid_pads.rs`); the others do not.
+  `BLOOM_PAD_HID_DUMP=1` prints each pad HID lists, once: its ids, its report
+  descriptor and its output and feature elements (what rumble would be written
+  to). It opens nothing, so it asks for no permission.
   **Permissions:** opening a HID device can make macOS ask the player for "Input
   Monitoring". The engine opens only a pad that GameController leaves out, so
   nobody else is asked. If the player refuses, the pad stays silent and the log
