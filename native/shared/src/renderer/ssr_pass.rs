@@ -336,7 +336,7 @@ impl Renderer {
                     0.0,
                 ],
                 inv_vp: super::mat4_transpose(self.current_inv_vp_matrix),
-                prev_vp: self.prev_vp_matrix,
+                prev_vp: self.ssr_prev_vp(),
             };
             self.ssr_temporal_uniform_buffer.write(&self.queue, &tp);
 
@@ -419,6 +419,22 @@ impl Renderer {
     }
 }
 
+impl Renderer {
+    /// The previous frame's view-projection that SSR's history test projects a pixel through to
+    /// find the depth its history should hold. While TAA runs: TAA's previous (jittered) one,
+    /// which advances with TAA's history. Without TAA: the previous projection and view, which
+    /// advance every frame. (TAA's own stops when TAA does, and SSR then tested its history
+    /// against the depth of whatever view TAA last saw: rejected or kept by the wrong surface
+    /// while the camera moved.)
+    pub(super) fn ssr_prev_vp(&self) -> [[f32; 4]; 4] {
+        if self.taa_enabled {
+            self.prev_vp_matrix
+        } else {
+            super::mat4_multiply(self.prev_proj_matrix_unjittered, self.prev_view_matrix)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ssr_temporal_alpha;
@@ -427,5 +443,65 @@ mod tests {
     fn invalid_ssr_history_is_replaced_before_temporal_blending() {
         assert_eq!(ssr_temporal_alpha(false), 1.0);
         assert_eq!(ssr_temporal_alpha(true), 0.1);
+    }
+
+    /// With TAA off the camera moving, SSR's history test projects through the previous
+    /// frame's view-projection, not a matrix TAA stopped updating.
+    #[test]
+    fn ssr_projects_its_history_through_the_previous_frame_without_taa() {
+        let Some(r) = renderer() else {
+            return;
+        };
+        // (through the engine: its frame ends with the scene, where the matrices roll over)
+        let mut eng = crate::engine::EngineState::new(r);
+        eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
+        eng.renderer.set_taa_enabled(false);
+        let mut vps = Vec::new();
+        for x in [0.0f32, 1.0, 2.5] {
+            eng.begin_frame();
+            let r = &mut eng.renderer;
+            r.begin_mode_3d(x, 2.0, 6.0, x, 0.5, 0.0, 0.0, 1.0, 0.0, 50.0, 0.0);
+            r.draw_cube(0.0, 0.5, 0.0, 1.0, 1.0, 1.0, 200.0, 200.0, 200.0, 255.0);
+            if let Some(previous) = vps.last() {
+                let got = r.ssr_prev_vp();
+                let worst = (0..16)
+                    .map(|i| (got[i / 4][i % 4] - previous_at(previous, i)).abs())
+                    .fold(0.0f32, f32::max);
+                assert!(
+                    worst < 1e-5,
+                    "SSR's previous view-projection is off by {worst}"
+                );
+            }
+            vps.push(r.current_vp_matrix);
+            eng.end_frame();
+        }
+    }
+
+    fn renderer() -> Option<crate::renderer::Renderer> {
+        use crate::gpu;
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..crate::gpu_env::descriptor()
+        });
+        let adapter = crate::test_device::found(
+            "ssr: no adapter",
+            pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
+                .ok(),
+        )?;
+        let (device, queue) = crate::test_device::found(
+            "ssr: no device",
+            pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+                required_limits: adapter.limits(),
+                ..Default::default()
+            }))
+            .ok(),
+        )?;
+        Some(crate::renderer::Renderer::new_headless(
+            device, queue, 160, 90,
+        ))
+    }
+
+    fn previous_at(m: &[[f32; 4]; 4], i: usize) -> f32 {
+        m[i / 4][i % 4]
     }
 }
