@@ -1,5 +1,6 @@
 use bloom_shared::gpu;
 use bloom_shared::engine::EngineState;
+use bloom_shared::input::apple_touches::{TouchPhase, TouchQueue};
 use bloom_shared::renderer::Renderer;
 use bloom_shared::string_header::str_from_header;
 
@@ -11,7 +12,7 @@ use objc2::{msg_send, sel};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, UiKitDisplayHandle, UiKitWindowHandle};
 
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 // ============================================================
 // objc_msg_lookup shim for the `objc` v0.2 crate
@@ -49,11 +50,11 @@ pub unsafe extern "C" fn objc_msg_lookup_super(
 static mut ENGINE: OnceLock<EngineState> = OnceLock::new();
 static mut UI_WINDOW: Option<Retained<AnyObject>> = None;
 static mut UI_VIEW: Option<Retained<AnyObject>> = None;
-static mut TOUCH_MAP: [*const c_void; 10] = [std::ptr::null(); 10];
+// Indirect contacts have no screen target: their queued pointer ids are 18 and up,
+// outside the touch (0-9) and mouse (10-17) ids.
+static TOUCHES: LazyLock<TouchQueue> = LazyLock::new(|| TouchQueue::indirect(18));
 static mut BUNDLE_PATH: Option<String> = None;
 static mut SCREEN_SCALE: f64 = 1.0;
-/// Surface pixels per point: `SCREEN_SCALE` times the game's `setSurfaceScale` (1 unless set).
-static mut PIXEL_SCALE: f64 = 1.0;
 /// The Menu tap recognizer that keeps Menu from leaving the app, and the root view controller:
 /// both switch over when the game lets Menu leave (setMenuButtonExits).
 static mut MENU_TAP: Option<Retained<AnyObject>> = None;
@@ -297,90 +298,27 @@ unsafe extern "C" fn bloom_layer_class(_cls: *const c_void, _sel: Sel) -> *const
     AnyClass::get(c"CAMetalLayer").unwrap() as *const AnyClass as *const c_void
 }
 
-unsafe extern "C" fn bloom_touches_began(_this: *mut c_void, _sel: Sel, touches: *const AnyObject, _event: *const AnyObject) {
-    handle_touches(touches, TouchPhase::Began);
+unsafe extern "C" fn bloom_touches_began(view: *const AnyObject, _sel: Sel, touches: *const AnyObject, _event: *const AnyObject) {
+    handle_touches(view, touches, TouchPhase::Began);
 }
 
-unsafe extern "C" fn bloom_touches_moved(_this: *mut c_void, _sel: Sel, touches: *const AnyObject, _event: *const AnyObject) {
-    handle_touches(touches, TouchPhase::Moved);
+unsafe extern "C" fn bloom_touches_moved(view: *const AnyObject, _sel: Sel, touches: *const AnyObject, _event: *const AnyObject) {
+    handle_touches(view, touches, TouchPhase::Moved);
 }
 
-unsafe extern "C" fn bloom_touches_ended(_this: *mut c_void, _sel: Sel, touches: *const AnyObject, _event: *const AnyObject) {
-    handle_touches(touches, TouchPhase::Ended);
+unsafe extern "C" fn bloom_touches_ended(view: *const AnyObject, _sel: Sel, touches: *const AnyObject, _event: *const AnyObject) {
+    handle_touches(view, touches, TouchPhase::Ended);
 }
 
-unsafe extern "C" fn bloom_touches_cancelled(_this: *mut c_void, _sel: Sel, touches: *const AnyObject, _event: *const AnyObject) {
-    handle_touches(touches, TouchPhase::Cancelled);
+unsafe extern "C" fn bloom_touches_cancelled(view: *const AnyObject, _sel: Sel, touches: *const AnyObject, _event: *const AnyObject) {
+    handle_touches(view, touches, TouchPhase::Cancelled);
 }
 
-enum TouchPhase { Began, Moved, Ended, Cancelled }
-
-unsafe fn handle_touches(touches: *const AnyObject, phase: TouchPhase) {
-    if touches.is_null() { return; }
-
-    let view_ptr: *const AnyObject = match UI_VIEW.as_ref() {
-        Some(v) => Retained::as_ptr(v),
-        None => std::ptr::null(),
-    };
-
-    let enumerator: Retained<AnyObject> = msg_send![&*touches, objectEnumerator];
-    loop {
-        let touch: *const AnyObject = msg_send![&*enumerator, nextObject];
-        if touch.is_null() { break; }
-
-        let touch_id = touch as *const c_void;
-        let loc: CGPoint = msg_send![&*touch, locationInView: view_ptr];
-
-        let index = match phase {
-            TouchPhase::Began => {
-                let mut slot = None;
-                for i in 0..10 {
-                    if TOUCH_MAP[i].is_null() {
-                        TOUCH_MAP[i] = touch_id;
-                        slot = Some(i);
-                        break;
-                    }
-                }
-                match slot {
-                    Some(i) => i,
-                    None => continue,
-                }
-            }
-            TouchPhase::Moved => {
-                match TOUCH_MAP.iter().position(|&p| p == touch_id) {
-                    Some(i) => i,
-                    None => continue,
-                }
-            }
-            TouchPhase::Ended | TouchPhase::Cancelled => {
-                match TOUCH_MAP.iter().position(|&p| p == touch_id) {
-                    Some(i) => {
-                        TOUCH_MAP[i] = std::ptr::null();
-                        i
-                    }
-                    None => continue,
-                }
-            }
-        };
-
-        if let Some(eng) = ENGINE.get_mut() {
-            let active = !matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
-            // Scale touch from points to pixels to match getScreenWidth/Height
-            let sx = loc.x * PIXEL_SCALE;
-            let sy = loc.y * PIXEL_SCALE;
-            use bloom_shared::input_events::{post, Event, Phase};
-            let kind = match phase {
-                TouchPhase::Began => Phase::Down,
-                TouchPhase::Moved => Phase::Move,
-                TouchPhase::Ended => Phase::Up,
-                TouchPhase::Cancelled => Phase::Cancel,
-            };
-            // Indirect contacts have no screen target. Keep the remote
-            // surface in its own ID range outside touch and mouse slots.
-            post(Event::Pointer(18 + index, kind, [sx as f32, sy as f32]));
-            eng.input.polled_only(|i| i.set_touch(index, sx, sy, active));
-        }
-    }
+unsafe fn handle_touches(view: *const AnyObject, touches: *const AnyObject, phase: TouchPhase) {
+    TOUCHES.record_uikit(phase, touches, |touch| {
+        let loc: CGPoint = msg_send![touch, locationInView: view];
+        (loc.x, loc.y)
+    });
 }
 
 // tvOS: allow the metal view to become focused (required for remote events)
@@ -705,7 +643,7 @@ unsafe extern "C" fn scene_will_connect(
     let pixel_width = (bounds.size.width * pixel_scale) as u32;
     let pixel_height = (bounds.size.height * pixel_scale) as u32;
     SCREEN_SCALE = scale;
-    PIXEL_SCALE = pixel_scale;
+    bloom_shared::display::set_display_scale(pixel_scale);
 
     // Create BloomWindow (captures press events) attached to the scene
     let window_cls = AnyClass::get(c"BloomWindow").unwrap();
@@ -951,7 +889,7 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
     let pixel_width = (bounds.size.width * pixel_scale) as u32;
     let pixel_height = (bounds.size.height * pixel_scale) as u32;
     SCREEN_SCALE = scale;
-    PIXEL_SCALE = pixel_scale;
+    bloom_shared::display::set_display_scale(pixel_scale);
 
     // Create window WITH the scene (required on tvOS for visibility)
     let window_cls = AnyClass::get(c"BloomWindow").unwrap();
@@ -1112,7 +1050,7 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
 
     // Store scale for touch coordinate conversion (points → pixels)
     SCREEN_SCALE = scale;
-    PIXEL_SCALE = pixel_scale;
+    bloom_shared::display::set_display_scale(pixel_scale);
 
     // Create BloomWindow — attached to scene if available, otherwise plain
     let window_cls = AnyClass::get(c"BloomWindow").unwrap();
@@ -1526,10 +1464,9 @@ pub extern "C" fn bloom_begin_drawing() {
             }
             // (opt-in, setSurfaceScale: a drawable smaller than the display, scaled up by the
             // system; as on iOS)
-            PIXEL_SCALE = SCREEN_SCALE * bloom_shared::display::surface_scale();
-            bloom_shared::display::set_display_scale(PIXEL_SCALE);
+            let s = SCREEN_SCALE * bloom_shared::display::surface_scale();
+            bloom_shared::display::set_display_scale(s);
             let insets: UIEdgeInsets = msg_send![&**view, safeAreaInsets];
-            let s = PIXEL_SCALE;
             bloom_shared::display::set_safe_area_insets(insets.top * s, insets.right * s, insets.bottom * s, insets.left * s);
             let view_bounds: CGRect = msg_send![&**view, bounds];
             let pw = (view_bounds.size.width * s) as u32;
@@ -1584,6 +1521,8 @@ pub extern "C" fn bloom_end_drawing() {
         std::io::Write::write_all(&mut std::io::stderr(), b"[bloom-tvos] first bloom_end_drawing\n").ok();
     }
     engine().end_frame();
+    // Indirect Siri Remote touches must never fire mouse button zero.
+    TOUCHES.drain(&mut engine().input, false);
     bloom_shared::app_services::app_state::frame_gate_leave();
     if frame == 0 {
         std::io::Write::write_all(&mut std::io::stderr(), b"[bloom-tvos] end_frame OK\n").ok();
