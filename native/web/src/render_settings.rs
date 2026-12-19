@@ -575,6 +575,13 @@ pub fn bloom_reset_temporal_history() -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_auto_camera_cut(metres: f64, degrees: f64) -> f64 {
+    engine()
+        .renderer
+        .set_auto_camera_cut(metres as f32, degrees as f32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_scene_covered(covered: f64) -> f64 {
     engine().renderer.set_scene_covered(covered > 0.5);
     1.0

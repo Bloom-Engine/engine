@@ -172,6 +172,12 @@ history are also pinned for that frame. This prevents a cut from creating
 full-screen velocity or motion-blur streaks while every temporal filter seeds
 from current data.
 
+A game that cannot always announce its cuts can let the engine detect them:
+`setAutoCameraCut(metres, degrees)` (`Renderer::set_auto_camera_cut`) treats a
+frame's first 3D camera that moved further than `metres`, or turned further than
+`degrees`, since the last frame as a cut and resets as above. It is off by
+default (a fast camera is not a cut) and ignored with split views.
+
 Telemetry exposes `camera_cut_pending`, `camera_cut_active`, `ssao_frames`, and
 `ssao_index` under `temporal_history`.
 
