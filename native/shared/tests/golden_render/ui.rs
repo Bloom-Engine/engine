@@ -1,6 +1,12 @@
 //! Runtime overlay at fixed output size across TAA render scales.
 use super::*;
 
+#[path = "ui_sample.rs"]
+mod sample;
+
+// Safe-area insets are process-wide.
+static DISPLAY: Mutex<()> = Mutex::new(());
+
 fn style(e: &mut EngineState, h: f64, fields: &[(u8, f64)]) -> f64 {
     let id = e.ui_style(h, 0., 0., 0.);
     for &(k, v) in fields {
@@ -266,6 +272,7 @@ fn screen(e: &mut EngineState, scene: &str, w: u32, h: u32, phone: bool) {
 
 #[test]
 fn golden_ui_taa_scale_matrix() {
+    let _display = DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut e) = try_engine() else {
         eprintln!("skip: no GPU adapter");
         return;
@@ -283,7 +290,45 @@ fn golden_ui_taa_scale_matrix() {
 }
 
 #[test]
+fn ui_modal_scrim_covers_viewport_behind_scope() {
+    let _display = DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut e) = try_engine() else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    let u = e.ui_create(4., 0.);
+    let panel = style(
+        &mut e,
+        u,
+        &[(1, 64.), (2, 64.), (18, 0xff0000ff_u32 as f64)],
+    );
+    for (flags, scrim, dimmed) in [(4., 0., false), (0., 128., false), (4., 128., true)] {
+        e.ui_style(u, panel, 23., scrim);
+        let (_, _, rgba) = render(&mut e, 2, |e| {
+            e.renderer
+                .draw_rect(0., 0., 256., 256., 255., 255., 255., 255.);
+            e.ui_begin(u, 0.);
+            e.ui_widget(u, 1., 11., "", panel, flags, 0., 0., 0., 0.);
+            e.ui_pop(u);
+            e.ui_end(u);
+            e.ui_draw(u);
+        });
+        // The small opaque panel draws above the tint. Half black over white
+        // is roughly sRGB 187 in the opposite corner of the viewport.
+        assert_eq!(&rgba[..3], &[255, 0, 0]);
+        let corner = &rgba[rgba.len() - 4..rgba.len() - 1];
+        if dimmed {
+            assert!(corner.iter().all(|c| (186..=189).contains(c)), "{corner:?}");
+        } else {
+            assert_eq!(corner, &[255; 3]);
+        }
+    }
+    e.ui_destroy(u);
+}
+
+#[test]
 fn ui_nested_scissor_empty_and_camera_restore() {
+    let _display = DISPLAY.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut e) = try_engine() else {
         eprintln!("skip: no GPU adapter");
         return;

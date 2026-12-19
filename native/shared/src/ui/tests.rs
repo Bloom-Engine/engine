@@ -259,7 +259,7 @@ fn first_seat_and_consumption_until_release() {
     add(&mut u, 1, BUTTON, Style::default(), 0);
     u.end(&mut t);
     let mut input = InputState::new();
-    for frame in 0..3 {
+    for frame in 0..4 {
         input.set_pad(
             2,
             Some(&PadFrame {
@@ -286,8 +286,8 @@ fn first_seat_and_consumption_until_release() {
         }
         u.end(&mut t);
         assert_eq!(u.input.seat, Some(2));
-        assert_eq!(u.input.consumed(2, BUTTON_SOUTH), frame < 2);
-        assert_eq!(u.input.key(265), frame < 2);
+        assert_eq!(u.input.consumed(2, BUTTON_SOUTH), frame < 3);
+        assert_eq!(u.input.key(265), frame < 3);
         assert!(!u.input.consumed(0, BUTTON_SOUTH));
         input.end_frame();
     }
@@ -346,7 +346,7 @@ fn pointer_z_order_capture_disabled_and_drag() {
         add(&mut u, 4, BUTTON, Style::default(), HIDDEN);
         u.end(&mut t);
         if frame == 1 {
-            assert_eq!(u.input.capture, 2);
+            assert_eq!(u.input.pointers[crate::input_events::MOUSE].capture, 2);
             assert_eq!(value, 45.);
         }
         if frame >= 2 {
@@ -402,3 +402,6 @@ fn tab_slider_adjust_and_back() {
         p.end_frame();
     }
 }
+
+#[path = "phase_two_tests.rs"]
+mod phase_two;

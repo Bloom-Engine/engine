@@ -896,6 +896,7 @@ pub extern "C" fn bloom_begin_drawing() {
     // on its own thread. The game runs on the game thread.
 
     // Read the pads before either begin_frame path below.
+    bloom_shared::input_events::drain_platform(&mut engine().input);
     bloom_shared::apple_pads::poll_pads(
         &mut engine().input,
         bloom_shared::apple_pads::Pad0Rule::FirstExtended,

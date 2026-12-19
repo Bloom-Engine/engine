@@ -94,12 +94,12 @@ fn drain_pending_keys(eng: &mut EngineState) {
                 if is_down && is_up {
                     // Both pressed and released in same frame — register as down now,
                     // re-queue the up for next frame
-                    eng.input.set_key_down(key);
+                    eng.input.polled_only(|i| i.set_key_down(key));
                     pending_key_up(key);
                 } else if is_down {
-                    eng.input.set_key_down(key);
+                    eng.input.polled_only(|i| i.set_key_down(key));
                 } else if is_up {
-                    eng.input.set_key_up(key);
+                    eng.input.polled_only(|i| i.set_key_up(key));
                 }
             }
         }
@@ -257,6 +257,7 @@ unsafe fn handle_presses(presses: *const AnyObject, down: bool) {
         let press_type = send_i64(press, Sel::register(c"type"));
         let key = bloom_shared::pad_maps::uikit_press_key(press_type);
         if let Some(k) = key {
+            bloom_shared::input_events::post(bloom_shared::input_events::Event::Remote(k, down));
             if down { pending_key_down(k); } else { pending_key_up(k); }
         } else if press_type != 6 {
             static UNK_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -355,6 +356,9 @@ unsafe extern "C" fn bloom_window_send_event(this: *mut c_void, sel: Sel, event:
                     let up = phase == 3 || phase == 4;
                     let key = bloom_shared::pad_maps::uikit_press_key(press_type);
                     if let Some(k) = key {
+                        if down || up {
+                            bloom_shared::input_events::post(bloom_shared::input_events::Event::Remote(k, down));
+                        }
                         if down { pending_key_down(k); }
                         if up { pending_key_up(k); }
                     }
@@ -386,6 +390,7 @@ unsafe extern "C" fn bloom_window_send_event(this: *mut c_void, sel: Sel, event:
                             40 => Some(265), 41 => Some(27), 44 => Some(32), _ => None,
                         };
                         if let Some(k) = bloom_key {
+                            bloom_shared::input_events::post(bloom_shared::input_events::Event::Remote(k, is_down.as_bool()));
                             if is_down.as_bool() { pending_key_down(k); }
                             else { pending_key_up(k); }
                         }
@@ -1358,6 +1363,7 @@ pub extern "C" fn bloom_begin_drawing() {
         std::io::Write::write_all(&mut std::io::stderr(), b"[bloom-visionos] first bloom_begin_drawing\n").ok();
     }
     // Every pad, on the game thread (GameController's values may be read there).
+    bloom_shared::input_events::drain_platform(&mut engine().input);
     bloom_shared::apple_pads::poll_pads(
         &mut engine().input,
         bloom_shared::apple_pads::Pad0Rule::FirstExtendedElseMicro,

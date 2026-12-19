@@ -49,6 +49,7 @@ pub mod handles;
 /// PlayStation pads from raw HID reports (parsing only, no I/O).
 pub mod hid_pads;
 pub mod input;
+pub mod input_events;
 pub mod locale;
 pub mod logging;
 pub mod minimum;

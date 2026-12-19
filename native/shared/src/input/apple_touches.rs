@@ -1,8 +1,11 @@
 //! UIKit records on the main thread. Only the game thread touches InputState.
 //! The polled API observes the last position and both button edges per frame.
 //! Coalesce in arrival order into one entry per slot, even if rendering stalls.
+//! The ordered event queue still gets every callback, uncoalesced and stamped
+//! with its UIKit arrival time, posted under the same lock that picks the slot.
 
 use super::{InputState, MAX_TOUCH_POINTS};
+use crate::input_events::{post, Event, Phase, MOUSE};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -31,9 +34,23 @@ struct Pending {
 }
 
 #[derive(Default)]
-pub struct TouchQueue(Mutex<Pending>);
+pub struct TouchQueue {
+    pending: Mutex<Pending>,
+    // Event id of slot 0. Direct touches use the touch ids; the tvOS remote
+    // surface has no screen target and uses its own range.
+    pointer_base: usize,
+}
 
 impl TouchQueue {
+    /// Indirect contacts (the Siri Remote surface): queued pointer ids start
+    /// at `pointer_base`, outside the touch and mouse ids.
+    pub fn indirect(pointer_base: usize) -> Self {
+        Self {
+            pointer_base,
+            ..Self::default()
+        }
+    }
+
     /// Copy view coordinates before taking the queue lock. The UITouch
     /// addresses are only used as identities, never as pointers on the game thread.
     ///
@@ -73,7 +90,7 @@ impl TouchQueue {
     }
 
     fn record(&self, phase: TouchPhase, samples: &[(usize, f64, f64)], scale: f64) {
-        let mut q = self.0.lock().unwrap();
+        let mut q = self.pending.lock().unwrap();
         for &(id, x, y) in samples {
             let index = match phase {
                 TouchPhase::Began => q.slots.iter().position(|s| s.id.is_none()),
@@ -85,6 +102,18 @@ impl TouchQueue {
             }
             let slot = &mut q.slots[i];
             slot.position = (x * scale, y * scale);
+            let kind = match phase {
+                TouchPhase::Began => Phase::Down,
+                TouchPhase::Moved => Phase::Move,
+                TouchPhase::Ended => Phase::Up,
+                TouchPhase::Cancelled => Phase::Cancel,
+            };
+            let (px, py) = slot.position;
+            post(Event::Pointer(
+                self.pointer_base + i,
+                kind,
+                [px as f32, py as f32],
+            ));
             slot.dirty = true;
             match phase {
                 TouchPhase::Began => {
@@ -102,9 +131,11 @@ impl TouchQueue {
     }
 
     pub fn hover(&self, x: f64, y: f64, scale: f64) {
-        let mut q = self.0.lock().unwrap();
+        let mut q = self.pending.lock().unwrap();
         if q.slots[0].id.is_none() {
-            q.hover = Some((x * scale, y * scale));
+            let (x, y) = (x * scale, y * scale);
+            post(Event::Pointer(MOUSE, Phase::Move, [x as f32, y as f32]));
+            q.hover = Some((x, y));
         }
     }
 
@@ -112,8 +143,14 @@ impl TouchQueue {
     /// immediately on the UIKit thread, so a tap shorter than a frame could be
     /// missed entirely or seen racily. As on Android, keep it visible for exactly
     /// one frame, including polls before beginDrawing.
+    /// The ordered queue already has these events (posted by `record`), so the
+    /// polled state is updated muted.
     pub fn drain(&self, input: &mut InputState, mirror_mouse: bool) {
-        let mut q = self.0.lock().unwrap();
+        input.polled_only(|input| self.drain_polled(input, mirror_mouse));
+    }
+
+    fn drain_polled(&self, input: &mut InputState, mirror_mouse: bool) {
+        let mut q = self.pending.lock().unwrap();
         for (i, slot) in q.slots.iter_mut().enumerate() {
             if !slot.dirty {
                 continue;
@@ -149,6 +186,73 @@ impl TouchQueue {
 #[cfg(test)]
 mod tests {
     use super::{InputState, TouchPhase, TouchPhase::*, TouchQueue, MAX_TOUCH_POINTS};
+    use crate::input_events::{drain_platform, Event, Phase, MOUSE};
+    use std::sync::{Mutex, MutexGuard};
+
+    // Every queue posts to the one platform inbox; a test that floods it must
+    // not evict another test's events.
+    fn queue(pointer_base: usize) -> (MutexGuard<'static, ()>, TouchQueue) {
+        static INBOX: Mutex<()> = Mutex::new(());
+        let guard = INBOX.lock().unwrap_or_else(|e| e.into_inner());
+        (guard, TouchQueue::indirect(pointer_base))
+    }
+
+    fn pointers(
+        input: &mut InputState,
+        ids: std::ops::Range<usize>,
+    ) -> Vec<(usize, Phase, [f32; 2])> {
+        drain_platform(input);
+        input.begin_frame();
+        let events = input.events.records().iter().filter_map(|r| match r.event {
+            Event::Pointer(id, phase, at) if ids.contains(&id) => Some((id, phase, at)),
+            _ => None,
+        });
+        events.collect()
+    }
+
+    #[test]
+    fn every_callback_is_queued_in_order_and_the_drain_adds_none() {
+        let (_inbox, q) = queue(0);
+        let mut input = InputState::new();
+        drain_platform(&mut input); // what earlier tests left behind
+        input.begin_frame();
+        q.hover(1.0, 1.0, 2.0);
+        q.record(Began, &[(10, 1.0, 2.0), (11, 3.0, 4.0)], 2.0);
+        q.hover(9.0, 9.0, 2.0); // slot 0 is held: no hover
+        q.record(Moved, &[(10, 2.0, 2.0)], 2.0);
+        q.record(Moved, &[(10, 3.0, 2.0)], 2.0);
+        q.record(Cancelled, &[(11, 5.0, 6.0)], 2.0);
+        q.record(Ended, &[(10, 4.0, 2.0)], 2.0);
+        q.drain(&mut input, true);
+        let mouse = |phase, x, y| (MOUSE, phase, [x, y]);
+        assert_eq!(
+            pointers(&mut input, 0..MOUSE + 1),
+            [
+                mouse(Phase::Move, 2.0, 2.0),
+                (0, Phase::Down, [2.0, 4.0]),
+                (1, Phase::Down, [6.0, 8.0]),
+                (0, Phase::Move, [4.0, 4.0]),
+                (0, Phase::Move, [6.0, 4.0]),
+                (1, Phase::Cancel, [10.0, 12.0]),
+                (0, Phase::Up, [8.0, 4.0]),
+            ]
+        );
+    }
+
+    #[test]
+    fn indirect_touches_queue_their_own_ids() {
+        let (_inbox, q) = queue(18);
+        let mut input = InputState::new();
+        drain_platform(&mut input); // what earlier tests left behind
+        input.begin_frame();
+        q.record(Began, &[(5, 1.0, 2.0)], 1.0);
+        q.record(Ended, &[(5, 3.0, 4.0)], 1.0);
+        q.drain(&mut input, false);
+        assert_eq!(
+            pointers(&mut input, 0..usize::MAX),
+            [(18, Phase::Down, [1.0, 2.0]), (18, Phase::Up, [3.0, 4.0])]
+        );
+    }
 
     #[test]
     fn tap_between_polls_is_visible_for_one_frame() {
@@ -161,7 +265,7 @@ mod tests {
     }
 
     fn assert_one_frame_touch(lift: TouchPhase) {
-        let q = TouchQueue::default();
+        let (_inbox, q) = queue(0);
         let mut input = InputState::new();
         input.begin_frame();
         q.record(Began, &[(10, 1.0, 2.0)], 2.0);
@@ -190,7 +294,7 @@ mod tests {
 
     #[test]
     fn slot_reuse_keeps_both_edges_and_the_last_finger() {
-        let q = TouchQueue::default();
+        let (_inbox, q) = queue(0);
         let mut input = InputState::new();
         q.record(Began, &[(7, 1.0, 2.0), (8, 3.0, 4.0)], 1.0);
         q.record(Ended, &[(7, 5.0, 6.0)], 1.0);
@@ -221,7 +325,7 @@ mod tests {
 
     #[test]
     fn hover_respects_drag_and_arrival_order() {
-        let q = TouchQueue::default();
+        let (_inbox, q) = queue(0);
         let mut input = InputState::new();
         q.hover(1.0, 2.0, 2.0);
         q.record(Began, &[(1, 3.0, 4.0)], 2.0);
@@ -243,7 +347,7 @@ mod tests {
 
     #[test]
     fn partial_cancel_releases_only_the_named_finger() {
-        let q = TouchQueue::default();
+        let (_inbox, q) = queue(0);
         let mut input = InputState::new();
         q.record(Began, &[(1, 1.0, 2.0), (2, 3.0, 4.0)], 1.0);
         q.drain(&mut input, true);
@@ -278,7 +382,7 @@ mod tests {
 
     #[test]
     fn indirect_touches_are_bounded_and_never_drive_the_mouse() {
-        let q = TouchQueue::default();
+        let (_inbox, q) = queue(0);
         let mut input = InputState::new();
         input.set_mouse_position(42.0, 43.0);
         for id in 0..=MAX_TOUCH_POINTS {

@@ -1,5 +1,5 @@
-/// Platform-agnostic input state.
-
+//! Platform-agnostic input state.
+use crate::input_events::{timestamp, Event, EventQueue, PadEdges, Phase, MOUSE};
 const MAX_KEYS: usize = 512;
 const MAX_MOUSE_BUTTONS: usize = 8;
 pub const GAMEPAD_KIND_UNKNOWN: u8 = 0;
@@ -222,6 +222,8 @@ pub struct TouchPoint {
 }
 
 pub struct InputState {
+    pub events: EventQueue,
+    pub(crate) edges: [PadEdges; MAX_GAMEPADS],
     keys_pressed: [bool; MAX_KEYS],
     keys_down: [bool; MAX_KEYS],
     keys_released: [bool; MAX_KEYS],
@@ -333,6 +335,8 @@ impl InputState {
             active: false,
         };
         Self {
+            events: Default::default(),
+            edges: Default::default(),
             keys_pressed: [false; MAX_KEYS],
             keys_down: [false; MAX_KEYS],
             keys_released: [false; MAX_KEYS],
@@ -386,6 +390,7 @@ impl InputState {
     /// one-frame isKeyRepeated edge by the next begin_frame.
     pub fn queue_key_repeat(&mut self, key: usize) {
         if key < MAX_KEYS {
+            self.events.push(Event::Repeat(key));
             self.repeat_pending[key] = true;
         }
     }
@@ -459,6 +464,7 @@ impl InputState {
             self.pad_disconnected[p] = !now && self.prev_pad_available[p];
             self.prev_pad_available[p] = now;
         }
+        self.events.begin_frame();
     }
 
     pub fn end_frame(&mut self) {
@@ -482,11 +488,17 @@ impl InputState {
     /// before begin_frame(), so writing keys_down directly is correct here.
     pub fn set_key_down(&mut self, key: usize) {
         if key < MAX_KEYS {
+            if !self.keys_down[key] {
+                self.events.push(Event::Key(key, true));
+            }
             self.keys_down[key] = true;
         }
     }
     pub fn set_key_up(&mut self, key: usize) {
         if key < MAX_KEYS {
+            if self.keys_down[key] {
+                self.events.push(Event::Key(key, false));
+            }
             self.keys_down[key] = false;
         }
     }
@@ -495,12 +507,14 @@ impl InputState {
     /// inside the game loop. Staged, not written — see pending_key_down.
     pub fn inject_key_down(&mut self, key: usize) {
         if key < MAX_KEYS {
+            self.events.push(Event::Key(key, true));
             self.pending_key_down[key] = true;
             self.pending_key_up[key] = false;
         }
     }
     pub fn inject_key_up(&mut self, key: usize) {
         if key < MAX_KEYS {
+            self.events.push(Event::Key(key, false));
             self.pending_key_up[key] = true;
             self.pending_key_down[key] = false;
         }
@@ -518,6 +532,7 @@ impl InputState {
 
     // Mouse
     pub fn set_mouse_position(&mut self, x: f64, y: f64) {
+        self.pointer(MOUSE, Phase::Move, x, y);
         self.mouse_x = x;
         self.mouse_y = y;
     }
@@ -532,6 +547,8 @@ impl InputState {
         self.mouse_delta_y = 0.0;
     }
     pub fn accumulate_mouse_wheel(&mut self, dy: f64) {
+        self.events
+            .push(Event::Wheel([self.mouse_x as f32, self.mouse_y as f32], dy));
         self.mouse_wheel_y += dy;
     }
     /// Returns the accumulated scroll delta since the last call, and resets it.
@@ -544,6 +561,7 @@ impl InputState {
     /// Push a Unicode codepoint into the character input queue. Called by
     /// platform event loops when a key-down event produces a printable char.
     pub fn push_char(&mut self, c: u32) {
+        self.events.push(Event::Character(c));
         let next = (self.char_queue_head + 1) % self.char_queue.len();
         if next != self.char_queue_tail {
             self.char_queue[self.char_queue_head] = c;
@@ -566,6 +584,7 @@ impl InputState {
     pub fn set_mouse_button_down(&mut self, button: usize) {
         if button < MAX_MOUSE_BUTTONS {
             if !self.mouse_down[button] {
+                self.pointer(MOUSE + button, Phase::Down, self.mouse_x, self.mouse_y);
                 self.mouse_press_latch[button] = true;
             }
             self.mouse_down[button] = true;
@@ -574,6 +593,7 @@ impl InputState {
     pub fn set_mouse_button_up(&mut self, button: usize) {
         if button < MAX_MOUSE_BUTTONS {
             if self.mouse_down[button] {
+                self.pointer(MOUSE + button, Phase::Up, self.mouse_x, self.mouse_y);
                 self.mouse_release_latch[button] = true;
             }
             self.mouse_down[button] = false;
@@ -594,16 +614,19 @@ impl InputState {
     pub fn set_gamepad_axis(&mut self, axis: usize, value: f32) {
         if axis < MAX_GAMEPAD_AXES {
             self.gamepad_axes[axis] = value;
+            self.pad_edges(0, timestamp());
         }
     }
     pub fn set_gamepad_button_down(&mut self, button: usize) {
         if button < MAX_GAMEPAD_BUTTONS {
             self.gamepad_buttons_down[button] = true;
+            self.pad_edges(0, timestamp());
         }
     }
     pub fn set_gamepad_button_up(&mut self, button: usize) {
         if button < MAX_GAMEPAD_BUTTONS {
             self.gamepad_buttons_down[button] = false;
+            self.pad_edges(0, timestamp());
         }
     }
 
@@ -725,6 +748,7 @@ impl InputState {
     /// releases every held button (so a release edge follows); a frame with no
     /// pad 0 never touches the injected state.
     pub fn set_pad(&mut self, pad: usize, frame: Option<&PadFrame>) {
+        let now = timestamp();
         match (pad, frame) {
             (0, Some(f)) => {
                 self.reset_gamepad();
@@ -764,6 +788,20 @@ impl InputState {
             }
             _ => {}
         }
+        self.pad_edges(pad, now);
+    }
+
+    /// Android's one-frame tap extension belongs only to the polling API.
+    /// The queue already saw the actual press and release.
+    pub(crate) fn latch_pad_taps(&mut self, pad: usize, tapped: u16) {
+        let buttons = if pad == 0 {
+            &mut self.gamepad_buttons_down
+        } else {
+            &mut self.extra_pads[pad - 1].down
+        };
+        for (i, button) in buttons.iter_mut().enumerate() {
+            *button |= tapped & (1 << i) != 0;
+        }
     }
 
     /// The rumble request (low, high, seconds left) of pad `pad`, for the
@@ -779,6 +817,21 @@ impl InputState {
     // Touch
     pub fn set_touch(&mut self, index: usize, x: f64, y: f64, active: bool) {
         if index < MAX_TOUCH_POINTS {
+            let was = self.touch_points[index].active && !self.touch_pending_release[index];
+            if active || was {
+                self.pointer(
+                    index,
+                    if !active {
+                        Phase::Up
+                    } else if was {
+                        Phase::Move
+                    } else {
+                        Phase::Down
+                    },
+                    x,
+                    y,
+                );
+            }
             self.touch_points[index] = TouchPoint { x, y, active };
             if active {
                 self.touch_pending_release[index] = false;
@@ -791,6 +844,7 @@ impl InputState {
     /// so a DOWN+UP that falls inside one frame remains visible to the game.
     pub fn release_touch(&mut self, index: usize, x: f64, y: f64) {
         if index < MAX_TOUCH_POINTS {
+            self.pointer(index, Phase::Up, x, y);
             self.touch_points[index].x = x;
             self.touch_points[index].y = y;
             self.touch_pending_release[index] = true;

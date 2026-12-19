@@ -91,6 +91,8 @@ pub fn poll(input: &mut InputState) {
         let n = unsafe { libc::read(d.fd, &mut event as *mut JsEvent as *mut libc::c_void, size) };
         if n == size as isize {
             d.pad.event(event.event_type, event.number, event.value);
+            // Preserve a button tap spanning two reads in this poll.
+            input.set_pad(0, Some(&d.pad.frame()));
             continue;
         }
         break n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENODEV);
