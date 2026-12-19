@@ -5,11 +5,11 @@
 //! setter so games can toggle it from TS.
 //!
 //! CPU side: `begin("label")` / `end("label")` stacks around the phase.
-//! GPU side: create pipeline using `timestamp_writes_for(&mut encoder, "label")`
-//! and plug the returned `RenderPassTimestampWrites` into the pass descriptor.
-//! GPU timestamps require the `TIMESTAMP_QUERY` device feature (opt-in at
-//! device creation). When the feature is unavailable the GPU path no-ops
-//! and only CPU numbers are reported.
+//! GPU side: `pass_timestamp_writes("label")` gives the `RenderPassTimestampWrites` to plug into
+//! the pass descriptor. The queries, their resolve and their readback are bgpu's
+//! `gpu::PassTimings`; how overlapping passes share the GPU's time stays here. GPU timestamps
+//! require the `TIMESTAMP_QUERY` device feature (opt-in at device creation). When the feature is
+//! unavailable the GPU path no-ops and only CPU numbers are reported.
 //!
 //! At `frame_end()` the profiler copies per-frame samples into a rolling
 //! window (default 120 frames) and computes averages. `summary()` returns
@@ -45,28 +45,6 @@ struct FrameSample {
     gpu_us: Option<f64>,
 }
 
-/// The browser's timestamp readbacks, a ring of this many (`Profiler::read_timestamps_later`),
-/// and the states of one: free, waiting for its map, mapped, or its map failed.
-#[cfg(target_arch = "wasm32")]
-const READBACKS: usize = 3;
-#[cfg(target_arch = "wasm32")]
-const FREE: u8 = 0;
-#[cfg(target_arch = "wasm32")]
-const MAPPING: u8 = 1;
-#[cfg(target_arch = "wasm32")]
-const MAPPED: u8 = 2;
-#[cfg(target_arch = "wasm32")]
-const FAILED: u8 = 3;
-
-/// One frame's timestamps on their way back in a browser.
-#[cfg(target_arch = "wasm32")]
-struct Readback {
-    buffer: gpu::Buffer,
-    state: std::sync::Arc<std::sync::atomic::AtomicU8>,
-    pending: Vec<(&'static str, u32, u32)>,
-    count: u32,
-}
-
 pub struct Profiler {
     pub enabled: bool,
     pub gpu_enabled: bool,
@@ -78,21 +56,8 @@ pub struct Profiler {
     rolling: HashMap<&'static str, RollingStats>,
     frame_count: u64,
 
-    // GPU timestamp query state
-    query_set: Option<gpu::QuerySet>,
-    resolve_buffer: Option<gpu::Buffer>,
-    readback_buffer: Option<gpu::Buffer>,
-    /// In a browser a poll cannot wait: each frame's timestamps go to one of these, and a later
-    /// frame reads them once the browser has mapped the buffer (`read_timestamps_later`).
-    #[cfg(target_arch = "wasm32")]
-    readbacks: Vec<Readback>,
-    /// The ring slot this frame's `resolve` copied into, if one was free.
-    #[cfg(target_arch = "wasm32")]
-    copied: Option<usize>,
-    timestamp_period_ns: f32,
-    next_query: u32,
-    // label -> (begin_index, end_index)
-    pending_gpu: Vec<(&'static str, u32, u32)>,
+    /// The GPU's pass timings (bgpu): `None` without `TIMESTAMP_QUERY`.
+    timings: Option<gpu::PassTimings>,
     /// One-shot warning guard for GPU timestamp-pair exhaustion.
     budget_warned: bool,
 
@@ -116,29 +81,6 @@ pub struct Profiler {
     gpu_union_us: Option<f64>,
 }
 
-/// Total length covered by a set of (start, end) intervals, overlaps
-/// counted once.
-fn union_length(mut spans: Vec<(u64, u64)>) -> u64 {
-    spans.retain(|(b, e)| e > b);
-    spans.sort_unstable();
-    let mut total = 0;
-    let mut current: Option<(u64, u64)> = None;
-    for (b, e) in spans {
-        match current {
-            Some((cb, ce)) if b <= ce => current = Some((cb, ce.max(e))),
-            Some((cb, ce)) => {
-                total += ce - cb;
-                current = Some((b, e));
-            }
-            None => current = Some((b, e)),
-        }
-    }
-    if let Some((cb, ce)) = current {
-        total += ce - cb;
-    }
-    total
-}
-
 /// Split GPU busy time between the passes that were running, so the parts add
 /// up to the whole.
 ///
@@ -146,7 +88,7 @@ fn union_length(mut spans: Vec<(u64, u64)>) -> u64 {
 /// work to the end of its fragment work, and the next pass's vertex work starts
 /// before that. Interval lengths therefore overlap and sum to several times the
 /// frame. Here every instant is divided evenly between the intervals covering
-/// it: the results sum to [`union_length`] of the same intervals, and a pass
+/// it: the results sum to [`gpu::union_ns`] of the same intervals, and a pass
 /// that only ever ran alongside two others gets a third of its span.
 ///
 /// Returns one value per input interval, in ticks.
@@ -367,16 +309,7 @@ impl Profiler {
             frame: Vec::new(),
             rolling: HashMap::new(),
             frame_count: 0,
-            query_set: None,
-            resolve_buffer: None,
-            readback_buffer: None,
-            #[cfg(target_arch = "wasm32")]
-            readbacks: Vec::new(),
-            #[cfg(target_arch = "wasm32")]
-            copied: None,
-            timestamp_period_ns: 1.0,
-            next_query: 0,
-            pending_gpu: Vec::new(),
+            timings: None,
             budget_warned: false,
             frame_total_cpu_us: [0.0; ROLLING_FRAMES],
             frame_total_gpu_us: [0.0; ROLLING_FRAMES],
@@ -388,50 +321,12 @@ impl Profiler {
     }
 
     /// Call after device creation. If the device supports `TIMESTAMP_QUERY`,
-    /// allocates the query set + readback buffer so GPU timings become available.
+    /// sets up bgpu's pass timings so GPU timings become available.
     pub fn init_gpu(&mut self, device: &gpu::Device, queue: &gpu::Queue) {
-        if !device.features().contains(gpu::Features::TIMESTAMP_QUERY) {
-            return;
-        }
-        let query_set = device.create_query_set(&gpu::QuerySetDescriptor {
-            label: Some("bloom_profiler_queryset"),
-            ty: gpu::QueryType::Timestamp,
-            count: MAX_GPU_PAIRS * 2,
-        });
-        let resolve_size = (MAX_GPU_PAIRS as u64) * 2 * 8;
-        let resolve_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("bloom_profiler_resolve"),
-            size: resolve_size,
-            usage: gpu::BufferUsages::QUERY_RESOLVE | gpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let readback_buffer = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("bloom_profiler_readback"),
-            size: resolve_size,
-            usage: gpu::BufferUsages::MAP_READ | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.query_set = Some(query_set);
-        self.resolve_buffer = Some(resolve_buffer);
-        self.readback_buffer = Some(readback_buffer);
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.readbacks = (0..READBACKS)
-                .map(|_| Readback {
-                    buffer: device.create_buffer(&gpu::BufferDescriptor {
-                        label: Some("bloom_profiler_readback_ring"),
-                        size: resolve_size,
-                        usage: gpu::BufferUsages::MAP_READ | gpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    }),
-                    state: Default::default(),
-                    pending: Vec::new(),
-                    count: 0,
-                })
-                .collect();
-        }
-        self.timestamp_period_ns = queue.get_timestamp_period();
-        self.gpu_enabled = true;
+        // (frames in flight: natively `frame_end` waits for each frame, in a browser it reads
+        // them a frame or more late)
+        self.timings = gpu::PassTimings::new(device, queue, MAX_GPU_PAIRS);
+        self.gpu_enabled = self.timings.is_some();
     }
 
     /// Whether this engine's frame graph waits for the GPU after each node ([`serial_passes`]).
@@ -494,34 +389,20 @@ impl Profiler {
         }
     }
 
-    /// Reserve a pair of GPU timestamp slot indices for the given label.
-    /// Callers combine the returned indices with `query_set()` to build a
-    /// `RenderPassTimestampWrites` for the pass descriptor. Returns None
-    /// when profiling or GPU queries are disabled, or when no slots remain.
-    pub fn reserve_gpu_pair(&mut self, label: &'static str) -> Option<(u32, u32)> {
-        if !self.enabled || !self.gpu_enabled {
-            return None;
-        }
-        self.query_set.as_ref()?;
-        if self.next_query + 2 > MAX_GPU_PAIRS * 2 {
-            if !self.budget_warned {
-                self.budget_warned = true;
-                eprintln!(
-                    "bloom profiler: GPU timestamp budget ({} pairs) exhausted — later passes report CPU time only",
-                    MAX_GPU_PAIRS
-                );
-            }
-            return None;
-        }
-        let begin = self.next_query;
-        let end = self.next_query + 1;
-        self.next_query += 2;
-        self.pending_gpu.push((label, begin, end));
-        Some((begin, end))
+    /// Whether a pass may still be timed this frame; warns once when the budget is used up.
+    fn may_time(&mut self) -> bool {
+        self.enabled && self.gpu_enabled
     }
 
-    pub fn query_set(&self) -> Option<&gpu::QuerySet> {
-        self.query_set.as_ref()
+    /// Notes a pass that asked for timing after the frame's `MAX_GPU_PAIRS` were given out.
+    fn note_dropped(&mut self, dropped: u32) {
+        if dropped > 0 && !self.budget_warned {
+            self.budget_warned = true;
+            eprintln!(
+                "bloom profiler: GPU timestamp budget ({} pairs) exhausted — later passes report CPU time only",
+                MAX_GPU_PAIRS
+            );
+        }
     }
 
     /// Convenience: build a `RenderPassTimestampWrites` for a pass in one call.
@@ -531,13 +412,10 @@ impl Profiler {
         &mut self,
         label: &'static str,
     ) -> Option<gpu::RenderPassTimestampWrites<'_>> {
-        let (b, e) = self.reserve_gpu_pair(label)?;
-        let qs = self.query_set.as_ref()?;
-        Some(gpu::RenderPassTimestampWrites {
-            query_set: qs,
-            beginning_of_pass_write_index: Some(b),
-            end_of_pass_write_index: Some(e),
-        })
+        if !self.may_time() {
+            return None;
+        }
+        self.timings.as_mut()?.render_pass(label)
     }
 
     /// Same as `pass_timestamp_writes` but for a compute pass descriptor.
@@ -545,43 +423,20 @@ impl Profiler {
         &mut self,
         label: &'static str,
     ) -> Option<gpu::ComputePassTimestampWrites<'_>> {
-        let (b, e) = self.reserve_gpu_pair(label)?;
-        let qs = self.query_set.as_ref()?;
-        Some(gpu::ComputePassTimestampWrites {
-            query_set: qs,
-            beginning_of_pass_write_index: Some(b),
-            end_of_pass_write_index: Some(e),
-        })
+        if !self.may_time() {
+            return None;
+        }
+        self.timings.as_mut()?.compute_pass(label)
     }
 
-    /// Resolve any pending GPU queries into the readback buffer. Call once
+    /// Resolve this frame's GPU queries for their readback. Call once
     /// per frame, after all passes are encoded and before submit.
     pub fn resolve(&mut self, encoder: &mut gpu::CommandEncoder) {
-        if !self.enabled || !self.gpu_enabled || self.next_query == 0 {
+        if !self.enabled || !self.gpu_enabled {
             return;
         }
-        let (Some(qs), Some(resolve)) = (&self.query_set, &self.resolve_buffer) else {
-            return;
-        };
-        encoder.resolve_query_set(qs, 0..self.next_query, resolve, 0);
-        let byte_count = (self.next_query as u64) * 8;
-        // In a browser: a buffer still waiting for its map, or mapped and not yet read, cannot be
-        // copied to; without a free one this frame's timestamps are not kept.
-        #[cfg(target_arch = "wasm32")]
-        {
-            use std::sync::atomic::Ordering::Acquire;
-            self.copied = self
-                .readbacks
-                .iter()
-                .position(|r| r.state.load(Acquire) == FREE);
-            if let Some(slot) = self.copied {
-                let to = &self.readbacks[slot].buffer;
-                encoder.copy_buffer_to_buffer(resolve, 0, to, 0, byte_count);
-            }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(readback) = &self.readback_buffer {
-            encoder.copy_buffer_to_buffer(resolve, 0, readback, 0, byte_count);
+        if let Some(timings) = self.timings.as_mut() {
+            timings.resolve(encoder);
         }
     }
 
@@ -596,8 +451,9 @@ impl Profiler {
             self.open_cpu.clear();
             self.cpu_spans.clear();
             self.gpu_union_us = None;
-            self.next_query = 0;
-            self.pending_gpu.clear();
+            if let Some(timings) = self.timings.as_mut() {
+                timings.discard_frame();
+            }
             return;
         }
 
@@ -650,54 +506,46 @@ impl Profiler {
             }
         }
 
-        #[cfg(target_arch = "wasm32")]
-        self.read_timestamps_later();
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.gpu_enabled && self.next_query > 0 {
-            if let Some(readback) = &self.readback_buffer {
-                let byte_count = (self.next_query as u64) * 8;
-                let slice = readback.slice(0..byte_count);
-                slice.map_async(gpu::MapMode::Read, |_| {});
-                let _ = device.poll(gpu::PollType::Wait {
-                    submission_index: None,
-                    timeout: None,
-                });
-                let data = slice.get_mapped_range().to_vec();
-                readback.unmap();
-                let pending = std::mem::take(&mut self.pending_gpu);
-                self.apply_timestamps(&data, &pending);
-                self.pending_gpu = pending;
+        // Natively this frame's timestamps, waited for; in a browser, where a poll cannot wait,
+        // the frames that have come back since (a frame or more old) fold into this frame's
+        // samples.
+        if self.gpu_enabled {
+            #[cfg(not(target_arch = "wasm32"))]
+            let reports: Vec<gpu::FrameReport> = self
+                .timings
+                .as_mut()
+                .and_then(|timings| timings.wait_report(device))
+                .into_iter()
+                .collect();
+            #[cfg(target_arch = "wasm32")]
+            let reports = self.timings.as_mut().map_or_else(Vec::new, |timings| {
+                timings.end_frame(device);
+                timings.take_reports()
+            });
+            for report in reports {
+                self.note_dropped(report.dropped);
+                self.apply_timestamps(&report);
             }
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = device;
 
         self.frame_end_cpu();
     }
 
-    /// Folds one frame's resolved timestamps (`data`, 8 bytes a query) into this frame's samples.
-    fn apply_timestamps(&mut self, data: &[u8], pending: &[(&'static str, u32, u32)]) {
-        let period = self.timestamp_period_ns as f64;
+    /// Folds one frame's pass times into this frame's samples.
+    fn apply_timestamps(&mut self, report: &gpu::FrameReport) {
         // A label can cover several passes (the bloom mip chain), and
         // on tile-based GPUs consecutive passes overlap.
-        let mut labels = Vec::with_capacity(pending.len());
-        let mut all = Vec::with_capacity(pending.len());
-        for (label, b, e) in pending {
-            let bo = (*b as usize) * 8;
-            let eo = (*e as usize) * 8;
-            if eo + 8 > data.len() {
+        let mut labels = Vec::with_capacity(report.passes.len());
+        let mut all = Vec::with_capacity(report.passes.len());
+        for pass in &report.passes {
+            // (every label given out here is a `&'static str`)
+            let std::borrow::Cow::Borrowed(label) = pass.label else {
                 continue;
-            }
-            let bt = u64::from_le_bytes(data[bo..bo + 8].try_into().unwrap());
-            let et = u64::from_le_bytes(data[eo..eo + 8].try_into().unwrap());
-            // an unwritten end (an empty pass on some drivers) reads 0
-            if et <= bt {
-                continue;
-            }
-            labels.push(*label);
-            all.push((bt, et));
+            };
+            labels.push(label);
+            all.push((pass.begin_ns, pass.end_ns));
         }
-        let ticks_to_us = |t: f64| t * period / 1000.0;
+        let ticks_to_us = |ns: f64| ns / 1000.0;
         // Each label reports its SHARE of the GPU's busy time (see
         // `use_completion_shares`), so the rows add up to the frame total.
         let mut by_label: HashMap<&'static str, f64> = HashMap::new();
@@ -710,7 +558,7 @@ impl Profiler {
             *by_label.entry(*label).or_default() += ticks_to_us(share);
         }
         if !all.is_empty() {
-            self.gpu_union_us = Some(ticks_to_us(union_length(all) as f64));
+            self.gpu_union_us = Some(ticks_to_us(gpu::union_ns(&all) as f64));
         }
         for s in self.frame.iter_mut() {
             if let Some(us) = by_label.remove(s.label) {
@@ -724,49 +572,6 @@ impl Profiler {
                 cpu_us: 0.0,
                 gpu_us: Some(us),
             });
-        }
-    }
-
-    /// In a browser: hands this frame's ring slot its labels and asks for its map; then reads every
-    /// slot the browser has mapped since (a frame or more old) into this frame's samples. A poll
-    /// cannot wait there, so a read as `frame_end` does it natively would find no data.
-    #[cfg(target_arch = "wasm32")]
-    fn read_timestamps_later(&mut self) {
-        use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
-        if !self.gpu_enabled {
-            return;
-        }
-        if let Some(slot) = self.copied.take() {
-            let readback = &mut self.readbacks[slot];
-            readback.pending = std::mem::take(&mut self.pending_gpu);
-            readback.count = self.next_query;
-            readback.state.store(MAPPING, Release);
-            let state = readback.state.clone();
-            readback
-                .buffer
-                .slice(0..(readback.count as u64) * 8)
-                .map_async(gpu::MapMode::Read, move |result| {
-                    state.store(if result.is_ok() { MAPPED } else { FAILED }, Release);
-                });
-        }
-        for slot in 0..self.readbacks.len() {
-            match self.readbacks[slot].state.load(Acquire) {
-                MAPPED => {
-                    let readback = &mut self.readbacks[slot];
-                    let slice = readback.buffer.slice(0..(readback.count as u64) * 8);
-                    let data = slice.get_mapped_range().to_vec();
-                    readback.buffer.unmap();
-                    let pending = std::mem::take(&mut readback.pending);
-                    self.apply_timestamps(&data, &pending);
-                    let state = &self.readbacks[slot].state;
-                    let _ = state.compare_exchange(MAPPED, FREE, AcqRel, Acquire);
-                }
-                FAILED => {
-                    self.readbacks[slot].pending.clear();
-                    self.readbacks[slot].state.store(FREE, Release);
-                }
-                _ => {}
-            }
         }
     }
 
@@ -790,12 +595,12 @@ impl Profiler {
         }
         if let Some(origin) = self.cpu_spans.iter().map(|(b, _)| *b).min() {
             let ns = |t: Instant| t.duration_since(origin).as_nanos() as u64;
-            let spans = self
+            let spans: Vec<(u64, u64)> = self
                 .cpu_spans
                 .drain(..)
                 .map(|(b, e)| (ns(b), ns(e)))
                 .collect();
-            frame_cpu = union_length(spans) as f64 / 1000.0;
+            frame_cpu = gpu::union_ns(&spans) as f64 / 1000.0;
         }
         if let Some(g) = self.gpu_union_us.take() {
             frame_gpu = g;
@@ -819,8 +624,6 @@ impl Profiler {
         self.rolling
             .retain(|_, s| fc.saturating_sub(s.last_frame) <= (4 * ROLLING_FRAMES) as u64);
         self.open_cpu.clear();
-        self.next_query = 0;
-        self.pending_gpu.clear();
         self.frame_count = self.frame_count.wrapping_add(1);
     }
 
@@ -1059,13 +862,13 @@ mod tests {
         assert!((s[2] - 5.0).abs() < 1e-9);
         assert_eq!(s[3], 0.0);
         let total: f64 = s.iter().sum();
-        assert!((total - union_length(spans.to_vec()) as f64).abs() < 1e-9);
+        assert!((total - gpu::union_ns(&spans.to_vec()) as f64).abs() < 1e-9);
     }
 
     #[test]
-    fn union_length_counts_overlaps_once() {
-        assert_eq!(union_length(vec![]), 0);
-        assert_eq!(union_length(vec![(10, 20)]), 10);
+    fn union_ns_counts_overlaps_once() {
+        assert_eq!(gpu::union_ns(&vec![]), 0);
+        assert_eq!(gpu::union_ns(&vec![(10, 20)]), 10);
         // nine overlapping bloom mips spanning 270..1080 (as measured on M1 Max)
         let bloom = vec![
             (270, 941),
@@ -1078,10 +881,10 @@ mod tests {
             (551, 1047),
             (553, 1077),
         ];
-        assert_eq!(union_length(bloom), 1077 - 270);
+        assert_eq!(gpu::union_ns(&bloom), 1077 - 270);
         // disjoint, nested and empty/inverted spans
         assert_eq!(
-            union_length(vec![(0, 10), (20, 30), (22, 25), (40, 40), (50, 45)]),
+            gpu::union_ns(&vec![(0, 10), (20, 30), (22, 25), (40, 40), (50, 45)]),
             20
         );
     }
