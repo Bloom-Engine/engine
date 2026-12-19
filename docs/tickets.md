@@ -2514,6 +2514,11 @@ reach of several lamps at once: the shooter's capture tour of the Checkpoint are
 puts the Trooper beside a lamp in a lit room and jumps to a new place every 50 frames,
 averaged 20.78 ms off and 21.27 ms on; the tour of the night arena 20.10 and 20.15. `BLOOM_LOCAL_LIGHT_SHADOW_LOG=1` prints what was drawn every 120 frames
 (`=2` also lists the movers and whatever sits within a metre of a light).
+`BLOOM_SHADOW_FACELOG="x,y,z[,from,to]"` follows the cube faces of the lights within 2.5 m of
+that point, from frame `from` to `to` of the pass's own count (all frames without them): each
+face's static and moving casters whenever they change, and every draw into its cached and live
+layers. A caster that is listed but casts no shadow points at the cache; one that is not listed,
+at its bounds or `local_cast`. At most 10,000 lines a run; unset, it costs nothing.
 
 **Receiver bias.** The receiver is moved along its normal and toward the light by about one
 map texel of world size at its distance before the lookup (more at grazing angles), and the
