@@ -32,6 +32,19 @@ fn engine() -> &'static mut EngineState {
 }
 bloom_shared::__bloom_ffi_ui!();
 
+// Perry's runtime makes the game's strings; `bloom_ui_label` reaches it through
+// `alloc_perry_string`. The linkers of macOS and Linux drop that unused export from this
+// binary, but MSVC's keeps it and fails on the missing symbol (LNK2019), so the benchmark
+// carries a mock of it, as `ffi_core`'s macro compile check does. The benchmark never
+// asks for a label.
+#[no_mangle]
+extern "C" fn js_string_from_bytes(
+    _data: *const u8,
+    _len: u32,
+) -> *mut bloom_shared::string_header::StringHeader {
+    unreachable!("ui_perf mock: the benchmark reads no label")
+}
+
 #[repr(C)]
 struct Label {
     header: bloom_shared::string_header::StringHeader,
