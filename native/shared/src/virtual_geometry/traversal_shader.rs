@@ -19,6 +19,9 @@ const VIRTUAL_CLUSTER_UNIFORM_CHILD_RANGE: u32 = 0x08000000u;
 const VIRTUAL_CLUSTER_UNIFORM_GROUP_BOUNDS: u32 = 0x04000000u;
 const INSTANCE_CONE_CULL_SAFE: u32 = 1u;
 const INSTANCE_PREVIOUS_HIZ_ELIGIBLE: u32 = 4u;
+const INSTANCE_NO_SHADOW: u32 = 8u;
+// params.limits.w: what kind of view this selection is for.
+const VIEW_MODE_SHADOW: u32 = 1u;
 
 struct GpuVirtualMeshEntry {
     mesh_id: u32,
@@ -369,13 +372,20 @@ fn projected_error(
     return world_error * params.camera_projection.w / max(nearest_w, params.thresholds.z);
 }
 
+// A shadow view (a sun cascade, a light's face) draws both faces of every
+// caster, as the ordinary shadow pipelines do, and has no camera history.
+fn shadow_view() -> bool {
+    return (params.limits.w & VIEW_MODE_SHADOW) != 0u;
+}
+
 fn cone_culled(
     cluster: GpuVirtualClusterEntry,
     instance: GpuVirtualInstance,
     sphere: WorldSphere,
 ) -> bool {
     let cutoff = cluster.normal_cone.w;
-    if (cutoff <= 0.0 || (instance.instance_info.z & INSTANCE_CONE_CULL_SAFE) == 0u) {
+    if (cutoff <= 0.0 || (instance.instance_info.z & INSTANCE_CONE_CULL_SAFE) == 0u
+        || shadow_view()) {
         return false;
     }
     var axis = vec3<f32>(
@@ -546,6 +556,9 @@ fn select_virtual_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (root_ordinal >= instance.root_span.y) {
         return;
     }
+    if (shadow_view() && (instance.instance_info.z & INSTANCE_NO_SHADOW) != 0u) {
+        return;
+    }
     let root_index = instance.root_span.x + root_ordinal;
     let descriptor_index = instance.instance_info.x & 0xfffffu;
     if (descriptor_index == 0u || descriptor_index - 1u >= arrayLength(&meshes.records)) {
@@ -666,7 +679,8 @@ fn traverse_groups(
 
         var common_outside_mask = 0x3fu;
         var has_intersecting_cluster = false;
-        var occlusion_visible = hiz_params.extent.w == 0u;
+        let occlusion_test = hiz_params.extent.w != 0u && !shadow_view();
+        var occlusion_visible = !occlusion_test;
         var occlusion_uncertain = false;
         var intersecting_error = 0.0;
         var group_error = 0.0;
@@ -705,7 +719,7 @@ fn traverse_groups(
         }
         let maximum_error = select(group_error, intersecting_error, has_intersecting_cluster);
         let refinement_priority_bits = bitcast<u32>(max(maximum_error, 0.0));
-        if (hiz_params.extent.w != 0u) {
+        if (occlusion_test) {
             if (has_intersecting_cluster) {
                 let hiz_result = previous_hiz_group_result(
                     intersecting_min,

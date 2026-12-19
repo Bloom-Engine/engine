@@ -40,28 +40,71 @@ if (enableVirtualGeometry(128)) {               // page pool, MB of GPU memory
 - `attachVirtualModelToNode(node, model, mesh)` is the retained form and the
   one to use: the node can be moved, hidden and destroyed like any other.
   `drawModelVirtual(model, matrix, tint)` is the immediate form; it draws the
-  clusters but casts no shadow and feeds no GI.
+  clusters and casts them into the sun's cascades, but feeds no GI and casts
+  no local-light shadow.
 - `setVirtualGeometryErrorPixels(px)` sets the on-screen error at which finer
   clusters are brought in (default 1). `virtualGeometryStat(i)` reads resident
   bytes, pool bytes, resident pages and instances.
 
-### Shadows and GI: the stand-in mesh
+### Sun shadows: the clusters themselves
 
-Virtual clusters are rasterized for the camera only. Shadow maps, the ray
-scene, mesh cards and the distance field consume ordinary triangles, so a
-virtual model also keeps a **stand-in mesh**: one consistent cut through its
-own hierarchy at a chosen geometric error, decoded on the CPU when the
-archive is attached (`virtual_geometry/proxy.rs`). A node made by
-`attachVirtualModelToNode` holds that mesh with `gi_only` and the new
-`shadow_proxy` flag: it is in every GI input and in the sun-shadow pass, and
-in no camera pass. `setVirtualGeometryProxyError(f)` sets the cut's error as
-a share of the model's bounds diagonal (default 0.002, 2 cm on a 10 m house;
-0 keeps every source triangle). Call it before attaching.
+Every virtual instance of the frame casts into the sun's cascades through
+its own cluster hierarchy (`renderer/virtual_geometry_shadows.rs`). For each
+cascade whose static depth is redrawn, the selector walks the hierarchy once
+more from that cascade's orthographic view, the emitter writes its indirect
+draws, and the cascade's static depth pass draws them with one indirect call
+(`virtual_geometry/shadow_raster.rs`, the ordinary shadow pipelines' depth
+state: no culling, the same bias). All of it stays on the GPU.
+
+- **Error in shadow texels.** A shadow view measures projected error in
+  texels of its map (`VirtualGeometryView::for_shadow_map`): a cascade that
+  spreads 2048 texels over 100 m takes far coarser clusters than the camera
+  does close up, and a smaller map coarser still.
+  `Renderer::set_virtual_geometry_shadow_error(texels)` sets the threshold
+  (default 1; Rust only for now).
+- **Culled per cascade.** Groups are culled against the cascade's frustum;
+  normal cones reject nothing (both faces cast, as with ordinary casters) and
+  the camera's occlusion history is not used.
+- **One selector for every view.** The camera's selector, emitter and
+  instance table serve the shadow views too: counters and emission state are
+  cleared in command order and each view has its own parameter slot
+  (`VIRTUAL_SHADOW_VIEW_SLOTS`), and the shadow pass is recorded before the
+  camera's selection, so no extra selection buffers exist.
+- **Residency.** Shadow views request no pages. They refine as far as the
+  camera's feedback has made resident; the coarse roots are always resident,
+  so a cascade never draws a hole, only a coarser cut further away.
+- **Cache.** Virtual instances are static casters of the cascade cache: the
+  cascade's signature covers every casting instance that reaches it, with its
+  transform, and the pool's upload count. A cascade is redrawn when one of
+  them moves or newly resident pages could refine it, and is kept otherwise.
+- A scene node with `setCastShadow(false)` leaves its instance out of the
+  shadow views (`GpuVirtualInstance::with_shadow_casting`).
+- Instances without a node (`drawModelVirtual`) widen the cascades' depth
+  range with their bounds, as stand-ins do for nodes.
+- `Renderer::set_virtual_geometry_shadows(false)` goes back to the stand-in
+  for the cascades (Rust only for now; on by default).
+
+With the virtual shadow pages (`BLOOM_VSM=1`) the cascades keep drawing the
+stand-in mesh: the pages draw from the cascades' caster lists and know no
+clusters yet.
+
+### GI and local lights: the stand-in mesh
+
+The ray scene, mesh cards, the distance field and the local lights' shadow
+cubes consume ordinary triangles, so a virtual model also keeps a
+**stand-in mesh**: one consistent cut through its own hierarchy at a chosen
+geometric error, decoded on the CPU when the archive is attached
+(`virtual_geometry/proxy.rs`). A node made by `attachVirtualModelToNode`
+holds that mesh with `gi_only` and the `shadow_proxy` flag: it is in every GI
+input, in the local lights' shadow cubes and the character shadow tiles, and
+in no camera pass; with virtual sun shadows on it stays out of the cascades.
+`setVirtualGeometryProxyError(f)` sets the cut's error as a share of the
+model's bounds diagonal (default 0.002, 2 cm on a 10 m house; 0 keeps every
+source triangle). Call it before attaching.
 
 The stand-in is ordinary geometry and costs ordinary memory: at the default
 error a mesh that simplifies well keeps a small share of its triangles, one
-that does not keeps most of them. Local-light shadow passes do not draw it
-yet.
+that does not keeps most of them.
 
 ### Known limits of this first game-facing version
 

@@ -393,7 +393,8 @@ impl Renderer {
                     previous,
                     [1.0; 4],
                 ) {
-                    instances.push(instance);
+                    // The node's shadow switch covers its virtual clusters too.
+                    instances.push(instance.with_shadow_casting(node.cast_shadow));
                 }
             }
         }

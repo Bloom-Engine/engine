@@ -277,16 +277,19 @@ impl GpuVirtualDrawEmitter {
         if selector.id() != self.selector_id {
             return Err(VirtualGeometryDrawEmissionError::SelectorMismatch);
         }
-        queue.write_buffer(
+        // Cleared in command order: shadow views and the camera emit one
+        // after another through the same buffers within a frame.
+        let _ = queue;
+        encoder.clear_buffer(
             &self.state_buffer,
             0,
-            bytemuck::bytes_of(&GpuVirtualDrawEmissionState::default()),
+            Some(std::mem::size_of::<GpuVirtualDrawEmissionState>() as u64),
         );
         if let Some(fallback) = self.binned_fallback.as_ref() {
-            queue.write_buffer(
+            encoder.clear_buffer(
                 &fallback.state_buffer,
                 0,
-                bytemuck::bytes_of(&GpuVirtualBinnedSubmissionState::default()),
+                Some(std::mem::size_of::<GpuVirtualBinnedSubmissionState>() as u64),
             );
         }
         {
