@@ -675,6 +675,11 @@ pub(super) struct VolumetricClouds {
 }
 
 impl VolumetricClouds {
+    /// Forget the clouds' history: the next frame marches every pixel afresh (a camera cut).
+    pub(super) fn invalidate_history(&mut self) {
+        self.history_valid = false;
+    }
+
     pub(super) fn new() -> Self {
         Self {
             settings: Settings::default(),

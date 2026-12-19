@@ -50,6 +50,11 @@ impl Renderer {
         self.exposure_history_valid = false;
         self.exposure_history_written = false;
         self.reset_path_tracing_history(0);
+        // The volumetric clouds and fog keep their own history (most cloud pixels are carried
+        // over from the frame before; the fog blends 0.9 of it): after a cut they would blend the
+        // old place's sky and fog into the new one for several frames.
+        self.volumetric_clouds.invalidate_history();
+        self.volumetric_fog.invalidate_history();
         self.immediate_motion.reset();
         #[cfg(feature = "models3d")]
         self.invalidate_registered_virtual_hiz(false);
