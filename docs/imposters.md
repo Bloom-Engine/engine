@@ -1,8 +1,8 @@
 # Octahedral impostors
 
-Impostors are **off by default**: nothing is allocated until a game loads one. Two limits apply to the GPU split (`setModelImposter`): it supports **rigid single-primitive models only**, and it **assumes placements don't move** when it writes motion vectors. Anything else keeps drawing the mesh. Known follow-up: at 300 m with a low sun, a few extra highlights can appear at deep doorways.
+Impostors are **off by default**: GPU resources are allocated when a game first loads one or sets a custom atmosphere. Two limits apply to the GPU split (`setModelImposter`): it supports **rigid single-primitive models only**, and it **assumes placements don't move** when it writes motion vectors. Anything else keeps drawing the mesh. Known follow-up: at 300 m with a low sun, a few extra highlights can appear at deep doorways.
 
-Cook a rigid model once. Place it manually or attach its atlas to a model for per-instance selection. The renderer creates the pipelines on the first successful load. Nothing is baked during play. EN-015's colour atlas and billboard helpers still work independently.
+Cook a rigid model once. Place it manually or attach its atlas to a model for per-instance selection. Nothing is baked during play. EN-015's colour atlas and billboard helpers still work independently.
 
 ```sh
 bloom-cook imposter olive.glb olive.bimp --grid 13 --size 128 --format bc7
@@ -59,6 +59,38 @@ Selection updates invisible sources too. The camera frustum compacts into separa
 
 Once the cascade matrices are fitted, a second compute pass tests **all original instances** against each enabled light frustum. It reads the camera state, switching casters at 0.125 s without fading or making a light-space level decision. Split casters use fresh moving overlays. A compute pass boundary separates each producer from its consumers. Camera and cascades each have two disjoint indexed indirect draws with first instance zero. There is no runtime readback. The eight record ranges, state and two camera dissolve ranges cost 400 bytes per source slot plus 384 bytes per draw (4,000,384 bytes at 10,000 slots). A 288-byte light uniform and 12-byte index buffer are shared.
 
+## Custom atmosphere
+
+Import `loadImposter`, `unloadImposter`, `drawImposter`, `drawImposterLod`, `setImposterLodBias`, `setModelImposter`, `setImposterAtmosphere` and `getImposterAtmosphereError` from `@bloomengine/engine/core` or the package root.
+
+If your opaque material adds haze, give `setImposterAtmosphere(wgsl: string): number` the same WGSL function. One hook covers all manual and GPU-selected impostors, including assets loaded later. It runs after lighting, just before the camera pass writes HDR. It leaves depth, coverage, motion, albedo and shadow casters alone. Bloom still applies its own aerial perspective and height fog from depth in the composite afterwards. Games using only those effects can leave the hook unset.
+
+Supply a single function with the signature below. `hdr` is linear, scene-referred RGB before exposure. Return colour in the same space. `world_pos` is the reconstructed surface point and `camera_pos` is the eye, both in world-space metres.
+
+- `sample_env(dir: vec3<f32>, lod: f32) -> vec3<f32>` takes a world-space direction and explicit mip level. It samples the same prefiltered specular sky as the material helper in `common/pbr.wgsl`, including seam clamping and environment intensity.
+- `env_mip_count() -> f32` returns the number of levels. The last level is `env_mip_count() - 1.0`. In a custom material you can define the equivalent helper with `return f32(textureNumLevels(env_tex));`.
+
+This example starts at 400 m, uses an exponential scale of 850 m and increases the haze weight between 600 m and 2 km. It lifts the view direction toward the sky and samples 35% of the way along the mip chain.
+
+```wgsl
+fn imposter_atmosphere(hdr: vec3<f32>, world_pos: vec3<f32>, camera_pos: vec3<f32>) -> vec3<f32> {
+    let ray = world_pos - camera_pos;
+    let d = length(ray);
+    let direction = normalize(ray / max(d, 0.001) + vec3<f32>(0.0, 0.18, 0.0));
+    let sky = sample_env(direction, 0.35 * (env_mip_count() - 1.0));
+    let amount = 1.0 - exp(-max(d - 400.0, 0.0) / 850.0);
+    return mix(hdr, sky, amount * mix(0.8, 1.0, smoothstep(600.0, 2000.0, d)));
+}
+```
+
+Set the hook at load time. Pass `""` to restore the original pipelines. Success returns zero and clears the previous diagnostic. On WGSL parse, validation or pipeline creation failure the setter returns nonzero, logs the diagnostic and keeps the previous pair of colour pipelines. Read the message with `getImposterAtmosphereError()`. On the web, WGSL checks are synchronous. For valid WGSL, zero means the browser accepted the request for validation. WebGPU reports device errors asynchronously, so the previous pair stays active until the browser clears both pipelines. A late failure is logged and available through the same getter. A later call supersedes any pending change.
+
+```ts
+if (setImposterAtmosphere(hazeSource) !== 0) {
+  console.error(getImposterAtmosphereError());
+}
+```
+
 ## BIMP v1
 
 The 80-byte little-endian manifest precedes the base, surface and depth arrays. Use `--format bc7` (default) for desktop, `--format astc` for ASTC 4×4 on mobile or `--format raw` for uncompressed output. Ship one package per target. If the device lacks the chosen block format, a models3d build decodes every level to RGBA8 before upload. Recook first-round packages because the surface and depth packing changed.
@@ -87,9 +119,11 @@ The GPU split, Desktop and MobileHigh use the containing octahedral triangle. Ma
 
 Within shadow reach the existing cascade and virtual receiver filters own the shadow, avoiding a second, coarser occlusion test on the same surface. Outside, two light captures compare the reconstructed point with four bilinearly weighted depth taps each. On buildings the shader offsets the receiver along the normal, then compares each tap against the receiver plane at that texel centre. The tolerance includes half-float rounding. For overhead light or a wall facing the sun directly, reproject the two maps onto a common estimated blocker along the sun ray. With low oblique light the views can see different side blockers, so keep the two original comparisons. At grazing angles test the eye-facing edge of the receiver footprint. A light-facing draw overlays the live cascades. It does not populate virtual pages or local light maps. Virtual pages have their own residency and invalidation budget. A moving or fading placement would have to invalidate both its previous and current pages.
 
-The camera layout binds three arrays plus six shared lighting textures (environment, BRDF table, cascade array, diffuse environment, GTAO history and depth history), two optional virtual shadow textures and one optional local shadow texture. The maximum is 12 of WebGPU's 16. The caster layout uses three. Material ABI v4 is unchanged. The rest of the engine still has its own texture requirements.
+The camera layout binds three arrays plus six shared lighting textures (environment, BRDF table, cascade array, diffuse environment, GTAO history and depth history), two optional virtual shadow textures and one optional local shadow texture. The existing group 1 environment is an equirectangular HDR texture. The stock shader reads its dimensions for seam clamping. Only the hook samples its specular radiance. Both layouts use at most 12 of WebGPU's 16 sampled textures (3 + 6 + 2 + 1). The caster layout uses three. Material ABI v4 is unchanged. The rest of the engine still has its own texture requirements.
 
 ## Reproducing the proof
+
+For the atmosphere comparison, run `cargo test --release --manifest-path native/shared/Cargo.toml --lib imposter::proof::haze -- --include-ignored --nocapture --test-threads=1`. The tests use a raw atlas and need no external assets. The colour test compares mean display RGB (0–255) over tree pixels selected by depth at 600 m and 2 km. At the midpoint of the 0.25 s fade it uses the two reference depths to identify the mesh and impostor pixels in the same frame. The hill test writes `target/haze/hill.png` with hazed mesh terrain on both sides, stock impostors on the left and the hook on the right.
 
 Run from the repository root with a shared target directory.
 

@@ -119,6 +119,55 @@ pub fn bloom_virtual_geometry_stat(_p0: f64) -> f64 {
     0.0
 }
 
+// A WebGPU error scope resolves in a later microtask. Pop all three
+// immediately, before the next engine call can issue unrelated commands.
+#[wasm_bindgen(inline_js = r#"
+export function beginAtmosphereCheck() {
+    const device = globalThis.__bloomGpu.device;
+    for (const kind of ['out-of-memory', 'internal', 'validation']) device.pushErrorScope(kind);
+}
+export async function endAtmosphereCheck() {
+    const device = globalThis.__bloomGpu.device;
+    const errors = await Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]);
+    const error = errors.find(Boolean);
+    if (error) throw error.message;
+}
+"#)]
+extern "C" {
+    fn beginAtmosphereCheck();
+    fn endAtmosphereCheck() -> js_sys::Promise;
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_imposter_atmosphere(source: &str) -> f64 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // A clear or a newer setter supersedes an outstanding check.
+    static REVISION: AtomicU32 = AtomicU32::new(0);
+    let revision = REVISION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    if source.is_empty() {
+        return engine().renderer.set_imposter_atmosphere(source) as f64;
+    }
+    beginAtmosphereCheck();
+    let candidate = engine().renderer.prepare_web_imposter_atmosphere(source);
+    let check = wasm_bindgen_futures::JsFuture::from(endAtmosphereCheck());
+    let Ok(finish) = candidate else { return 1.0 };
+    wasm_bindgen_futures::spawn_local(async move {
+        let result = check
+            .await
+            .map(|_| ())
+            .map_err(|err| err.as_string().unwrap_or_else(|| format!("{err:?}")));
+        if REVISION.load(Ordering::Relaxed) == revision {
+            finish(&mut engine().renderer, result);
+        }
+    });
+    0.0
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_imposter_atmosphere_error() -> String {
+    engine().renderer.imposter_atmosphere_error().to_owned()
+}
+
 #[wasm_bindgen]
 pub fn bloom_load_imposter(_path: f64) -> f64 {
     0.0

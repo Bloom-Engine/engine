@@ -11,21 +11,8 @@ struct Hill {
 }
 impl Hill {
     fn new(r: &mut Renderer) -> Self {
-        // One cutout primitive for trunk and cards. Negative U identifies
-        // solid vertices, so both versions use the same leaf mask.
         let src = source(false);
-        let mut g = Geometry::default();
-        for (i, m) in src.model.meshes.iter().enumerate() {
-            let start = g.0.len() as u32;
-            g.1.extend(m.indices.iter().map(|j| j + start));
-            for mut v in m.vertices.to_vertices() {
-                if i == 0 {
-                    v.uv[0] = -1.;
-                }
-                g.0.push(v);
-            }
-        }
-        let mesh = g.mesh(false);
+        let mesh = tree_mesh(&src);
         for id in [4, 5] {
             assert!(r.cache_model_if_static(id, std::slice::from_ref(&mesh)));
         }
@@ -138,7 +125,7 @@ fn download(r: &Renderer, src: &gpu::Buffer, n: u64) -> Vec<u8> {
     r.queue.submit([enc.finish()]);
     read_bytes(r, &b)
 }
-fn counts(r: &Renderer, slot: usize) -> [usize; 8] {
+pub(super) fn counts(r: &Renderer, slot: usize) -> [usize; 8] {
     let b = r
         .material_system
         .instance_cull

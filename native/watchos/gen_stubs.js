@@ -67,6 +67,7 @@ const OVERRIDES = new Set([
   'bloom_set_vignette', 'bloom_set_chromatic_aberration', 'bloom_set_film_grain',
   'bloom_set_manual_exposure', 'bloom_set_auto_exposure', 'bloom_set_sun_shafts',
   // Explicit renderer-unavailable capability responses.
+  'bloom_set_imposter_atmosphere', 'bloom_get_imposter_atmosphere_error',
   'bloom_get_material_binding_capabilities', 'bloom_get_renderer_capabilities',
 ]);
 

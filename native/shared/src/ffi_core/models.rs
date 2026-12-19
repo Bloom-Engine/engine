@@ -11,6 +11,22 @@ macro_rules! __bloom_ffi_models {
     () => {
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_imposter_atmosphere(source_ptr: *const u8) -> f64 {
+            // guard returns zero on panic. Invert its success bit at the boundary.
+            1.0 - $crate::ffi::guard("bloom_set_imposter_atmosphere", move || {
+                let source = $crate::string_header::str_from_header(source_ptr);
+                (engine().renderer.set_imposter_atmosphere(source) == 0) as u8 as f64
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_get_imposter_atmosphere_error() -> *const u8 {
+            $crate::ffi::guard("bloom_get_imposter_atmosphere_error", || {
+                $crate::string_header::alloc_perry_string(engine().renderer.imposter_atmosphere_error())
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_load_imposter(path_ptr: *const u8) -> f64 {
             $crate::ffi::guard("bloom_load_imposter", move || {
                 let path = bloom_resolve_asset_path($crate::string_header::str_from_header(path_ptr));

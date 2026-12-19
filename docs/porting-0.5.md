@@ -10,6 +10,7 @@ parameters. One TS function changed its type (`loadModelAsync`, below).
 ## 0.5.1
 
 [Octahedral impostors](imposters.md) are opt-in.
+The core module now exports the impostor API, including [`setImposterAtmosphere`](imposters.md#custom-atmosphere) for matching a custom material’s haze.
 
 With SSAO on, glossy creases reflect less sky. To isolate the specular
 change while keeping GTAO enabled in both images, run

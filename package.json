@@ -1244,6 +1244,18 @@
           "returns": "void"
         },
         {
+          "name": "bloom_set_imposter_atmosphere",
+          "params": [
+            "string"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_imposter_atmosphere_error",
+          "params": [],
+          "returns": "string"
+        },
+        {
           "name": "bloom_load_imposter",
           "params": [
             "string"

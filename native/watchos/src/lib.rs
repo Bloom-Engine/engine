@@ -65,6 +65,16 @@ fn alloc_perry_string(s: &str) -> i64 {
 /// the shared wgpu renderer. Capability queries must say so instead of
 /// returning a null string or pretending a setter succeeded.
 #[no_mangle]
+pub extern "C" fn bloom_set_imposter_atmosphere(_source: i64) -> f64 {
+    1.0
+}
+
+#[no_mangle]
+pub extern "C" fn bloom_get_imposter_atmosphere_error() -> i64 {
+    alloc_perry_string("Impostors are unavailable on watchOS")
+}
+
+#[no_mangle]
 pub extern "C" fn bloom_get_renderer_capabilities() -> i64 {
     alloc_perry_string(
         r#"{"version":1,"availability":"unavailable","reason":"watchOS uses the proof-of-life SceneKit renderer; shared wgpu rendering is unavailable","adapter":null,"material_binding":null,"runtime_support":{"hardware_ray_query":false,"path_tracing":false,"gpu_driven":{"enabled":false,"indirect_count_supported":false,"submitted":0,"compatibility":0,"indirect_calls":0,"frustum_visible_oracle":0,"frustum_culled_oracle":0,"frustum_culled_ratio":0.0,"classification_source":"unavailable"},"imported_refraction":"disabled-legacy","transparency_modes":[]}}"#,

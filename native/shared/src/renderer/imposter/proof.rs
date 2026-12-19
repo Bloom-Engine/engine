@@ -178,6 +178,22 @@ fn source(building: bool) -> StagedModel {
         textures,
     }
 }
+fn tree_mesh(src: &StagedModel) -> MeshData {
+    // One cutout primitive for trunk and cards. Negative U identifies
+    // solid vertices, so both versions use the same leaf mask.
+    let mut g = Geometry::default();
+    for (i, m) in src.model.meshes.iter().enumerate() {
+        let start = g.0.len() as u32;
+        g.1.extend(m.indices.iter().map(|j| j + start));
+        for mut v in m.vertices.to_vertices() {
+            if i == 0 {
+                v.uv[0] = -1.;
+            }
+            g.0.push(v);
+        }
+    }
+    g.mesh(false)
+}
 fn height(x: f32, z: f32) -> f32 {
     let t = ((x * x + z * z).sqrt() - 18.).max(0.);
     (t / 42.).min(1.)
@@ -301,7 +317,7 @@ fn finish(e: &mut EngineState) -> Shot {
     e.end_frame();
     let r = &mut e.renderer;
     let (w, h, bytes) = r.screenshot_data.take().unwrap();
-    assert_eq!((w, h), (W, H));
+    assert_eq!((w, h), r.render_extent());
     let rgb = bytes
         .chunks_exact(4)
         .flat_map(|b| [b[2], b[1], b[0]])
@@ -1202,4 +1218,5 @@ fn defects(after: &image::RgbImage) {
     std::fs::write(format!("{ROOT}/defects.txt"), report).unwrap();
 }
 
+mod haze;
 mod split;
