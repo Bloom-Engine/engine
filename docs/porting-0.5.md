@@ -9,6 +9,11 @@ parameters. One TS function changed its type (`loadModelAsync`, below).
 
 ## 0.5.1
 
+`readFile` now reads a file that is not entirely valid UTF-8 with its bad bytes as U+FFFD
+(once logged, naming the file) instead of returning `""`, and drops a leading byte-order mark,
+the same on every platform as on the web. Web asset paths are percent-encoded per segment, so
+files named in any script, or with `%`, `#` or `?`, load; glTF external URIs are percent-decoded.
+
 [Octahedral impostors](imposters.md) are opt-in.
 The core module now exports the impostor API, including [`setImposterAtmosphere`](imposters.md#custom-atmosphere) for matching a custom material’s haze.
 

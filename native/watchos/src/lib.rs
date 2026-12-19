@@ -682,8 +682,12 @@ pub extern "C" fn bloom_read_file(path: i64) -> i64 {
         textures::resolve_bundle_path(p)
     };
     // Always hand back a valid StringHeader — empty on a miss, never null.
-    match std::fs::read_to_string(&full) {
-        Ok(contents) => alloc_perry_string(&contents),
+    // UTF-8, a BOM dropped, bad bytes as U+FFFD, as on the other platforms (issue 145)
+    match std::fs::read(&full) {
+        Ok(bytes) => {
+            let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+            alloc_perry_string(&String::from_utf8_lossy(bytes))
+        }
         Err(_) => alloc_perry_string(""),
     }
 }

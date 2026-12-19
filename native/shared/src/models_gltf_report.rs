@@ -383,7 +383,7 @@ pub(super) fn picture_parts(
         }
         let name = match image.source() {
             gltf::image::Source::Uri { uri, .. } if !uri.starts_with("data:") => {
-                if !base_dir.is_some_and(|dir| dir.join(uri).exists()) {
+                if !base_dir.is_some_and(|dir| crate::text_file::gltf_uri_path(dir, uri).exists()) {
                     parts.add("missing pictures", "white instead", uri.to_owned());
                     continue;
                 }
