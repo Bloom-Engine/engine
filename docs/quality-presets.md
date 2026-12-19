@@ -102,6 +102,27 @@ How the table is used:
 - **Lens effects.** On the low class these are chromatic aberration, motion blur and film grain.
   They stay off in every preset the game picks later, too.
 - **Skin LOD.** The low class also sets the skin LOD bias to 0.7.
+- **Virtual geometry.** Each class has its own budget for virtual geometry: the error threshold
+  is set with the rest, and the page pool and its other allocations when the game calls
+  `enableVirtualGeometry()` without a size. See the table below.
+
+### Virtual geometry per class
+
+| Class | Page pool | Error threshold | Cluster records | Selected clusters | Instances | Upload a frame | Page reads | Fixed memory |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| desktop, high | 128 MiB | 1 px | 1,048,576 | 1,048,576 | 65,535 | 16 MiB | 32 MiB | about 494 MiB |
+| mid | 96 MiB | 1.5 px | 524,288 | 262,144 | 32,768 | 8 MiB | 16 MiB | about 267 MiB |
+| low | 64 MiB | 2 px | 262,144 | 131,072 | 16,384 | 4 MiB | 8 MiB | about 150 MiB |
+
+"Fixed memory" is what enabling virtual geometry takes before anything is drawn: the pool, the
+cluster table on the GPU and its copy on the CPU (128 bytes a record each), the selection and
+its indirect draws (48 bytes a cluster), the instances (224 bytes each), a frame of uploads and
+the page reads' reservation. Desktop is what the engine used before classes had a budget, so
+nothing changes there. Why these values: `docs/virtualized-geometry.md`, "Device classes".
+
+The pins work as for every other setting: `enableVirtualGeometry(mb)` with a size uses that
+size on every device, and `setVirtualGeometryErrorPixels` keeps the game's threshold from the
+class and the governor.
 
 A game changes nothing to get this. Anything a game sets itself wins, and only that one setting:
 
@@ -119,10 +140,12 @@ is one line for the class and one line for what it set:
 
 ## The quality governor (phones, tablets, TVs)
 
-A mobile class also starts a governor (`native/shared/src/quality_governor.rs`). It adjusts four
+A mobile class also starts a governor (`native/shared/src/quality_governor.rs`). It adjusts five
 settings, one step at a time, to hold the frame rate:
 
 - render scale, in steps of about 10%;
+- virtual geometry's error threshold, doubled at each step up to 4x the class's (2 px on the
+  low class: 4, then 8). Only while virtual geometry is on;
 - bloom;
 - shadows;
 - output scale, in steps of about 15%. Each output step recreates the swapchain, so after one the
@@ -145,14 +168,16 @@ compile).
 - A game that calls `setFramePacing` keeps its own pace.
 
 **Steps down** happen above 0.92x the frame-time target, at most every 0.5 s. They go in this
-order: render scale down to the class's floor, then bloom off, then shadows off, then output
-scale down. A render-scale step that does not make the frame at least 3% faster is taken back,
-and render scale is left alone for 30 s. Such a frame is limited by geometry, not pixels: on a
-Pixel 4a the Sponza scene's main pass stayed at 11.6 ms from render scale 0.67 down to 0.40.
+order: render scale down to the class's floor, then coarser virtual geometry, then bloom off,
+then shadows off, then output scale down. A render-scale step that does not make the frame at
+least 3% faster is taken back, and render scale is left alone for 30 s. Such a frame is limited
+by geometry, not pixels: on a Pixel 4a the Sponza scene's main pass stayed at 11.6 ms from
+render scale 0.67 down to 0.40. Coarser virtual geometry, the next step, is the one that helps
+such a frame. A geometry step that does not buy 3% is taken back and held out the same way.
 
 **Steps up** happen only after 2 s under 0.7x the target, and at least 3 s after the last step.
-They go in the reverse order. Output scale, shadows and bloom only come back as far as the class
-started them; render scale goes up to 1.0.
+They go in the reverse order. Output scale, shadows, bloom and the geometry threshold only come
+back as far as the class started them; render scale goes up to 1.0.
 
 **Heat.** The governor reads the device's thermal state once a second (Android's `AThermal`,
 Apple's `thermalState`).
@@ -171,7 +196,7 @@ above). It stays off when:
 
 Every step is one line under `BLOOM_QUALITY_LOG=1`, for example:
 
-    bloom quality: over its frame time (45.0 ms smoothed, target 33.3 ms): pace 30 fps render-scale 0.60 output-scale 0.72 bloom on shadows on
+    bloom quality: over its frame time (45.0 ms smoothed, target 33.3 ms): pace 30 fps render-scale 0.60 output-scale 0.72 bloom on shadows on geometry-error 2
 
 On Android, `adb shell setprop debug.bloom.env BLOOM_GOVERNOR=0,BLOOM_PASS_STATS=1` sets engine
 variables for a diagnostic run. Only names that begin with `BLOOM_` or `BGPU_` are accepted.

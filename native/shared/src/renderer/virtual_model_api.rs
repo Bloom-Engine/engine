@@ -12,7 +12,7 @@ use crate::models::{MeshData, ModelData, ModelVirtualGeometryRoute};
 use crate::scene::{SceneGraph, VirtualNodeLink};
 use crate::virtual_geometry::{
     bounds_diagonal, build_proxy, GpuVirtualGeometryConfig, GpuVirtualInstance,
-    GpuVirtualTraversalConfig, VirtualGeometryAsset, VirtualMeshId,
+    GpuVirtualStreamingConfig, GpuVirtualTraversalConfig, VirtualGeometryAsset, VirtualMeshId,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -112,33 +112,36 @@ impl Renderer {
 
     /// Create the virtual producer chain with a physical page pool of
     /// `pool_megabytes` (clamped to what one storage buffer may hold on this
-    /// device). The renderer must have started in visibility-shading mode:
-    /// see `visibility_buffer::request_shading`.
+    /// device; 0 takes the device class's pool). The pool's other budgets
+    /// (cluster records, selection, instances, uploads, page reads) are the
+    /// device class's (`device_class::virtual_geometry_budget`). The renderer
+    /// must have started in visibility-shading mode: see
+    /// `visibility_buffer::request_shading`.
     pub fn enable_virtual_models(&mut self, pool_megabytes: u32) -> Result<(), String> {
         if self.virtual_geometry.is_some() {
             return Ok(());
         }
-        let limit = self.device.limits().max_storage_buffer_binding_size as u64;
-        let page_stride_bytes = GpuVirtualGeometryConfig::default().page_stride_bytes;
-        let wanted = u64::from(pool_megabytes.max(8)) * 1024 * 1024;
-        let capacity_bytes =
-            wanted.min(limit) / u64::from(page_stride_bytes) * u64::from(page_stride_bytes);
-        self.enable_virtual_geometry(
-            GpuVirtualGeometryConfig {
-                capacity_bytes,
-                page_stride_bytes,
-                max_upload_bytes_per_frame: 16 * 1024 * 1024,
-                max_upload_pages_per_frame: 256,
-                max_evictions_per_frame: 256,
-                // A cooked model's coarsest group is as large as its
-                // hierarchy leaves it; 256 refused an 80,000-triangle house.
-                max_clusters_per_group: 4_096,
-                max_cluster_records: 1_048_576,
-                ..GpuVirtualGeometryConfig::default()
-            },
-            GpuVirtualTraversalConfig::default(),
-        )
-        .map_err(|error| error.to_string())
+        let budget = crate::device_class::decided_virtual_geometry_budget();
+        let (pool_config, traversal_config, streaming_config) = virtual_model_configs(
+            &budget,
+            crate::device_class::virtual_geometry_pool_megabytes(pool_megabytes, &budget),
+            self.device.limits().max_storage_buffer_binding_size as u64,
+        );
+        if crate::device_class::quality_log_enabled() {
+            crate::ffi::log_error(&format!(
+                "bloom quality: virtual geometry pool {} MiB{} error {} px clusters {} selected {} instances {} upload {} MiB io {} MiB",
+                pool_config.capacity_bytes / (1024 * 1024),
+                if pool_megabytes > 0 { " (the game's)" } else { "" },
+                self.virtual_models.target_error_pixels,
+                pool_config.max_cluster_records,
+                traversal_config.max_selected_clusters,
+                traversal_config.max_instances,
+                pool_config.max_upload_bytes_per_frame / (1024 * 1024),
+                streaming_config.max_io_bytes / (1024 * 1024),
+            ));
+        }
+        self.enable_virtual_geometry_with_streaming(pool_config, traversal_config, streaming_config)
+            .map_err(|error| error.to_string())
     }
 
     pub fn virtual_models_enabled(&self) -> bool {
@@ -149,6 +152,11 @@ impl Renderer {
     /// is replaced once its error would cover a pixel). Larger is coarser.
     pub fn set_virtual_model_error_pixels(&mut self, pixels: f32) {
         self.virtual_models.target_error_pixels = pixels.clamp(0.1, 64.0);
+    }
+
+    /// The projected error in pixels at which detail is refined.
+    pub fn virtual_model_error_pixels(&self) -> f32 {
+        self.virtual_models.target_error_pixels
     }
 
     /// Geometric error of the stand-in mesh that casts a virtual model's
@@ -445,6 +453,48 @@ impl Renderer {
 /// Per-model-mesh roles and the stand-in meshes they share. Every primitive
 /// of the archive's cut becomes one `MeshData` that keeps the source mesh's
 /// material and textures.
+/// The pool, selection and streaming configurations of `enable_virtual_models`
+/// for `budget`, with a pool of `pool_megabytes` (at least 8) held within
+/// `max_binding_bytes`.
+fn virtual_model_configs(
+    budget: &crate::device_class::VirtualGeometryBudget,
+    pool_megabytes: u32,
+    max_binding_bytes: u64,
+) -> (
+    GpuVirtualGeometryConfig,
+    GpuVirtualTraversalConfig,
+    GpuVirtualStreamingConfig,
+) {
+    let page_stride_bytes = GpuVirtualGeometryConfig::default().page_stride_bytes;
+    let wanted = u64::from(pool_megabytes.max(8)) * 1024 * 1024;
+    let capacity_bytes =
+        wanted.min(max_binding_bytes) / u64::from(page_stride_bytes) * u64::from(page_stride_bytes);
+    let pages_per_frame =
+        (budget.max_upload_bytes_per_frame / u64::from(page_stride_bytes)).max(1) as u32;
+    let pool = GpuVirtualGeometryConfig {
+        capacity_bytes,
+        page_stride_bytes,
+        max_upload_bytes_per_frame: budget.max_upload_bytes_per_frame,
+        max_upload_pages_per_frame: pages_per_frame,
+        max_evictions_per_frame: pages_per_frame,
+        // A cooked model's coarsest group is as large as its
+        // hierarchy leaves it; 256 refused an 80,000-triangle house.
+        max_clusters_per_group: 4_096,
+        max_cluster_records: budget.max_cluster_records,
+        ..GpuVirtualGeometryConfig::default()
+    };
+    let traversal = GpuVirtualTraversalConfig {
+        max_instances: budget.max_instances,
+        max_selected_clusters: budget.max_selected_clusters,
+        ..GpuVirtualTraversalConfig::default()
+    };
+    let streaming = GpuVirtualStreamingConfig {
+        max_io_bytes: budget.max_io_bytes,
+        ..GpuVirtualStreamingConfig::bounded_default(traversal.max_page_requests)
+    };
+    (pool, traversal, streaming)
+}
+
 fn build_roles(
     model: &ModelData,
     route: &ModelVirtualGeometryRoute,
@@ -508,4 +558,58 @@ fn build_roles(
         });
     }
     Ok((roles, proxy_triangles))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device_class::{virtual_geometry_budget, DeviceClass};
+
+    const MIB: u64 = 1024 * 1024;
+
+    #[test]
+    fn desktop_configs_are_the_ones_used_before_device_classes() {
+        let budget = virtual_geometry_budget(DeviceClass::Desktop);
+        let (pool, traversal, streaming) = virtual_model_configs(&budget, 128, u64::MAX);
+        assert_eq!(
+            pool,
+            GpuVirtualGeometryConfig {
+                capacity_bytes: 128 * MIB,
+                page_stride_bytes: 64 * 1024,
+                max_upload_bytes_per_frame: 16 * MIB,
+                max_upload_pages_per_frame: 256,
+                max_evictions_per_frame: 256,
+                max_clusters_per_group: 4_096,
+                max_cluster_records: 1_048_576,
+                ..GpuVirtualGeometryConfig::default()
+            }
+        );
+        assert_eq!(traversal, GpuVirtualTraversalConfig::default());
+        assert_eq!(
+            streaming,
+            GpuVirtualStreamingConfig::bounded_default(traversal.max_page_requests)
+        );
+    }
+
+    #[test]
+    fn the_low_class_configs_carry_its_budget() {
+        let budget = virtual_geometry_budget(DeviceClass::MobileLow);
+        let (pool, traversal, streaming) = virtual_model_configs(&budget, 64, u64::MAX);
+        assert_eq!(pool.capacity_bytes, 64 * MIB);
+        assert_eq!(pool.max_cluster_records, 262_144);
+        assert_eq!(pool.max_upload_bytes_per_frame, 4 * MIB);
+        assert_eq!(
+            (
+                pool.max_upload_pages_per_frame,
+                pool.max_evictions_per_frame
+            ),
+            (64, 64)
+        );
+        assert_eq!(traversal.max_selected_clusters, 131_072);
+        assert_eq!(traversal.max_instances, 16_384);
+        assert_eq!(streaming.max_io_bytes, 8 * MIB);
+        // the device's binding limit still clamps a pool, to whole pages
+        let (pool, _, _) = virtual_model_configs(&budget, 64, 40 * MIB + 5);
+        assert_eq!(pool.capacity_bytes, 40 * MIB);
+    }
 }

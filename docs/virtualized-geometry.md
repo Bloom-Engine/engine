@@ -16,7 +16,7 @@ streaming or cross-backend qualification.
 ```ts
 requestVirtualGeometry();                       // BEFORE initWindow
 initWindow(1600, 900, "game");
-if (enableVirtualGeometry(128)) {               // page pool, MB of GPU memory
+if (enableVirtualGeometry()) {                  // page pool sized for the device
   const house = loadModel("house.glb");
   if (attachVirtualGeometry(house, "house.bgeo")) {
     const node = createSceneNode();
@@ -31,8 +31,10 @@ if (enableVirtualGeometry(128)) {               // page pool, MB of GPU memory
   is fixed when the device is created, so the call only counts before
   `initWindow`.
 - `enableVirtualGeometry(mb)` creates the page pool and the producer chain.
-  It returns false on a device or start-up mode that cannot run it; every
-  later call then returns false too and the game draws the model as usual.
+  Without a size (or with 0) the device class sizes the pool (see "Device
+  classes" below); a size given is used on every device. It returns false on
+  a device or start-up mode that cannot run it; every later call then returns
+  false too and the game draws the model as usual.
 - `attachVirtualGeometry(model, path)` registers a cooked archive for a
   loaded model. The archive must be cooked from the very file the model was
   loaded from (the source hash is checked). Cook with a hierarchy:
@@ -43,8 +45,67 @@ if (enableVirtualGeometry(128)) {               // page pool, MB of GPU memory
   clusters and casts them into the sun's cascades and the local lights'
   shadow cubes, but feeds no GI.
 - `setVirtualGeometryErrorPixels(px)` sets the on-screen error at which finer
-  clusters are brought in (default 1). `virtualGeometryStat(i)` reads resident
-  bytes, pool bytes, resident pages and instances.
+  clusters are brought in (default 1; 1.5 on a mid-class phone or TV, 2 on a
+  low one). Once a game sets it, neither the device class nor the quality
+  governor changes it. `virtualGeometryStat(i)` reads resident bytes, pool
+  bytes, resident pages and instances.
+
+### Device classes
+
+Phones and TVs take coarser clusters and a smaller pool without a change in
+the game (issue #821, step 3). The class (`device_class.rs`, see
+`docs/quality-presets.md`) sets the error threshold when the renderer starts,
+and the pool and the other fixed allocations when virtual geometry is
+enabled (`device_class::virtual_geometry_budget`):
+
+| Class | Pool | Error | Cluster records | Selected | Instances | Upload a frame | Page reads | Fixed memory |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| desktop, high | 128 MiB | 1 px | 1,048,576 | 1,048,576 | 65,535 | 16 MiB | 32 MiB | about 494 MiB |
+| mid | 96 MiB | 1.5 px | 524,288 | 262,144 | 32,768 | 8 MiB | 16 MiB | about 267 MiB |
+| low | 64 MiB | 2 px | 262,144 | 131,072 | 16,384 | 4 MiB | 8 MiB | about 150 MiB |
+
+Why these values:
+
+- **The pool is not the largest cost.** The cluster table holds every
+  attached archive's clusters, 128 bytes each on the GPU and again on the
+  CPU. At the desktop's million records that is 256 MiB, twice the pool. On
+  the low class it is the first thing cut, to 32 MiB on each side: 262,144
+  records still hold the whole 10M-source-triangle stress archive (245,500
+  clusters, every level).
+- **Low: 64 MiB pool, 2 px.** A 3 GB TV leaves about 1.9 GB to the whole
+  app, so virtual geometry gets under 10% of it: about 150 MiB in all,
+  against about 494 MiB at desktop budgets. The error is measured in render
+  pixels; such a TV renders about 1286 x 723 (1080p output at render scale
+  0.67), and at 2 px that is about 0.23 million error-sized cells, the same
+  as the 10M stress gate's 640 x 360 at 1 px, which settled at 955 pages in a
+  hard 64 MiB pool. A Pixel 4a (about 492 x 1066 rendered) needs fewer.
+  Doubling the error cuts the selected triangles of a surface about four
+  times; the low class's GPUs are limited by triangles more than pixels (the
+  Pixel 4a's Sponza main pass did not change between render scale 0.67 and
+  0.40).
+- **Mid: 96 MiB, 1.5 px.** The 4 GB A15 TV and current phones: half the
+  desktop's cluster records and a quarter of its selection.
+- **High and desktop: unchanged.** 8 GB and larger phones carry the desktop
+  budget at the desktop's 1 px.
+- **Selection, instances, uploads, page reads.** The stress gate selected
+  10,220 clusters in its last frame; the low class's 131,072 leave more than
+  ten times that. Uploads of 4 MiB (64 pages) a frame and 8 MiB of page reads
+  in flight keep the staging and CPU memory small; streaming then takes a few
+  frames longer to settle, while the resident ancestors stand in.
+
+The coarse roots of every attached archive stay resident, so content for the
+low class should be cooked with enough hierarchy levels that its roots fit
+well inside 64 MiB (the Bistro's 909 root pages, about 58 MiB, do not leave
+room to stream; an archive whose roots do not fit is refused and the model is
+drawn as usual).
+
+On a mobile class the quality governor also coarsens the threshold when the
+frame is over its time: after render scale, before bloom, doubling it up to
+four times the class's value (8 px on the low class), and back as the frame
+recovers. It never moves a threshold the game set.
+
+Under `BLOOM_QUALITY_LOG=1` enabling virtual geometry prints one line with
+the pool, error and budgets it used.
 
 ### Shadows: the clusters themselves
 
