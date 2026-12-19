@@ -3420,6 +3420,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_temporal_upscale",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_auto_camera_cut",
           "params": [
             "f64",

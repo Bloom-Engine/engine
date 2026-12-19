@@ -65,6 +65,7 @@ export { setSceneCovered, isSceneReady, setCoverWarmupFrames, setCoverBudgets } 
 // When a moving sun re-bakes the sky and redraws the shadows (core/light_thresholds.ts).
 export { setSkyRebakeThreshold, setShadowLightHold, setSunShadowFloor, setEnvDiffuseIntensity } from './core/light_thresholds';
 export { setGpuFrameClock, getGpuFrameTimeMs, getGpuFrameTimeAge } from './core/gpu_frame_clock';
+export { setTemporalUpscale, TemporalUpscale } from './core/temporal_upscale';
 export { setAutoCameraCut } from './core/camera_cut';
 // Skinned meshes in the ray scene (core/ray_skin.ts).
 export { setRaySkinCut, setRaySkinTurns } from './core/ray_skin';
