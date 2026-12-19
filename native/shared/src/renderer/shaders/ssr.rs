@@ -105,7 +105,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let current = prefilt * (1.0 / 9.0);
 
-    // Velocity is full-res; UV mapping handles the half-res delta.
+    // Velocity is at the render resolution; UV mapping handles the quarter-res delta.
     // NDC-space velocity + UV Y-flip → `uv + vel.y` for the Y axis,
     // matching TAA + SSAO + the sibling SSGI temporal pass.
     let vel = textureSampleLevel(velocity_tex, velocity_samp, in.uv, 0.0).xy;
