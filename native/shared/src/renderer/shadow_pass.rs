@@ -1084,8 +1084,11 @@ impl Renderer {
                 cascade_mask[l] = !cascade_mask[b];
             }
             if virtual_casting {
+                // The clusters cast into the cascades and the lights' cubes
+                // themselves; the stand-ins would cast a second time.
                 for &i in &stand_ins {
                     cascade_mask[i] = 0;
+                    shadow_nodes[i].local_cast = false;
                 }
             }
             for (i, entry) in shadow_nodes.iter().enumerate() {
@@ -1291,7 +1294,7 @@ impl Renderer {
                 .as_mut()
                 .filter(|state| virtual_casting && state.shadows_active());
             #[cfg(not(feature = "models3d"))]
-            let virtual_geometry = cascades::NoVirtualCasters;
+            let virtual_geometry = virtual_casters::NoVirtualCasters;
             cascades::record(
                 &mut self.shadow_map,
                 &draw,
@@ -1509,9 +1512,17 @@ impl Renderer {
                     models: &self.model_gpu_cache,
                 },
             };
+            // The cubes' static faces take the virtual clusters too.
+            #[cfg(feature = "models3d")]
+            let virtual_geometry = self
+                .virtual_geometry
+                .as_mut()
+                .filter(|state| virtual_casting && state.shadows_active());
+            #[cfg(not(feature = "models3d"))]
+            let virtual_geometry = virtual_casters::NoVirtualCasters;
             self.shadow_map
                 .local_lights
-                .record(encoder, profiler, &local_inputs);
+                .record(encoder, profiler, &local_inputs, virtual_geometry);
             // Cache bookkeeping — next frame skips every cascade whose VP
             // and caster content stay put.
             self.shadow_caster_tf = caster_ids_now;
@@ -1529,6 +1540,8 @@ impl Renderer {
 
 #[path = "shadow_cascades.rs"]
 mod cascades;
+#[path = "shadow_virtual_casters.rs"]
+pub(crate) mod virtual_casters;
 #[path = "shadow_virtual_pages.rs"]
 mod virtual_pages;
 

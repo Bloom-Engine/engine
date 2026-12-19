@@ -219,8 +219,15 @@ fn difference(a: &[u8], b: &[u8], threshold: u8) -> (f64, f64) {
     )
 }
 
-#[test]
-fn a_virtual_caster_shadows_the_ground_like_the_same_mesh_drawn_ordinarily() {
+/// The ground, the caster as a virtual instance, and the caster as an
+/// ordinary node (hidden until shown).
+struct Scene {
+    engine: bloom_shared::EngineState,
+    instance: GpuVirtualInstance,
+    ordinary: f64,
+}
+
+fn scene(local_lights: bool) -> Option<Scene> {
     unsafe { std::env::set_var("BLOOM_VISIBILITY_BUFFER", "shade") };
     unsafe { std::env::set_var("BLOOM_SKIP_SKY", "1") };
     let mut engine =
@@ -228,7 +235,7 @@ fn a_virtual_caster_shadows_the_ground_like_the_same_mesh_drawn_ordinarily() {
             Ok(engine) => engine,
             Err(error) if error.contains("no compatible adapter") => {
                 eprintln!("skip: no native GPU adapter ({error})");
-                return;
+                return None;
             }
             Err(error) => panic!("headless renderer failed: {error}"),
         };
@@ -245,12 +252,16 @@ fn a_virtual_caster_shadows_the_ground_like_the_same_mesh_drawn_ordinarily() {
         r.set_auto_exposure(false);
         r.set_shadows_enabled(true);
     }
+    if local_lights && !engine.renderer.set_local_light_shadows(4, 512) {
+        eprintln!("skip: no local-light shadows on this device");
+        return None;
+    }
     let report: serde_json::Value =
         serde_json::from_str(&engine.renderer.renderer_capability_report_json())
             .expect("capability report is JSON");
     if report["runtime_support"]["gpu_driven"]["visibility_buffer_runtime"]["enabled"] != true {
         eprintln!("skip: visibility shading unavailable on this device");
-        return;
+        return None;
     }
     if let Err(error) = engine.renderer.enable_virtual_geometry(
         GpuVirtualGeometryConfig {
@@ -272,7 +283,7 @@ fn a_virtual_caster_shadows_the_ground_like_the_same_mesh_drawn_ordinarily() {
         },
     ) {
         eprintln!("skip: virtual geometry unavailable ({error})");
-        return;
+        return None;
     }
 
     // The ground: a 12 m square at y = 0, an ordinary node.
@@ -332,43 +343,89 @@ fn a_virtual_caster_shadows_the_ground_like_the_same_mesh_drawn_ordinarily() {
         .scene
         .update_geometry(ordinary, quad_vertices, QUAD_INDICES.to_vec());
     engine.scene.set_transform(ordinary, caster_model());
+    engine.scene.set_visible(ordinary, false);
+    Some(Scene {
+        engine,
+        instance,
+        ordinary,
+    })
+}
 
-    // Looking straight down at where the shadow falls, from under the caster.
-    let shadow_x = CORNER[0] + SIDE * 0.5 - HEIGHT;
-    let capture = |engine: &mut bloom_shared::EngineState,
-                   ordinary_visible: bool,
-                   virtual_instances: &[GpuVirtualInstance]| {
-        engine.scene.set_visible(ordinary, ordinary_visible);
-        let mut picture = None;
-        for frame in 0..6 {
-            engine.begin_frame();
-            let r = &mut engine.renderer;
-            r.set_clear_color(0.0, 0.0, 0.0, 1.0);
-            r.begin_mode_3d(
-                shadow_x, 3.0, 0.001, shadow_x, 0.0, 0.0, 0.0, 0.0, -1.0, 70.0, 0.0,
-            );
-            r.set_ambient_light(255.0, 255.0, 255.0, 0.15);
-            r.set_directional_light(SUN[0], SUN[1], SUN[2], 255.0, 255.0, 255.0, 1.0);
-            r.submit_virtual_geometry_current_view(virtual_instances, 1.0)
-                .expect("the virtual submission is bounded");
-            r.screenshot_requested = frame == 5;
-            engine.end_frame();
-            if frame == 5 {
-                picture = Some(take_rgba(&mut engine.renderer));
+/// What lights the ground.
+#[derive(Clone, Copy)]
+enum Light {
+    /// The sun from +x at 45 degrees; the shadow falls 4 m towards -x.
+    Sun,
+    /// A shadowed point light 8 m up at x = 2: the shadow falls around x = -2,
+    /// twice the square's size.
+    Lamp,
+}
+
+const LAMP: [f32; 3] = [2.0, 8.0, 0.0];
+
+/// The ground where the shadow falls, looking straight down from under the
+/// caster, with the ordinary node shown or not and these virtual instances.
+fn capture(
+    scene: &mut Scene,
+    light: Light,
+    ordinary_visible: bool,
+    virtual_instances: &[GpuVirtualInstance],
+) -> Vec<u8> {
+    let engine = &mut scene.engine;
+    engine.scene.set_visible(scene.ordinary, ordinary_visible);
+    let (shadow_x, frames) = match light {
+        Light::Sun => (CORNER[0] + SIDE * 0.5 - HEIGHT, 6),
+        // A cube's faces are built two a frame and its shadow fades in
+        // over 12: 30 frames hold the finished cube.
+        Light::Lamp => (-2.0, 30),
+    };
+    let mut picture = None;
+    for frame in 0..frames {
+        engine.begin_frame();
+        let r = &mut engine.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 1.0);
+        r.begin_mode_3d(
+            shadow_x, 3.0, 0.001, shadow_x, 0.0, 0.0, 0.0, 0.0, -1.0, 70.0, 0.0,
+        );
+        match light {
+            Light::Sun => {
+                r.set_ambient_light(255.0, 255.0, 255.0, 0.15);
+                r.set_directional_light(SUN[0], SUN[1], SUN[2], 255.0, 255.0, 255.0, 1.0);
+            }
+            Light::Lamp => {
+                r.set_ambient_light(255.0, 255.0, 255.0, 0.05);
+                r.set_directional_light(0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                r.add_point_light_with_shadow(
+                    LAMP[0], LAMP[1], LAMP[2], 20.0, 1.0, 1.0, 1.0, 120.0,
+                );
             }
         }
-        picture.expect("a picture")
-    };
+        r.submit_virtual_geometry_current_view(virtual_instances, 1.0)
+            .expect("the virtual submission is bounded");
+        r.screenshot_requested = frame + 1 == frames;
+        engine.end_frame();
+        if frame + 1 == frames {
+            picture = Some(take_rgba(&mut engine.renderer));
+        }
+    }
+    picture.expect("a picture")
+}
 
-    let empty = capture(&mut engine, false, &[]);
-    let ordinary_picture = capture(&mut engine, true, &[]);
-    let virtual_picture = capture(&mut engine, false, &[instance]);
+#[test]
+fn a_virtual_caster_shadows_the_ground_like_the_same_mesh_drawn_ordinarily() {
+    let Some(mut scene) = scene(false) else {
+        return;
+    };
+    let instance = scene.instance;
+    let empty = capture(&mut scene, Light::Sun, false, &[]);
+    let ordinary_picture = capture(&mut scene, Light::Sun, true, &[]);
+    let virtual_picture = capture(&mut scene, Light::Sun, false, &[instance]);
     // Switched off, the virtual caster casts nothing (and its stand-in is
     // not in this scene): the ground as with no caster.
-    assert!(engine.renderer.set_virtual_geometry_shadows(false));
-    let virtual_unshadowed = capture(&mut engine, false, &[instance]);
-    assert!(engine.renderer.set_virtual_geometry_shadows(true));
-    let virtual_again = capture(&mut engine, false, &[instance]);
+    assert!(scene.engine.renderer.set_virtual_geometry_shadows(false));
+    let virtual_unshadowed = capture(&mut scene, Light::Sun, false, &[instance]);
+    assert!(scene.engine.renderer.set_virtual_geometry_shadows(true));
+    let virtual_again = capture(&mut scene, Light::Sun, false, &[instance]);
 
     if let Some(directory) = std::env::var_os("BLOOM_VG_SHADOW_PICTURES") {
         for (name, pixels) in [
@@ -419,5 +476,90 @@ fn a_virtual_caster_shadows_the_ground_like_the_same_mesh_drawn_ordinarily() {
     assert!(
         again_mean < 0.5,
         "switching virtual shadows back on restores them"
+    );
+}
+
+#[test]
+fn a_virtual_caster_shadows_a_point_light_like_the_same_mesh_drawn_ordinarily() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    let instance = scene.instance;
+    let empty = capture(&mut scene, Light::Lamp, false, &[]);
+    let ordinary_picture = capture(&mut scene, Light::Lamp, true, &[]);
+    let virtual_picture = capture(&mut scene, Light::Lamp, false, &[instance]);
+
+    // A stand-in twice the square's size, as a virtual model's node holds:
+    // with the clusters casting into the cube it must cast nothing there,
+    // and with virtual shadows off it is what casts.
+    let stand_in = scene.engine.scene.create_node();
+    let double: Vec<Vertex3D> = QUAD
+        .iter()
+        .map(|&p| vertex([p[0] * 2.0, 0.0, p[2] * 2.0], [0.0, 1.0, 0.0]))
+        .collect();
+    let mut model = caster_model();
+    model[3][0] -= SIDE * 0.5;
+    model[3][2] -= SIDE * 0.5;
+    scene.engine.scene.attach_virtual_proxy(
+        stand_in,
+        Arc::new(mesh(double, QUAD_INDICES.to_vec())),
+        model,
+        true,
+        None,
+    );
+    let with_stand_in = capture(&mut scene, Light::Lamp, false, &[instance]);
+    assert!(scene.engine.renderer.set_virtual_geometry_shadows(false));
+    let stand_in_casting = capture(&mut scene, Light::Lamp, false, &[instance]);
+    assert!(scene.engine.renderer.set_virtual_geometry_shadows(true));
+
+    if let Some(directory) = std::env::var_os("BLOOM_VG_SHADOW_PICTURES") {
+        for (name, pixels) in [
+            ("lamp-empty", &empty),
+            ("lamp-ordinary", &ordinary_picture),
+            ("lamp-virtual", &virtual_picture),
+            ("lamp-stand-in-off", &stand_in_casting),
+        ] {
+            let path = std::path::Path::new(&directory).join(format!("{name}.ppm"));
+            let mut ppm = format!("P6\n{SIZE} {SIZE}\n255\n").into_bytes();
+            for pixel in pixels.chunks_exact(4) {
+                ppm.extend_from_slice(&pixel[..3]);
+            }
+            std::fs::write(path, ppm).expect("write picture");
+        }
+    }
+
+    let (shadow_mean, shadow_share) = difference(&empty, &ordinary_picture, 24);
+    let (mean, share) = difference(&ordinary_picture, &virtual_picture, 24);
+    let (stand_in_mean, stand_in_share) = difference(&virtual_picture, &with_stand_in, 24);
+    let (_, off_share) = difference(&virtual_picture, &stand_in_casting, 24);
+    eprintln!(
+        "point light shadow: ordinary vs no caster mean {shadow_mean:.3}, {:.2} % of pixels; \
+         virtual vs ordinary mean {mean:.4}, {:.3} % of pixels over 24; \
+         with the stand-in present mean {stand_in_mean:.4}, {:.3} %; \
+         virtual shadows off (the stand-in casts) {:.2} % of pixels differ",
+        shadow_share * 100.0,
+        share * 100.0,
+        stand_in_share * 100.0,
+        off_share * 100.0,
+    );
+    assert!(
+        shadow_share > 0.05,
+        "the ordinary caster's lamp shadow is missing ({:.2} % of pixels changed)",
+        shadow_share * 100.0
+    );
+    // Same tolerance as the sun: mean under 0.5 of 255, under 0.5 % of the
+    // pixels off by more than 24.
+    assert!(
+        mean < 0.5 && share < 0.005,
+        "the virtual caster's lamp shadow differs from the ordinary one: mean {mean:.4}, {:.3} %",
+        share * 100.0
+    );
+    assert!(
+        stand_in_mean < 0.5 && stand_in_share < 0.005,
+        "the stand-in still casts into the cube while the clusters do"
+    );
+    assert!(
+        off_share > 0.02,
+        "with virtual shadows off the stand-in should cast its larger shadow"
     );
 }

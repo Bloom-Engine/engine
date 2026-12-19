@@ -5,65 +5,7 @@ use super::super::*;
 use super::{caster_pipeline, CasterDraw, Plan};
 use crate::gpu;
 
-/// The frame's virtual-geometry casters, when they cast into the cascades.
-#[cfg(feature = "models3d")]
-pub(super) type VirtualCasters<'a> =
-    Option<&'a mut super::super::virtual_geometry_integration::RendererVirtualGeometry>;
-#[cfg(not(feature = "models3d"))]
-pub(super) type VirtualCasters<'a> = NoVirtualCasters;
-#[cfg(not(feature = "models3d"))]
-pub(super) struct NoVirtualCasters;
-
-/// Select and emit cascade `cascade`'s virtual clusters ahead of its pass.
-#[cfg(feature = "models3d")]
-fn record_virtual(
-    casters: &mut VirtualCasters<'_>,
-    draw: &CasterDraw<'_>,
-    encoder: &mut gpu::CommandEncoder,
-    profiler: &mut crate::profiler::Profiler,
-    cascade: usize,
-    vp: [[f32; 4]; 4],
-    resolution: u32,
-) -> bool {
-    casters.as_deref_mut().is_some_and(|state| {
-        state.record_shadow_view(
-            draw.queue,
-            encoder,
-            vp,
-            [0.0; 3],
-            resolution,
-            cascade as u32,
-            profiler,
-        )
-    })
-}
-
-#[cfg(not(feature = "models3d"))]
-fn record_virtual(
-    _: &mut VirtualCasters<'_>,
-    _: &CasterDraw<'_>,
-    _: &mut gpu::CommandEncoder,
-    _: &mut crate::profiler::Profiler,
-    _: usize,
-    _: [[f32; 4]; 4],
-    _: u32,
-) -> bool {
-    false
-}
-
-#[cfg(feature = "models3d")]
-fn draw_virtual<'a>(
-    casters: &'a VirtualCasters<'_>,
-    pass: &mut gpu::RenderPass<'a>,
-    cascade: usize,
-) {
-    if let Some(state) = casters.as_deref() {
-        state.draw_shadow_view(pass, cascade as u32);
-    }
-}
-
-#[cfg(not(feature = "models3d"))]
-fn draw_virtual(_: &VirtualCasters<'_>, _: &mut gpu::RenderPass<'_>, _: usize) {}
+use super::virtual_casters::{self, VirtualCasters};
 
 pub(super) fn record(
     sm: &mut crate::shadows::ShadowMap,
@@ -170,13 +112,14 @@ pub(super) fn record(
                 // is a compute pass, so it is recorded ahead of the depth pass.
                 let virtual_drawn = plan.virtual_casters[cascade] != 0
                     && far_batch.as_ref().is_none_or(|b| b.last)
-                    && record_virtual(
+                    && virtual_casters::record(
                         &mut virtual_casters,
-                        draw,
+                        draw.queue,
                         encoder,
                         profiler,
-                        cascade,
+                        cascade as u32,
                         far_batch.as_ref().map_or(cascade_vp, |b| b.vp),
+                        [0.0; 3],
                         if is_far {
                             sm.far_state
                                 .staging_size()
@@ -232,7 +175,7 @@ pub(super) fn record(
                         );
                     }
                     if virtual_drawn {
-                        draw_virtual(&virtual_casters, &mut shadow_pass, cascade);
+                        virtual_casters::draw(&virtual_casters, &mut shadow_pass, cascade as u32);
                     }
                     if far_batch.as_ref().is_none_or(|b| b.last) {
                         draw.material_system.draw_shadow_casters(
