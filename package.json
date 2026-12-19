@@ -664,6 +664,16 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_ui_command",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
           "name": "bloom_ui_query",
           "params": [
             "f64",

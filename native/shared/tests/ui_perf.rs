@@ -165,5 +165,99 @@ fn hud_100_menu_500() {
     ENGINE.with(|c| c.set(&mut e));
     measure(100, icon);
     measure(500, icon);
+    measure_list(55);
+    measure_list(10000);
     ENGINE.with(|c| c.set(std::ptr::null_mut()));
+}
+
+fn measure_list(count: usize) {
+    // Exactly 54 visible rows and the lower guard, regardless of logical size.
+    let u = bloom_ui_create(56., 0.);
+    let label = Label::new("Track");
+    let style = bloom_ui_style(u, 0., 0., 0.);
+    bloom_ui_style(u, style, 2., 1080.);
+    bloom_ui_style(u, style, 16., 14.);
+    let mut total = Vec::with_capacity(2000);
+    let mut allocations = 0;
+    for frame in 0..2200 {
+        engine().renderer.begin_frame();
+        ALLOCS.with(|c| c.set(0));
+        let start = Instant::now();
+        bloom_ui_begin(u, 1. / 60.);
+        let mut row = bloom_ui_widget(
+            u,
+            1.,
+            12.,
+            label.ptr(),
+            style,
+            0.,
+            count as f64,
+            0.,
+            0.,
+            20.,
+        );
+        while row < bloom_ui_query(u, 27., 0., 0.) {
+            black_box(bloom_ui_widget(
+                u,
+                2. + row,
+                7.,
+                label.ptr(),
+                style,
+                0.,
+                0.,
+                0.,
+                0.,
+                0.,
+            ));
+            row += 1.;
+        }
+        bloom_ui_pop(u);
+        bloom_ui_end(u);
+        bloom_ui_draw(u);
+        let ns = start.elapsed().as_nanos();
+        if frame >= 200 {
+            total.push(ns);
+            allocations += ALLOCS.with(Cell::get);
+        }
+        engine().text.end_frame();
+    }
+    total.sort_unstable();
+    let draws = engine().renderer.draw_calls_2d_count();
+    assert_eq!(bloom_ui_query(u, 0., 0., 0.), 56.);
+    assert_eq!(allocations, 0);
+    eprintln!("List {count}: p50/p95/p99 {} / {} / {} ns, 55 rows, {draws} batches, {allocations} allocations in 2000 measured frames",total[999],total[1899],total[1979]);
+    bloom_ui_destroy(u);
+}
+
+#[test]
+#[ignore = "desktop release measurement"]
+fn event_queue_push_and_drain() {
+    use bloom_shared::input_events::{Event, EventQueue, Phase, CAPACITY};
+    let mut q = EventQueue::default();
+    let mut total = Vec::with_capacity(2000);
+    let mut allocations = 0;
+    for frame in 0..2200 {
+        ALLOCS.with(|c| c.set(0));
+        let start = Instant::now();
+        for j in 0..CAPACITY {
+            q.push(black_box(Event::Pointer(0, Phase::Move, [j as f32, 0.])));
+        }
+        q.begin_frame();
+        black_box(q.records());
+        let ns = start.elapsed().as_nanos();
+        if frame >= 200 {
+            total.push(ns);
+            allocations += ALLOCS.with(Cell::get);
+        }
+    }
+    total.sort_unstable();
+    assert_eq!(q.overflow(), 0);
+    assert_eq!(allocations, 0);
+    eprintln!(
+        "Queue: p50/p95/p99 {:.2} / {:.2} / {:.2} ns/event, {allocations} allocations in {} events",
+        total[999] as f64 / CAPACITY as f64,
+        total[1899] as f64 / CAPACITY as f64,
+        total[1979] as f64 / CAPACITY as f64,
+        2000 * CAPACITY
+    );
 }

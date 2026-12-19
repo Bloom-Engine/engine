@@ -204,6 +204,7 @@ mod x11_impl {
                 DISPLAY,
                 X11_WINDOW,
                 x11::xlib::ExposureMask
+                    | x11::xlib::FocusChangeMask
                     | x11::xlib::KeyPressMask
                     | x11::xlib::KeyReleaseMask
                     | x11::xlib::ButtonPressMask
@@ -475,11 +476,21 @@ mod x11_impl {
                 x11::xlib::XNextEvent(DISPLAY, &mut event);
 
                 match event.type_ {
+                    x11::xlib::FocusOut => engine()
+                        .input
+                        .events
+                        .push(bloom_shared::input_events::Event::FocusLost),
                     x11::xlib::KeyPress => {
                         let keysym =
                             x11::xlib::XLookupKeysym(&mut event.key as *mut _ as *mut _, 0);
                         let bloom_key = map_keycode(keysym as u32);
                         if bloom_key > 0 {
+                            if engine().input.is_key_down(bloom_key) {
+                                engine()
+                                    .input
+                                    .events
+                                    .push(bloom_shared::input_events::Event::Repeat(bloom_key));
+                            }
                             engine().input.set_key_down(bloom_key);
                         }
                         // Decode UTF-8 typed text via XLookupString so the
@@ -510,6 +521,17 @@ mod x11_impl {
                             x11::xlib::XLookupKeysym(&mut event.key as *mut _ as *mut _, 0);
                         let bloom_key = map_keycode(keysym as u32);
                         if bloom_key > 0 {
+                            // X11 encodes auto-repeat as release + press at one timestamp.
+                            let mut next = std::mem::zeroed::<x11::xlib::XEvent>();
+                            if x11::xlib::XPending(DISPLAY) > 0 {
+                                x11::xlib::XPeekEvent(DISPLAY, &mut next);
+                                if next.type_ == x11::xlib::KeyPress
+                                    && next.key.time == event.key.time
+                                    && next.key.keycode == event.key.keycode
+                                {
+                                    continue;
+                                }
+                            }
                             engine().input.set_key_up(bloom_key);
                         }
                     }
@@ -533,27 +555,17 @@ mod x11_impl {
                                 .set_mouse_position(motion.x as f64, motion.y as f64);
                         }
                     }
-                    x11::xlib::ButtonPress => {
+                    x11::xlib::ButtonPress | x11::xlib::ButtonRelease => {
                         let button = event.button.button;
+                        let down = event.type_ == x11::xlib::ButtonPress;
+                        let (x, y) = (event.button.x as f64, event.button.y as f64);
+                        let input = &mut engine().input;
                         match button {
-                            1 => engine().input.set_mouse_button_down(0),
-                            3 => engine().input.set_mouse_button_down(1),
-                            2 => engine().input.set_mouse_button_down(2),
-                            // X11 maps wheel up/down to button 4/5 and
-                            // horizontal scroll to 6/7. macOS uses an
-                            // accumulator with positive = scroll up; flip
-                            // the sign on the down case to match.
-                            4 => engine().input.accumulate_mouse_wheel(1.0),
-                            5 => engine().input.accumulate_mouse_wheel(-1.0),
-                            _ => {}
-                        }
-                    }
-                    x11::xlib::ButtonRelease => {
-                        let button = event.button.button;
-                        match button {
-                            1 => engine().input.set_mouse_button_up(0),
-                            3 => engine().input.set_mouse_button_up(1),
-                            2 => engine().input.set_mouse_button_up(2),
+                            1 => input.mouse_button_at(0, down, x, y),
+                            3 => input.mouse_button_at(1, down, x, y),
+                            2 => input.mouse_button_at(2, down, x, y),
+                            4 if down => input.wheel_at(x, y, 1.),
+                            5 if down => input.wheel_at(x, y, -1.),
                             _ => {}
                         }
                     }

@@ -114,7 +114,7 @@ impl Node {
         if a == 0 {
             self.role == ROW
         } else {
-            matches!(self.role, COLUMN | SCROLL)
+            matches!(self.role, COLUMN | SCROLL | LIST)
         }
     }
     fn clamp_size(&self, a: usize, v: f32) -> f32 {
@@ -147,7 +147,7 @@ fn align(mode: u8, free: f32) -> f32 {
 impl Frame {
     // Width first so wrapped line counts determine intrinsic heights. Preorder
     // and sibling links avoid recursive layout and temporary child vectors.
-    pub fn layout(&mut self, text: &mut TextRenderer, reveal: u32) {
+    pub fn layout(&mut self, text: &mut TextRenderer, reveal: [u32; 5]) {
         self.nodes[0].rect = self.metrics.root();
         for a in 0..2 {
             for i in (1..=self.count).rev() {
@@ -156,7 +156,7 @@ impl Frame {
                     continue;
                 }
                 let mut base = 0.;
-                if n.role <= SCROLL {
+                if n.role <= SCROLL || matches!(n.role, SCOPE | LIST) {
                     let mut j = n.first;
                     let mut any = false;
                     while j != 0 {
@@ -181,7 +181,7 @@ impl Frame {
                     if n.style.size[0] == 0. {
                         base = text.ui_width(n.style.font, &n.label, n.style.em);
                         base += match n.role {
-                            BUTTON => 32.,
+                            BUTTON | OPTION | BINDING | DROPDOWN => 32.,
                             TOGGLE => 88.,
                             SLIDER | PROGRESS => 160.,
                             _ => 0.,
@@ -222,31 +222,36 @@ impl Frame {
         }
         self.position();
         // Bring a newly focused descendant into view, innermost first.
-        let mut i = self.index(reveal);
-        let mut target = self.nodes[i].rect;
-        let mut changed = false;
-        while i != 0 {
-            i = self.nodes[i].parent;
-            let n = &mut self.nodes[i];
-            if n.role == SCROLL {
-                let view = n.rect.inset(n.pad());
-                let d = (target.end(1) - view.end(1))
-                    .max(0.)
-                    .min(target.pos[1] - view.pos[1]);
-                let next = (n.scroll + d).clamp(0., n.limit);
-                target.pos[1] -= next - n.scroll;
-                n.scroll = next;
-                changed = true;
+        for id in reveal {
+            if id == 0 {
+                continue;
             }
-        }
-        if changed {
-            self.position();
+            let mut i = self.index(id);
+            let mut target = self.nodes[i].rect;
+            let mut changed = false;
+            while i != 0 {
+                i = self.nodes[i].parent;
+                let n = &mut self.nodes[i];
+                if n.scrollable() {
+                    let view = n.rect.inset(n.pad());
+                    let d = (target.end(1) - view.end(1))
+                        .max(0.)
+                        .min(target.pos[1] - view.pos[1]);
+                    let next = (n.scroll + d).clamp(0., n.limit);
+                    target.pos[1] -= next - n.scroll;
+                    n.scroll = next;
+                    changed = true;
+                }
+            }
+            if changed {
+                self.position();
+            }
         }
         for i in 0..=self.count {
             let p = &self.nodes[self.nodes[i].parent];
             let clip = if i == 0 {
                 p.rect.snap(self.metrics.scale)
-            } else if p.role == SCROLL || p.style.clip {
+            } else if p.scrollable() || p.style.clip {
                 p.clip
                     .intersect(p.rect.inset(p.pad()).snap(self.metrics.scale))
             } else {
@@ -263,7 +268,7 @@ impl Frame {
         let main = p.main(a);
         let available = p.available(a);
         let s = p.style;
-        let scroll = p.role == SCROLL && a == 1;
+        let scroll = p.scrollable() && a == 1;
         let first = p.first;
         let mut j = first;
         let mut used = 0.;
@@ -289,6 +294,13 @@ impl Frame {
             j = n.next;
         }
         if !main {
+            return;
+        }
+        if self.nodes[i].role == LIST && a == 1 {
+            let n = &mut self.nodes[i];
+            n.limit = (n.value as f32 * n.step as f32 - available).max(0.);
+            n.scroll = n.scroll.clamp(0., n.limit);
+            n.intrinsic[1] = 0.;
             return;
         }
         let mut free = available - used;
@@ -361,6 +373,9 @@ impl Frame {
             ];
             let available = [p.available(0), p.available(1)];
             let mut cursor = p.intrinsic.map(|v| align(s.justify, v));
+            if p.role == LIST {
+                cursor[1] = (p.min * p.step) as f32;
+            }
             while j != 0 {
                 let n = &mut self.nodes[j];
                 if n.visible() {

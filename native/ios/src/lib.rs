@@ -216,13 +216,14 @@ unsafe extern "C" fn bloom_touches_cancelled(
     touches: *const AnyObject,
     _event: *const AnyObject,
 ) {
-    handle_touches(touches, TouchPhase::Ended);
+    handle_touches(touches, TouchPhase::Cancelled);
 }
 
 enum TouchPhase {
     Began,
     Moved,
     Ended,
+    Cancelled,
 }
 
 unsafe fn handle_touches(touches: *const AnyObject, phase: TouchPhase) {
@@ -264,30 +265,42 @@ unsafe fn handle_touches(touches: *const AnyObject, phase: TouchPhase) {
                 Some(i) => i,
                 None => continue,
             },
-            TouchPhase::Ended => match TOUCH_MAP.iter().position(|&p| p == touch_id) {
-                Some(i) => {
-                    TOUCH_MAP[i] = std::ptr::null();
-                    i
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                match TOUCH_MAP.iter().position(|&p| p == touch_id) {
+                    Some(i) => {
+                        TOUCH_MAP[i] = std::ptr::null();
+                        i
+                    }
+                    None => continue,
                 }
-                None => continue,
-            },
+            }
         };
 
         if let Some(eng) = ENGINE.get_mut() {
-            let active = !matches!(phase, TouchPhase::Ended);
+            let active = !matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
             // Scale touch from points to pixels to match getScreenWidth/Height
             let sx = loc.x * PIXEL_SCALE;
             let sy = loc.y * PIXEL_SCALE;
-            eng.input.set_touch(index, sx, sy, active);
+            use bloom_shared::input_events::{post, Event, Phase};
+            let kind = match phase {
+                TouchPhase::Began => Phase::Down,
+                TouchPhase::Moved => Phase::Move,
+                TouchPhase::Ended => Phase::Up,
+                TouchPhase::Cancelled => Phase::Cancel,
+            };
+            post(Event::Pointer(index, kind, [sx as f32, sy as f32]));
+            eng.input.polled_only(|input| {
+                input.set_touch(index, sx, sy, active);
 
-            if index == 0 {
-                eng.input.set_mouse_position(sx, sy);
-                if active {
-                    eng.input.set_mouse_button_down(0);
-                } else {
-                    eng.input.set_mouse_button_up(0);
+                if index == 0 {
+                    input.set_mouse_position(sx, sy);
+                    if active {
+                        input.set_mouse_button_down(0);
+                    } else {
+                        input.set_mouse_button_up(0);
+                    }
                 }
-            }
+            });
         }
     }
 }
@@ -304,7 +317,10 @@ unsafe extern "C" fn bloom_hover(_this: *mut c_void, _sel: Sel, recognizer: *con
     };
     let loc: CGPoint = msg_send![&*recognizer, locationInView: view_ptr];
     if let Some(eng) = ENGINE.get_mut() {
-        eng.input.set_mouse_position(loc.x * PIXEL_SCALE, loc.y * PIXEL_SCALE);
+        let (x, y) = (loc.x * PIXEL_SCALE, loc.y * PIXEL_SCALE);
+        use bloom_shared::input_events::{post, Event, Phase, MOUSE};
+        post(Event::Pointer(MOUSE, Phase::Move, [x as f32, y as f32]));
+        eng.input.polled_only(|i| i.set_mouse_position(x, y));
     }
 }
 
@@ -975,6 +991,7 @@ pub extern "C" fn bloom_begin_drawing() {
     // on its own thread. The game runs on the game thread.
 
     // Read the pads before either begin_frame path below.
+    bloom_shared::input_events::drain_platform(&mut engine().input);
     bloom_shared::apple_pads::poll_pads(
         &mut engine().input,
         bloom_shared::apple_pads::Pad0Rule::FirstExtended,

@@ -566,38 +566,57 @@ pub extern "C" fn bloom_window_should_close() -> f64 {
 // Touch input polling (called from Perry's Android event pump)
 // ============================================================
 
-/// Touches from the UI thread, applied by the game thread between frames
-/// (`apply_touches`): (action, x, y, pointer id).
-static TOUCHES: Mutex<Vec<(i32, f64, f64, i32)>> = Mutex::new(Vec::new());
+// Keep original MotionEvent actions and coordinates for the polled mirror.
+use bloom_shared::input_events::{Event, EventQueue, Phase};
+use std::sync::LazyLock;
+type Contact = (i32, f64, f64, i32);
+static TOUCHES: LazyLock<Mutex<EventQueue<Contact>>> = LazyLock::new(Default::default);
 
-/// Called by Perry's Android layer when a touch event occurs (UI thread). The
-/// game thread reads its input state while the UI thread delivers touches, so
-/// a touch is queued and applied between frames, as on iOS where touches
-/// arrive on the game's own thread between frames. A down and up within one
-/// frame then show as a touch for exactly one frame (`release_touch`) instead
-/// of being released before the game read them.
 #[no_mangle]
 pub extern "C" fn bloom_android_on_touch(action: i32, x: f64, y: f64, pointer_index: i32) {
-    if let Ok(mut q) = TOUCHES.lock() {
-        q.push((action, x, y, pointer_index));
+    let id = pointer_index as usize;
+    if action == 3 {
+        // ACTION_CANCEL ends the entire gesture, including sparse slots.
+        for slot in 0..10 {
+            bloom_shared::input_events::post(Event::Pointer(slot, Phase::Cancel, [0.; 2]));
+        }
+    } else if id < 10 {
+        let k = if NATIVE_PIXELS.load(Ordering::Relaxed) {
+            1.
+        } else {
+            0.5
+        };
+        let phase = match action {
+            0 | 5 => Phase::Down,
+            1 | 6 => Phase::Up,
+            _ => Phase::Move,
+        };
+        bloom_shared::input_events::post(Event::Pointer(
+            id,
+            phase,
+            [(x * k) as f32, (y * k) as f32],
+        ));
     }
+    TOUCHES.lock().unwrap().push((action, x, y, pointer_index));
 }
 
-/// Apply the queued touches (game thread), after `end_frame`: where iOS's
-/// touches land, between one frame and the game's input read for the next.
-/// A tap's down and up then show as one frame with the finger down, and the
-/// release in `end_frame` after it.
+// Apply to the same latches as before, between end_frame and the next poll.
 fn apply_touches() {
     if !ENGINE_READY.load(Ordering::SeqCst) {
         return;
     }
-    let touches = TOUCHES
-        .lock()
-        .map(|mut q| std::mem::take(&mut *q))
-        .unwrap_or_default();
-    let eng = engine();
-    for (action, x, y, id) in touches {
-        apply_touch(eng, action, x, y, id);
+    let input = &mut engine().input;
+    let mut touches = TOUCHES.lock().unwrap();
+    touches.begin_frame();
+    for r in touches.records() {
+        let (action, x, y, id) = r.event;
+        let k = if NATIVE_PIXELS.load(Ordering::Relaxed) {
+            1.
+        } else {
+            0.5
+        };
+        let (x, y) = (x * k, y * k);
+        input.polled_only(|i| apply_touch(i, action, x, y, id));
     }
 }
 
@@ -605,40 +624,39 @@ fn apply_touches() {
 /// action: DOWN 0, UP 1, MOVE 2, CANCEL 3, POINTER_DOWN 5, POINTER_UP 6.
 /// The finger that went down first (DOWN) drives the mouse and button 0
 /// until it lifts.
-fn apply_touch(eng: &mut EngineState, action: i32, x: f64, y: f64, pointer_index: i32) {
-    let k = if NATIVE_PIXELS.load(Ordering::Relaxed) {
-        1.0
-    } else {
-        0.5
-    };
-    let lx = x * k;
-    let ly = y * k;
+fn apply_touch(
+    input: &mut bloom_shared::input::InputState,
+    action: i32,
+    lx: f64,
+    ly: f64,
+    pointer_index: i32,
+) {
     let index = pointer_index as usize;
     match action {
         // CANCEL: the gesture is gone, every finger with it.
         3 => {
-            for i in 0..eng.input.max_touch_points() {
-                if eng.input.is_touch_active(i) {
-                    let (tx, ty) = (eng.input.get_touch_x(i), eng.input.get_touch_y(i));
-                    eng.input.release_touch(i, tx, ty);
+            for i in 0..input.max_touch_points() {
+                if input.is_touch_active(i) {
+                    let (tx, ty) = (input.get_touch_x(i), input.get_touch_y(i));
+                    input.release_touch(i, tx, ty);
                 }
             }
-            eng.input.set_mouse_button_up(0);
+            input.set_mouse_button_up(0);
             MOUSE_POINTER.store(-1, Ordering::Relaxed);
             return;
         }
-        1 | 6 => eng.input.release_touch(index, lx, ly),
-        _ => eng.input.set_touch(index, lx, ly, true),
+        1 | 6 => input.release_touch(index, lx, ly),
+        _ => input.set_touch(index, lx, ly, true),
     }
     let mouse = MOUSE_POINTER.load(Ordering::Relaxed);
     if action == 0 {
         MOUSE_POINTER.store(pointer_index, Ordering::Relaxed);
-        eng.input.set_mouse_position(lx, ly);
-        eng.input.set_mouse_button_down(0);
+        input.set_mouse_position(lx, ly);
+        input.set_mouse_button_down(0);
     } else if pointer_index == mouse || mouse < 0 {
-        eng.input.set_mouse_position(lx, ly);
+        input.set_mouse_position(lx, ly);
         if action == 1 || action == 6 {
-            eng.input.set_mouse_button_up(0);
+            input.set_mouse_button_up(0);
             MOUSE_POINTER.store(-1, Ordering::Relaxed);
         }
     }
@@ -647,6 +665,7 @@ fn apply_touch(eng: &mut EngineState, action: i32, x: f64, y: f64, pointer_index
 #[no_mangle]
 pub extern "C" fn bloom_begin_drawing() {
     android_frame_sync();
+    bloom_shared::input_events::drain_platform(&mut engine().input);
     pads::poll(&mut engine().input);
     engine().begin_frame();
 }
@@ -661,11 +680,11 @@ fn android_frame_sync() {
     let eng = engine();
     match BACK_STATE.load(Ordering::SeqCst) {
         1 => {
-            eng.input.inject_key_down(27); // Key.ESCAPE
+            eng.input.polled_only(|i| i.inject_key_down(27)); // Key.ESCAPE
             BACK_STATE.store(2, Ordering::SeqCst);
         }
         2 => {
-            eng.input.inject_key_up(27);
+            eng.input.polled_only(|i| i.inject_key_up(27));
             // unless nativeOnBack queued the next press meanwhile
             let _ = BACK_STATE.compare_exchange(2, 0, Ordering::SeqCst, Ordering::SeqCst);
         }
@@ -1382,6 +1401,7 @@ pub extern "C" fn Java_com_bloomengine_game_BloomGameBridge_nativeOnBack(
     if bloom_shared::display::menu_exits() || !ENGINE_READY.load(Ordering::SeqCst) {
         return 0;
     }
+    bloom_shared::input_events::post(bloom_shared::input_events::Event::Back);
     BACK_STATE.store(1, Ordering::SeqCst);
     1
 }

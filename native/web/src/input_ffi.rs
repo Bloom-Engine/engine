@@ -409,15 +409,21 @@ pub fn bloom_get_gamepad_axis_at(pad: f64, axis: f64) -> f64 {
 }
 #[wasm_bindgen]
 pub fn bloom_is_gamepad_button_down_at(pad: f64, button: f64) -> f64 {
-    engine().input.gamepad_button_down_at(pad as usize, button as usize) as u8 as f64
+    engine()
+        .input
+        .gamepad_button_down_at(pad as usize, button as usize) as u8 as f64
 }
 #[wasm_bindgen]
 pub fn bloom_is_gamepad_button_pressed_at(pad: f64, button: f64) -> f64 {
-    engine().input.gamepad_button_pressed_at(pad as usize, button as usize) as u8 as f64
+    engine()
+        .input
+        .gamepad_button_pressed_at(pad as usize, button as usize) as u8 as f64
 }
 #[wasm_bindgen]
 pub fn bloom_is_gamepad_button_released_at(pad: f64, button: f64) -> f64 {
-    engine().input.gamepad_button_released_at(pad as usize, button as usize) as u8 as f64
+    engine()
+        .input
+        .gamepad_button_released_at(pad as usize, button as usize) as u8 as f64
 }
 #[wasm_bindgen]
 pub fn bloom_gamepad_rumble_at(pad: f64, low: f64, high: f64, seconds: f64) {
@@ -438,4 +444,50 @@ pub fn bloom_gamepad_connected_at(pad: f64) -> f64 {
 #[wasm_bindgen]
 pub fn bloom_gamepad_disconnected_at(pad: f64) -> f64 {
     engine().input.gamepad_disconnected_at(pad as usize) as u8 as f64
+}
+
+// DOM callbacks run before flushInput stretches same-frame taps for polling.
+#[wasm_bindgen]
+pub fn bloom_web_transition(code: usize, state: u8, x: f64, y: f64) {
+    use bloom_shared::input_events::{Event, Phase, MOUSE};
+    let i = &mut engine().input;
+    if code >= 512 {
+        i.pointer(
+            MOUSE + code - 512,
+            if state == 0 { Phase::Up } else { Phase::Down },
+            x,
+            y,
+        );
+    } else {
+        i.events.push(if state == 2 {
+            Event::Repeat(code)
+        } else {
+            Event::Key(code, state != 0)
+        });
+    }
+}
+#[wasm_bindgen]
+pub fn bloom_web_polled(code: usize, down: u8) {
+    engine().input.polled_only(|i| match (code, down != 0) {
+        (0..512, true) => i.inject_key_down(code),
+        (0..512, false) => i.inject_key_up(code),
+        (_, true) => i.set_mouse_button_down(code - 512),
+        (_, false) => i.set_mouse_button_up(code - 512),
+    });
+}
+#[wasm_bindgen]
+pub fn bloom_web_cancel(slot: i32, x: f64, y: f64) {
+    if slot < 0 {
+        engine()
+            .input
+            .events
+            .push(bloom_shared::input_events::Event::FocusLost);
+    } else {
+        engine().input.cancel_touch(slot as usize, x, y, true);
+    }
+}
+
+#[wasm_bindgen]
+pub fn bloom_web_wheel(x: f64, y: f64, delta: f64) {
+    engine().input.wheel_at(x, y, delta);
 }
