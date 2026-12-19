@@ -640,32 +640,23 @@ function resumeAudio() {
 // sees the key. So events are queued and drained at a fixed point (top of
 // frame), and an -up whose -down arrived in the same batch is deferred one
 // frame so the tap stays visible. (Same model Bloom Jump ships with.)
-const inputQueue = [];
-let deferredEvents = [];
-function flushInput() {
-  const seenDown = new Set();
-  const defer = [];
-  for (const ev of deferredEvents) applyInputEvent(ev);
-  deferredEvents = defer;
-  for (const ev of inputQueue) {
-    if (ev.up) {
-      if (seenDown.has(ev.k)) { defer.push(ev); continue; }
-      applyInputEvent(ev);
-    } else {
-      seenDown.add(ev.k);
-      applyInputEvent(ev);
-    }
-  }
-  deferredEvents = defer;
-  inputQueue.length = 0;
+// The UI sees the original transitions immediately. Only legacy polling
+// stretches taps over a second frame. One slot per key or mouse button.
+const pending = new Uint8Array(520);
+const deferred = new Uint8Array(520);
+function stage(code, up, repeat = false, x = 0, y = 0) {
+  bloom.bloom_web_transition(code, up ? 0 : repeat ? 2 : 1, x, y);
+  // 1 down, 2 up before a down, 4 up after a down (defer only this one).
+  pending[code] |= up ? ((pending[code] & 1) ? 4 : 2) : 1;
 }
-function applyInputEvent(ev) {
-  if (ev.kind === 'key') {
-    if (ev.up) bloom.bloom_inject_key_up(ev.code);
-    else bloom.bloom_inject_key_down(ev.code);
-  } else if (ev.kind === 'mouse') {
-    if (ev.up) bloom.bloom_inject_mouse_button_up(ev.code);
-    else bloom.bloom_inject_mouse_button_down(ev.code);
+function flushInput() {
+  for (let i = 0; i < pending.length; i++) {
+    if (deferred[i]) bloom.bloom_web_polled(i, 0);
+    const bits = pending[i];
+    if (bits & 2) bloom.bloom_web_polled(i, 0);
+    if (bits & 1) bloom.bloom_web_polled(i, 1);
+    deferred[i] = bits & 4;
+    pending[i] = 0;
   }
 }
 
@@ -723,7 +714,7 @@ function setupDomBridge() {
     resumeAudio();
     const code = keyMap[e.code];
     if (code !== undefined) {
-      inputQueue.push({ kind: 'key', k: 'k' + code, code, up: false });
+      stage(code, false, e.repeat);
       if (e.code !== 'F12' && e.code !== 'F5') e.preventDefault();
     }
     if (typeof bloom.bloom_inject_char === 'function'
@@ -735,7 +726,7 @@ function setupDomBridge() {
   document.addEventListener('keyup', (e) => {
     const code = keyMap[e.code];
     if (code !== undefined) {
-      inputQueue.push({ kind: 'key', k: 'k' + code, code, up: true });
+      stage(code, true);
       e.preventDefault();
     }
   });
@@ -760,19 +751,26 @@ function setupDomBridge() {
       canvas.requestPointerLock?.();
     }
     const b = domButtonToBloom[e.button];
-    if (b !== undefined) inputQueue.push({ kind: 'mouse', k: 'm' + b, code: b, up: false });
+    if (b !== undefined) {
+      const rect = canvas.getBoundingClientRect();
+      stage(512 + b, false, false, e.clientX - rect.left, e.clientY - rect.top);
+    }
     e.preventDefault();
   });
   document.addEventListener('mouseup', (e) => {
     const b = domButtonToBloom[e.button];
-    if (b !== undefined) inputQueue.push({ kind: 'mouse', k: 'm' + b, code: b, up: true });
+    if (b !== undefined) {
+      const rect = canvas.getBoundingClientRect();
+      stage(512 + b, true, false, e.clientX - rect.left, e.clientY - rect.top);
+    }
   });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('wheel', (e) => {
     // deltaMode 0 = pixels (~100/notch); 1 = lines (~3/notch). Normalise to
     // roughly ±1 per notch, positive = wheel up (native convention).
     const notches = e.deltaMode === 1 ? -e.deltaY / 3 : -e.deltaY / 100;
-    bloom.bloom_inject_mouse_wheel(notches);
+    const rect = canvas.getBoundingClientRect();
+    bloom.bloom_web_wheel(e.clientX - rect.left, e.clientY - rect.top, notches);
     e.preventDefault();
   }, { passive: false });
 
@@ -781,8 +779,8 @@ function setupDomBridge() {
   // its pause-menu binding fires.
   document.addEventListener('pointerlockchange', () => {
     if (document.pointerLockElement !== canvas && wantPointerLock) {
-      inputQueue.push({ kind: 'key', k: 'k27', code: 27, up: false }); // Key.ESCAPE
-      inputQueue.push({ kind: 'key', k: 'k27', code: 27, up: true });
+      stage(27, false); // Key.ESCAPE
+      stage(27, true);
     }
   });
 
@@ -822,12 +820,14 @@ function setupDomBridge() {
       const s = touchSlots.get(t.identifier);
       if (s === undefined) continue;
       const [x, y] = touchXY(t);
-      bloom.bloom_inject_touch_release(s, x, y);
+      if (e.type === 'touchcancel') bloom.bloom_web_cancel(s, x, y);
+      else bloom.bloom_inject_touch_release(s, x, y);
       touchSlots.delete(t.identifier);
     }
     e.preventDefault();
   };
   canvas.addEventListener('touchend', touchEnd, { passive: false });
+  window.addEventListener('blur', () => bloom.bloom_web_cancel(-1, 0, 0));
   canvas.addEventListener('touchcancel', touchEnd, { passive: false });
 
   document.addEventListener('pointerdown', resumeAudio);
