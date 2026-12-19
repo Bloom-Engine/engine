@@ -366,6 +366,7 @@ mod parity_ffi;
 mod phone_ffi;
 // Where a line of text may end.
 mod text_ffi;
+mod ui_ffi;
 #[cfg(feature = "models3d")]
 pub use parity_ffi::*;
 #[cfg(all(feature = "jolt", feature = "models3d"))]

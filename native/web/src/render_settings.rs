@@ -570,6 +570,13 @@ pub fn bloom_set_taa_enabled(on: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_temporal_upscale(mode: f64) -> f64 {
+    engine()
+        .renderer
+        .set_temporal_upscale_mode(mode.max(0.0) as u32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_reset_temporal_history() -> f64 {
     engine().renderer.reset_temporal_history();
     1.0

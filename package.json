@@ -11,6 +11,7 @@
     ".": "./src/index.ts",
     "./core": "./src/core/index.ts",
     "./shapes": "./src/shapes/index.ts",
+    "./ui": "./src/ui/index.ts",
     "./text": "./src/text/index.ts",
     "./audio": "./src/audio/index.ts",
     "./math": "./src/math/index.ts",
@@ -572,6 +573,113 @@
             "f64"
           ],
           "returns": "void"
+        },
+        {
+          "name": "bloom_ui_create",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ui_destroy",
+          "params": [
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_ui_begin",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_ui_end",
+          "params": [
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_ui_draw",
+          "params": [
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_ui_pop",
+          "params": [
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_ui_focus",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_ui_style",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ui_neighbours",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_ui_widget",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "string",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ui_query",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_ui_label",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "string"
         },
         {
           "name": "bloom_draw_text",
@@ -3429,6 +3537,13 @@
         {
           "name": "bloom_reset_temporal_history",
           "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_temporal_upscale",
+          "params": [
+            "f64"
+          ],
           "returns": "f64"
         },
         {

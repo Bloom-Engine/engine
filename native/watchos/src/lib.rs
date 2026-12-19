@@ -45,7 +45,8 @@ fn perry_str<'a>(ptr: i64) -> &'a str {
         let header = p as *const StringHeader;
         let len = (*header).byte_len as usize;
         let data = p.add(std::mem::size_of::<StringHeader>());
-        std::str::from_utf8_unchecked(std::slice::from_raw_parts(data, len))
+        // (checked: a header that is not what it seems gives "", never undefined behaviour)
+        std::str::from_utf8(std::slice::from_raw_parts(data, len)).unwrap_or("")
     }
 }
 

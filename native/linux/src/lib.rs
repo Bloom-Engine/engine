@@ -196,8 +196,9 @@ mod x11_impl {
                 x11::xlib::XWhitePixel(DISPLAY, screen),
             );
 
-            let title_cstr = std::ffi::CString::new(title).unwrap();
-            x11::xlib::XStoreName(DISPLAY, X11_WINDOW, title_cstr.as_ptr());
+            // (the legacy name and the UTF-8 _NET_WM_NAME; a NUL in the title is dropped, not a
+            // panic)
+            set_window_title(&title.replace('\0', ""));
 
             x11::xlib::XSelectInput(
                 DISPLAY,
@@ -492,13 +493,14 @@ mod x11_impl {
                             &mut ks,
                             std::ptr::null_mut(),
                         );
+                        // XLookupString's text is Latin-1, a byte a character (decoded as UTF-8,
+                        // an é or ü was dropped). Other scripts need an input method (XIM), the
+                        // runtime UI's text-entry work.
                         if len > 0 {
-                            if let Ok(s) = std::str::from_utf8(&buf[..len as usize]) {
-                                for c in s.chars() {
-                                    let cp = c as u32;
-                                    if cp >= 32 || cp == 8 || cp == 13 || cp == 9 {
-                                        engine().input.push_char(cp);
-                                    }
+                            for &byte in &buf[..len as usize] {
+                                let cp = byte as u32;
+                                if cp >= 32 || cp == 8 || cp == 13 || cp == 9 {
+                                    engine().input.push_char(cp);
                                 }
                             }
                         }

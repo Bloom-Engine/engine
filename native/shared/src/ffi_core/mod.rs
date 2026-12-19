@@ -67,6 +67,7 @@ mod input;
 mod models;
 mod ragdoll_ffi;
 mod scene;
+mod ui;
 mod vfx;
 mod visual;
 mod world_stream;
@@ -82,6 +83,7 @@ macro_rules! define_core_ffi {
         $crate::__bloom_ffi_game_loop!();
         $crate::__bloom_ffi_input!();
         $crate::__bloom_ffi_draw!();
+        $crate::__bloom_ffi_ui!();
         $crate::__bloom_ffi_assets!();
         $crate::__bloom_ffi_audio_ffi!();
         $crate::__bloom_ffi_models!();

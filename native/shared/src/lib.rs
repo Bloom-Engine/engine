@@ -56,6 +56,7 @@ pub mod minimum;
 pub mod models_cooked_scene;
 pub mod renderer;
 pub mod string_header;
+pub mod ui;
 #[cfg(test)]
 use bgpu::test_device;
 pub mod text_breaks;

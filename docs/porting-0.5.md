@@ -14,6 +14,8 @@ parameters. One TS function changed its type (`loadModelAsync`, below).
 the same on every platform as on the web. Web asset paths are percent-encoded per segment, so
 files named in any script, or with `%`, `#` or `?`, load; glTF external URIs are percent-decoded.
 
+[Runtime UI](ui.md) adds the optional `/ui` module, root and `/core` exports and scalar FFI functions. Existing signatures are unchanged. Clear the game’s `.perry-cache/` before compiling against the new manifest.
+
 [Octahedral impostors](imposters.md) are opt-in.
 The core module now exports the impostor API, including [`setImposterAtmosphere`](imposters.md#custom-atmosphere) for matching a custom material’s haze.
 
