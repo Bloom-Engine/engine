@@ -19,6 +19,7 @@ pub mod apple_pad_haptics;
 /// Every pad from GameController.
 #[cfg(target_vendor = "apple")]
 pub mod apple_pads;
+pub mod text_file;
 // Built on macOS too, where nothing calls it, so that its tests run there.
 #[cfg(target_vendor = "apple")]
 pub mod apple_keyboard_mouse;

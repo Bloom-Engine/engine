@@ -565,6 +565,14 @@ export function stopGame() {
 // (assets_manifest.json) makes the common case a Map lookup; anything else
 // blocks on a sync XHR, which is fine for startup-time same-origin loads.
 const textCache = new Map();
+// An asset path as a URL: each segment percent-encoded, so a file named in Thai, Japanese or
+// Arabic, or with '%', '#' or '?' in its name, is fetched as itself (issue 145). A full URL (a
+// scheme, or '//') is the game's own and goes as given. Caches and the manifest keep the path.
+function assetUrl(path) {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith('//')) return path;
+  return path.split('/').map((segment) => encodeURIComponent(segment)).join('/');
+}
+let invalidTextLogged = false;
 function syncFetchBytes(url) {
   const cached = assetCache.get(url);
   if (cached !== undefined) return cached;
@@ -574,7 +582,7 @@ function syncFetchBytes(url) {
   if (manifestPaths && url.indexOf('://') < 0 && !manifestPaths.has(url)) return null;
   try {
     const xhr = new XMLHttpRequest();
-    xhr.open('GET', url, false);
+    xhr.open('GET', assetUrl(url), false);
     xhr.responseType = 'arraybuffer';
     xhr.send();
     if (xhr.status === 200 || xhr.status === 0) {
@@ -591,7 +599,19 @@ function syncFetchText(url) {
   const hit = textCache.get(url);
   if (hit !== undefined) return hit;
   const bytes = syncFetchBytes(url);
-  const text = bytes ? new TextDecoder().decode(bytes) : null;
+  // UTF-8, a BOM dropped, bad bytes as U+FFFD, as on native (text_file.rs); said once.
+  let text = null;
+  if (bytes) {
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch (e) {
+      if (!invalidTextLogged) {
+        invalidTextLogged = true;
+        console.warn('[bloom]', url, 'is not valid UTF-8; its bad bytes read as U+FFFD (logged once)');
+      }
+      text = new TextDecoder('utf-8').decode(bytes);
+    }
+  }
   textCache.set(url, text);
   return text;
 }

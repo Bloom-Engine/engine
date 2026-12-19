@@ -9,6 +9,11 @@ parameters. One TS function changed its type (`loadModelAsync`, below).
 
 ## 0.5.1
 
+`readFile` now reads a file that is not entirely valid UTF-8 with its bad bytes as U+FFFD
+(once logged, naming the file) instead of returning `""`, and drops a leading byte-order mark,
+the same on every platform as on the web. Web asset paths are percent-encoded per segment, so
+files named in any script, or with `%`, `#` or `?`, load; glTF external URIs are percent-decoded.
+
 [Runtime UI](ui.md) adds the optional `/ui` module, root and `/core` exports and scalar FFI functions. Existing signatures are unchanged. Clear the game’s `.perry-cache/` before compiling against the new manifest.
 
 [Octahedral impostors](imposters.md) are opt-in.

@@ -591,8 +591,11 @@ macro_rules! __bloom_ffi_assets {
             $crate::ffi::guard("bloom_read_file", move || {
                 let path = $crate::string_header::str_from_header(path_ptr);
                 let path: &str = &bloom_resolve_asset_path(path);
-                match std::fs::read_to_string(path) {
-                    Ok(contents) => $crate::string_header::alloc_perry_string(&contents),
+                // (UTF-8; a BOM dropped, bad bytes as U+FFFD, as on the web: text_file.rs)
+                match std::fs::read(path) {
+                    Ok(bytes) => $crate::string_header::alloc_perry_string(
+                        &$crate::text_file::decode_text(bytes, path),
+                    ),
                     Err(_) => $crate::string_header::alloc_perry_string(""),
                 }
             })
