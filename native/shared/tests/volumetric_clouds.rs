@@ -589,7 +589,13 @@ fn cloud_shading_follows_the_sun() {
                 0.0, 1900.0, 0.0, 0.0, 2000.0, -1000.0, 0.0, 1.0, 0.0, 60.0, 0.0,
             );
             r.set_directional_light(
-                sun[0] as f64, sun[1] as f64, sun[2] as f64, 255.0, 250.0, 240.0, 3.0,
+                sun[0] as f64,
+                sun[1] as f64,
+                sun[2] as f64,
+                255.0,
+                250.0,
+                240.0,
+                3.0,
             );
             r.set_ambient_light(0.0, 0.0, 0.0, 0.0);
             r.screenshot_requested = f == 159;
@@ -605,9 +611,14 @@ fn cloud_shading_follows_the_sun() {
     keep("clouds_lit_right.png", &r);
     let lin = |v: u8| {
         let c = v as f64 / 255.0;
-        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
     };
-    let lum = |p: &[u8], i: usize| 0.0722 * lin(p[i]) + 0.7152 * lin(p[i + 1]) + 0.2126 * lin(p[i + 2]);
+    let lum =
+        |p: &[u8], i: usize| 0.0722 * lin(p[i]) + 0.7152 * lin(p[i + 1]) + 0.2126 * lin(p[i + 2]);
     let (mut s, mut n) = (0.0f64, 0.0f64);
     for i in (0..l.len()).step_by(4) {
         let grey = |p: &[u8]| (p[i] as f64) < p[i + 2] as f64 * 1.2 + 2.0;
@@ -619,7 +630,10 @@ fn cloud_shading_follows_the_sun() {
     }
     let follows = s / n.max(1.0);
     eprintln!("cloud shading follows the sun: {follows:.3} over {n:.0} pixels");
-    assert!(n > 10000.0, "too few cloud pixels ({n:.0}) in both pictures");
+    assert!(
+        n > 10000.0,
+        "too few cloud pixels ({n:.0}) in both pictures"
+    );
     assert!(
         follows > 0.18,
         "the clouds' shading follows the sun by {follows:.3} (above 0.18 wanted: a cloud's sunlit side brighter than its far side)"
