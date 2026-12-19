@@ -538,7 +538,9 @@ impl Renderer {
         ];
         // y: the diffuse coupling switched off, for the in-run cost comparison (issue 671).
         let coupling_off = if self.diffuse_coupling_off { 1.0 } else { 0.0 };
-        self.lighting_uniforms.spot_light_count = [0.0, coupling_off, 0.0, 0.0];
+        // w: the dissolve phase, the same frame count custom materials get (material_abi.wgsl).
+        let phase = (self.taa_frame_index % 64) as f32;
+        self.lighting_uniforms.spot_light_count = [0.0, coupling_off, 0.0, phase];
         self.shadow_map.virtual_map.clear_local_requests();
         self.shadow_map.local_lights.clear_requests();
     }

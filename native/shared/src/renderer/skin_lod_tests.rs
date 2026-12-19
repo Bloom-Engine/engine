@@ -148,6 +148,129 @@ fn draw_dissolve_persists_in_static_uniforms_until_reset() {
     assert_eq!(r.immediate_dissolve, 0.);
 }
 
+/// Sample the scene before TAA can blend a discarded pixel with its history.
+fn dissolve_mask(r: &Renderer) -> Vec<bool> {
+    let mut encoder = r.device.create_command_encoder(&Default::default());
+    let read = r.record_quality_texture(
+        &mut encoder,
+        &r.hdr_rt_texture,
+        "dissolve",
+        crate::renderer::quality_readback::ReadbackKind::Hdr,
+        gpu::TextureAspect::All,
+        8,
+    );
+    r.queue.submit([encoder.finish()]);
+    let slice = read.buffer.slice(..);
+    slice.map_async(gpu::MapMode::Read, |result| result.unwrap());
+    let _ = r.device.poll(gpu::PollType::wait_indefinitely());
+    let mask = slice
+        .get_mapped_range()
+        .chunks_exact(read.padded_bytes_per_row as usize)
+        .flat_map(|row| row[..read.width as usize * 8].chunks_exact(8))
+        .map(|px| half::f16::from_le_bytes([px[0], px[1]]).to_f32() > 0.01)
+        .collect();
+    read.buffer.unmap();
+    mask
+}
+
+#[test]
+fn paused_dissolve_tracks_taa_and_matches_material_abi() {
+    let Some(mut r) = renderer() else { return };
+    let mut scene = crate::scene::SceneGraph::new();
+    let mut profiler = crate::profiler::Profiler::new();
+    let mut models = ModelManager::new();
+    // The front face fills the viewport even at the extremes of camera jitter.
+    let cube = models.gen_mesh_cube(4., 4., 0.1);
+    assert!(r.cache_model_data(1, models.get(cube).unwrap()));
+    let material = r
+        .compile_material(
+            r#"
+#include "material_abi.wgsl"
+@vertex fn vs_main(v: VertexInput) -> @builtin(position) vec4<f32> {
+    return draw.mvp * vec4<f32>(v.position, 1.0);
+}
+@fragment fn fs_main(@builtin(position) p: vec4<f32>) -> OpaqueOut {
+    if (draw_dissolved(p.xy)) { discard; }
+    var out: OpaqueOut;
+    out.hdr = vec4<f32>(1.0);
+    return out;
+}
+"#,
+        )
+        .unwrap();
+    r.set_render_scale(1.);
+    r.set_platform_upscaler(false);
+    r.set_env_intensity(0.);
+    r.set_ssgi_enabled(false);
+    r.set_ssao_enabled(false);
+    r.set_ssr_enabled(false);
+    r.set_bloom_enabled(false);
+
+    let builtin = |r: &mut Renderer| {
+        r.set_immediate_dissolve(0.5);
+        r.draw_model_cached(1, [0.; 3], 1., [1.; 4]);
+    };
+    let custom = |r: &mut Renderer| r.submit_material_draw_dissolve(material, 1, 0, -0.5);
+    let mut render = |taa: bool, draw: &dyn Fn(&mut Renderer)| {
+        // Replay from frame zero so separate masks see exactly the same phases.
+        r.set_taa_enabled(false);
+        r.set_taa_enabled(taa);
+        let mut masks = Vec::new();
+        for frame in 0..8 {
+            assert_eq!(r.taa_frame_index, if taa { frame } else { 0 });
+            r.begin_frame_at(0.);
+            r.set_clear_color(0., 0., 0., 255.);
+            r.begin_mode_3d(0., 0., 3., 0., 0., 0., 0., 1., 0., 60., 0.);
+            r.set_ambient_light(255., 255., 255., 1.);
+            draw(&mut r);
+            // Freeze wind time as well as the clock passed to begin_frame_at.
+            r.material_system_begin_frame(0., 0.);
+            r.end_frame_with_scene(&mut scene, &mut profiler);
+            masks.push(dissolve_mask(&r));
+        }
+        masks
+    };
+    let on = render(true, &builtin);
+    let off = render(false, &builtin);
+    let outgoing = render(true, &custom);
+    let pair = render(true, &|r| {
+        builtin(r);
+        custom(r);
+    });
+
+    let pixels = on[0].len();
+    assert!(pixels > 0);
+    // Without TAA the counter stays at zero and the pattern is static.
+    assert!(off.iter().all(|mask| mask == &on[0]));
+    for (frame, mask) in on.iter().enumerate() {
+        let visible = mask.iter().filter(|&&kept| kept).count();
+        assert!(
+            visible.abs_diff(pixels / 2) < pixels / 100,
+            "frame {frame}: {visible}/{pixels}"
+        );
+        if frame > 0 {
+            let changed = mask
+                .iter()
+                .zip(&on[frame - 1])
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                changed > pixels / 2,
+                "frame {frame}: {changed}/{pixels} changed"
+            );
+        }
+        // Check the masks separately too, since depth testing could hide overlap.
+        for i in 0..pixels {
+            assert!(pair[frame][i], "hole at frame {frame}, pixel {i}");
+            assert_ne!(mask[i], outgoing[frame][i], "frame {frame}, pixel {i}");
+        }
+    }
+    for i in 0..pixels {
+        let kept = on.iter().filter(|mask| mask[i]).count();
+        assert!((3..=5).contains(&kept), "pixel {i} kept {kept}/8 times");
+    }
+}
+
 #[test]
 fn skinned_draw_dissolve_preserves_joints_and_casts_until_fully_gone() {
     let Some(mut r) = renderer() else { return };
