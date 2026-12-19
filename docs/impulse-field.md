@@ -66,9 +66,29 @@ In opaque and cutout materials, `impulse_tex`, `impulse_prev_tex` and the
 `compileMaterial(source, true)` or `compileMaterialInstanced(source, true)`.
 Without it, naming any of them causes an unknown identifier error.
 
-Both shader stages can read the textures using `textureLoad`. The layout retains
-the five PBR maps and omits the planar reflection texture and terrain arrays
-to fit WebGPU's texture budget. The material can still appear in a reflection.
+Both shader stages can read the impulse textures using `textureLoad`. A
+`readsImpulse` material keeps the five PBR maps and terrain arrays. It cannot
+sample planar reflections (group 2 bindings 12 and 13 are absent), though it
+can still appear in a reflection.
+
+All custom materials can read the terrain arrays and shared sampler (group 2
+bindings 14–17) in either stage. In a vertex shader use `textureSampleLevel`
+or `textureLoad`. Create height and cover arrays with `TEX_ARRAY_FORMAT_LINEAR`
+to avoid sRGB decoding. Link the height array with
+`setMaterialTextureArray(grass, TEXTURE_ARRAY_ALBEDO, heights)` and sample
+layer 0 at each blade's root.
+
+```wgsl
+let height = textureSampleLevel(albedo_array, albedo_array_samp, root_uv, 0, 0.0).r;
+```
+
+Material compilation checks each stage's sampled textures, samplers, uniform
+buffers and storage buffers against the device limits. A `readsImpulse` layout
+uses 16 fragment textures with cascades, plus two for VSM and one for local
+shadows when present. Exceeding any limit returns `MaterialCompileError::ResourceLimit`
+with the layout variant and each stage's counts and limits. The game API logs the
+error and returns handle 0. Set `BLOOM_QUALITY_LOG=1` to see counts once
+per variant.
 
 Translucent scene readers keep `impulse_tex` and `impulse_samp` at group 4
 bindings 4 and 5, folded into group 0 on web and Android. If you change the
