@@ -64,6 +64,7 @@ mod cor_skin;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 mod cor_tests;
 mod cull_frame_stats;
+mod device_class_apply;
 mod draw2d;
 mod env_prefilter;
 mod env_source;
@@ -91,7 +92,6 @@ mod lighting;
 mod lighting_upload;
 pub(crate) mod local_light_shadows;
 pub mod low_tier;
-mod device_class_apply;
 mod material_api;
 pub mod material_indirection;
 pub(crate) mod material_instancing;

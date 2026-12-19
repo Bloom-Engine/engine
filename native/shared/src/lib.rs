@@ -53,10 +53,10 @@ pub mod input_events;
 pub mod locale;
 pub mod logging;
 pub mod minimum;
-pub mod quality_governor;
-pub mod quality_pins;
 #[cfg(feature = "models3d")]
 pub mod models_cooked_scene;
+pub mod quality_governor;
+pub mod quality_pins;
 pub mod renderer;
 pub mod string_header;
 pub mod ui;
