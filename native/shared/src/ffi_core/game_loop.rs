@@ -723,6 +723,42 @@ macro_rules! __bloom_ffi_game_loop {
             })
         }
 
+        // bloom_set_gpu_frame_clock: the GPU frame clock on (1) or off (0), for a frame-rate or
+        // resolution governor; 1 when the device can time its passes.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_gpu_frame_clock(on: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_gpu_frame_clock", move || {
+                if engine().profiler.set_gpu_frame_clock(on != 0.0) {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+        }
+
+        // bloom_get_gpu_frame_time_us: the GPU frame clock's newest frame, in microseconds, a few
+        // frames old (bloom_get_gpu_frame_time_age says how many); -1 when there is none yet.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_gpu_frame_time_us() -> f64 {
+            $crate::ffi::guard("bloom_get_gpu_frame_time_us", move || {
+                engine()
+                    .profiler
+                    .gpu_frame_time()
+                    .map_or(-1.0, |(ms, _)| ms * 1000.0)
+            })
+        }
+
+        // bloom_get_gpu_frame_time_age: how many frames ago the clock's newest frame ended; -1 none.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_gpu_frame_time_age() -> f64 {
+            $crate::ffi::guard("bloom_get_gpu_frame_time_age", move || {
+                engine()
+                    .profiler
+                    .gpu_frame_time()
+                    .map_or(-1.0, |(_, age)| age as f64)
+            })
+        }
+
         // bloom_profiler_frame_history  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_profiler_frame_history() -> *const u8 {
