@@ -172,6 +172,12 @@ history are also pinned for that frame. This prevents a cut from creating
 full-screen velocity or motion-blur streaks while every temporal filter seeds
 from current data.
 
+A game that cannot always announce its cuts can let the engine detect them:
+`setAutoCameraCut(metres, degrees)` (`Renderer::set_auto_camera_cut`) treats a
+frame's first 3D camera that moved further than `metres`, or turned further than
+`degrees`, since the last frame as a cut and resets as above. It is off by
+default (a fast camera is not a cut) and ignored with split views.
+
 Telemetry exposes `camera_cut_pending`, `camera_cut_active`, `ssao_frames`, and
 `ssao_index` under `temporal_history`.
 
@@ -285,7 +291,12 @@ static. Static decals deliberately write zero velocity; spawn and expiry are
 qualified through TAA's color, depth, and neighborhood rejection. Procedural
 cloud radiance is likewise an explicit zero-velocity producer: field changes
 are rejected and converged as radiance changes rather than misrepresented as
-screen-space geometry motion.
+screen-space geometry motion. The volumetric clouds (`renderer/volumetric_clouds.rs`)
+are not: they keep their own history and reproject it with their own unjittered
+previous view-projection, following the wind's drift, and their apply pass writes
+that motion (where a cloud's point was a frame ago, unjittered) into the
+velocity target, so TAA and the upscalers move cloud pixels with the clouds. A
+camera cut resets their history (see above).
 
 The native sequence corpus covers retained rigid transforms, cached and
 legacy skinning, keyed and unkeyed palette identity, immediate primitives,

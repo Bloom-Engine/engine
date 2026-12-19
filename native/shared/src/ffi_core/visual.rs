@@ -1182,6 +1182,17 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_auto_camera_cut — a camera jump beyond `metres` or `degrees` from one frame to
+        // the next is a cut by itself (both 0: off, the default).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_auto_camera_cut(metres: f64, degrees: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_auto_camera_cut", move || {
+                engine()
+                    .renderer
+                    .set_auto_camera_cut(metres as f32, degrees as f32);
+            })
+        }
+
         // bloom_set_scene_covered — an opaque full-screen card is up (1) or
         // down (0): covered frames skip the 3D frame and draw the 2D layer
         // (renderer/scene_cover.rs). Off unless called.

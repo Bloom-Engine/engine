@@ -968,6 +968,12 @@ pub struct Renderer {
     pub(crate) velocity_ref_vp: [[f32; 4]; 4],
     /// An explicit cut pins the next camera as its own previous frame.
     temporal_camera_cut_pending: bool,
+    /// `set_auto_camera_cut`: a camera that moves further than this many metres, or turns
+    /// further than this angle (its cosine), from one frame to the next is a cut.
+    auto_camera_cut: Option<(f32, f32)>,
+    /// This frame's first 3D camera was checked for a jump (a second camera in the same frame,
+    /// a minimap, is not compared with the last frame's).
+    camera_jump_checked: bool,
     /// True for the cut frame so retained scene motion can be zeroed.
     temporal_camera_cut_active: bool,
     /// Fog color (rgb) — blended into scene where fog factor > 0.
@@ -8050,6 +8056,8 @@ impl Renderer {
             current_jitter_ndc: [0.0, 0.0],
             velocity_ref_vp: IDENTITY_MAT4,
             temporal_camera_cut_pending: false,
+            auto_camera_cut: None,
+            camera_jump_checked: false,
             temporal_camera_cut_active: false,
             fog_color: [0.7, 0.75, 0.82],
             fog_color_user_override: false,
@@ -12182,6 +12190,7 @@ impl Renderer {
         self.taa_history_written = false;
         self.exposure_history_written = false;
         self.temporal_camera_cut_active = false;
+        self.camera_jump_checked = false;
         // PT-6 — normally consumed by rebuild_instance_data (mem::take);
         // this clear covers frames where the accel path is skipped
         // (PT and Lumen both off) so the registry can't grow unbounded.
@@ -13626,6 +13635,12 @@ impl Renderer {
         self.current_inv_vp_matrix = mat4_invert(vp);
         self.current_camera_pos = [pos_x, pos_y, pos_z];
 
+        if !self.camera_jump_checked {
+            self.camera_jump_checked = true;
+            if self.camera_jumped(&view) {
+                self.reset_temporal_history();
+            }
+        }
         if self.temporal_camera_cut_pending {
             // A discontinuous camera has no meaningful predecessor. Pin every
             // camera-space motion owner to this new view; effect histories were

@@ -105,6 +105,20 @@ struct SsaoParams {
 
 const HIZ_SKY_Z: f32 = 10000.0;
 
+// The history's B and A hold the linear depth of the pixel its AO belongs to, log-encoded across
+// the two 8-bit channels (a step of about 0.014 % of the depth), so a history that reprojects onto
+// another surface (a background just uncovered) is known and not blended in.
+fn depth_encode(z: f32) -> vec2<f32> {
+    let e = clamp(log2(1.0 + max(z, 0.0)) / log2(1.0 + HIZ_SKY_Z), 0.0, 1.0) * 255.0;
+    let hi = floor(e);
+    return vec2<f32>(hi / 255.0, min(e - hi, 0.999));
+}
+
+fn depth_decode(ba: vec2<f32>) -> f32 {
+    let e = (round(ba.x * 255.0) + ba.y) / 255.0;
+    return exp2(e * log2(1.0 + HIZ_SKY_Z)) - 1.0;
+}
+
 @group(0) @binding(0) var<uniform> u: SsaoParams;
 @group(0) @binding(1) var ao_out: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(2) var hiz_samp: sampler;
@@ -201,7 +215,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // where sky neighbours geometry.
     if (center_z >= HIZ_SKY_Z * 0.5) {
         textureStore(ao_out, vec2<i32>(px), vec4<f32>(1.0, 1.0, 0.0, 1.0));
-        textureStore(history_out, vec2<i32>(px), vec4<f32>(1.0, 1.0, 0.0, 1.0));
+        textureStore(history_out, vec2<i32>(px), vec4<f32>(1.0, 1.0, depth_encode(HIZ_SKY_Z)));
         return;
     }
 
@@ -375,8 +389,19 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
                   || prev_uv.y < 0.0 || prev_uv.y > 1.0;
 
     var history_ao = ao_raw;
+    // The history's own surface: its depth (nearest: a filtered read would mix the encoded
+    // bytes of neighbouring texels). Another surface, more than 5 cm and 8 % away, is not this
+    // pixel's: it is replaced as an off-screen history is. (Without it a background just
+    // uncovered took the AO of the occluder that had stood in front of it for several frames:
+    // a static pixel keeps three quarters of its history a frame, and a frame can move it by
+    // 0.15 at most.)
+    var other_surface = false;
     if (!reproj_oob) {
         history_ao = textureSampleLevel(history_in, filt_samp, prev_uv, 0.0).r;
+        let hist_size = vec2<i32>(textureDimensions(history_in));
+        let hist_px = clamp(vec2<i32>(prev_uv * vec2<f32>(hist_size)), vec2<i32>(0), hist_size - vec2<i32>(1));
+        let hist_z = depth_decode(textureLoad(history_in, hist_px, 0).ba);
+        other_surface = abs(hist_z - center_z) > 0.05 + 0.08 * center_z;
     }
 
     // Temporal stability (flicker fix). The old `ao_delta > 0.35 →
@@ -394,7 +419,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // lag), while correlated sampling spikes are capped at an
     // invisible single-frame step. Hard refresh only on real
     // reprojection breaks (off-screen history / first frames).
-    let force_refresh = reproj_oob || u.size.w != 0u;
+    let force_refresh = reproj_oob || other_surface || u.size.w != 0u;
     let ao_in = clamp(ao_raw, history_ao - 0.15, history_ao + 0.15);
     // A static 0.25 alpha is correct for reconstructing the four GTAO
     // direction phases while the receiver stays put, but it retains a
@@ -432,7 +457,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(
         history_out,
         vec2<i32>(px),
-        vec4<f32>(saturate(ao), saturate(contact_scaled), 0.0, 1.0),
+        vec4<f32>(saturate(ao), saturate(contact_scaled), depth_encode(center_z)),
     );
 }
 ";
