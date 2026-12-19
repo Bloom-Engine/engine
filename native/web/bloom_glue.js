@@ -318,6 +318,7 @@ function buildFfiImports() {
     bloom_load_sound: 'bloom_load_sound_bytes',
     bloom_load_music: 'bloom_load_music_bytes',
     bloom_load_model: 'bloom_load_model_bytes',
+    bloom_load_imposter: 'bloom_load_imposter_bytes',
     bloom_load_model_animation: 'bloom_load_model_animation_bytes',
     bloom_load_image: 'bloom_load_image_bytes',
     bloom_stage_model: 'bloom_stage_model_bytes',

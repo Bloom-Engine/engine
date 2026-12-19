@@ -12,6 +12,7 @@
 //! loadTexture() path as raw images (magic-sniffed).
 //!
 //! Usage:
+//!   bloom-cook imposter <in.glb|gltf> <out.bimp> [--building] [--grid N] [--size N] [--format bc7|astc|raw]
 //!   bloom-cook texture <in.(png|jpg|bmp|tga)> <out.dds> [texture flags]
 //!   bloom-cook texture-dir <in-dir> <out-dir> [--linear]
 //!   bloom-cook texture-store <logical-id> <in> <store> [profile] [texture flags]
@@ -48,6 +49,7 @@ mod geometry_format;
 mod geometry_quantization;
 mod glb_compress;
 mod hierarchy;
+mod imposter;
 mod meshlet;
 mod scene_cook;
 mod scene_store;
@@ -61,6 +63,13 @@ fn main() -> ExitCode {
     bloom_shared::logging::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("imposter") => match imposter::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("bloom-cook: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Some("texture") if args.len() >= 3 => {
             let flags: Vec<&str> = args[3..].iter().map(String::as_str).collect();
             match cook_texture(Path::new(&args[1]), Path::new(&args[2]), &flags) {
@@ -334,6 +343,7 @@ fn main() -> ExitCode {
                 "usage: bloom-cook texture <in> <out.dds> \
                  [--normal] [--linear] [--alpha-coverage N]"
             );
+            eprintln!("       bloom-cook imposter <in.glb|gltf> <out.bimp> [--building] [--grid N] [--size N] [--format bc7|astc|raw]");
             eprintln!("       bloom-cook cor <in.glb> <out.glb> [--all-skins]");
             eprintln!("       bloom-cook texture-dir <in-dir> <out-dir> [--linear]");
             eprintln!(

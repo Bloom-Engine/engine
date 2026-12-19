@@ -118,3 +118,63 @@ pub fn bloom_set_virtual_geometry_error_pixels(_p0: f64) -> f64 {
 pub fn bloom_virtual_geometry_stat(_p0: f64) -> f64 {
     0.0
 }
+
+#[wasm_bindgen]
+pub fn bloom_load_imposter(_path: f64) -> f64 {
+    0.0
+}
+#[wasm_bindgen]
+pub fn bloom_load_imposter_bytes(bytes: &[u8]) -> f64 {
+    engine().renderer.load_imposter(bytes) as f64
+}
+#[wasm_bindgen]
+pub fn bloom_unload_imposter(id: f64) {
+    engine().renderer.unload_imposter(id as u32)
+}
+#[wasm_bindgen]
+pub fn bloom_set_model_imposter(model: f64, id: f64) {
+    engine()
+        .renderer
+        .set_model_imposter(model.to_bits(), id as u32)
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_imposter_lod_bias(bias: f64) {
+    engine().renderer.set_imposter_lod_bias(bias as f32)
+}
+#[wasm_bindgen]
+pub fn bloom_draw_imposter(id: f64, key: f64, x: f64, y: f64, z: f64, yaw: f64, scale: f64) {
+    engine().renderer.draw_imposter(
+        id as u32,
+        key as u64,
+        [x as f32, y as f32, z as f32],
+        yaw as f32,
+        scale as f32,
+    );
+}
+#[wasm_bindgen]
+pub fn bloom_draw_imposter_lod(
+    model: f64,
+    id: f64,
+    key: f64,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f64,
+    scale: f64,
+) {
+    let eng = engine();
+    if let Some(m) = eng.models.get(model) {
+        if eng.renderer.cache_model_data(model.to_bits(), m) {
+            eng.renderer.draw_imposter_lod(
+                model.to_bits(),
+                id as u32,
+                key as u64,
+                [x as f32, y as f32, z as f32],
+                yaw as f32,
+                scale as f32,
+                6.24,
+            );
+        }
+    }
+}

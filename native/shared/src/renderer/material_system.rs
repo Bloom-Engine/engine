@@ -1822,9 +1822,14 @@ impl MaterialSystem {
             }
             if let Some((mesh, lmin, lmax)) = mesh_fetch(cmd.mesh_handle, cmd.mesh_idx) {
                 let shader = cmd.skin_module();
-                let key = (cmd.material, mesh.layout, shader.is_some());
+                let split = culled
+                    .then(|| self.instance_cull.split(cmd.draw_slot))
+                    .flatten();
+                let key = (cmd.material, mesh.layout, shader.is_some(), split.is_some());
                 if bound != Some(key) {
-                    let pipeline = if use_reflection_pipeline {
+                    let pipeline = if split.is_some() {
+                        super::instance_cull::material::pipeline(mat)
+                    } else if use_reflection_pipeline {
                         mat.reflection_pipeline.as_ref().unwrap_or(&mat.pipeline)
                     } else {
                         &mat.pipeline
@@ -1839,10 +1844,16 @@ impl MaterialSystem {
                 super::vertex_formats::bind_skin_zero(
                     pass,
                     mesh.layout,
-                    super::vertex_formats::zero_slot(u32::from(mat.wants_instancing)),
+                    super::vertex_formats::zero_slot(
+                        u32::from(mat.wants_instancing) + u32::from(split.is_some()),
+                    ),
                     &self.skin_zero,
                 );
                 pass.set_index_buffer(mesh.index.slice(..), mesh.index.format());
+                if let Some(batch) = split {
+                    batch.draw_mesh(pass, 0);
+                    continue;
+                }
                 if let Some((at, records, args)) = culled
                     .then(|| self.instance_cull.placed(cmd.draw_slot))
                     .flatten()

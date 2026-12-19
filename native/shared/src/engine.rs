@@ -385,6 +385,7 @@ impl EngineState {
             .filter(|value| value.is_finite() && *value > 0.0)
             .map(|value| value.min(Self::MAX_DELTA_TIME));
         self.quality_time = 0.0;
+        self.renderer.draw_frame = u32::MAX;
         self.delta_time = 0.0;
         self.last_frame_time = Instant::now();
     }

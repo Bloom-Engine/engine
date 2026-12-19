@@ -738,7 +738,7 @@ pub use texture_cap::{capped_texture_size, max_model_texture_size, set_max_model
 // EN-063). Everything else in this file compiles in every configuration.
 #[cfg(feature = "models3d")]
 #[path = "models_gltf.rs"]
-mod gltf_load;
+pub(crate) mod gltf_load;
 #[cfg(all(test, feature = "models3d"))]
 pub(crate) use gltf_load::file_tests::{edit_skin_lod_glb, skin_lod_glb};
 #[cfg(feature = "models3d")]

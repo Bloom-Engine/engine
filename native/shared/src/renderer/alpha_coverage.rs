@@ -253,7 +253,12 @@ fn append_coverage_mip_level(
     dilate_visible_rgb(mip_data, level_offset, width, height);
 }
 
-fn dilate_visible_rgb(mip_data: &mut [u8], level_offset: usize, width: usize, height: usize) {
+pub(super) fn dilate_visible_rgb(
+    mip_data: &mut [u8],
+    level_offset: usize,
+    width: usize,
+    height: usize,
+) {
     let pixel_count = width * height;
     let mut visited = vec![false; pixel_count];
     let mut queue = VecDeque::new();
@@ -296,7 +301,7 @@ fn dilate_visible_rgb(mip_data: &mut [u8], level_offset: usize, width: usize, he
     }
 }
 
-fn srgb_u8_to_linear(value: u8) -> f32 {
+pub(super) fn srgb_u8_to_linear(value: u8) -> f32 {
     let value = value as f32 / 255.0;
     if value <= 0.04045 {
         value / 12.92
@@ -305,7 +310,7 @@ fn srgb_u8_to_linear(value: u8) -> f32 {
     }
 }
 
-fn linear_to_srgb_u8(value: f32) -> u8 {
+pub(super) fn linear_to_srgb_u8(value: f32) -> u8 {
     let value = value.clamp(0.0, 1.0);
     let encoded = if value <= 0.0031308 {
         value * 12.92

@@ -34,8 +34,9 @@ pub(super) fn record(
                 || vp_changed
                 || sm.rendered_cascade_sig[cascade] != plan.cascade_sigs[cascade]
         };
-        let dyn_now =
-            entries.iter().any(|&ei| draw.nodes[ei].dynamic) || plan.instanced_moving[cascade];
+        let dyn_now = entries.iter().any(|&ei| draw.nodes[ei].dynamic)
+            || plan.instanced_moving[cascade]
+            || draw.imposters.is_some();
         if !static_stale && !dyn_now && !sm.had_dynamic[cascade] {
             // Live texture already holds exactly this content.
             continue;
@@ -305,6 +306,16 @@ pub(super) fn record(
                         entry.index_start..entry.index_start + entry.index_count,
                         entry.base_vertex,
                         0..1,
+                    );
+                }
+                if let Some(s) = draw.imposters {
+                    s.shadow(&mut shadow_pass, draw.queue, cascade, cascade_vp);
+                    s.split_shadow(
+                        &mut shadow_pass,
+                        &draw.material_system.instance_cull,
+                        draw.queue,
+                        cascade,
+                        cascade_vp,
                     );
                 }
                 if plan.instanced_moving[cascade] {

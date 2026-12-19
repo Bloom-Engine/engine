@@ -163,6 +163,7 @@ fn caster_pipeline(
 /// What drawing the frame's casters reads from the renderer, borrowed field by field so the
 /// passes can hold it while they change the shadow state.
 pub(super) struct CasterDraw<'a> {
+    pub imposters: Option<&'a imposter::System>,
     pub queue: &'a gpu::Queue,
     pub device: &'a gpu::Device,
     pub material_system: &'a material_system::MaterialSystem,
@@ -321,6 +322,7 @@ impl Renderer {
             self.shadow_map.stagger_frame = stagger_frame.wrapping_add(1);
             let mut stagger_skip = [false; crate::shadows::NUM_CASCADES];
             if self.shadow_map.stagger
+                && !self.material_system.instance_cull.has_split_casters()
                 && !self.shadow_map.always_fresh
                 && !self.shadow_map.dirty
                 && self.shadow_map.rendered_light_dir == Some(light_dir)
@@ -345,6 +347,12 @@ impl Renderer {
                     }
                 }
             }
+
+            self.material_system.instance_cull.cull_lights(
+                encoder,
+                &self.queue,
+                &self.shadow_map.light_vps,
+            );
 
             // Re-upload lighting uniforms with cascade VPs and splits.
             // Always write these — even on a cache hit the cascade
@@ -1155,6 +1163,9 @@ impl Renderer {
             // ranges are disjoint because every write_buffer lands at
             // submit, before any encoded pass executes.
             let draw = CasterDraw {
+                imposters: self.imposters.as_deref().filter(|s| {
+                    s.active() || self.material_system.instance_cull.has_split_casters()
+                }),
                 queue: &self.queue,
                 device: &self.device,
                 material_system: &self.material_system,

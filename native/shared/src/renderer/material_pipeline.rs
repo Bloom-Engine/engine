@@ -514,6 +514,7 @@ enum TranslucentReactiveSource {
 /// A pipeline ready to receive draws. Owns only the `RenderPipeline`;
 /// the layouts are borrowed from the shared `MaterialAbiLayouts`.
 pub struct MaterialPipeline {
+    pub(crate) split: Option<super::instance_cull::material::Recipe>,
     pub(super) uses_joint_palette: bool,
     pub(super) skin_module: Option<gpu::ShaderModule>,
     /// One per vertex format (vertex_formats.rs): packed static meshes and
@@ -716,7 +717,7 @@ impl From<IncludeError> for MaterialCompileError {
     }
 }
 
-fn expand_material_source(
+pub(super) fn expand_material_source(
     entry_path: &str,
     extra_sources: &[(&str, &str)],
     reads_impulse: bool,
@@ -1218,6 +1219,12 @@ pub(super) fn compile_with_layout(
         Some(gpu::Face::Front) => Some(make_pipeline(Some(gpu::Face::Back), "_reflection")),
         None => None,
     };
+    let split = (desc.wants_instancing
+        && desc.profile == FragmentProfile::Opaque
+        && !desc.reads_scene
+        && !desc.reads_impulse
+        && !uses_joint_palette)
+        .then(|| super::instance_cull::material::Recipe::new(desc.lazy_reactive_source, &expanded));
     let (reactive_recipe, shadow_recipe) = match reactive_vertex_buffers {
         Some(vertex_buffers) => {
             let source = match desc.lazy_reactive_source {
@@ -1250,6 +1257,7 @@ pub(super) fn compile_with_layout(
     };
 
     Ok(MaterialPipeline {
+        split,
         uses_joint_palette,
         skin_module,
         pipeline,

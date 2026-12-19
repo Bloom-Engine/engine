@@ -372,7 +372,11 @@ impl Renderer {
     }
 
     fn skin_pixels_per_metre(&self, position: [f32; 3]) -> f32 {
-        let height = self.pipeline_size().1 as f32;
+        self.projected_pixels_per_metre(position, self.pipeline_size().1)
+    }
+
+    pub(super) fn projected_pixels_per_metre(&self, position: [f32; 3], height: u32) -> f32 {
+        let height = height as f32;
         let ppm = |eye: [f32; 3], proj: &[[f32; 4]; 4]| {
             let distance = if proj[3][3].abs() > 0.5 {
                 1.0
@@ -540,3 +544,44 @@ fn skin_lod_hysteresis_and_hold() {
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 #[path = "skin_lod_tests.rs"]
 mod tests;
+
+// A rigid mesh and its last level use the same timing and shadow decision as skins.
+#[derive(Default)]
+pub(super) struct RigidLevel(Option<History>);
+impl RigidLevel {
+    pub(super) fn select(&mut self, ppm: f32, threshold: f32, now: f64) -> [Option<Raster>; 2] {
+        let level = choose(&[threshold], ppm, now, self.0);
+        let state = transition(self.0, level, now);
+        self.0 = Some(state);
+        let mut draws = [None, None];
+        draws[level] = Some(Raster::SOLID);
+        if let Some(f) = state.fade() {
+            draws[level] = Some(f.incoming());
+            if f.t > 0.0 {
+                draws[f.outgoing] = Some(f.outgoing());
+            } else {
+                draws[f.outgoing] = Some(Raster::SOLID);
+                draws[level] = None;
+            }
+        }
+        draws
+    }
+}
+
+#[test]
+fn rigid_last_level_uses_the_camera_schedule() {
+    let mut state = RigidLevel::default();
+    let choice = |state: &mut RigidLevel, ppm, now| state.select(ppm, 10., now);
+    assert!(choice(&mut state, 12., 0.)[0].is_some());
+    assert!(choice(&mut state, 9.1, 1.)[1].is_none());
+    assert!(choice(&mut state, 8.9, 2.)[0].is_some());
+    let [Some(a), Some(b)] = choice(&mut state, 12., 2.125) else {
+        panic!("missing fade pair")
+    };
+    assert_eq!(a.dissolve, b.dissolve - 1.);
+    assert!(!a.casts && b.casts);
+    assert!(choice(&mut state, 12., 2.4)[0].is_none());
+    assert!(choice(&mut state, 10.9, 3.)[0].is_none());
+    choice(&mut state, 11.1, 3.1);
+    assert!(choice(&mut state, 11.1, 3.4)[1].is_none());
+}

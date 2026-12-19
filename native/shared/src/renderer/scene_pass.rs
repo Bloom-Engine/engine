@@ -126,8 +126,6 @@ impl Renderer {
             self.dispatch_aerial_perspective_lut();
         }
         self.prepare_gpu_driven_camera(encoder, scene);
-        // #767: the main view's origin-placed instanced draws, culled before any pass draws them
-        self.record_instance_cull(encoder);
         let render_extent = self.render_extent();
         #[cfg(feature = "models3d")]
         let virtual_visibility_requested = self.virtual_visibility_frame_requested();
@@ -878,6 +876,9 @@ impl Renderer {
                         self.gpu_driven.skin_zero(),
                     );
                 }
+            }
+            if let Some(s) = self.imposters.as_deref() {
+                s.draw(&mut pass, &self.lighting_bind_group);
             }
             // Game-compiled opaque materials share this pass (see
             // `dispatch_opaque_materials` for why they must), also in a frame

@@ -77,7 +77,7 @@ pub(super) fn shared_or_owned_instance(
 /// joint palette while rigid vertices in the same primitive still need their
 /// authored node transform. Ordinary static primitives never call this and
 /// remain immutable/shared.
-fn bake_owned_mesh_instance(mut instance: MeshData, world: &[[f32; 4]; 4]) -> MeshData {
+pub(crate) fn bake_owned_mesh_instance(mut instance: MeshData, world: &[[f32; 4]; 4]) -> MeshData {
     let normal_transform = mat4_inverse_transpose_3x3(world);
     let has_skinning = mesh_is_skinned(&instance);
     let mut vertices = instance.vertices.to_vertices();

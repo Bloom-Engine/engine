@@ -225,3 +225,5 @@ export type {
   RigidBodyHandle, ColliderHandle, JointHandle,
   PhysicsRayHit, CollisionInfo,
 } from './physics/index';
+
+export { loadImposter, unloadImposter, drawImposter, drawImposterLod, setModelImposter, setImposterLodBias } from './models/imposter';

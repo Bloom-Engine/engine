@@ -1630,3 +1630,17 @@
 #[no_mangle] pub extern "C" fn bloom_text_line_break_mandatory(_index: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_draw_text_wrapped(_font: f64, _text: i64, _x: f64, _y: f64, _size: f64, _spacing: f64, _max_width: f64, _line_height: f64, _r: f64, _g: f64, _b: f64, _a: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_measure_text_wrapped(_font: f64, _text: i64, _size: f64, _spacing: f64, _max_width: f64) -> f64 { 0.0 }
+
+#[no_mangle] pub extern "C" fn bloom_load_imposter(_p0: i64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_unload_imposter(_p0: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_draw_imposter(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_draw_imposter_lod(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64, _p7: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_set_imposter_lod_bias(_p0: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_set_model_imposter(_p0: f64, _p1: f64) {
+}
