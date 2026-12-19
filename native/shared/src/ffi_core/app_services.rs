@@ -179,6 +179,8 @@ macro_rules! __bloom_ffi_app_services {
         #[no_mangle]
         pub extern "C" fn bloom_set_frame_pacing(fps: f64) {
             $crate::ffi::guard("bloom_set_frame_pacing", move || {
+                // the game chose it: the quality governor leaves the pace alone (issue 769)
+                $crate::quality_pins::pin($crate::quality_pins::Knob::FramePacing);
                 engine().pace_fps = fps.max(0.0);
             })
         }

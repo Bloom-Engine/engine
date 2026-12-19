@@ -367,6 +367,8 @@ macro_rules! __bloom_ffi_visual {
         // bloom_set_chromatic_aberration  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_chromatic_aberration(strength: f64) -> f64 {
+            // the game chose it: the device class and the governor leave it (issue 769)
+            $crate::quality_pins::pin($crate::quality_pins::Knob::ChromaticAberration);
             $crate::ffi::guard_applied("bloom_set_chromatic_aberration", move || {
                 engine().renderer.set_chromatic_aberration(strength as f32);
             })
@@ -385,6 +387,8 @@ macro_rules! __bloom_ffi_visual {
         // bloom_set_film_grain  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_film_grain(strength: f64) -> f64 {
+            // the game chose it: the device class and the governor leave it (issue 769)
+            $crate::quality_pins::pin($crate::quality_pins::Knob::FilmGrain);
             $crate::ffi::guard_applied("bloom_set_film_grain", move || {
                 engine().renderer.set_film_grain(strength as f32);
             })
@@ -411,6 +415,8 @@ macro_rules! __bloom_ffi_visual {
         // bloom_set_shadow_map_size — before initWindow only; needs no engine.
         #[no_mangle]
         pub extern "C" fn bloom_set_shadow_map_size(texels: f64) -> f64 {
+            // the game chose it: the device class and the governor leave it (issue 769)
+            $crate::quality_pins::pin($crate::quality_pins::Knob::ShadowMapSize);
             if $crate::shadows::store_cascade_map_size(texels.max(0.0) as u32) {
                 1.0
             } else {
@@ -805,6 +811,8 @@ macro_rules! __bloom_ffi_visual {
         // bloom_set_shadow_filter_4tap
         #[no_mangle]
         pub extern "C" fn bloom_set_shadow_filter_4tap(on: f64) -> f64 {
+            // the game chose it: the device class and the governor leave it (issue 769)
+            $crate::quality_pins::pin($crate::quality_pins::Knob::ShadowFilter);
             $crate::ffi::guard_applied("bloom_set_shadow_filter_4tap", move || {
                 engine().renderer.set_shadow_filter_4tap(on != 0.0);
             })
@@ -843,6 +851,8 @@ macro_rules! __bloom_ffi_visual {
         // bloom_set_shadow_cascade_stagger
         #[no_mangle]
         pub extern "C" fn bloom_set_shadow_cascade_stagger(on: f64) -> f64 {
+            // the game chose it: the device class and the governor leave it (issue 769)
+            $crate::quality_pins::pin($crate::quality_pins::Knob::ShadowStagger);
             $crate::ffi::guard_applied("bloom_set_shadow_cascade_stagger", move || {
                 // (a value of 2 or more is also the period: each far cascade redrawn once in that many frames)
                 engine()
@@ -889,6 +899,8 @@ macro_rules! __bloom_ffi_visual {
         // bloom_set_max_texture_size
         #[no_mangle]
         pub extern "C" fn bloom_set_max_texture_size(px: f64) -> f64 {
+            // the game chose it: the device class and the governor leave it (issue 769)
+            $crate::quality_pins::pin($crate::quality_pins::Knob::MaxTextureSize);
             $crate::ffi::guard_applied("bloom_set_max_texture_size", move || {
                 $crate::models::set_max_model_texture_size(if px > 0.0 { px as u32 } else { 0 });
             })
@@ -905,6 +917,8 @@ macro_rules! __bloom_ffi_visual {
         // bloom_set_shadow_distance
         #[no_mangle]
         pub extern "C" fn bloom_set_shadow_distance(metres: f64) -> f64 {
+            // the game chose it: the device class and the governor leave it (issue 769)
+            $crate::quality_pins::pin($crate::quality_pins::Knob::ShadowDistance);
             $crate::ffi::guard_applied("bloom_set_shadow_distance", move || {
                 engine().renderer.set_shadow_distance(metres as f32);
             })
@@ -1055,61 +1069,6 @@ macro_rules! __bloom_ffi_visual {
                 engine()
                     .renderer
                     .set_camera_clip_planes(near as f32, far as f32);
-            })
-        }
-
-        // bloom_set_taa_enabled  [source: macos]
-        #[no_mangle]
-        pub extern "C" fn bloom_set_taa_enabled(on: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_taa_enabled", move || {
-                engine().renderer.set_taa_enabled(on != 0.0);
-            })
-        }
-
-        // bloom_set_platform_upscaler — the platform upscaler (MetalFX on Apple) in place of TAA
-        // and the upscale pass: 1 when the request holds, 0 where there is none (RFC 0003).
-        #[no_mangle]
-        pub extern "C" fn bloom_set_platform_upscaler(on: f64) -> f64 {
-            $crate::ffi::guard("bloom_set_platform_upscaler", move || {
-                f64::from(u8::from(engine().renderer.set_platform_upscaler(on != 0.0)))
-            })
-        }
-
-        // bloom_set_render_scale  [source: macos]
-        #[no_mangle]
-        pub extern "C" fn bloom_set_render_scale(scale: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_render_scale", move || {
-                engine().renderer.set_render_scale(scale as f32);
-            })
-        }
-
-        // bloom_set_upscale_mode  [source: macos]
-        #[no_mangle]
-        pub extern "C" fn bloom_set_upscale_mode(mode: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_upscale_mode", move || {
-                engine().renderer.set_upscale_mode(mode as u32);
-            })
-        }
-
-        // bloom_set_cas_strength  [source: macos]
-        #[no_mangle]
-        pub extern "C" fn bloom_set_cas_strength(strength: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_cas_strength", move || {
-                engine().renderer.set_cas_strength(strength as f32);
-            })
-        }
-
-        // bloom_set_auto_resolution  [source: macos]
-        #[no_mangle]
-        pub extern "C" fn bloom_set_auto_resolution(target_hz: f64, enabled: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_auto_resolution", move || {
-                let eng = engine();
-                if enabled != 0.0 {
-                    let current = eng.renderer.render_scale();
-                    eng.drs.enable(target_hz as f32, current);
-                } else {
-                    eng.drs.disable();
-                }
             })
         }
 
@@ -1312,6 +1271,8 @@ macro_rules! __bloom_ffi_visual {
 
         #[no_mangle]
         pub extern "C" fn bloom_set_skin_lod_bias(bias: f64) -> f64 {
+            // the game chose it: the device class and the governor leave it (issue 769)
+            $crate::quality_pins::pin($crate::quality_pins::Knob::SkinLodBias);
             $crate::ffi::guard_applied("bloom_set_skin_lod_bias", move || {
                 engine().renderer.set_skin_lod_bias(bias as f32);
             })
@@ -1412,22 +1373,6 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
-        // bloom_set_quality_preset  [source: macos]
-        #[no_mangle]
-        pub extern "C" fn bloom_set_quality_preset(preset: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_quality_preset", move || {
-                engine().renderer.apply_quality_preset(preset as u32);
-            })
-        }
-
-        // bloom_set_shadows_enabled  [source: macos]
-        #[no_mangle]
-        pub extern "C" fn bloom_set_shadows_enabled(on: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_shadows_enabled", move || {
-                engine().renderer.set_shadows_enabled(on != 0.0);
-            })
-        }
-
         // bloom_set_shadows_always_fresh  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_shadows_always_fresh(on: f64) -> f64 {
@@ -1439,6 +1384,8 @@ macro_rules! __bloom_ffi_visual {
         // bloom_set_bloom_enabled  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_bloom_enabled(on: f64) -> f64 {
+            // the game chose it: the device class and the governor leave it (issue 769)
+            $crate::quality_pins::pin($crate::quality_pins::Knob::Bloom);
             $crate::ffi::guard_applied("bloom_set_bloom_enabled", move || {
                 engine().renderer.set_bloom_enabled(on != 0.0);
             })
@@ -1592,25 +1539,6 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
-        // bloom_set_output_scale  [EN-046]
-        //
-        // Shrink the SWAPCHAIN, not the G-buffer. This is the only knob that touches
-        // the fixed cost of the TSR upscale + final composite, which is what actually
-        // dominates a 4K frame — render_scale does not.
-        #[no_mangle]
-        pub extern "C" fn bloom_set_output_scale(scale: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_output_scale", move || {
-                engine().renderer.set_output_scale(scale as f32);
-            })
-        }
-
-        #[no_mangle]
-        pub extern "C" fn bloom_get_output_scale() -> f64 {
-            $crate::ffi::guard("bloom_get_output_scale", move || {
-                engine().renderer.output_scale() as f64
-            })
-        }
-
         // bloom_set_cloud_shadows  [EN-040]
         //
         // Opt the world into the deck the sky is already drawing. strength 0
@@ -1680,6 +1608,8 @@ macro_rules! __bloom_ffi_visual {
         // bloom_set_motion_blur_enabled  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_motion_blur_enabled(on: f64) -> f64 {
+            // the game chose it: the device class and the governor leave it (issue 769)
+            $crate::quality_pins::pin($crate::quality_pins::Knob::MotionBlur);
             $crate::ffi::guard_applied("bloom_set_motion_blur_enabled", move || {
                 engine().renderer.set_motion_blur_enabled(on != 0.0);
             })
