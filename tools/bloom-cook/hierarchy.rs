@@ -16,6 +16,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 const GROUP_FANOUT: usize = 8;
+const FLAT_LIT_GROUP_FANOUT: usize = 24;
 const ATTRIBUTE_STRIDE_FLOATS: usize = 15;
 const ATTRIBUTE_WEIGHTS: [f32; ATTRIBUTE_STRIDE_FLOATS] = [
     0.5, 0.5, 0.5, // normal
@@ -122,6 +123,7 @@ pub fn build_spatial_leaf_meshlets(
             material_index: primitive.material_index,
             double_sided: primitive.double_sided,
             alpha_masked: primitive.alpha_masked,
+            flat_lit: primitive.flat_lit,
             vertices,
             indices: optimized_meshlet
                 .triangles
@@ -149,6 +151,18 @@ pub fn build_meshlet_hierarchy(
     }
     validate_same_primitive(&leaves)?;
 
+    // A cluster holds at most `max_vertices` vertices. Smooth clusters share
+    // them between triangles; flat-lit clusters give every triangle its own
+    // three, so at the default 64 they hold 21 triangles where smooth ones
+    // hold up to 124. Eight of them make a patch so small that its locked
+    // border is most of it: the simplifier cannot halve it, the level
+    // stalls, and every cluster stays a root (issue #847). Flat-lit
+    // partitions take three times as many groups.
+    let fanout = if leaves[0].flat_lit {
+        FLAT_LIT_GROUP_FANOUT
+    } else {
+        GROUP_FANOUT
+    };
     let leaf_count = leaves.len();
     let leaf_triangles = leaves
         .iter()
@@ -183,7 +197,7 @@ pub fn build_meshlet_hierarchy(
             break;
         }
         let mut next = Vec::<ClusterGroup>::new();
-        let partitions = partition_atomic_groups(&current, &nodes)?;
+        let partitions = partition_atomic_groups(&current, &nodes, fanout)?;
         for child_group in partitions {
             let child_end = child_group.end()?;
             let member_keys = sources
@@ -451,12 +465,13 @@ fn remap_contiguous_range(
 fn partition_atomic_groups(
     groups: &[ClusterGroup],
     nodes: &[Meshlet],
+    fanout: usize,
 ) -> Result<Vec<ClusterGroup>, String> {
     let mut partitions = Vec::new();
     let mut begin = 0usize;
     while begin < groups.len() {
         let mut end = begin + 1;
-        while end < groups.len() && end - begin < GROUP_FANOUT {
+        while end < groups.len() && end - begin < fanout {
             let previous = group_replacement_range(groups[end - 1], nodes)?;
             let next = group_replacement_range(groups[end], nodes)?;
             let replacement_contiguous = match (previous, next) {
@@ -531,6 +546,7 @@ fn validate_same_primitive(meshlets: &[Meshlet]) -> Result<(), String> {
         meshlet.mesh_index != first.mesh_index
             || meshlet.primitive_index != first.primitive_index
             || meshlet.material_index != first.material_index
+            || meshlet.flat_lit != first.flat_lit
             || (meshlet.flags & !FLAG_COARSE_ROOT) != (first.flags & !FLAG_COARSE_ROOT)
     }) {
         return Err(
@@ -546,7 +562,14 @@ fn simplify_group(
     limits: MeshletLimits,
     level: u32,
 ) -> Result<Option<Vec<Meshlet>>, String> {
-    let combined = combine_children(children);
+    // A flat-lit primitive has no shared vertices: each triangle carries its
+    // own corners with its own normal, so to the simplifier every vertex is a
+    // seam of many wedges and nothing may collapse. Its group is simplified on
+    // the welded surface instead (normals and tangents set aside; texture
+    // coordinates and colours still separate vertices), and the result is lit
+    // flat again, triangle by triangle, as the loader lights the source.
+    let flat_lit = children[0].flat_lit;
+    let combined = combine_children(children, flat_lit);
     let target_triangles = (combined.indices.len() / 6).max(1);
     let position_bytes = encode_positions(&combined.vertices);
     let adapter = VertexDataAdapter::new(&position_bytes, 12, 0)
@@ -595,6 +618,11 @@ fn simplify_group(
         return Ok(None);
     }
 
+    let (vertices, indices) = if flat_lit {
+        crate::geometry_cook::light_flat(&combined.vertices, &simplified)
+    } else {
+        (combined.vertices, simplified)
+    };
     let first = &children[0];
     let primitive = StaticPrimitive {
         mesh_index: first.mesh_index,
@@ -602,8 +630,9 @@ fn simplify_group(
         material_index: first.material_index,
         double_sided: first.flags & crate::meshlet::FLAG_DOUBLE_SIDED != 0,
         alpha_masked: first.flags & crate::meshlet::FLAG_ALPHA_MASKED != 0,
-        vertices: combined.vertices,
-        indices: simplified,
+        flat_lit,
+        vertices,
+        indices,
     };
     let mut parents = build_spatial_leaf_meshlets(&primitive, limits)?;
     if parents.is_empty() {
@@ -628,13 +657,20 @@ fn simplify_group(
     Ok(Some(parents))
 }
 
-fn combine_children(children: &[Meshlet]) -> CombinedMesh {
+/// The children's triangles over one shared vertex list. With `welded`, the
+/// normals and tangents are cleared first, so the corners of a flat-lit
+/// surface that differ only in their lighting become one vertex.
+fn combine_children(children: &[Meshlet], welded: bool) -> CombinedMesh {
     let mut vertices = Vec::<StaticVertex>::new();
     let mut indices = Vec::<u32>::new();
     let mut remap = BTreeMap::<VertexKey, u32>::new();
     for child in children {
         for local_index in &child.local_indices {
-            let vertex = child.vertices[*local_index as usize];
+            let mut vertex = child.vertices[*local_index as usize];
+            if welded {
+                vertex.normal = [0.0; 3];
+                vertex.tangent = [0.0; 4];
+            }
             let key = vertex_key(vertex);
             let global_index = match remap.get(&key) {
                 Some(index) => *index,
@@ -760,8 +796,49 @@ mod tests {
             material_index: Some(0),
             double_sided: false,
             alpha_masked: false,
+            flat_lit: false,
             vertices,
             indices,
+        }
+    }
+
+    /// Issue #847: a mesh without normals is cooked flat, every triangle with
+    /// its own three corners. Its hierarchy must still simplify (it did not:
+    /// every leaf stayed a root), and its coarser levels stay lit flat.
+    #[test]
+    fn flat_lit_grid_simplifies_to_a_small_root_level() {
+        let smooth = grid_primitive(64, 64);
+        let (vertices, indices) =
+            crate::geometry_cook::light_flat(&smooth.vertices, &smooth.indices);
+        let primitive = StaticPrimitive {
+            flat_lit: true,
+            vertices,
+            indices,
+            ..smooth
+        };
+        let limits = MeshletLimits::default();
+        let leaves = build_spatial_leaf_meshlets(&primitive, limits).unwrap();
+        let leaf_count = leaves.len() as u32;
+        let (nodes, stats) = build_meshlet_hierarchy(leaves, limits, 8).unwrap();
+        assert_eq!(stats.leaf_triangles, 64 * 64 * 2);
+        // (before the fix: 391 roots, every leaf, and no level above 0)
+        assert!(stats.maximum_level >= 4, "{stats:?}");
+        assert!(stats.root_clusters * 8 <= leaf_count, "{stats:?}");
+        assert!(
+            stats.root_triangles * 8 <= stats.leaf_triangles,
+            "{stats:?}"
+        );
+
+        for node in nodes.iter().filter(|node| node.lod_level > 0) {
+            assert!(node.flat_lit);
+            let positions: Vec<_> = node.vertices.iter().map(|v| v.position).collect();
+            let indices: Vec<u32> = node.local_indices.iter().map(|i| u32::from(*i)).collect();
+            let (_, normals) = bloom_shared::models::flat_corners(&positions, &indices);
+            for (corner, normal) in indices.iter().zip(normals) {
+                let vertex = node.vertices[*corner as usize];
+                assert_eq!(vertex.normal, normal);
+                assert_eq!(vertex.tangent, [0.0; 4]);
+            }
         }
     }
 

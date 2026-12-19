@@ -380,6 +380,7 @@ mod tests {
             material_index: Some(2),
             double_sided: false,
             alpha_masked: false,
+            flat_lit: false,
             vertices: vec![
                 vertex([x, 0.0, 0.0]),
                 vertex([x + 1.0, 0.0, 0.0]),
@@ -443,6 +444,7 @@ mod tests {
             material_index: Some(2),
             double_sided: false,
             alpha_masked: false,
+            flat_lit: false,
             vertices: vec![
                 vertex(
                     [0.0, 0.0, 0.0],
