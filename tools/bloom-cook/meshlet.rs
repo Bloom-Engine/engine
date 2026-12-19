@@ -35,6 +35,10 @@ pub struct StaticPrimitive {
     pub material_index: Option<u32>,
     pub double_sided: bool,
     pub alpha_masked: bool,
+    /// The source has no normals: each triangle has its own three vertices
+    /// and is lit by its own face normal (as the runtime loader draws it).
+    /// The hierarchy simplifies such a primitive on its welded surface.
+    pub flat_lit: bool,
     pub vertices: Vec<StaticVertex>,
     pub indices: Vec<u32>,
 }
@@ -87,6 +91,8 @@ pub struct Meshlet {
     pub primitive_index: u32,
     pub material_index: Option<u32>,
     pub flags: u32,
+    /// Cooker-only: the primitive's `flat_lit` (not written to the archive).
+    pub flat_lit: bool,
     pub vertices: Vec<StaticVertex>,
     pub local_indices: Vec<u8>,
     pub bounds: MeshletBounds,
@@ -230,6 +236,7 @@ fn finish_meshlet(
         primitive_index: primitive.primitive_index,
         material_index: primitive.material_index,
         flags,
+        flat_lit: primitive.flat_lit,
         vertices,
         local_indices: local_indices.to_vec(),
         bounds,
@@ -353,6 +360,7 @@ mod tests {
             material_index: Some(7),
             double_sided: false,
             alpha_masked: true,
+            flat_lit: false,
             vertices,
             indices,
         }

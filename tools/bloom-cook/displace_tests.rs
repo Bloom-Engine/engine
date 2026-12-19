@@ -23,6 +23,7 @@ fn primitive(vertices: Vec<StaticVertex>, indices: Vec<u32>) -> StaticPrimitive 
         material_index: None,
         double_sided: false,
         alpha_masked: false,
+        flat_lit: false,
         vertices,
         indices,
     }
@@ -318,6 +319,25 @@ fn wrap_modes_follow_gltf_samplers() {
     assert!((ramp(Wrap::Clamp).sample([1.2, 0.5]) - 15.0 / 16.0).abs() < 1e-4);
     assert!((ramp(Wrap::Repeat).sample([1.0 + 1.0 / 16.0, 0.5]) - 1.0 / 16.0).abs() < 1e-4);
     assert!((ramp(Wrap::Mirror).sample([1.0 + 1.0 / 16.0, 0.5]) - 15.0 / 16.0).abs() < 1e-4);
+}
+
+/// A mesh without normals is cooked flat (each triangle its own corners). Once
+/// displaced it shares vertices within each source triangle and carries
+/// rebuilt normals, so it is no longer flat-lit: the hierarchy must keep those
+/// normals instead of lighting its coarser levels flat again (#847).
+#[test]
+fn a_displaced_flat_lit_primitive_is_flat_lit_no_longer() {
+    let source = plane();
+    let (vertices, indices) = crate::geometry_cook::light_flat(&source.vertices, &source.indices);
+    let mut flat = StaticPrimitive {
+        flat_lit: true,
+        vertices,
+        indices,
+        ..source
+    };
+    displace_primitive(&mut flat, &noise(64, 64), &params(0.05, 0.5), 0.05, 1 << 16).unwrap();
+    assert!(!flat.flat_lit);
+    assert!(flat.vertices.len() < flat.indices.len());
 }
 
 #[test]
@@ -619,6 +639,8 @@ fn two_primitives_sharing_an_edge_stay_closed() {
     // ends high, the right a flat map with another scale and midpoint. Each
     // alone would move the shared edge to a different height.
     let mut primitives = vec![square(0.0, 0, 0), square(1.0, 1, 1)];
+    // Both displaced together, both stop being flat-lit (#847).
+    primitives.iter_mut().for_each(|p| p.flat_lit = true);
     let mut heights = MaterialHeights::default();
     heights
         .sources
@@ -634,6 +656,7 @@ fn two_primitives_sharing_an_edge_stay_closed() {
     };
     let report = displace_primitives(&mut primitives, &heights, &options).unwrap();
     assert_eq!(report["displaced"].as_array().unwrap().len(), 2);
+    assert!(primitives.iter().all(|p| !p.flat_lit));
     assert_eq!(report["warnings"][0]["kind"], "normal_map_with_height");
     assert_eq!(report["warnings"][0]["material"], 1);
     let on_outline = |p: [f32; 3]| p[0] == 0.0 || p[0] == 2.0 || p[1] == 0.0 || p[1] == 1.0;

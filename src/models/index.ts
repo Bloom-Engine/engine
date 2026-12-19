@@ -301,7 +301,7 @@ export function drawModelTransform(model: Model, m16: number[], tint: Color): vo
 //
 //   requestVirtualGeometry();                 // before initWindow
 //   initWindow(...);
-//   enableVirtualGeometry(128);               // page pool, MB of GPU memory
+//   enableVirtualGeometry();                  // page pool sized for the device
 //   const house = loadModel('house.glb');
 //   attachVirtualGeometry(house, 'house.bgeo');   // cooked from that same file
 //   ... each frame: drawModelVirtual(house, matrix, WHITE)
@@ -319,11 +319,12 @@ export function requestVirtualGeometry(): boolean {
 }
 
 /**
- * Create the page pool: `poolMegabytes` of GPU memory that holds the clusters
- * currently in view (clamped to the device's largest storage buffer). Call it
- * after `initWindow`. False means the device or the start-up mode cannot do it.
+ * Create the page pool: `poolMegabytes` of GPU memory for the clusters in view
+ * (clamped to the device's largest storage buffer). Without a size (or 0) the
+ * device class sizes it (128 MB desktop and high, 96 mid, 64 low); a size
+ * given wins on every device. Call after `initWindow`. False: not supported.
  */
-export function enableVirtualGeometry(poolMegabytes: number): boolean {
+export function enableVirtualGeometry(poolMegabytes: number = 0): boolean {
   return bloom_enable_virtual_geometry(poolMegabytes) !== 0;
 }
 
@@ -360,7 +361,9 @@ export function drawModelVirtual(model: Model, m16: number[], tint: Color): bool
 
 /**
  * The on-screen error, in pixels, at which finer clusters are brought in
- * (default 1). Larger values draw coarser geometry and stream less.
+ * (default 1; the device class sets 1.5 on mid and 2 on low phones and TVs).
+ * Larger values draw coarser geometry and stream less. Once called, neither
+ * the device class nor the quality governor changes it.
  */
 export function setVirtualGeometryErrorPixels(pixels: number): boolean {
   return bloom_set_virtual_geometry_error_pixels(pixels) !== 0;
