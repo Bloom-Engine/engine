@@ -52,10 +52,10 @@ const SIZE: gpu::Extent3d = gpu::Extent3d {
     depth_or_array_layers: 1,
 };
 
-fn target(device: &gpu::Device, format: gpu::TextureFormat) -> gpu::Texture {
+fn target(device: &gpu::Device, format: gpu::TextureFormat, height: u32) -> gpu::Texture {
     device.create_texture(&gpu::TextureDescriptor {
         label: Some("impulse_test"),
-        size: SIZE,
+        size: gpu::Extent3d { height, ..SIZE },
         mip_level_count: 1,
         sample_count: 1,
         dimension: gpu::TextureDimension::D2,
@@ -70,7 +70,7 @@ fn read(device: &gpu::Device, queue: &gpu::Queue, texture: &gpu::Texture, depth:
     let bytes = if depth { 256 } else { 512 };
     let buffer = device.create_buffer(&gpu::BufferDescriptor {
         label: None,
-        size: bytes as u64,
+        size: u64::from(bytes * texture.size().height),
         usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -85,10 +85,10 @@ fn read(device: &gpu::Device, queue: &gpu::Queue, texture: &gpu::Texture, depth:
             layout: gpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(bytes),
-                rows_per_image: Some(1),
+                rows_per_image: Some(texture.size().height),
             },
         },
-        SIZE,
+        texture.size(),
     );
     queue.submit([enc.finish()]);
     buffer
@@ -105,12 +105,13 @@ fn draw_opaque(
     sys: &mut MaterialSystem,
     field: &mut ImpulseField,
     shadows: bool,
+    height: u32,
 ) -> (Vec<u8>, Vec<u8>) {
     let id = IDENTITY_MAT4;
     let (vb, ib, count) = make_fullscreen_tri(device, queue);
     let colors: Vec<_> = skin_scattering::main_pass_targets(None)
         .iter()
-        .map(|t| target(device, t.as_ref().unwrap().format))
+        .map(|t| target(device, t.as_ref().unwrap().format, height))
         .collect();
     let views: Vec<_> = colors
         .iter()
@@ -126,7 +127,7 @@ fn draw_opaque(
             ))
         })
         .collect();
-    let depth = target(device, formats::DEPTH_FORMAT);
+    let depth = target(device, formats::DEPTH_FORMAT, height);
     let depth_view = depth.create_view(&Default::default());
     let mut view: PerViewUniforms = bytemuck::Zeroable::zeroed();
     view.view_proj = id;
@@ -273,7 +274,7 @@ struct Out {
         ([0.; 3], None),
     );
     sys.flush_per_draw(&queue);
-    let (hdr, _) = draw_opaque(&device, &queue, &mut sys, &mut field, false);
+    let (hdr, _) = draw_opaque(&device, &queue, &mut sys, &mut field, false, 1);
     let pixels: &[u16] = bytemuck::cast_slice(&hdr);
     for (i, root) in roots.chunks_exact(9).enumerate() {
         let sample = |c: usize| half::f16::from_bits(pixels[4 * i + c]).to_f32();
@@ -369,7 +370,7 @@ fn impulse_bends_only_nearby_instances_and_shadows_and_tracks_both_windows() {
             field.submit_splat(63.75, 0.25, 1., 1.);
         }
         field.prepare([if frame == 2 { 10.1 } else { 0. }, 0., 0.]);
-        let (hdr, shadow) = draw_opaque(&device, &queue, &mut sys, &mut field, true);
+        let (hdr, shadow) = draw_opaque(&device, &queue, &mut sys, &mut field, true, 1);
         let mask: Vec<_> = shadow
             .chunks_exact(4)
             .map(|p| f32::from_le_bytes(p.try_into().unwrap()) < 1.0)
@@ -423,9 +424,9 @@ fn impulse_abi3_scene_names_render_the_current_texel() {
     sys.submit_draw(&device, &joint, h, 1, 0, id, id, id, [1.; 4], [0; 4]);
     sys.flush_per_draw(&queue);
     let (vb, ib, count) = make_fullscreen_tri(&device, &queue);
-    let color = target(&device, formats::HDR_FORMAT);
+    let color = target(&device, formats::HDR_FORMAT, 1);
     let view = color.create_view(&Default::default());
-    let depth = target(&device, formats::DEPTH_FORMAT).create_view(&Default::default());
+    let depth = target(&device, formats::DEPTH_FORMAT, 1).create_view(&Default::default());
     for strength in [0.25f32, 0.75] {
         let mut enc = device.create_command_encoder(&Default::default());
         field.submit_splat(0.25, 0.25, 1., strength);
@@ -463,4 +464,137 @@ fn impulse_abi3_scene_names_render_the_current_texel() {
             .chunks_exact(4)
             .all(|p| p == [expected, expected, 0, 0x3c00]));
     }
+}
+
+// Four triangular blades, each rooted at the centre of a different texel.
+// A 64 x 64 render target lets us verify positions independently of the HDR values.
+const TERRAIN: &str = r#"
+#include "material_abi.wgsl"
+struct Blade {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) uv: vec2<f32>,
+    @location(1) @interpolate(flat) height: f32,
+}
+@vertex fn vs_main(@location(0) pos: vec3<f32>, @location(7) root: vec3<f32>) -> Blade {
+    let uv = vec2<f32>((root.x + 1.75) / 16.0, 0.5);
+    let h = textureSampleLevel(albedo_array, albedo_array_samp, uv, 0, 0.0).r;
+    let t = (pos.y + 1.0) * 0.25;
+    let bend = 0.0;
+    let x = uv.x * 64.0 + pos.x - 1.0 + t * (2.0 + bend);
+    let y = h * 64.0 + 16.0 * t;
+    return Blade(vec4<f32>(vec2<f32>(x, y) / 32.0 - 1.0, 0.5, 1.0), uv, h);
+}
+@fragment fn fs_main(i: Blade) -> OpaqueOut {
+    var o: OpaqueOut;
+    let h = textureSampleLevel(albedo_array, albedo_array_samp, i.uv, 0, 0.0).r;
+    o.hdr = vec4<f32>(i.height, h, 0.0, 1.0);
+    return o;
+}
+"#;
+
+const HEIGHTS: [u8; 4] = [32, 80, 128, 176];
+
+fn terrain_blades(impulse: bool) {
+    let Some((device, queue)) = try_create_device() else {
+        return;
+    };
+    let joint = make_joint_buffer(&device);
+    let mut sys = MaterialSystem::new(&device, &queue, &joint);
+    let mut field = ImpulseField::new(&device);
+    sys.set_impulse_views(&device, &field);
+    let trampled = format!(
+        "// bloom: reads_impulse\n{}",
+        TERRAIN.replace("let bend = 0.0;", "let bend = 8.0 * impulse_at(root.xz);")
+    );
+    let handle = compile_instanced(&mut sys, &device, if impulse { &trampled } else { TERRAIN });
+    let roots: Vec<_> = (0..4)
+        .flat_map(|i| [4.0 * i as f32 + 0.25, 0., 0.25, 0., 1., 1., 1., 1., 1.])
+        .collect();
+    let instances = sys.create_instance_buffer(&device, &queue, &roots, 4);
+    let id = IDENTITY_MAT4;
+    sys.submit_draw_instanced(
+        &device,
+        &joint,
+        handle,
+        1,
+        0,
+        instances,
+        4,
+        id,
+        id,
+        id,
+        [1.; 4],
+        [0; 4],
+        1.,
+        ([0.; 3], None),
+    );
+    sys.flush_per_draw(&queue);
+    let render = |sys: &mut MaterialSystem, field: &mut ImpulseField| {
+        let (hdr, _) = draw_opaque(&device, &queue, sys, field, false, 64);
+        bytemuck::cast_slice::<u8, [u16; 4]>(&hdr).to_vec()
+    };
+    // Index pixels from the bottom of the screen.
+    let at = |x: usize, y: usize| (63 - y) * 64 + x;
+    let one = half::f16::ONE.to_bits();
+    let stub = render(&mut sys, &mut field);
+    assert_eq!(stub[at(8, 0)], [0, 0, 0, one]);
+
+    let rgba = HEIGHTS.map(|h| [h, 0, 0, 255]);
+    let array = sys.create_texture_array_ex(
+        &device,
+        &queue,
+        &[(bytemuck::cast_slice(&rgba), 4, 1)],
+        TEX_ARRAY_FORMAT_LINEAR,
+        1,
+    );
+    assert_ne!(array, 0);
+    let probe = sys.default_black_view.clone();
+    sys.set_material_texture_array(&device, handle, 0, array, &probe);
+    let upright = render(&mut sys, &mut field);
+    for (i, h) in HEIGHTS.into_iter().enumerate() {
+        let x = 8 + 16 * i;
+        let y = (64 * h as usize + 127) / 255;
+        let expected = half::f16::from_f32(h as f32 / 255.).to_bits();
+        assert_eq!(
+            (0..64).find(|&row| upright[at(x, row)][3] == one),
+            Some(y),
+            "blade {i} root"
+        );
+        let [vertex, fragment, _, _] = upright[at(x, y)];
+        assert!(
+            vertex.abs_diff(fragment) <= 1 && fragment.abs_diff(expected) <= 1,
+            "blade {i}: vertex {vertex}, fragment {fragment}, expected {expected} (f16 bits)"
+        );
+    }
+    if impulse {
+        // The splat is centred on blade 1. Its tip bends right, its root stays put.
+        field.submit_splat(4.25, 0.25, 2., 1.);
+        let bent = render(&mut sys, &mut field);
+        assert_eq!(bent[at(24, 20)], upright[at(24, 20)]);
+        assert_eq!(upright[at(24, 30)][3], one);
+        assert_eq!(bent[at(24, 30)][3], 0);
+        assert_eq!(upright[at(29, 30)][3], 0);
+        assert_eq!(bent[at(29, 30)][3], one);
+        for x in (0..16).chain(32..64) {
+            for y in 0..64 {
+                assert_eq!(
+                    bent[at(x, y)],
+                    upright[at(x, y)],
+                    "unaffected blade at {x},{y}"
+                );
+            }
+        }
+        sys.set_material_texture_array(&device, handle, 0, 0, &probe);
+        assert_eq!(render(&mut sys, &mut field)[at(8, 0)], [0, 0, 0, one]);
+    }
+}
+
+#[test]
+fn vertex_terrain_height_matches_fragment_and_displaces_instances() {
+    terrain_blades(false);
+}
+
+#[test]
+fn impulse_terrain_blades_follow_slope_and_bend_at_splat() {
+    terrain_blades(true);
 }

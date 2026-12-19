@@ -220,8 +220,11 @@ struct MaterialFactors {
 
 `UserMaterialParams` is declared by the shader, up to 256 bytes. Engine
 uploads whatever the game passes through `drawMeshWithShader(uniforms: …)`.
-White 1×1 textures are the defaults for all texture bindings a material
-doesn't provide — this is what `scene_pipeline` does today; we codify it.
+Bindings 12 and 13 supply a planar reflection and sampler except on
+`reads_impulse` layouts. Bindings 14–16 supply albedo, normal and MR arrays
+with a shared sampler at 17 on all layouts. Unassigned arrays use a 1×1×1
+transparent black stub. Vertex shaders can read them with `textureSampleLevel`
+or `textureLoad`.
 
 ### 1.5 `PerDraw` — group 3
 
@@ -731,13 +734,13 @@ The rectangles at the end of `PerView` store minimum XZ and reciprocal sizes. Ea
 texture has its own rectangle so a motion vector can sample the previous frame at the
 previous world position. See [Impulse field](../impulse-field.md) for the API and helpers.
 
-The full fragment layout has six view textures, nine material textures and four scene
-inputs. Folding the latter into group 0 on web and Android still costs four. Adding two
-would raise 19 to 21, before optional local (+1) and virtual (+2) shadows. Field readers
-use just the frame UBO, five PBR maps, material uniforms and the view textures including
-both fields. This costs two vertex and 13–16 fragment textures. Their VSM textures move
-to 15 and 16. The scene-reading layout and its `impulse_tex` and `impulse_samp` names
-stay unchanged.
+Ordinary materials use three vertex textures and 15 fragment textures before
+optional local (+1) and virtual (+2) shadows. Scene readers add four fragment
+textures. On web and Android all ordinary layouts include those four in group 0.
+Field readers omit scene inputs and the planar reflection pair, retaining the
+terrain arrays. They use five vertex and 16–19 fragment textures including both
+fields. Their VSM textures move to group 1 bindings 15 and 16. The scene-reading
+layout keeps the `impulse_tex` and `impulse_samp` names.
 
 Before shadows, probes and depth, the renderer copies current to previous and computes
 the new field in place from that copy. The initial history is zero. Camera following

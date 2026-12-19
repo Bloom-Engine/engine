@@ -1,7 +1,7 @@
 //! Only a material that asks for the field pays for its two texture slots.
 use super::{MaterialAbiLayouts, MaterialHandle, MaterialSystem};
 use crate::gpu;
-use crate::renderer::{impulse_field::ImpulseField, material_pipeline::IMPULSE_MATERIAL_ENTRIES};
+use crate::renderer::{impulse_field::ImpulseField, material_pipeline::impulse_material_binding};
 
 pub struct ViewGroups {
     pub ordinary: gpu::BindGroup,
@@ -47,8 +47,14 @@ impl MaterialAbiLayouts {
         entries: &[gpu::BindGroupEntry<'_>],
         impulse: bool,
     ) -> gpu::BindGroup {
+        let filtered;
         let (layout, entries) = if impulse {
-            (&self.impulse_material, &entries[..IMPULSE_MATERIAL_ENTRIES])
+            filtered = entries
+                .iter()
+                .filter(|entry| impulse_material_binding(entry.binding))
+                .cloned()
+                .collect::<Vec<_>>();
+            (&self.impulse_material, filtered.as_slice())
         } else {
             (&self.per_material, entries)
         };
