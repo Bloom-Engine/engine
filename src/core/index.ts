@@ -1,6 +1,6 @@
 import { Color, Camera2D, Camera3D } from './types';
 
-export type { Color, Vec2, Vec3, Vec4, Rect, Camera2D, Camera3D, Texture, Font, Sound, Music, Quat, Ray, BoundingBox, Model, Mat4, RayHit, FrustumPlanes } from './types';
+export type { Color, Rect, Camera2D, Camera3D, Texture, Font, Sound, Music, Quat, Ray, BoundingBox, Model, Mat4, RayHit, FrustumPlanes } from './types';
 // GH #53 — `Color` is deliberately NOT re-exported from './colors' any more.
 // `Color` is the RGBA TYPE (`./types`, re-exported above); './colors' exports a
 // palette MAP that also happened to be called `Color`, so the name arrived at
@@ -30,10 +30,10 @@ export {
   setGamepadDeadzone, isGamepadJustConnected, isGamepadJustDisconnected,
 } from './pads';
 export { setRaySkinCut, setRaySkinTurns } from './ray_skin';
-export { setSkinLodBias, setSkinLodForce, setSkinLodFirst } from './skin_lod';
+export { setSkinCorMinPixelsPerMetre, setSkinLodBias, setSkinLodForce, setSkinLodFirst } from './skin_lod';
 export { registerFabric, setFabricMaterialShift, setFabricDetail, fabricsReady, setFabricFacetShading, setSkinMaterialProfile, setFiberMaterialProfile, setLeafTransmission, setModelLeafTransmission, setStrandLight, setEyeMaterialProfile, setCharacterShadowCapacity, setCharacterShadows, setPortraitShadowRange, setSkinScatteringCapacity, setSkinScattering } from './people';
 // Whether the ray scene is kept, and how fast new meshes join it (also from the package root).
-export { setRayScene, setBlasBuildTriangleBudget, getBlasPending } from './ray_scene'; export { setSunShadowFloor, setEnvDiffuseIntensity } from './light_thresholds'; export { setWhiteBalance } from './white_balance'; export { setDepthOfFieldBokeh, setDepthOfFieldLens } from './depth_of_field'; export { setVolumetricClouds, setVolumetricCloudLight, setVolumetricCloudQuality } from './clouds'; export { setImpulseDecaySeconds } from './impulse'; export { drawMeshWithMaterialInstancedAt } from '../models/instancing'; export { updateTextureRgba8 } from '../textures'; export { setGpuFrameClock, getGpuFrameTimeMs, getGpuFrameTimeAge } from './gpu_frame_clock'; export { loadImposter, unloadImposter, drawImposter, drawImposterLod, setModelImposter, setImposterLodBias, setImposterAtmosphere, getImposterAtmosphereError } from '../models/imposter';
+export { setRayScene, setBlasBuildTriangleBudget, getBlasPending } from './ray_scene'; export { setSkyRebakeThreshold, setShadowLightHold, setSunShadowFloor, setEnvDiffuseIntensity } from './light_thresholds'; export { setWhiteBalance } from './white_balance'; export { setDepthOfFieldBokeh, setDepthOfFieldLens } from './depth_of_field'; export { setVolumetricClouds, setVolumetricCloudLight, setVolumetricCloudQuality } from './clouds'; export { setImpulseField, setImpulseDecaySeconds } from './impulse'; export { drawMeshWithMaterialInstancedAt } from '../models/instancing'; export { updateTextureRgba8 } from '../textures'; export { setGpuFrameClock, getGpuFrameTimeMs, getGpuFrameTimeAge } from './gpu_frame_clock'; export { loadImposter, unloadImposter, drawImposter, drawImposterLod, setModelImposter, setImposterLodBias, setImposterAtmosphere, getImposterAtmosphereError } from '../models/imposter'; export { setSceneCovered, isSceneReady, setCoverWarmupFrames, setCoverBudgets } from './cover'; export { setPlatformUpscaler } from './upscaler'; export * from '../game';
 
 // FFI declarations
 declare function bloom_init_window(width: number, height: number, title: number, fullscreen: number): void;
@@ -298,7 +298,7 @@ declare function bloom_is_gamepad_available_at(pad: number): number;
 // Gamepad FFI
 declare function bloom_is_gamepad_available(): number;
 declare function bloom_get_gamepad_kind(): number;
-declare function bloom_get_gamepad_axis(axis: number): number;
+declare function bloom_get_gamepad_axis(axis: number): number; declare function bloom_get_gamepad_axis_at(pad: number, axis: number): number;
 declare function bloom_is_gamepad_button_pressed(btn: number): number;
 declare function bloom_is_gamepad_button_down(btn: number): number;
 declare function bloom_is_gamepad_button_released(btn: number): number;

@@ -254,6 +254,8 @@ run_component() {
       node tools/check-ci-contract.js
       hr "FFI/schema parity"
       node tools/validate-ffi.js
+      hr "package root and /core exports"
+      node tools/check-core-exports.js
       hr "documentation and package contracts"
       node tools/validate-docs.js
       hr "render backend layer: no direct wgpu use in the engine (bgpu is the only place for a graphics API)"

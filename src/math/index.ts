@@ -1,7 +1,7 @@
 import { Vec2 as Vec2Type, Vec3 as Vec3Type, Vec4 as Vec4Type, Quat, Ray, BoundingBox, Mat4, FrustumPlanes, RayHit, Model } from '../core/types';
-type Vec2 = Vec2Type;
-type Vec3 = Vec3Type;
-type Vec4 = Vec4Type;
+export type Vec2 = Vec2Type;
+export type Vec3 = Vec3Type;
+export type Vec4 = Vec4Type;
 
 // Vec2 operations
 
