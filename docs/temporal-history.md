@@ -291,7 +291,12 @@ static. Static decals deliberately write zero velocity; spawn and expiry are
 qualified through TAA's color, depth, and neighborhood rejection. Procedural
 cloud radiance is likewise an explicit zero-velocity producer: field changes
 are rejected and converged as radiance changes rather than misrepresented as
-screen-space geometry motion.
+screen-space geometry motion. The volumetric clouds (`renderer/volumetric_clouds.rs`)
+are not: they keep their own history and reproject it with their own unjittered
+previous view-projection, following the wind's drift, and their apply pass writes
+that motion (where a cloud's point was a frame ago, unjittered) into the
+velocity target, so TAA and the upscalers move cloud pixels with the clouds. A
+camera cut resets their history (see above).
 
 The native sequence corpus covers retained rigid transforms, cached and
 legacy skinning, keyed and unkeyed palette identity, immediate primitives,
