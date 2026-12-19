@@ -171,6 +171,81 @@ equivalent float32 artifact in memory and reports exact payload/root-page byte
 reductions. `geometry-inspect` validates the complete artifact before
 reporting it.
 
+### Displacement: relief from real geometry (#821)
+
+`--displace <edge>` turns a height map into geometry at cook time. The cooker
+tessellates each primitive that has a height source until no edge is longer
+than `<edge>` (in the mesh's own units), moves every vertex along its normal by
+`(height - midpoint) * scale`, recomputes normals and tangents, and builds the
+meshlets and hierarchy from the result. The runtime needs no tessellation
+stage: the cluster hierarchy brings the detail in and out per device, and the
+shadow stand-in mesh is cut from the displaced hierarchy too.
+
+```shell
+# Height from the materials (see below), clusters every 2 cm.
+bloom-cook geometry wall.glb wall.bgeo --displace 0.02 --hierarchy-levels 8
+
+# One height map for every primitive, from the command line.
+bloom-cook geometry wall.glb wall.bgeo --displace 0.02 --hierarchy-levels 8 \
+  --height-map wall_height.png --height-scale 0.03 --height-midpoint 0.5 \
+  --height-wrap repeat --height-uv 0
+```
+
+glTF has no standard height field, so a material names its own in its extras,
+beside `extras.cloth`:
+
+```json
+"materials": [{
+  "name": "plaster",
+  "extras": { "BLOOM_displacement": {
+    "heightTexture": { "index": 3, "texCoord": 0 },
+    "scale": 0.03,
+    "midpoint": 0.5
+  } }
+}]
+```
+
+- `heightTexture.index` is a glTF texture: its image (a file or a buffer view;
+  data URIs are refused) and its sampler's wrap modes are used. `texCoord` is
+  0 or 1 (default 0).
+- `scale` is required: the offset in mesh units for a height of 1 above the
+  midpoint (negative carves inward). `midpoint` (default 0.5) is the height
+  that leaves the surface where it is.
+- The first channel is the height; 16-bit PNGs keep their 16 bits. Sampling is
+  bilinear at glTF texel centres with the sampler's repeat, clamp or mirror.
+- `--height-map` overrides every material; its `--height-scale` is required,
+  and `--height-midpoint` (0.5), `--height-wrap` (repeat) and `--height-uv` (0)
+  default as shown. Primitives with no height source are cooked unchanged and
+  listed under `displacement.without_height` in the report.
+
+How it stays correct:
+
+- **Seams stay closed.** Vertices are welded by exact position first. An edge
+  is split from its two positions, so both triangles on it, and its copies
+  across a UV or normal seam, split it at the same midpoint (no T-junctions).
+  Each welded position takes one height (the mean of its copies' samples) and
+  one direction (the normalized sum of their distinct normals; the face
+  normals if those cancel), so every copy lands on the same point. A cube with
+  a seam on every edge and a UV sphere with a seam and poles stay watertight.
+- **Lighting.** Normals are rebuilt with angle-weighted face normals per
+  smoothing group: one position and one source normal, so hard edges stay hard
+  and UV seams stay smooth. Tangents are rebuilt from TEXCOORD_0 on the
+  displaced surface for every vertex that had one; a vertex without one keeps
+  the missing-tangent value. A normal map baked from the same height would now
+  count the relief twice: keep only the finer detail in it.
+- **Bounded memory.** `--displace-max-triangles` (default 8,000,000, over all
+  displaced primitives of one cook) is checked before each refinement pass
+  allocates, and one decoded height map is held at a time.
+
+The report's `displacement` section lists, per primitive, the map, wrap,
+scale, midpoint, source and output triangles, passes and largest offset.
+`geometry-store` does not take `--displace` yet: its build key covers the
+source closure, not the height maps. The archive keeps the glTF's own source
+hash, so `attachVirtualGeometry` takes it for the undisplaced model as
+before; where virtual geometry is off, the model draws undisplaced. `native/shared/tests/virtual_geometry_displaced_runtime.rs`
+(`BLOOM_DISPLACE_COOK=<bloom-cook>`) renders a plain and a displaced plane
+through virtual geometry and checks that the ridges show.
+
 `geometry-store` uses the same cooker but writes the immutable artifact under
 its complete SHA-256 and atomically maps a logical ID to it. Its recipe key
 includes the source closure, hierarchy level count, meshlet/page limits,

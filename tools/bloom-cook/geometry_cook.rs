@@ -1,5 +1,9 @@
 //! glTF-to-meshlet cooking and command-line reporting.
 
+use crate::displace::{
+    displace_primitives, material_height_source, validate_height_params, DisplaceOptions,
+    HeightImage, HeightSource, Wrap,
+};
 use crate::geometry_format::{
     decode_geometry, encode_geometry, encode_geometry_with_vertex_encoding, geometry_source_sha256,
     hex_hash, measure_vertex_error, CompatibilityReason, CompatibilityRecord, DEFAULT_PAGE_BYTES,
@@ -12,18 +16,20 @@ use crate::hierarchy::{
 use crate::meshlet::{build_leaf_meshlets, Meshlet, MeshletLimits, StaticPrimitive, StaticVertex};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) const GEOMETRY_RECIPE_VERSION: u32 = 6;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct CookOptions {
     meshlet_limits: MeshletLimits,
     page_bytes: u32,
     hierarchy_levels: u32,
     vertex_encoding: VertexEncoding,
+    /// `--displace`: tessellate and displace by height before the build.
+    displace: Option<DisplaceOptions>,
 }
 
 impl Default for CookOptions {
@@ -33,6 +39,7 @@ impl Default for CookOptions {
             page_bytes: DEFAULT_PAGE_BYTES,
             hierarchy_levels: 0,
             vertex_encoding: VertexEncoding::Float32,
+            displace: None,
         }
     }
 }
@@ -46,6 +53,11 @@ struct GeometrySource {
     source_primitives: usize,
     eligible_triangles: u64,
     sanitized_non_finite_tangent_vertices: u64,
+    /// Height sources named by materials (`extras.BLOOM_displacement`), read
+    /// only for a displaced cook.
+    material_heights: BTreeMap<u32, HeightSource>,
+    /// What `--displace` did, for the report.
+    displacement: Option<serde_json::Value>,
 }
 
 pub(crate) struct PreparedGeometry {
@@ -119,10 +131,16 @@ pub(crate) fn geometry_build_key_sha256(
 }
 
 pub(crate) fn prepare_geometry(input: &Path, flags: &[String]) -> Result<PreparedGeometry, String> {
-    Ok(PreparedGeometry {
-        options: parse_options(flags)?,
-        source: load_geometry_source(input)?,
-    })
+    let options = parse_options(flags)?;
+    let mut source = load_geometry_source_with(input, options.displace.is_some())?;
+    if let Some(displace) = &options.displace {
+        source.displacement = Some(displace_primitives(
+            &mut source.primitives,
+            &source.material_heights,
+            displace,
+        )?);
+    }
+    Ok(PreparedGeometry { options, source })
 }
 
 pub fn cook_geometry_command(
@@ -203,7 +221,7 @@ pub(crate) fn cook_prepared_geometry(
         }
     };
 
-    let report = json!({
+    let mut report = json!({
         "schema": "bloom-geometry-cook-report-v1",
         "input": input.display().to_string(),
         "output": serde_json::Value::Null,
@@ -275,6 +293,9 @@ pub(crate) fn cook_prepared_geometry(
             "shader_branches": 0,
         }
     });
+    if let Some(displacement) = source.displacement {
+        report["displacement"] = displacement;
+    }
     Ok(CookedGeometry { bytes, report })
 }
 
@@ -322,12 +343,17 @@ fn compatibility_json(records: &[CompatibilityRecord]) -> serde_json::Value {
 
 fn parse_options(flags: &[String]) -> Result<CookOptions, String> {
     let mut options = CookOptions::default();
+    let mut height = HeightFlags::default();
     let mut index = 0;
     while index < flags.len() {
         let flag = &flags[index];
         let value = flags
             .get(index + 1)
             .ok_or_else(|| format!("{flag} requires a value"))?;
+        if height.take(flag, value)? {
+            index += 2;
+            continue;
+        }
         if flag == "--vertex-format" {
             options.vertex_encoding = match value.as_str() {
                 "float32" => VertexEncoding::Float32,
@@ -365,10 +391,122 @@ fn parse_options(flags: &[String]) -> Result<CookOptions, String> {
     if options.page_bytes == 0 {
         return Err("geometry page budget must be greater than zero".to_string());
     }
+    options.displace = height.finish()?;
     Ok(options)
 }
 
+/// The displacement flags, gathered before they are checked together.
+#[derive(Default)]
+struct HeightFlags {
+    edge_length: Option<f32>,
+    max_triangles: Option<u64>,
+    map: Option<PathBuf>,
+    scale: Option<f32>,
+    midpoint: Option<f32>,
+    wrap: Option<Wrap>,
+    tex_coord: Option<u32>,
+}
+
+impl HeightFlags {
+    fn take(&mut self, flag: &str, value: &str) -> Result<bool, String> {
+        let float = || {
+            value
+                .parse::<f32>()
+                .ok()
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| format!("{flag} requires a finite number, got {value:?}"))
+        };
+        match flag {
+            "--displace" => self.edge_length = Some(float()?),
+            "--displace-max-triangles" => {
+                self.max_triangles =
+                    Some(value.parse::<u64>().map_err(|_| {
+                        format!("{flag} requires an unsigned integer, got {value:?}")
+                    })?)
+            }
+            "--height-map" => self.map = Some(PathBuf::from(value)),
+            "--height-scale" => self.scale = Some(float()?),
+            "--height-midpoint" => self.midpoint = Some(float()?),
+            "--height-wrap" => self.wrap = Some(Wrap::parse(value)?),
+            "--height-uv" => {
+                self.tex_coord = Some(match value {
+                    "0" => 0,
+                    "1" => 1,
+                    _ => return Err(format!("{flag} must be 0 or 1, got {value:?}")),
+                })
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn finish(self) -> Result<Option<DisplaceOptions>, String> {
+        let Some(edge_length) = self.edge_length else {
+            if self.max_triangles.is_some()
+                || self.map.is_some()
+                || self.scale.is_some()
+                || self.midpoint.is_some()
+                || self.wrap.is_some()
+                || self.tex_coord.is_some()
+            {
+                return Err(
+                    "the height and displacement flags need --displace <edge length>".to_string(),
+                );
+            }
+            return Ok(None);
+        };
+        if edge_length <= 0.0 {
+            return Err(format!(
+                "--displace edge length must be greater than zero, got {edge_length}"
+            ));
+        }
+        let max_triangles = self
+            .max_triangles
+            .unwrap_or(crate::displace::DEFAULT_MAX_TRIANGLES);
+        if max_triangles == 0 {
+            return Err("--displace-max-triangles must be greater than zero".to_string());
+        }
+        let height_override = match self.map {
+            Some(path) => {
+                let source = HeightSource {
+                    image: HeightImage::File(path),
+                    wrap: [self.wrap.unwrap_or(Wrap::Repeat); 2],
+                    tex_coord: self.tex_coord.unwrap_or(0),
+                    scale: self.scale.ok_or(
+                        "--height-map needs --height-scale (mesh units for a height of 1)",
+                    )?,
+                    midpoint: self.midpoint.unwrap_or(0.5),
+                };
+                validate_height_params(&source, "--height-map")?;
+                Some(source)
+            }
+            None if self.scale.is_some()
+                || self.midpoint.is_some()
+                || self.wrap.is_some()
+                || self.tex_coord.is_some() =>
+            {
+                return Err(
+                    "--height-scale, --height-midpoint, --height-wrap and --height-uv \
+                            describe --height-map; a material's height carries its own"
+                        .to_string(),
+                );
+            }
+            None => None,
+        };
+        Ok(Some(DisplaceOptions {
+            edge_length,
+            max_triangles,
+            height_override,
+        }))
+    }
+}
+
+#[cfg(test)]
 fn load_geometry_source(path: &Path) -> Result<GeometrySource, String> {
+    load_geometry_source_with(path, false)
+}
+
+fn load_geometry_source_with(path: &Path, read_heights: bool) -> Result<GeometrySource, String> {
     let source_bytes = std::fs::read(path).map_err(|error| format!("read {path:?}: {error}"))?;
     let mut gltf = bloom_shared::models::parse_gltf_document(&source_bytes)
         .map_err(|error| format!("parse {}: {error}", path.display()))?;
@@ -392,6 +530,19 @@ fn load_geometry_source(path: &Path) -> Result<GeometrySource, String> {
     let mut eligible_triangles = 0u64;
     let mut sanitized_non_finite_tangent_vertices = 0u64;
     let source_meshes = gltf.meshes().len();
+    let mut material_heights = BTreeMap::new();
+    if read_heights {
+        for material in gltf.materials() {
+            let Some(index) = material.index() else {
+                continue;
+            };
+            if let Some(height) =
+                material_height_source(&gltf.document, &material, &buffers, path.parent())?
+            {
+                material_heights.insert(index as u32, height);
+            }
+        }
+    }
 
     for mesh in gltf.meshes() {
         for primitive in mesh.primitives() {
@@ -576,6 +727,8 @@ fn load_geometry_source(path: &Path) -> Result<GeometrySource, String> {
         source_primitives,
         eligible_triangles,
         sanitized_non_finite_tangent_vertices,
+        material_heights,
+        displacement: None,
     })
 }
 
