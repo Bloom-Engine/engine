@@ -1,14 +1,10 @@
-// `static mut` is intentional throughout this FFI surface — Perry calls
-// us from a single OS thread (the UIKit main run-loop), so the engine
-// singleton + view/window scratch state never race. The 2024 lint
-// flagging `&UI_VIEW`-style accesses is a real concern in
-// multi-threaded code, but inapplicable here. Suppress at the crate
-// root to avoid a dozen noise lines in every build. Mirrors
-// native/macos/src/lib.rs.
+// Perry owns the engine after UIKit sets up the window. With ios-game-loop
+// the game runs on a separate thread, so UIKit input must go through TOUCHES.
 #![allow(static_mut_refs)]
 
 use bloom_shared::gpu;
 use bloom_shared::engine::EngineState;
+use bloom_shared::input::apple_touches::{TouchPhase, TouchQueue};
 use bloom_shared::renderer::Renderer;
 use bloom_shared::string_header::str_from_header;
 
@@ -20,16 +16,14 @@ use objc2::{msg_send, sel};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, UiKitDisplayHandle, UiKitWindowHandle};
 
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 static mut ENGINE: OnceLock<EngineState> = OnceLock::new();
 static mut UI_WINDOW: Option<Retained<AnyObject>> = None;
 static mut UI_VIEW: Option<Retained<AnyObject>> = None;
-static mut TOUCH_MAP: [*const c_void; 10] = [std::ptr::null(); 10];
+static TOUCHES: LazyLock<TouchQueue> = LazyLock::new(TouchQueue::default);
 static mut BUNDLE_PATH: Option<String> = None;
 static mut SCREEN_SCALE: f64 = 1.0;
-/// Surface pixels per point: `SCREEN_SCALE` times the game's `setSurfaceScale` (1 unless set).
-static mut PIXEL_SCALE: f64 = 1.0;
 /// UIInterfaceOrientationMask for the root view controller.
 /// Default: all (0x1E). Set to landscape (0x18) from bloom_init_window when width > height.
 static mut ORIENTATION_MASK: u64 = 0x1E; // UIInterfaceOrientationMaskAll
@@ -184,128 +178,55 @@ unsafe extern "C" fn bloom_layer_class(_cls: *const c_void, _sel: Sel) -> *const
 }
 
 unsafe extern "C" fn bloom_touches_began(
-    _this: *mut c_void,
+    view: *const AnyObject,
     _sel: Sel,
     touches: *const AnyObject,
     _event: *const AnyObject,
 ) {
-    handle_touches(touches, TouchPhase::Began);
+    handle_touches(view, touches, TouchPhase::Began);
 }
 
 unsafe extern "C" fn bloom_touches_moved(
-    _this: *mut c_void,
+    view: *const AnyObject,
     _sel: Sel,
     touches: *const AnyObject,
     _event: *const AnyObject,
 ) {
-    handle_touches(touches, TouchPhase::Moved);
+    handle_touches(view, touches, TouchPhase::Moved);
 }
 
 unsafe extern "C" fn bloom_touches_ended(
-    _this: *mut c_void,
+    view: *const AnyObject,
     _sel: Sel,
     touches: *const AnyObject,
     _event: *const AnyObject,
 ) {
-    handle_touches(touches, TouchPhase::Ended);
+    handle_touches(view, touches, TouchPhase::Ended);
 }
 
 unsafe extern "C" fn bloom_touches_cancelled(
-    _this: *mut c_void,
+    view: *const AnyObject,
     _sel: Sel,
     touches: *const AnyObject,
     _event: *const AnyObject,
 ) {
-    handle_touches(touches, TouchPhase::Ended);
+    handle_touches(view, touches, TouchPhase::Cancelled);
 }
 
-enum TouchPhase {
-    Began,
-    Moved,
-    Ended,
+unsafe fn handle_touches(view: *const AnyObject, touches: *const AnyObject, phase: TouchPhase) {
+    TOUCHES.record_uikit(phase, touches, |touch| {
+        let loc: CGPoint = msg_send![touch, locationInView: view];
+        (loc.x, loc.y)
+    });
 }
 
-unsafe fn handle_touches(touches: *const AnyObject, phase: TouchPhase) {
-    if touches.is_null() {
+/// Pointer motion without a click (Mac Catalyst, iPad). Slot zero takes priority during a drag.
+unsafe extern "C" fn bloom_hover(view: *const AnyObject, _sel: Sel, recognizer: *const AnyObject) {
+    if recognizer.is_null() {
         return;
     }
-
-    let view_ptr: *const AnyObject = match UI_VIEW.as_ref() {
-        Some(v) => Retained::as_ptr(v),
-        None => std::ptr::null(),
-    };
-
-    let enumerator: Retained<AnyObject> = msg_send![&*touches, objectEnumerator];
-    loop {
-        let touch: *const AnyObject = msg_send![&*enumerator, nextObject];
-        if touch.is_null() {
-            break;
-        }
-
-        let touch_id = touch as *const c_void;
-        let loc: CGPoint = msg_send![&*touch, locationInView: view_ptr];
-
-        let index = match phase {
-            TouchPhase::Began => {
-                let mut slot = None;
-                for i in 0..10 {
-                    if TOUCH_MAP[i].is_null() {
-                        TOUCH_MAP[i] = touch_id;
-                        slot = Some(i);
-                        break;
-                    }
-                }
-                match slot {
-                    Some(i) => i,
-                    None => continue,
-                }
-            }
-            TouchPhase::Moved => match TOUCH_MAP.iter().position(|&p| p == touch_id) {
-                Some(i) => i,
-                None => continue,
-            },
-            TouchPhase::Ended => match TOUCH_MAP.iter().position(|&p| p == touch_id) {
-                Some(i) => {
-                    TOUCH_MAP[i] = std::ptr::null();
-                    i
-                }
-                None => continue,
-            },
-        };
-
-        if let Some(eng) = ENGINE.get_mut() {
-            let active = !matches!(phase, TouchPhase::Ended);
-            // Scale touch from points to pixels to match getScreenWidth/Height
-            let sx = loc.x * PIXEL_SCALE;
-            let sy = loc.y * PIXEL_SCALE;
-            eng.input.set_touch(index, sx, sy, active);
-
-            if index == 0 {
-                eng.input.set_mouse_position(sx, sy);
-                if active {
-                    eng.input.set_mouse_button_down(0);
-                } else {
-                    eng.input.set_mouse_button_up(0);
-                }
-            }
-        }
-    }
-}
-
-/// The pointer without a click (Mac Catalyst, an iPad with a trackpad or a mouse): a hover gesture on
-/// the view. A click and a drag come as touch 0 (`handle_touches`), which this leaves alone.
-unsafe extern "C" fn bloom_hover(_this: *mut c_void, _sel: Sel, recognizer: *const AnyObject) {
-    if recognizer.is_null() || !TOUCH_MAP[0].is_null() {
-        return;
-    }
-    let view_ptr: *const AnyObject = match UI_VIEW.as_ref() {
-        Some(v) => Retained::as_ptr(v),
-        None => return,
-    };
-    let loc: CGPoint = msg_send![&*recognizer, locationInView: view_ptr];
-    if let Some(eng) = ENGINE.get_mut() {
-        eng.input.set_mouse_position(loc.x * PIXEL_SCALE, loc.y * PIXEL_SCALE);
-    }
+    let loc: CGPoint = msg_send![&*recognizer, locationInView: view];
+    TOUCHES.hover(loc.x, loc.y, bloom_shared::display::display_scale());
 }
 
 fn register_metal_view_class() {
@@ -525,7 +446,7 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
 
     // Store scale for touch coordinate conversion (points → pixels)
     SCREEN_SCALE = scale;
-    PIXEL_SCALE = pixel_scale;
+    bloom_shared::display::set_display_scale(pixel_scale);
 
     // Create UIWindow — attached to scene if available, otherwise plain
     let window_cls = AnyClass::get(c"UIWindow").unwrap();
@@ -1004,15 +925,14 @@ pub extern "C" fn bloom_begin_drawing() {
             }
             let insets: UIEdgeInsets = msg_send![&*view_ptr, safeAreaInsets];
             // (opt-in, setSurfaceScale: a drawable smaller than the display, scaled up by the system)
-            PIXEL_SCALE = SCREEN_SCALE * bloom_shared::display::surface_scale();
-            bloom_shared::display::set_display_scale(PIXEL_SCALE);
+            let scale = SCREEN_SCALE * bloom_shared::display::surface_scale();
+            bloom_shared::display::set_display_scale(scale);
             bloom_shared::display::set_safe_area_insets(
-                insets.top * PIXEL_SCALE,
-                insets.right * PIXEL_SCALE,
-                insets.bottom * PIXEL_SCALE,
-                insets.left * PIXEL_SCALE,
+                insets.top * scale,
+                insets.right * scale,
+                insets.bottom * scale,
+                insets.left * scale,
             );
-            let scale = PIXEL_SCALE;
             let pw = (view_bounds.size.width * scale) as u32;
             let ph = (view_bounds.size.height * scale) as u32;
             let eng = engine();
@@ -1035,6 +955,7 @@ pub extern "C" fn bloom_begin_drawing() {
 #[no_mangle]
 pub extern "C" fn bloom_end_drawing() {
     engine().end_frame();
+    TOUCHES.drain(&mut engine().input, true);
     bloom_shared::app_services::app_state::frame_gate_leave();
 }
 
