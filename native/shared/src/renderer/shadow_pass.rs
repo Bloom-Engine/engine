@@ -60,6 +60,21 @@ pub(crate) struct ShadowDrawEntry {
     /// Casts into the local lights' shadow cubes (`local_light_shadows`);
     /// false keeps it in the sun's shadows only.
     pub(crate) local_cast: bool,
+    /// What submitted it, for debug logs (`BLOOM_SHADOW_FACELOG`).
+    pub(crate) origin: CasterOrigin,
+}
+
+/// Where a shadow caster came from: a handle a log can name it by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CasterOrigin {
+    /// A scene node, by its handle's bits.
+    Node(u64),
+    /// A segment of the immediate 3D batch, by its order this frame.
+    Immediate(u32),
+    /// Mesh `mesh` of the cached model `model` (`drawModel`, material commands).
+    Model { model: u64, mesh: u32 },
+    /// A figure's ray proxy, drawn into the lamps' cubes only.
+    Proxy { model: u64, mesh: u32 },
 }
 
 impl ShadowDrawEntry {
@@ -100,6 +115,10 @@ impl ShadowDrawEntry {
             gpu_base_vertex: draw.base_vertex,
             key: 0,
             local_cast: cmd.local_cast,
+            origin: CasterOrigin::Model {
+                model: cmd.cache_handle,
+                mesh: cmd.mesh_idx as u32,
+            },
         })
     }
 
@@ -505,7 +524,7 @@ impl Renderer {
             let lod_from = self.shadow_map.lod_from.min(crate::shadows::NUM_CASCADES);
             let lod_level = self.shadow_map.lod_level;
             let mut lod_pairs: Vec<(usize, usize)> = Vec::new();
-            for (i, (_handle, node)) in scene.nodes.iter().enumerate() {
+            for (i, (handle, node)) in scene.nodes.iter().enumerate() {
                 // gi_only proxies duplicate geometry that already casts through
                 // the material-command path below — including them would
                 // double-render every caster.
@@ -570,6 +589,7 @@ impl Renderer {
                     gpu_base_vertex: gpu_shared_draw.map_or(0, |draw| draw.1),
                     key: caster_id(0, i as u64, index_count as u64, &world_transform),
                     local_cast: node.local_cast_shadow,
+                    origin: CasterOrigin::Node(handle.to_bits()),
                 });
                 if lod_from < crate::shadows::NUM_CASCADES && cutout_idx < 0 {
                     if let Some((k, lvb, lib, lcount, llayout, lslice)) =
@@ -604,6 +624,7 @@ impl Renderer {
                                 gpu_base_vertex: lshared.map_or(0, |draw| draw.1),
                                 key: caster_id(0, i as u64, lcount as u64, &world_transform),
                                 local_cast: false,
+                                origin: CasterOrigin::Node(handle.to_bits()),
                             });
                             lod_pairs.push((base_idx, shadow_nodes.len() - 1));
                         }
@@ -650,6 +671,7 @@ impl Renderer {
                         gpu_base_vertex: 0,
                         key: 0,
                         local_cast: true,
+                        origin: CasterOrigin::Immediate(0),
                     });
                 } else {
                     let num_calls = self.draw_calls_3d.len();
@@ -690,6 +712,7 @@ impl Renderer {
                             gpu_base_vertex: 0,
                             key: 0,
                             local_cast: call.local_cast,
+                            origin: CasterOrigin::Immediate(ci as u32),
                         });
                     }
                 }
@@ -805,6 +828,10 @@ impl Renderer {
                                     &cmd.model,
                                 ),
                                 local_cast: cmd.local_cast,
+                                origin: CasterOrigin::Model {
+                                    model: cmd.cache_handle,
+                                    mesh: cmd.mesh_idx as u32,
+                                },
                             });
                         }
                     }
@@ -871,6 +898,10 @@ impl Renderer {
                             gpu_base_vertex: draw.base_vertex,
                             key: caster_id(2, cmd.mesh_handle, cmd.mesh_idx as u64, &cmd.model),
                             local_cast: cmd.local_cast,
+                            origin: CasterOrigin::Model {
+                                model: cmd.mesh_handle,
+                                mesh: cmd.mesh_idx as u32,
+                            },
                         });
                     }
                 }
@@ -1399,6 +1430,10 @@ impl Renderer {
                 )),
                 wind: self.lighting_uniforms.wind,
                 proxies: &proxies,
+                names: local_light_shadows::CasterNames {
+                    scene,
+                    models: &self.model_gpu_cache,
+                },
             };
             self.shadow_map
                 .local_lights
