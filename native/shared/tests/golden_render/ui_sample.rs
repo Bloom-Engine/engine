@@ -82,7 +82,7 @@ fn capture(e: &mut EngineState, scene: &str, w: u32, h: u32) {
         ],
     );
     let name = format!("ui_{scene}_{w}x{h}");
-    let mut baseline = None;
+    let mut baseline: Option<Vec<u8>> = None;
     for scale in [1., 0.5] {
         e.renderer.set_render_scale(scale);
         e.renderer.resize(w, h, lw, lh);
@@ -204,7 +204,11 @@ fn capture(e: &mut EngineState, scene: &str, w: u32, h: u32) {
         }
         assert_eq!((ow, oh), (w, h));
         if let Some(ref pixels) = baseline {
-            assert!(pixels == &rgba, "{name} changed with TAA scale");
+            assert!(
+                pixels == &rgba,
+                "{name} changed with TAA scale{}",
+                super::changed(pixels, &rgba)
+            );
         } else {
             let out = root().join("../../target/ui");
             files::create_dir_all(&out).unwrap();
