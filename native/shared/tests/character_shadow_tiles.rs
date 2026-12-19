@@ -388,16 +388,22 @@ fn cloth_edge_stray(eng: &mut EngineState) -> f32 {
         let path = std::path::Path::new(&directory).join("character-tiles-cloth.png");
         image::save_buffer(&path, &rgba, W, H, image::ColorType::Rgba8).unwrap();
     }
+    edge_stray(&rgba)
+}
+
+/// How far a shadow edge running down the picture strays from a straight line, in pixels (the worst
+/// row): each row's edge found from the lit side inward, between pixels, and a line fitted to them.
+fn edge_stray(rgba: &[u8]) -> f32 {
     // the edge's place in each row, from the lit side inward, between pixels
     let edges: Vec<(f32, f32)> = (80..H - 80)
         .map(|y| {
-            let lit = luma(&rgba, W - 4, y);
+            let lit = luma(rgba, W - 4, y);
             let half = 0.85 * lit;
             let x = (1..W - 4)
                 .rev()
-                .find(|&x| luma(&rgba, x, y) < half)
+                .find(|&x| luma(rgba, x, y) < half)
                 .unwrap_or_else(|| panic!("row {y}: no shadow"));
-            let (a, b) = (luma(&rgba, x, y), luma(&rgba, x + 1, y));
+            let (a, b) = (luma(rgba, x, y), luma(rgba, x + 1, y));
             (y as f32, x as f32 + (half - a) / (b - a))
         })
         .collect();
@@ -412,6 +418,57 @@ fn cloth_edge_stray(eng: &mut EngineState) -> f32 {
         .iter()
         .map(|e| (e.1 - mx - (e.0 - my) * num / den).abs())
         .fold(0.0, f32::max)
+}
+
+/// `cloth_edge_stray`'s picture with the slanted sheet static (scenery: a doorway's edge, a
+/// branch) and `distance` metres from the face, moved along the sun's direction so its shadow
+/// lands where the cloth's did. A static caster reaches the tile through the cascades' static
+/// depth, at their resolution (about 5 mm a texel near the camera), so its edge steps in blocks
+/// that size unless it is drawn into the tile itself. How far the edge strays from a line, px.
+fn static_edge_stray(eng: &mut EngineState, distance: f32) -> f32 {
+    const FACE: u64 = 0xC4A2_0005;
+    const SHEET: u64 = 0xC4A2_0009;
+    // (toward the sun: -0.9, 0.3, 0.6; along it until the sheet is `distance` out in z)
+    let s = (distance - 0.03) / 0.6;
+    let shift = [-0.9 * s, 0.3 * s, 0.6 * s];
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    push_box(
+        &mut vertices,
+        &mut indices,
+        [-0.2, 1.5, 0.03],
+        [0.0, 1.65, 0.032],
+    );
+    for v in vertices.iter_mut() {
+        if v.position[0] > -0.01 {
+            v.position[0] += (v.position[1] - 1.5) * 0.3;
+        }
+        for a in 0..3 {
+            v.position[a] += shift[a];
+        }
+        v.weights = [0.0; 4];
+    }
+    cache_boxes(eng, SHEET, vertices, indices);
+    eng.renderer.set_ssao_enabled(false);
+    for i in 0..8 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(77.0, 102.0, 153.0, 255.0);
+        r.begin_mode_3d(0.08, 1.57, 0.8, 0.08, 1.57, 0.0, 0.0, 1.0, 0.0, 8.0, 0.0);
+        r.set_directional_light(-0.9, 0.3, 0.6, 255.0, 245.0, 230.0, 3.0);
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.15);
+        r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
+        r.draw_model_cached_skinned(FACE, [0.0; 3], 1.0, [0.8, 0.7, 0.6, 1.0]);
+        r.draw_model_cached(SHEET, [0.0; 3], 1.0, [0.2, 0.2, 0.6, 1.0]);
+        r.screenshot_requested = i == 7;
+        eng.end_frame();
+    }
+    let (_, _, rgba) = eng.renderer.screenshot_data.take().expect("no screenshot");
+    if let Some(directory) = std::env::var_os("BLOOM_KEEP_CHARACTER_TILES") {
+        let path = std::path::Path::new(&directory)
+            .join(format!("character-tiles-static-{distance:.2}.png"));
+        image::save_buffer(&path, &rgba, W, H, image::ColorType::Rgba8).unwrap();
+    }
+    edge_stray(&rgba)
 }
 
 /// Where the cloth's shadow edge (`cloth_edge_stray`'s scene, already cached) crosses the height of
@@ -718,6 +775,16 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     assert!(
         stray < 2.2,
         "the cloth's shadow edge shows the tile's texels: {stray:.2} px off a line"
+    );
+
+    // Static scenery close to a face (a doorway's edge, a branch 30 cm off): its shadow's edge is a
+    // line too, not the cascades' 5 mm blocks.
+    let stray = static_edge_stray(&mut eng, 0.3);
+    eprintln!("static sheet 0.3 m off: the shadow's edge strays {stray:.2} px from a line");
+    // (Metal: 38.2 px seeded from the cascades alone, in blocks of their texels; 1.5 drawn into the tile)
+    assert!(
+        stray < 2.2,
+        "static scenery's shadow edge on a face shows the cascades' blocks: {stray:.2} px off a line"
     );
 
     // The tile follows the part in view: a moving camera must not make the shadow crawl.
