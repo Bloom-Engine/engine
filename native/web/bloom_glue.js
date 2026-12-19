@@ -727,7 +727,8 @@ function setupDomBridge() {
       if (e.code !== 'F12' && e.code !== 'F5') e.preventDefault();
     }
     if (typeof bloom.bloom_inject_char === 'function'
-        && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // (one character: one code point, which may be two UTF-16 units, an emoji)
+        && [...e.key].length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       bloom.bloom_inject_char(e.key.codePointAt(0));
     }
   });

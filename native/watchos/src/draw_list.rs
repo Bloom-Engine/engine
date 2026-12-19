@@ -106,7 +106,11 @@ impl DrawCmd {
 
     pub fn set_text(&mut self, s: &str) {
         let bytes = s.as_bytes();
-        let n = bytes.len().min(TEXT_CAP);
+        // (cut at a character's boundary: half a code point read as U+FFFD on the watch)
+        let mut n = bytes.len().min(TEXT_CAP);
+        while !s.is_char_boundary(n) {
+            n -= 1;
+        }
         self.text[..n].copy_from_slice(&bytes[..n]);
         self.text_len = n as u64;
     }

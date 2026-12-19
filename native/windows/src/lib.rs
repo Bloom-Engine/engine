@@ -381,6 +381,32 @@ mod win32 {
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
+            // Typed text (issue 145): a UTF-16 code unit a message, a character outside the
+            // Basic Multilingual Plane as two (its high surrogate kept until the low one comes).
+            WM_CHAR => {
+                static mut HIGH_SURROGATE: u16 = 0;
+                let unit = wparam.0 as u16;
+                let cp = if (0xD800..0xDC00).contains(&unit) {
+                    HIGH_SURROGATE = unit;
+                    None
+                } else if (0xDC00..0xE000).contains(&unit) {
+                    let high = HIGH_SURROGATE;
+                    HIGH_SURROGATE = 0;
+                    (high != 0)
+                        .then(|| 0x10000 + (((high as u32) - 0xD800) << 10) + ((unit as u32) - 0xDC00))
+                } else {
+                    HIGH_SURROGATE = 0;
+                    Some(unit as u32)
+                };
+                if let Some(cp) = cp {
+                    if cp >= 32 || cp == 8 || cp == 13 || cp == 9 {
+                        if let Some(eng) = ENGINE.get_mut() {
+                            eng.input.push_char(cp);
+                        }
+                    }
+                }
+                LRESULT(0)
+            }
             WM_KEYUP => {
                 let bloom_key = map_keycode(resolve_modifier_vk(wparam.0 as u32, lparam.0));
                 if bloom_key > 0 {
