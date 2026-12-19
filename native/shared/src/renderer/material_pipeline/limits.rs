@@ -179,9 +179,9 @@ mod tests {
                 assert_eq!(
                     counts.vertex,
                     Stage {
-                        textures: if impulse { 5 } else { 3 },
+                        textures: if impulse { 6 } else { 3 },
                         samplers: 1,
-                        uniforms: 6,
+                        uniforms: if impulse { 7 } else { 6 },
                         storage: 0
                     }
                 );

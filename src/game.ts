@@ -157,3 +157,8 @@ export type { UiStyle } from './ui/index';
 export { setTemporalUpscale, TemporalUpscale } from './core/temporal_upscale';
 // The scene-luminance meter (core/scene_luminance.ts).
 export { getSceneLuminance, getSceneLuminanceAge } from './core/scene_luminance';
+// Interactive foliage on the impulse field (core/impulse.ts).
+export {
+  setFoliageInteractor, setFoliageInteractorCount, getFoliageInteractorLimit,
+  setImpulseSpring, setImpulseMemorySeconds,
+} from './core/impulse';

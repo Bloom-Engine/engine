@@ -621,7 +621,7 @@ impl Renderer {
                     &self.device,
                     "planar_probe_per_view_bg_live",
                     entries,
-                    &self.impulse_field.views,
+                    &self.impulse_field.bindings,
                 ));
             }
             let probe_view_bg = self.planar_probe_view_bgs[i].as_ref().unwrap();

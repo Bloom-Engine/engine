@@ -330,7 +330,7 @@ pub struct MaterialSystem {
     // for split-screen / shadow cascades.
     pub per_view_buffer: gpu::Buffer,
     pub per_view_bg: ViewGroups,
-    impulse_views: [gpu::TextureView; 2],
+    impulse: super::impulse_field::ImpulseBindings,
     #[cfg(fold_scene_inputs)]
     impulse_frame: gpu::BindGroup,
     impulse_default_material: gpu::BindGroup,
@@ -593,7 +593,7 @@ impl MaterialSystem {
             usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let impulse_views = [default_white_view.clone(), default_white_view.clone()];
+        let impulse = super::impulse_field::ImpulseBindings::stand_in(device, &default_white_view);
         #[cfg(fold_scene_inputs)]
         let impulse_frame = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("impulse_frame"),
@@ -611,7 +611,7 @@ impl MaterialSystem {
             &per_view_buffer,
             white_view,
             white_samp,
-            &impulse_views,
+            &impulse,
         );
 
         // Default MaterialFactors UBO.
@@ -809,7 +809,7 @@ impl MaterialSystem {
             per_frame_bg,
             per_view_buffer,
             per_view_bg,
-            impulse_views,
+            impulse,
             #[cfg(fold_scene_inputs)]
             impulse_frame,
             impulse_default_material,

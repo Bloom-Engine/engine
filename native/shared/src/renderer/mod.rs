@@ -201,6 +201,7 @@ pub mod shader_library;
 pub mod graph;
 pub mod hot_reload;
 pub mod impulse_field;
+mod impulse_interactors;
 #[cfg(fold_scene_inputs)]
 mod material_system_wasm;
 pub mod planar_reflection;
@@ -12406,7 +12407,7 @@ impl Renderer {
             &self.device,
             "material_per_view_bg_live",
             entries,
-            &self.impulse_field.views,
+            &self.impulse_field.bindings,
         );
         self.material_per_view_bg_live = true;
     }

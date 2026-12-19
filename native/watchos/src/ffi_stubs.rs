@@ -227,6 +227,21 @@
 #[no_mangle] pub extern "C" fn bloom_set_impulse_decay_seconds(_p0: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_foliage_interactor(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64, _p7: f64, _p8: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_foliage_interactor_count(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_foliage_interactor_limit() -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_impulse_spring(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_impulse_memory_seconds(_p0: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_splat_impulse(_p0: f64, _p1: f64, _p2: f64, _p3: f64) {
 }
 #[no_mangle] pub extern "C" fn bloom_profiler_overlay_text() -> i64 {

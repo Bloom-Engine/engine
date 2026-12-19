@@ -443,19 +443,39 @@ fn linearize_depth(z_ndc: f32) -> f32 {
 @group(1) @binding(10) var impulse_tex: texture_2d<f32>;
 @group(1) @binding(11) var impulse_prev_tex: texture_2d<f32>;
 
+// Live bodies (setFoliageInteractor): capsules from a.xyz to b.xyz of radius a.w; b.w is
+// their trample rate. `previous` is last frame's list, for motion vectors.
+struct ImpulseInteractor {
+  a: vec4<f32>,
+  b: vec4<f32>,
+};
+struct ImpulseInteractors {
+  count:    vec4<u32>,  // x = current, y = previous
+  current:  array<ImpulseInteractor, 64>,
+  previous: array<ImpulseInteractor, 64>,
+};
+@group(1) @binding(17) var<uniform> impulse_interactors: ImpulseInteractors;
+// Per 8 x 8 field texels: bits of the current (xy) and previous (zw) bodies that reach it.
+@group(1) @binding(18) var impulse_interactor_tiles: texture_2d<u32>;
+
+// Lanes: r = splat field, g = trample memory, ba = bush spring displacement (x, z).
 // Check the window before clamping the half-texel footprint at its edge.
-fn impulse_sample(tex: texture_2d<f32>, rect: vec4<f32>, xz: vec2<f32>) -> f32 {
+fn impulse_sample4(tex: texture_2d<f32>, rect: vec4<f32>, xz: vec2<f32>) -> vec4<f32> {
   let uv = (xz - rect.xy) * rect.zw;
-  if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { return 0.0; }
+  if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { return vec4<f32>(0.0); }
   let dims = vec2<i32>(textureDimensions(tex, 0));
   let p = uv * vec2<f32>(dims) - 0.5;
   let i = vec2<i32>(floor(p));
   let a = max(i, vec2<i32>(0));
   let b = min(i + vec2<i32>(1), dims - vec2<i32>(1));
   let f = fract(p);
-  let lo = mix(textureLoad(tex, a, 0).r, textureLoad(tex, vec2<i32>(b.x, a.y), 0).r, f.x);
-  let hi = mix(textureLoad(tex, vec2<i32>(a.x, b.y), 0).r, textureLoad(tex, b, 0).r, f.x);
+  let lo = mix(textureLoad(tex, a, 0), textureLoad(tex, vec2<i32>(b.x, a.y), 0), f.x);
+  let hi = mix(textureLoad(tex, vec2<i32>(a.x, b.y), 0), textureLoad(tex, b, 0), f.x);
   return mix(lo, hi, f.y);
+}
+
+fn impulse_sample(tex: texture_2d<f32>, rect: vec4<f32>, xz: vec2<f32>) -> f32 {
+  return impulse_sample4(tex, rect, xz).r;
 }
 
 fn impulse_at(xz: vec2<f32>) -> f32 {
@@ -464,6 +484,78 @@ fn impulse_at(xz: vec2<f32>) -> f32 {
 
 fn impulse_prev_at(xz: vec2<f32>) -> f32 {
   return impulse_sample(impulse_prev_tex, view.impulse_prev_rect, xz);
+}
+
+// Trampled memory, 0..1, recovering over setImpulseMemorySeconds.
+fn impulse_memory_at(xz: vec2<f32>) -> f32 {
+  return impulse_sample4(impulse_tex, view.impulse_rect, xz).g;
+}
+
+fn impulse_memory_prev_at(xz: vec2<f32>) -> f32 {
+  return impulse_sample4(impulse_prev_tex, view.impulse_prev_rect, xz).g;
+}
+
+// The bush spring's displacement in world x and z, at most about 1.16 long (1 plus overshoot).
+fn impulse_spring_at(xz: vec2<f32>) -> vec2<f32> {
+  return impulse_sample4(impulse_tex, view.impulse_rect, xz).ba;
+}
+
+fn impulse_spring_prev_at(xz: vec2<f32>) -> vec2<f32> {
+  return impulse_sample4(impulse_prev_tex, view.impulse_prev_rect, xz).ba;
+}
+
+// Out of one capsule: along the direction away from its axis, by how far `p` is inside it.
+// Zero outside the radius and on the axis itself.
+fn interactor_push_one(p: vec3<f32>, body: ImpulseInteractor) -> vec3<f32> {
+  let ab = body.b.xyz - body.a.xyz;
+  let len2 = dot(ab, ab);
+  var t = 0.0;
+  if (len2 > 0.0) { t = clamp(dot(p - body.a.xyz, ab) / len2, 0.0, 1.0); }
+  let away = p - (body.a.xyz + t * ab);
+  let d = length(away);
+  let r = body.a.w;
+  if (d >= r || d < 1e-5) { return vec3<f32>(0.0); }
+  return away * ((r - d) / d);
+}
+
+// The bodies that may reach `xz`: the field's tile there, or all of them outside the window.
+fn interactor_tile_bits(xz: vec2<f32>) -> vec4<u32> {
+  let uv = (xz - view.impulse_rect.xy) * view.impulse_rect.zw;
+  if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { return vec4<u32>(0xffffffffu); }
+  let dims = vec2<i32>(textureDimensions(impulse_interactor_tiles, 0));
+  return textureLoad(impulse_interactor_tiles, min(vec2<i32>(uv * vec2<f32>(dims)), dims - vec2<i32>(1)), 0);
+}
+
+// The sum of the pushes out of this frame's bodies, in metres.
+fn interactor_push(world_pos: vec3<f32>) -> vec3<f32> {
+  let bits = interactor_tile_bits(world_pos.xz);
+  let count = min(impulse_interactors.count.x, 64u);
+  var push = vec3<f32>(0.0);
+  for (var word = 0u; word < 2u; word++) {
+    var b = bits[word];
+    while (b != 0u) {
+      let i = word * 32u + firstTrailingBit(b);
+      b &= b - 1u;
+      if (i < count) { push += interactor_push_one(world_pos, impulse_interactors.current[i]); }
+    }
+  }
+  return push;
+}
+
+// The same for last frame's bodies, at last frame's position: for motion vectors.
+fn interactor_prev_push(prev_world_pos: vec3<f32>) -> vec3<f32> {
+  let bits = interactor_tile_bits(prev_world_pos.xz);
+  let count = min(impulse_interactors.count.y, 64u);
+  var push = vec3<f32>(0.0);
+  for (var word = 0u; word < 2u; word++) {
+    var b = bits[word + 2u];
+    while (b != 0u) {
+      let i = word * 32u + firstTrailingBit(b);
+      b &= b - 1u;
+      if (i < count) { push += interactor_push_one(prev_world_pos, impulse_interactors.previous[i]); }
+    }
+  }
+  return push;
 }
 
 fn impulse_push(xz: vec2<f32>) -> vec2<f32> {

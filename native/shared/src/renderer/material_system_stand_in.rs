@@ -13,7 +13,7 @@ pub(super) fn stand_in_view_group(
     buffer: &gpu::Buffer,
     white_view: &gpu::TextureView,
     white_samp: &gpu::Sampler,
-    impulse_views: &[gpu::TextureView; 2],
+    impulse: &crate::renderer::impulse_field::ImpulseBindings,
 ) -> super::ViewGroups {
     let cmp_sampler = device.create_sampler(&gpu::SamplerDescriptor {
         label: Some("material_default_cmp_samp"),
@@ -107,12 +107,7 @@ pub(super) fn stand_in_view_group(
         &stub_depth_array_view,
         &local_shadow_stub,
     );
-    let group = layouts.view_groups(
-        device,
-        "material_per_view_bg",
-        per_view_entries,
-        impulse_views,
-    );
+    let group = layouts.view_groups(device, "material_per_view_bg", per_view_entries, impulse);
     // The stub depth texture, its views and cmp_sampler stay alive for as
     // long as the bind group does (wgpu holds its own references), so the
     // handles are simply dropped here. They used to be `mem::forget`-ed:
@@ -141,7 +136,7 @@ impl MaterialSystem {
             buffer,
             &self._default_white_view,
             &self._default_sampler,
-            &self.impulse_views,
+            &self.impulse,
         )
     }
 

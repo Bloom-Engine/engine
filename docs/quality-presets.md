@@ -106,6 +106,16 @@ How the table is used:
   is set with the rest, and the page pool and its other allocations when the game calls
   `enableVirtualGeometry()` without a size. See the table below.
 
+### Interactive foliage per class
+
+| Class | Foliage interactors | Default impulse field |
+|---|---:|---|
+| desktop, high | 64 | 256 texels over 128 m |
+| mid | 32 | 256 texels over 128 m |
+| low | 16 | 128 texels over 128 m |
+
+A game can still choose any field with `setImpulseField`. See `docs/impulse-field.md`.
+
 ### Virtual geometry per class
 
 | Class | Page pool | Error threshold | Cluster records | Selected clusters | Instances | Upload a frame | Page reads | Fixed memory |
