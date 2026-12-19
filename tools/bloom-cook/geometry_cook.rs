@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub(crate) const GEOMETRY_RECIPE_VERSION: u32 = 6;
+pub(crate) const GEOMETRY_RECIPE_VERSION: u32 = 7;
 
 #[derive(Clone, Debug, PartialEq)]
 struct CookOptions {
@@ -710,6 +710,7 @@ fn load_geometry_source_with(path: &Path, read_heights: bool) -> Result<Geometry
                 material_index,
                 double_sided: material.double_sided(),
                 alpha_masked: material.alpha_mode() == gltf::material::AlphaMode::Mask,
+                flat_lit: !has_normals,
                 vertices,
                 indices,
             });
@@ -795,7 +796,10 @@ fn collect_attribute<T>(
 
 /// A mesh without normals as the runtime loader draws it: each triangle with its own three vertices
 /// and its own normal, and no tangents.
-fn light_flat(vertices: &[StaticVertex], indices: &[u32]) -> (Vec<StaticVertex>, Vec<u32>) {
+pub(crate) fn light_flat(
+    vertices: &[StaticVertex],
+    indices: &[u32],
+) -> (Vec<StaticVertex>, Vec<u32>) {
     let positions: Vec<[f32; 3]> = vertices.iter().map(|vertex| vertex.position).collect();
     let (corners, normals) = bloom_shared::models::flat_corners(&positions, indices);
     let vertices: Vec<StaticVertex> = corners
@@ -1088,6 +1092,77 @@ mod tests {
         }
         assert_eq!(cooked.vertices[0].normal, [0.0, 0.0, 1.0]);
         assert_eq!(cooked.vertices[3].normal, [1.0, 0.0, 0.0]);
+    }
+
+    /// Issue #847: the 10M stress tile, scaled down (48 x 48 quads of relief), without normals. Its
+    /// cooked hierarchy keeps a root level of one page; on recipe v5 and v6 every leaf was a root.
+    #[test]
+    fn a_mesh_without_normals_cooks_a_small_root_level() {
+        let directory =
+            std::env::temp_dir().join(format!("bloom-cook-flat-roots-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let quads = 48u32;
+        let mut binary: Vec<u8> = Vec::new();
+        for z in 0..=quads {
+            for x in 0..=quads {
+                let (u, v) = (x as f32 / quads as f32, z as f32 / quads as f32);
+                let tau = std::f32::consts::TAU;
+                let height = 0.6 * (4.0 * tau * u).sin() * (4.0 * tau * v).cos()
+                    + 0.2 * (16.0 * tau * u + 1.3).sin() * (16.0 * tau * v).cos();
+                for value in [10.0 * u, height, 10.0 * v] {
+                    binary.extend(value.to_le_bytes());
+                }
+            }
+        }
+        let position_bytes = binary.len();
+        let row = quads + 1;
+        for z in 0..quads {
+            for x in 0..quads {
+                let a = z * row + x;
+                let (b, c) = (a + 1, a + row);
+                for index in [a, c, b, b, c, c + 1] {
+                    binary.extend(index.to_le_bytes());
+                }
+            }
+        }
+        std::fs::write(directory.join("tile.bin"), &binary).unwrap();
+        let document = json!({
+            "asset": { "version": "2.0" },
+            "buffers": [{ "uri": "tile.bin", "byteLength": binary.len() }],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": position_bytes },
+                { "buffer": 0, "byteOffset": position_bytes,
+                  "byteLength": binary.len() - position_bytes }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": row * row, "type": "VEC3",
+                  "min": [0, -1, 0], "max": [10, 1, 10] },
+                { "bufferView": 1, "componentType": 5125, "count": quads * quads * 6,
+                  "type": "SCALAR" }
+            ],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1 }]}],
+            "nodes": [{ "mesh": 0 }],
+            "scenes": [{ "nodes": [0] }],
+            "scene": 0
+        })
+        .to_string();
+        let path = directory.join("tile.gltf");
+        std::fs::write(&path, &document).unwrap();
+        let flags = ["--hierarchy-levels".to_string(), "8".to_string()];
+        let cooked = prepare_geometry(&path, &flags).and_then(|prepared| {
+            assert!(prepared.source.primitives[0].flat_lit);
+            cook_prepared_geometry(&path, prepared)
+        });
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        let hierarchy = &cooked.unwrap().report["cooked"]["hierarchy"];
+        let number = |key: &str| hierarchy[key].as_u64().unwrap();
+        assert_eq!(number("leaf_triangles"), u64::from(quads * quads * 2));
+        assert_eq!(number("root_pages"), 1, "{hierarchy}");
+        assert!(
+            number("root_triangles") * 16 <= number("leaf_triangles"),
+            "{hierarchy}"
+        );
     }
 
     #[test]

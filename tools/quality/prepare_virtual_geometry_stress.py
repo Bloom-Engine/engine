@@ -31,6 +31,36 @@ def _float32(value: float) -> float:
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
+def _smooth_normals(
+    positions: list[tuple[float, float, float]],
+    triangles: list[tuple[int, int, int]],
+) -> list[tuple[float, float, float]]:
+    sums = [[0.0, 0.0, 0.0] for _ in positions]
+    for triangle in triangles:
+        a, b, c = (positions[index] for index in triangle)
+        u = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        v = (c[0] - a[0], c[1] - a[1], c[2] - a[2])
+        face = (
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        )
+        for index in triangle:
+            total = sums[index]
+            total[0] += face[0]
+            total[1] += face[1]
+            total[2] += face[2]
+    normals = []
+    for total in sums:
+        length = math.sqrt(total[0] ** 2 + total[1] ** 2 + total[2] ** 2)
+        normals.append(
+            (total[0] / length, total[1] / length, total[2] / length)
+            if length > 1e-20
+            else (0.0, 1.0, 0.0)
+        )
+    return normals
+
+
 def build_stress_scene(
     output: Path,
     mesh_count: int = 100,
@@ -58,9 +88,11 @@ def build_stress_scene(
     index_count = triangles_per_mesh * 3
     position_bytes = vertex_count * 12
     index_bytes = index_count * 4
+    normal_bytes = vertex_count * 12
 
     minimum_height = math.inf
     maximum_height = -math.inf
+    positions: list[tuple[float, float, float]] = []
     with temporary_binary.open("wb") as binary:
         for z in range(quads_z + 1):
             position_z = tile_size * z / quads_z
@@ -84,6 +116,10 @@ def build_stress_scene(
                 minimum_height = min(minimum_height, height)
                 maximum_height = max(maximum_height, height)
                 binary.write(struct.pack("<3f", position_x, height, position_z))
+                positions.append(
+                    (_float32(position_x), _float32(height), _float32(position_z))
+                )
+        triangles: list[tuple[int, int, int]] = []
         for z in range(quads_z):
             row = quads_x + 1
             for x in range(quads_x):
@@ -92,7 +128,15 @@ def build_stress_scene(
                 c = a + row
                 d = c + 1
                 binary.write(struct.pack("<6I", a, c, b, b, c, d))
-    if temporary_binary.stat().st_size != position_bytes + index_bytes:
+                triangles.extend(((a, c, b), (b, c, d)))
+        # Smooth normals, area-weighted over the triangles at each vertex
+        # (source v3). Until geometry recipe v5 the cooker made these itself
+        # for a mesh without normals; since then such a mesh is lit flat, a
+        # different and much heavier workload (three vertices a triangle),
+        # so the stress source now carries the normals it was qualified with.
+        for normal in _smooth_normals(positions, triangles):
+            binary.write(struct.pack("<3f", *normal))
+    if temporary_binary.stat().st_size != position_bytes + index_bytes + normal_bytes:
         raise RuntimeError("generated stress binary has an unexpected size")
 
     columns = max(1, int(mesh_count**0.5))
@@ -105,7 +149,7 @@ def build_stress_scene(
                 "name": f"stress-tile-{mesh_index:03d}",
                 "primitives": [
                     {
-                        "attributes": {"POSITION": 0},
+                        "attributes": {"POSITION": 0, "NORMAL": 2},
                         "indices": 1,
                         "mode": 4,
                     }
@@ -124,15 +168,25 @@ def build_stress_scene(
         )
 
     document = {
-        "asset": {"generator": "Bloom virtual geometry stress v1", "version": "2.0"},
+        "asset": {"generator": "Bloom virtual geometry stress v3", "version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": list(range(mesh_count))}],
         "nodes": nodes,
         "meshes": meshes,
-        "buffers": [{"uri": binary_path.name, "byteLength": position_bytes + index_bytes}],
+        "buffers": [
+            {
+                "uri": binary_path.name,
+                "byteLength": position_bytes + index_bytes + normal_bytes,
+            }
+        ],
         "bufferViews": [
             {"buffer": 0, "byteOffset": 0, "byteLength": position_bytes},
             {"buffer": 0, "byteOffset": position_bytes, "byteLength": index_bytes},
+            {
+                "buffer": 0,
+                "byteOffset": position_bytes + index_bytes,
+                "byteLength": normal_bytes,
+            },
         ],
         "accessors": [
             {
@@ -151,6 +205,12 @@ def build_stress_scene(
                 "min": [0],
                 "max": [vertex_count - 1],
             },
+            {
+                "bufferView": 2,
+                "componentType": 5126,
+                "count": vertex_count,
+                "type": "VEC3",
+            },
         ],
     }
     temporary_gltf.write_text(
@@ -161,7 +221,7 @@ def build_stress_scene(
     os.replace(temporary_gltf, output)
 
     return {
-        "schema": "bloom-virtual-geometry-stress-source-v2",
+        "schema": "bloom-virtual-geometry-stress-source-v3",
         "gltf": str(output),
         "binary": str(binary_path),
         "mesh_count": mesh_count,

@@ -394,8 +394,9 @@ order, exactly as the first milestone did. `--hierarchy-levels` is explicit
 opt-in and uses meshoptimizer's deterministic locality-aware leaf builder
 before constructing coarse levels. Bounds include object-space AABB/sphere and
 a conservative face-normal cone. Double-sided material clusters explicitly
-disable backface-cone rejection. Missing normals are regenerated
-deterministically with area-weighted triangle normals. Opaque and alpha-masked
+disable backface-cone rejection. A primitive without normals is cooked as the
+loader draws it (geometry recipe v5): flat, each triangle with its own three
+vertices and its own face normal, and no tangents. Opaque and alpha-masked
 triangles are cooked into static clusters. Runtime ownership currently retains
 alpha-masked primitives on the ordinary renderer because virtual visibility
 does not yet own their exact texture, sampler, and cutoff test.
@@ -457,6 +458,17 @@ stall: its children become roots instead. Locked seams leave the simplifier
 little to collapse on a mesh of many UV islands, and the near-copies it then
 produced cost payload and traversal depth for nothing (the same house: five
 levels of 19,800 down to 16,800 triangles, all with one error).
+
+A flat-lit primitive shares no vertices between its triangles, so to the
+simplifier every vertex is a seam of several wedges and nothing collapses: on
+recipes v5 and v6 every leaf of such a mesh stayed a root, and the 10M stress
+cook kept 15,362 root pages (issue #847). Since recipe v7 a flat-lit group is
+simplified on its welded surface (normals and tangents set aside; texture
+coordinates and colours still separate vertices), and the result is lit flat
+again, triangle by triangle, as the loader lights the source. At the default
+64-vertex limit its clusters hold 21 triangles where smooth ones hold up to
+124, so its partitions take 24 child groups instead of 8; with 8, the patches
+are so small that their locked borders stall the next level.
 
 Collapsing across seams (meshoptimizer's `Permissive`) would take that house
 from a floor of about 21,000 triangles to under 700, but a triangle that

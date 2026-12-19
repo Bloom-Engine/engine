@@ -23,6 +23,15 @@ class VirtualGeometryStressSourceTests(unittest.TestCase):
             self.assertTrue(
                 all(mesh["primitives"][0]["indices"] == 1 for mesh in document["meshes"])
             )
+            # Smooth normals: a mesh without them is lit (and cooked) flat.
+            self.assertTrue(
+                all(
+                    mesh["primitives"][0]["attributes"].get("NORMAL") == 2
+                    for mesh in document["meshes"]
+                )
+            )
+            binary = (root / "first" / "stress.bin").read_bytes()
+            self.assertEqual(len(binary), 12 * 12 + 12 * 3 * 4 + 12 * 12)
 
     def test_rejects_invalid_contract(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
