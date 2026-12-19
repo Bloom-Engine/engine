@@ -155,3 +155,5 @@ export {
 export type { UiStyle } from './ui/index';
 // The temporal path (core/temporal_upscale.ts).
 export { setTemporalUpscale, TemporalUpscale } from './core/temporal_upscale';
+// The scene-luminance meter (core/scene_luminance.ts).
+export { getSceneLuminance, getSceneLuminanceAge } from './core/scene_luminance';

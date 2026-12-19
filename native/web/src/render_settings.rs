@@ -823,6 +823,22 @@ pub fn bloom_set_auto_exposure_rate(rate: f64) -> f64 {
     1.0
 }
 
+#[wasm_bindgen]
+pub fn bloom_get_scene_luminance(percentile: f64) -> f64 {
+    engine()
+        .renderer
+        .scene_luminance(percentile)
+        .unwrap_or(-1.0)
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_scene_luminance_age() -> f64 {
+    engine()
+        .renderer
+        .scene_luminance_age()
+        .map_or(-1.0, |age| age as f64)
+}
+
 // Render quality toggles (individual + preset) — ticket 011.
 // These mirror native's settings surface so browser games never discover
 // missing controls only after deployment.
