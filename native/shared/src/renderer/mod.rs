@@ -91,6 +91,7 @@ mod lighting;
 mod lighting_upload;
 pub(crate) mod local_light_shadows;
 pub mod low_tier;
+mod luminance_meter;
 mod material_api;
 pub mod material_indirection;
 pub(crate) mod material_instancing;
@@ -818,6 +819,8 @@ pub struct Renderer {
     /// Hi-Z occlusion culling (coarse max-depth grid + async readback);
     /// scene.prepare tests node AABBs against last frame's grid.
     pub occlusion: OcclusionCuller,
+    /// #819: the scene-luminance meter the game reads (`scene_luminance`).
+    luminance_meter: luminance_meter::LuminanceMeter,
     hiz_downsample_bg_cache: Vec<Option<gpu::BindGroup>>,
     /// Bilateral blur pass applied to the raw GTAO output. Reads
     /// ssao_rt, writes ssao_blur_rt (same half-res R8Unorm format).
@@ -7987,6 +7990,7 @@ impl Renderer {
             hiz_downsample_uniform_buffers,
             hiz_linearize_bg_cache: None,
             occlusion,
+            luminance_meter: Default::default(),
             hiz_downsample_bg_cache: vec![None; (HIZ_MIP_COUNT - 1) as usize],
             ssao_blur_rt_texture,
             ssao_blur_rt_view,
@@ -12981,6 +12985,7 @@ impl Renderer {
                 c.r.record_postfx_tail(c.encoder, c.profiler);
             });
             bind_pass!("auto_exposure", |c: &mut FrameCtx2| {
+                c.r.record_luminance_meter(c.encoder);
                 if c.r.dbg_skip("auto_exposure") {
                     return;
                 }
@@ -13110,6 +13115,7 @@ impl Renderer {
         // Map the occlusion-grid readback recorded this frame (no-op if
         // none was recorded).
         self.occlusion.after_submit();
+        self.luminance_meter.after_submit();
         self.shadow_map.virtual_map.after_submit_gpu_receiver();
         #[cfg(feature = "models3d")]
         if let Some(virtual_geometry) = self.virtual_geometry.as_mut() {

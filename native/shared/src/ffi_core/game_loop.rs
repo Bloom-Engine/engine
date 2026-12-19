@@ -759,6 +759,30 @@ macro_rules! __bloom_ffi_game_loop {
             })
         }
 
+        // bloom_get_scene_luminance: the scene's luminance before exposure at a percentile
+        // (0..100), in the engine's linear HDR units, a frame or two old; -1 until a reading has
+        // come back. The first call starts the meter; it stops 120 frames after the last.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_scene_luminance(percentile: f64) -> f64 {
+            $crate::ffi::guard("bloom_get_scene_luminance", move || {
+                engine()
+                    .renderer
+                    .scene_luminance(percentile)
+                    .unwrap_or(-1.0)
+            })
+        }
+
+        // bloom_get_scene_luminance_age: how many frames old that reading is; -1 none.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_scene_luminance_age() -> f64 {
+            $crate::ffi::guard("bloom_get_scene_luminance_age", move || {
+                engine()
+                    .renderer
+                    .scene_luminance_age()
+                    .map_or(-1.0, |age| age as f64)
+            })
+        }
+
         // bloom_profiler_frame_history  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_profiler_frame_history() -> *const u8 {
