@@ -15,6 +15,7 @@
     "examples/quality-stress",
     "examples/quality-transparency",
     "examples/renderer-test",
+    "examples/runtime-ui",
     "examples/space-blaster",
     "examples/sponza",
     "examples/test-gltf-watch",
