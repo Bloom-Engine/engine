@@ -288,6 +288,224 @@ pub fn physical_memory_bytes() -> Option<u64> {
     None
 }
 
+/// What a class sets. `None`: left as the engine has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClassSettings {
+    /// The most output (swapchain) pixels, in millions: the output scale is chosen so the
+    /// surface has at most this many, and never below `MIN_OUTPUT_SCALE`.
+    pub output_megapixels: f32,
+    /// The quality preset the class starts with (0 Off .. 4 Ultra, see `quality_preset.rs`).
+    pub preset: u32,
+    pub shadows: Option<bool>,
+    pub shadow_map_size: Option<u32>,
+    pub shadow_distance: Option<f32>,
+    pub shadow_stagger: Option<bool>,
+    pub max_texture_size: Option<u32>,
+    pub skin_lod_bias: Option<f32>,
+    /// Chromatic aberration, motion blur and film grain off (they cost a low GPU most at the
+    /// full output resolution: 6.5 ms for the aberration alone on an Adreno 618).
+    pub lens_effects_off: bool,
+    /// The frame rate the class aims at (the run-time governor's target).
+    pub target_hz: f32,
+}
+
+/// The output scale is never chosen below this: a 4K TV of the low class gets 1080p, not less.
+pub const MIN_OUTPUT_SCALE: f32 = 0.5;
+
+/// The settings of `class` on a device with `memory_bytes` of memory. `None` for desktop:
+/// the class changes nothing there.
+pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<ClassSettings> {
+    let gib = memory_bytes.map(|b| b as f64 / (1u64 << 30) as f64);
+    let small_memory = gib.is_some_and(|g| g < 4.5);
+    match class {
+        DeviceClass::Desktop => None,
+        DeviceClass::MobileLow => Some(ClassSettings {
+            output_megapixels: 1.2,
+            preset: 1,
+            shadows: Some(true),
+            shadow_map_size: Some(1024),
+            shadow_distance: Some(40.0),
+            shadow_stagger: Some(true),
+            max_texture_size: Some(if small_memory { 1024 } else { 2048 }),
+            skin_lod_bias: Some(0.7),
+            lens_effects_off: true,
+            target_hz: 30.0,
+        }),
+        DeviceClass::MobileMid => Some(ClassSettings {
+            output_megapixels: 2.1,
+            preset: 2,
+            shadows: None,
+            shadow_map_size: Some(2048),
+            shadow_distance: None,
+            shadow_stagger: None,
+            max_texture_size: Some(2048),
+            skin_lod_bias: None,
+            lens_effects_off: false,
+            target_hz: 60.0,
+        }),
+        DeviceClass::MobileHigh => Some(ClassSettings {
+            output_megapixels: 3.7,
+            preset: 3,
+            shadows: None,
+            shadow_map_size: Some(2048),
+            shadow_distance: None,
+            shadow_stagger: None,
+            max_texture_size: Some(if small_memory { 2048 } else { 4096 }),
+            skin_lod_bias: None,
+            lens_effects_off: false,
+            target_hz: 60.0,
+        }),
+    }
+}
+
+/// The output scale that keeps a `width` x `height` surface within `megapixels`.
+pub fn output_scale_for(width: u32, height: u32, megapixels: f32) -> f32 {
+    let pixels = width as f64 * height as f64;
+    if pixels <= 0.0 {
+        return 1.0;
+    }
+    let scale = (megapixels as f64 * 1.0e6 / pixels).sqrt() as f32;
+    // two decimals, so the log line says what was set
+    ((scale * 100.0).floor() / 100.0).clamp(MIN_OUTPUT_SCALE, 1.0)
+}
+
+/// The renderer settings a class makes after the renderer is built. Implemented by the
+/// renderer; a test implements it to see what was set.
+pub trait QualitySink {
+    /// The surface's size in physical pixels.
+    fn surface_size(&self) -> (u32, u32);
+    fn set_output_scale(&mut self, scale: f32);
+    fn apply_quality_preset(&mut self, preset: u32);
+    fn set_shadows_enabled(&mut self, on: bool);
+    fn set_shadow_distance(&mut self, metres: f32);
+    fn set_shadow_cascade_stagger(&mut self, on: bool);
+    fn set_skin_lod_bias(&mut self, bias: f32);
+    fn set_chromatic_aberration(&mut self, strength: f32);
+    fn set_motion_blur_enabled(&mut self, on: bool);
+    fn set_film_grain(&mut self, strength: f32);
+}
+
+/// The settings needed before the renderer is built (the shadow maps' size, and the texture
+/// cap for the textures loaded from the start), each unless the game set it. Returns what it
+/// set, for the log line.
+pub fn apply_before_renderer(settings: &ClassSettings, pins: &crate::quality_pins::Pins) -> String {
+    use crate::quality_pins::Knob;
+    let mut said = Vec::new();
+    if let Some(size) = settings.shadow_map_size {
+        if !pins.is_pinned(Knob::ShadowMapSize) && crate::shadows::store_cascade_map_size(size) {
+            said.push(format!("shadow-map-size {size}"));
+        }
+    }
+    if let Some(px) = settings.max_texture_size {
+        #[cfg(feature = "models3d")]
+        if !pins.is_pinned(Knob::MaxTextureSize) {
+            crate::models::set_max_model_texture_size(px);
+            said.push(format!("max-texture-size {px}"));
+        }
+        #[cfg(not(feature = "models3d"))]
+        let _ = px;
+    }
+    said.join(" ")
+}
+
+/// The settings made on the renderer, each unless the game set that knob. Returns what it set.
+pub fn apply_to(
+    settings: &ClassSettings,
+    pins: &crate::quality_pins::Pins,
+    sink: &mut impl QualitySink,
+) -> String {
+    use crate::quality_pins::Knob;
+    let mut said = Vec::new();
+    if !pins.is_pinned(Knob::QualityPreset) {
+        sink.apply_quality_preset(settings.preset);
+        said.push(format!("preset {}", settings.preset));
+    }
+    if !pins.is_pinned(Knob::OutputScale) {
+        let (w, h) = sink.surface_size();
+        let scale = output_scale_for(w, h, settings.output_megapixels);
+        sink.set_output_scale(scale);
+        said.push(format!(
+            "output-scale {scale:.2} ({w}x{h}, at most {} MP)",
+            settings.output_megapixels
+        ));
+    }
+    if let Some(on) = settings.shadows {
+        if !pins.is_pinned(Knob::Shadows) {
+            sink.set_shadows_enabled(on);
+            said.push(format!("shadows {}", if on { "on" } else { "off" }));
+        }
+    }
+    if let Some(metres) = settings.shadow_distance {
+        if !pins.is_pinned(Knob::ShadowDistance) {
+            sink.set_shadow_distance(metres);
+            said.push(format!("shadow-distance {metres}"));
+        }
+    }
+    if let Some(on) = settings.shadow_stagger {
+        if !pins.is_pinned(Knob::ShadowStagger) {
+            sink.set_shadow_cascade_stagger(on);
+            said.push(format!("shadow-stagger {}", if on { "on" } else { "off" }));
+        }
+    }
+    if let Some(bias) = settings.skin_lod_bias {
+        if !pins.is_pinned(Knob::SkinLodBias) {
+            sink.set_skin_lod_bias(bias);
+            said.push(format!("skin-lod-bias {bias}"));
+        }
+    }
+    if settings.lens_effects_off {
+        if !pins.is_pinned(Knob::ChromaticAberration) {
+            sink.set_chromatic_aberration(0.0);
+            said.push("chromatic-aberration off".to_owned());
+        }
+        if !pins.is_pinned(Knob::MotionBlur) {
+            sink.set_motion_blur_enabled(false);
+            said.push("motion-blur off".to_owned());
+        }
+        if !pins.is_pinned(Knob::FilmGrain) {
+            sink.set_film_grain(0.0);
+            said.push("film-grain off".to_owned());
+        }
+    }
+    said.join(" ")
+}
+
+/// Whether this process's class sets anything (a mobile class, decided).
+pub fn decided_settings() -> Option<ClassSettings> {
+    let decision = DECIDED.get()?;
+    class_settings(decision.class, decision.facts.memory_bytes)
+}
+
+/// Called by `Renderer::new` (a renderer with a window; headless ones never are) before it
+/// builds anything.
+pub fn renderer_starting() {
+    if let Some(settings) = decided_settings() {
+        let said = apply_before_renderer(&settings, crate::quality_pins::pins());
+        if quality_log_enabled() && !said.is_empty() {
+            crate::ffi::log_error(&format!(
+                "bloom quality: class {} sets {said}",
+                device_class().label()
+            ));
+        }
+    }
+}
+
+/// Called by `Renderer::new` once the renderer is built.
+pub fn renderer_built(sink: &mut impl QualitySink) {
+    if let Some(settings) = decided_settings() {
+        let pins = crate::quality_pins::pins();
+        let said = apply_to(&settings, pins, sink);
+        if quality_log_enabled() {
+            crate::ffi::log_error(&format!(
+                "bloom quality: class {} sets {said} target {} fps; pinned by the game: [{}]",
+                device_class().label(),
+                settings.target_hz,
+                pins.labels()
+            ));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,5 +662,130 @@ mod tests {
         )) {
             assert!(physical_memory_bytes().is_some_and(|b| b > (256 << 20)));
         }
+    }
+
+    #[derive(Default, Debug)]
+    struct Seen {
+        size: (u32, u32),
+        calls: Vec<String>,
+    }
+
+    impl QualitySink for Seen {
+        fn surface_size(&self) -> (u32, u32) {
+            self.size
+        }
+        fn set_output_scale(&mut self, scale: f32) {
+            self.calls.push(format!("output {scale}"));
+        }
+        fn apply_quality_preset(&mut self, preset: u32) {
+            self.calls.push(format!("preset {preset}"));
+        }
+        fn set_shadows_enabled(&mut self, on: bool) {
+            self.calls.push(format!("shadows {on}"));
+        }
+        fn set_shadow_distance(&mut self, metres: f32) {
+            self.calls.push(format!("distance {metres}"));
+        }
+        fn set_shadow_cascade_stagger(&mut self, on: bool) {
+            self.calls.push(format!("stagger {on}"));
+        }
+        fn set_skin_lod_bias(&mut self, bias: f32) {
+            self.calls.push(format!("skin {bias}"));
+        }
+        fn set_chromatic_aberration(&mut self, strength: f32) {
+            self.calls.push(format!("ca {strength}"));
+        }
+        fn set_motion_blur_enabled(&mut self, on: bool) {
+            self.calls.push(format!("motion {on}"));
+        }
+        fn set_film_grain(&mut self, strength: f32) {
+            self.calls.push(format!("grain {strength}"));
+        }
+    }
+
+    #[test]
+    fn desktop_gets_no_settings() {
+        assert_eq!(class_settings(DeviceClass::Desktop, Some(64 << 30)), None);
+    }
+
+    #[test]
+    fn the_output_budget_keeps_pixels_and_never_goes_below_half() {
+        // Pixel 4a: 2.53 MP, low budget 1.2 MP -> 0.68 (734 x 1591).
+        assert_eq!(output_scale_for(1080, 2340, 1.2), 0.68);
+        // A 4K TV of the low class stops at 1080p.
+        assert_eq!(output_scale_for(3840, 2160, 1.2), MIN_OUTPUT_SCALE);
+        // A surface already within the budget is left at 1.
+        assert_eq!(output_scale_for(1280, 720, 2.1), 1.0);
+        assert_eq!(output_scale_for(0, 0, 1.2), 1.0);
+    }
+
+    #[test]
+    fn the_low_class_sets_everything_it_has_when_nothing_is_pinned() {
+        let low = class_settings(DeviceClass::MobileLow, Some(6 << 30)).unwrap();
+        let mut seen = Seen {
+            size: (1080, 2340),
+            ..Default::default()
+        };
+        let said = apply_to(&low, &crate::quality_pins::Pins::new(), &mut seen);
+        assert_eq!(
+            seen.calls,
+            [
+                "preset 1",
+                "output 0.68",
+                "shadows true",
+                "distance 40",
+                "stagger true",
+                "skin 0.7",
+                "ca 0",
+                "motion false",
+                "grain 0"
+            ]
+        );
+        assert!(said.starts_with("preset 1 output-scale 0.68 (1080x2340, at most 1.2 MP)"));
+        assert_eq!(low.max_texture_size, Some(2048));
+        assert_eq!(
+            class_settings(DeviceClass::MobileLow, Some(3 << 30))
+                .unwrap()
+                .max_texture_size,
+            Some(1024)
+        );
+    }
+
+    #[test]
+    fn a_game_that_set_shadow_size_and_texture_cap_keeps_them_and_the_class_sets_the_rest() {
+        use crate::quality_pins::{Knob, Pins};
+        let low = class_settings(DeviceClass::MobileLow, Some(3 << 30)).unwrap();
+        let pins = Pins::new();
+        pins.pin(Knob::ShadowMapSize);
+        pins.pin(Knob::MaxTextureSize);
+        // What the game set itself before the window is not touched: with both pinned the
+        // class sets nothing before the renderer (and so leaves the process's globals alone).
+        assert_eq!(apply_before_renderer(&low, &pins), "");
+        // and the class still makes all its other settings
+        let mut seen = Seen {
+            size: (1080, 2340),
+            ..Default::default()
+        };
+        apply_to(&low, &pins, &mut seen);
+        assert_eq!(seen.calls.len(), 9);
+    }
+
+    #[test]
+    fn a_pinned_renderer_knob_is_skipped_and_only_that_one() {
+        use crate::quality_pins::{Knob, Pins};
+        let low = class_settings(DeviceClass::MobileLow, Some(6 << 30)).unwrap();
+        let pins = Pins::new();
+        pins.pin(Knob::OutputScale);
+        pins.pin(Knob::ChromaticAberration);
+        let mut seen = Seen {
+            size: (1080, 2340),
+            ..Default::default()
+        };
+        apply_to(&low, &pins, &mut seen);
+        assert!(!seen
+            .calls
+            .iter()
+            .any(|c| c.starts_with("output") || c.starts_with("ca")));
+        assert_eq!(seen.calls.len(), 7);
     }
 }
