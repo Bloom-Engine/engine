@@ -487,6 +487,8 @@ pub struct ShadowMap {
     /// Whether the cascade's static cache holds only the clear: its last render had no
     /// static caster. Such a cache is not cleared again while it stays empty.
     pub(crate) static_cache_clear: [bool; NUM_CASCADES],
+    /// Static cascade depths drawn since start (`Renderer::shadow_cache_redraws`).
+    pub(crate) static_redraws: u64,
     /// Whether the live cascade layer holds only the clear: a clear static cache was
     /// copied in and no dynamic caster drawn since. Such a layer is not refreshed.
     pub(crate) live_layer_clear: [bool; NUM_CASCADES],
@@ -1022,6 +1024,7 @@ impl ShadowMap {
             had_dynamic: [false; NUM_CASCADES],
             live_cascade_generation: [0; NUM_CASCADES],
             static_cache_clear: [false; NUM_CASCADES],
+            static_redraws: 0,
             live_layer_clear: [false; NUM_CASCADES],
             frame_nonce: 0,
             accepted_fit: [None; NUM_CASCADES],

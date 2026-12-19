@@ -6,9 +6,11 @@
 
 use crate::gpu;
 
-/// Shadow-view parameter slots: the cascades take the first, the local
-/// lights' faces the rest (`VIRTUAL_SHADOW_VIEW_SLOTS` in all).
-pub(crate) const FIRST_LOCAL_SLOT: u32 = crate::shadows::NUM_CASCADES as u32;
+/// Shadow-view parameter slots: the cascades' static halves take the first,
+/// their moving halves the next, the local lights' faces the rest
+/// (`VIRTUAL_SHADOW_VIEW_SLOTS` in all).
+pub(crate) const FIRST_MOVING_CASCADE_SLOT: u32 = crate::shadows::NUM_CASCADES as u32;
+pub(crate) const FIRST_LOCAL_SLOT: u32 = 2 * crate::shadows::NUM_CASCADES as u32;
 
 #[cfg(feature = "models3d")]
 pub(crate) type VirtualCasters<'a> =
@@ -24,8 +26,9 @@ pub(crate) const SLOTS: u32 = crate::virtual_geometry::VIRTUAL_SHADOW_VIEW_SLOTS
 #[cfg(not(feature = "models3d"))]
 pub(crate) const SLOTS: u32 = 0;
 
-/// Select and emit shadow view `slot`'s clusters. False when there are none
-/// to draw (no virtual casters, or the view was suppressed).
+/// Select and emit shadow view `slot`'s clusters: the instances that move
+/// this frame (`moving`), or those that hold still. False when there are
+/// none to draw (no virtual casters, or the view was suppressed).
 #[cfg(feature = "models3d")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record(
@@ -37,6 +40,7 @@ pub(crate) fn record(
     view_projection: [[f32; 4]; 4],
     eye: [f32; 3],
     resolution: u32,
+    moving: bool,
 ) -> bool {
     casters.as_deref_mut().is_some_and(|state| {
         state.record_shadow_view(
@@ -46,6 +50,11 @@ pub(crate) fn record(
             eye,
             resolution,
             slot,
+            if moving {
+                crate::virtual_geometry::VirtualShadowCasters::Moving
+            } else {
+                crate::virtual_geometry::VirtualShadowCasters::Static
+            },
             profiler,
         )
     })
@@ -62,6 +71,7 @@ pub(crate) fn record(
     _: [[f32; 4]; 4],
     _: [f32; 3],
     _: u32,
+    _: bool,
 ) -> bool {
     false
 }
@@ -77,7 +87,8 @@ pub(crate) fn draw<'a>(casters: &'a VirtualCasters<'_>, pass: &mut gpu::RenderPa
 #[cfg(not(feature = "models3d"))]
 pub(crate) fn draw(_: &VirtualCasters<'_>, _: &mut gpu::RenderPass<'_>, _: u32) {}
 
-/// The casting instances that reach `planes`, for a view's static cache:
+/// The casting instances that hold still and reach `planes`, for a view's
+/// static cache:
 /// `None` when none does, else their signature.
 #[cfg(feature = "models3d")]
 pub(crate) fn signature(casters: &VirtualCasters<'_>, planes: &[[f32; 4]; 6]) -> Option<u64> {
@@ -88,4 +99,17 @@ pub(crate) fn signature(casters: &VirtualCasters<'_>, planes: &[[f32; 4]; 6]) ->
 #[cfg(not(feature = "models3d"))]
 pub(crate) fn signature(_: &VirtualCasters<'_>, _: &[[f32; 4]; 6]) -> Option<u64> {
     None
+}
+
+/// Whether a virtual instance that moves this frame reaches `planes`.
+#[cfg(feature = "models3d")]
+pub(crate) fn moving(casters: &VirtualCasters<'_>, planes: &[[f32; 4]; 6]) -> bool {
+    casters
+        .as_deref()
+        .is_some_and(|state| state.shadow_moving(planes))
+}
+
+#[cfg(not(feature = "models3d"))]
+pub(crate) fn moving(_: &VirtualCasters<'_>, _: &[[f32; 4]; 6]) -> bool {
+    false
 }

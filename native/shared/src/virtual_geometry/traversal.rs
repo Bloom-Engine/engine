@@ -27,12 +27,30 @@ const INSTANCE_CONE_CULL_SAFE: u32 = 1 << 0;
 const INSTANCE_NEGATIVE_DETERMINANT: u32 = 1 << 1;
 const INSTANCE_PREVIOUS_HIZ_ELIGIBLE: u32 = 1 << 2;
 const INSTANCE_NO_SHADOW: u32 = 1 << 3;
-/// `TraversalParams::limits[3]`: the selection is for a shadow view.
+const INSTANCE_SHADOW_MOVING: u32 = 1 << 4;
+/// `TraversalParams::limits[3]`: the selection is for a shadow view...
 const VIEW_MODE_SHADOW: u32 = 1;
+/// ...of the instances that hold still only...
+const VIEW_MODE_STATIC_ONLY: u32 = 2;
+/// ...or of those that move only.
+const VIEW_MODE_MOVING_ONLY: u32 = 4;
 /// Parameter slots for shadow views, after the camera's slot 0. Every view of
 /// a frame has its own slot: queue writes all land before the frame's first
 /// command, so views that shared one would all select with the last one's.
-pub const VIRTUAL_SHADOW_VIEW_SLOTS: u32 = 16;
+pub const VIRTUAL_SHADOW_VIEW_SLOTS: u32 = 32;
+
+/// Which instances a shadow view selects. A shadow map caches its static
+/// casters and draws the moving ones over that cache each frame; the two
+/// halves are separate views.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum VirtualShadowCasters {
+    #[default]
+    All,
+    /// Instances not marked `with_shadow_moving(true)`.
+    Static,
+    /// Instances marked `with_shadow_moving(true)`.
+    Moving,
+}
 /// Bytes between two parameter slots (at least the device's uniform offset alignment).
 const PARAMS_SLOT_BYTES: u64 = 256;
 const SELECTED_VERTEX_ENCODING_SHIFT: u32 = 28;
@@ -230,6 +248,23 @@ impl GpuVirtualInstance {
             self.instance_info[2] & !INSTANCE_NO_SHADOW
         } else {
             self.instance_info[2] | INSTANCE_NO_SHADOW
+        };
+        self
+    }
+
+    /// Whether shadow views treat this instance as moving this frame.
+    pub const fn shadow_moving(self) -> bool {
+        self.instance_info[2] & INSTANCE_SHADOW_MOVING != 0
+    }
+
+    /// Mark the instance as moving (drawn over shadow caches each frame) or
+    /// holding still (drawn into them). The camera view ignores the mark.
+    #[must_use]
+    pub const fn with_shadow_moving(mut self, moving: bool) -> Self {
+        self.instance_info[2] = if moving {
+            self.instance_info[2] | INSTANCE_SHADOW_MOVING
+        } else {
+            self.instance_info[2] & !INSTANCE_SHADOW_MOVING
         };
         self
     }
@@ -605,6 +640,7 @@ impl GpuVirtualHierarchySelector {
         instances: &[GpuVirtualInstance],
         view: VirtualGeometryView,
         slot: u32,
+        casters: VirtualShadowCasters,
         profiler: Option<&mut crate::profiler::Profiler>,
     ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
         if slot >= VIRTUAL_SHADOW_VIEW_SLOTS {
@@ -630,6 +666,12 @@ impl GpuVirtualHierarchySelector {
             None,
             timestamp_writes,
             1 + slot,
+            VIEW_MODE_SHADOW
+                | match casters {
+                    VirtualShadowCasters::All => 0,
+                    VirtualShadowCasters::Static => VIEW_MODE_STATIC_ONLY,
+                    VirtualShadowCasters::Moving => VIEW_MODE_MOVING_ONLY,
+                },
         );
         if let Some(profiler) = profiler {
             profiler.end(LABEL);
@@ -696,6 +738,7 @@ impl GpuVirtualHierarchySelector {
             hiz_frame,
             timestamp_writes,
             0,
+            0,
         )
     }
 
@@ -711,6 +754,7 @@ impl GpuVirtualHierarchySelector {
         hiz_frame: Option<VirtualGeometryHiZFrame>,
         timestamp_writes: Option<gpu::ComputePassTimestampWrites<'_>>,
         slot: u32,
+        view_mode: u32,
     ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
         let shadow = slot != 0;
         if pool.id() != self.pool_id {
@@ -783,7 +827,7 @@ impl GpuVirtualHierarchySelector {
                 pool.config().max_hierarchy_levels,
                 pool.config().max_clusters_per_group,
                 self.queue_groups_per_level,
-                if shadow { VIEW_MODE_SHADOW } else { 0 },
+                view_mode,
             ],
         };
         let params_offset = u64::from(slot) * self.params_slot_bytes;
@@ -1095,7 +1139,8 @@ fn validate_instance(instance: GpuVirtualInstance) -> Result<(), VirtualGeometry
     if !finite
         || instance.instance_info[0] & ID_SLOT_MASK == 0
         || instance.normal_rows != expected_normal_rows
-        || instance.instance_info[2] & !(INSTANCE_PREVIOUS_HIZ_ELIGIBLE | INSTANCE_NO_SHADOW)
+        || instance.instance_info[2]
+            & !(INSTANCE_PREVIOUS_HIZ_ELIGIBLE | INSTANCE_NO_SHADOW | INSTANCE_SHADOW_MOVING)
             != expected_flags
         || !finite_affine(instance.previous_model)
     {

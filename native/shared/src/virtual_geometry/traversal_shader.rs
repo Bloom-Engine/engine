@@ -20,8 +20,12 @@ const VIRTUAL_CLUSTER_UNIFORM_GROUP_BOUNDS: u32 = 0x04000000u;
 const INSTANCE_CONE_CULL_SAFE: u32 = 1u;
 const INSTANCE_PREVIOUS_HIZ_ELIGIBLE: u32 = 4u;
 const INSTANCE_NO_SHADOW: u32 = 8u;
-// params.limits.w: what kind of view this selection is for.
+const INSTANCE_SHADOW_MOVING: u32 = 16u;
+// params.limits.w: what kind of view this selection is for, and for a shadow
+// view whether it takes only the instances that hold still or only movers.
 const VIEW_MODE_SHADOW: u32 = 1u;
+const VIEW_MODE_STATIC_ONLY: u32 = 2u;
+const VIEW_MODE_MOVING_ONLY: u32 = 4u;
 
 struct GpuVirtualMeshEntry {
     mesh_id: u32,
@@ -556,8 +560,14 @@ fn select_virtual_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (root_ordinal >= instance.root_span.y) {
         return;
     }
-    if (shadow_view() && (instance.instance_info.z & INSTANCE_NO_SHADOW) != 0u) {
-        return;
+    if (shadow_view()) {
+        let flags = instance.instance_info.z;
+        let moving = (flags & INSTANCE_SHADOW_MOVING) != 0u;
+        if ((flags & INSTANCE_NO_SHADOW) != 0u
+            || (moving && (params.limits.w & VIEW_MODE_STATIC_ONLY) != 0u)
+            || (!moving && (params.limits.w & VIEW_MODE_MOVING_ONLY) != 0u)) {
+            return;
+        }
     }
     let root_index = instance.root_span.x + root_ordinal;
     let descriptor_index = instance.instance_info.x & 0xfffffu;

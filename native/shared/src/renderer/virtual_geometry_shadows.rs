@@ -18,7 +18,7 @@
 use super::RendererVirtualGeometry;
 use crate::gpu;
 use crate::renderer::types::{fnv1a_bytes, FNV_OFFSET};
-use crate::virtual_geometry::{GpuVirtualShadowRaster, VirtualGeometryView};
+use crate::virtual_geometry::{GpuVirtualShadowRaster, VirtualGeometryView, VirtualShadowCasters};
 use std::collections::HashMap;
 
 /// Shadow-texel error below which a coarser cluster stands in (see
@@ -85,9 +85,16 @@ impl RendererVirtualGeometry {
         if !allowed {
             return false;
         }
-        let Some(submission) = self.submission.as_ref() else {
+        let Some(submission) = self.submission.as_mut() else {
             return false;
         };
+        // An instance whose transform changed since last frame moves: shadow
+        // maps draw it over their cached static depth every frame instead of
+        // redrawing that cache (and it holds still again, and goes into the
+        // cache, the first frame it does not move).
+        for instance in &mut submission.instances {
+            *instance = instance.with_shadow_moving(instance.model() != instance.previous_model());
+        }
         if !shadows.enabled || !submission.instances.iter().any(|i| i.casts_shadow()) {
             return false;
         }
@@ -162,10 +169,28 @@ impl RendererVirtualGeometry {
         union
     }
 
+    /// Whether a casting instance that moves this frame reaches `planes`.
+    pub(crate) fn shadow_moving(&self, planes: &[[f32; 4]; 6]) -> bool {
+        let Some(submission) = self.submission.as_ref().filter(|_| self.shadows.active) else {
+            return false;
+        };
+        submission
+            .instances
+            .iter()
+            .zip(&self.shadows.world_bounds)
+            .any(|(instance, bounds)| {
+                instance.shadow_moving()
+                    && bounds.is_some_and(|(min, max)| {
+                        min[0] > max[0] || !crate::scene::aabb_outside_frustum(planes, min, max)
+                    })
+            })
+    }
+
     /// Content of a shadow view for its static cache: the casting instances
-    /// whose bounds reach `planes`, with their transforms, and the pool's
-    /// upload count (newly resident pages let the view refine). Returns the
-    /// signature and how many instances reach the view.
+    /// that hold still and whose bounds reach `planes`, with their
+    /// transforms, and the pool's upload count (newly resident pages let the
+    /// view refine). Returns the signature and how many instances reach the
+    /// view.
     pub(crate) fn shadow_signature(&self, planes: &[[f32; 4]; 6]) -> (u64, usize) {
         let Some(submission) = self.submission.as_ref().filter(|_| self.shadows.active) else {
             return (FNV_OFFSET, 0);
@@ -174,6 +199,9 @@ impl RendererVirtualGeometry {
         let mut count = 0;
         for (instance, bounds) in submission.instances.iter().zip(&self.shadows.world_bounds) {
             let Some((min, max)) = *bounds else { continue };
+            if instance.shadow_moving() {
+                continue;
+            }
             if min[0] <= max[0] && crate::scene::aabb_outside_frustum(planes, min, max) {
                 continue;
             }
@@ -201,6 +229,7 @@ impl RendererVirtualGeometry {
         eye: [f32; 3],
         resolution: u32,
         slot: u32,
+        casters: VirtualShadowCasters,
         profiler: &mut crate::profiler::Profiler,
     ) -> bool {
         let (Some(submission), Some(raster)) = (
@@ -224,6 +253,7 @@ impl RendererVirtualGeometry {
                 &submission.instances,
                 view,
                 slot,
+                casters,
                 Some(profiler),
             )
             .map_err(|error| error.to_string())
