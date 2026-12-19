@@ -56,8 +56,10 @@ pub struct Profiler {
     rolling: HashMap<&'static str, RollingStats>,
     frame_count: u64,
 
-    /// The GPU's pass timings (bgpu): `None` without `TIMESTAMP_QUERY`.
+    /// The GPU's pass timings (bgpu), made on the first frame that times a pass (`timer`).
     timings: Option<gpu::PassTimings>,
+    /// The device and queue to make them with: `None` without `TIMESTAMP_QUERY`.
+    timing_device: Option<(gpu::Device, gpu::Queue)>,
     /// The GPU frame clock (`set_gpu_frame_clock`): passes timed with the profiler off, read
     /// without waiting.
     frame_clock: bool,
@@ -317,6 +319,7 @@ impl Profiler {
             rolling: HashMap::new(),
             frame_count: 0,
             timings: None,
+            timing_device: None,
             frame_clock: false,
             clock: None,
             timed_frames: 0,
@@ -333,10 +336,23 @@ impl Profiler {
     /// Call after device creation. If the device supports `TIMESTAMP_QUERY`,
     /// sets up bgpu's pass timings so GPU timings become available.
     pub fn init_gpu(&mut self, device: &gpu::Device, queue: &gpu::Queue) {
-        // (frames in flight: natively `frame_end` waits for each frame, in a browser it reads
-        // them a frame or more late)
-        self.timings = gpu::PassTimings::new(device, queue, MAX_GPU_PAIRS);
-        self.gpu_enabled = self.timings.is_some();
+        // The query sets come when a pass is first timed (`timer`), not here: an engine that never
+        // profiles holds none. (Made here, every engine held three, one a frame in flight, and a
+        // process with many engines, a test suite, ran out of Metal's counter sample buffers.)
+        self.timings = None;
+        self.gpu_enabled = device.features().contains(gpu::Features::TIMESTAMP_QUERY);
+        self.timing_device = self.gpu_enabled.then(|| (device.clone(), queue.clone()));
+    }
+
+    /// The pass timings, made on first use.
+    fn timer(&mut self) -> Option<&mut gpu::PassTimings> {
+        if self.timings.is_none() {
+            let (device, queue) = self.timing_device.as_ref()?;
+            // (frames in flight: natively `frame_end` waits for each frame, in a browser it reads
+            // them a frame or more late)
+            self.timings = gpu::PassTimings::new(device, queue, MAX_GPU_PAIRS);
+        }
+        self.timings.as_mut()
     }
 
     /// Whether this engine's frame graph waits for the GPU after each node ([`serial_passes`]).
@@ -462,7 +478,7 @@ impl Profiler {
         if !self.may_time() {
             return None;
         }
-        self.timings.as_mut()?.render_pass(label)
+        self.timer()?.render_pass(label)
     }
 
     /// Same as `pass_timestamp_writes` but for a compute pass descriptor.
@@ -473,7 +489,7 @@ impl Profiler {
         if !self.may_time() {
             return None;
         }
-        self.timings.as_mut()?.compute_pass(label)
+        self.timer()?.compute_pass(label)
     }
 
     /// Resolve this frame's GPU queries for their readback. Call once
