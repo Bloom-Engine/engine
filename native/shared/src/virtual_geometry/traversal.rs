@@ -34,6 +34,10 @@ const VIEW_MODE_SHADOW: u32 = 1;
 const VIEW_MODE_STATIC_ONLY: u32 = 2;
 /// ...or of those that move only.
 const VIEW_MODE_MOVING_ONLY: u32 = 4;
+/// ...for a light's whole shadow cube (`VirtualGeometryView::for_shadow_cube`).
+const VIEW_MODE_CUBE: u32 = 8;
+/// Selected-record flag bit of cube face 0 (+X); faces 1-5 follow.
+pub const VIRTUAL_CUBE_FACE_FLAG_SHIFT: u32 = 20;
 /// Parameter slots for shadow views, after the camera's slot 0. Every view of
 /// a frame has its own slot: queue writes all land before the frame's first
 /// command, so views that shared one would all select with the last one's.
@@ -50,6 +54,16 @@ pub enum VirtualShadowCasters {
     Static,
     /// Instances marked `with_shadow_moving(true)`.
     Moving,
+}
+
+impl VirtualShadowCasters {
+    const fn view_mode(self) -> u32 {
+        match self {
+            Self::All => 0,
+            Self::Static => VIEW_MODE_STATIC_ONLY,
+            Self::Moving => VIEW_MODE_MOVING_ONLY,
+        }
+    }
 }
 /// Bytes between two parameter slots (at least the device's uniform offset alignment).
 const PARAMS_SLOT_BYTES: u64 = 256;
@@ -319,6 +333,44 @@ impl VirtualGeometryView {
             camera_position: eye,
             // Clip units per world unit (at w = 1) times texels per clip unit.
             projection_scale: 0.5 * resolution as f32 * row(0).max(row(1)),
+            target_error_pixels: target_error_texels,
+        }
+    }
+}
+
+impl VirtualGeometryView {
+    /// The selection view of a light's whole shadow cube: six faces of
+    /// `resolution` texels whose projections scale lateral offsets by
+    /// `face_scale` (a little under 1: a face sees a little more than 90
+    /// degrees), from `near` to `range` around `position`. Culled against
+    /// the light's reach; error by the distance along the nearest axis, as
+    /// each face measures it. Selected clusters carry the faces they reach.
+    pub fn for_shadow_cube(
+        position: [f32; 3],
+        range: f32,
+        near: f32,
+        face_scale: f32,
+        resolution: u32,
+        target_error_texels: f32,
+    ) -> Self {
+        let [x, y, z] = position;
+        let mut carried = [[0.0; 4]; 4];
+        // (the cube mode reads these two in place of a projection)
+        carried[0][0] = 1.0 / face_scale.max(1.0e-3);
+        carried[1][1] = near.max(1.0e-4);
+        carried[3][3] = 1.0;
+        Self {
+            frustum_planes: [
+                [1.0, 0.0, 0.0, range - x],
+                [-1.0, 0.0, 0.0, range + x],
+                [0.0, 1.0, 0.0, range - y],
+                [0.0, -1.0, 0.0, range + y],
+                [0.0, 0.0, 1.0, range - z],
+                [0.0, 0.0, -1.0, range + z],
+            ],
+            view_projection: carried,
+            camera_position: position,
+            projection_scale: 0.5 * resolution as f32 * face_scale,
             target_error_pixels: target_error_texels,
         }
     }
@@ -649,11 +701,10 @@ impl GpuVirtualHierarchySelector {
                 capacity: VIRTUAL_SHADOW_VIEW_SLOTS,
             });
         }
+        // GPU time only: a frame selects for several shadow views, and a CPU
+        // sample per view would split the label's GPU total between them.
         const LABEL: &str = "virtual_geometry_shadow_selection";
         let mut profiler = profiler;
-        if let Some(profiler) = profiler.as_deref_mut() {
-            profiler.begin(LABEL);
-        }
         let timestamp_writes = profiler
             .as_deref_mut()
             .and_then(|profiler| profiler.compute_pass_timestamp_writes(LABEL));
@@ -666,17 +717,47 @@ impl GpuVirtualHierarchySelector {
             None,
             timestamp_writes,
             1 + slot,
-            VIEW_MODE_SHADOW
-                | match casters {
-                    VirtualShadowCasters::All => 0,
-                    VirtualShadowCasters::Static => VIEW_MODE_STATIC_ONLY,
-                    VirtualShadowCasters::Moving => VIEW_MODE_MOVING_ONLY,
-                },
+            VIEW_MODE_SHADOW | casters.view_mode(),
         );
-        if let Some(profiler) = profiler {
-            profiler.end(LABEL);
-        }
         result
+    }
+
+    /// [`Self::record_shadow_view`] for a light's whole cube (a view from
+    /// [`VirtualGeometryView::for_shadow_cube`]): one selection for its six
+    /// faces, each selected cluster tagged with the faces it reaches
+    /// (flag bits from [`VIRTUAL_CUBE_FACE_FLAG_SHIFT`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_shadow_cube(
+        &self,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        pool: &GpuVirtualGeometryPool,
+        instances: &[GpuVirtualInstance],
+        view: VirtualGeometryView,
+        slot: u32,
+        casters: VirtualShadowCasters,
+        profiler: Option<&mut crate::profiler::Profiler>,
+    ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
+        if slot >= VIRTUAL_SHADOW_VIEW_SLOTS {
+            return Err(VirtualGeometryTraversalError::ShadowViewSlotOutOfRange {
+                slot,
+                capacity: VIRTUAL_SHADOW_VIEW_SLOTS,
+            });
+        }
+        let timestamp_writes = profiler.and_then(|profiler| {
+            profiler.compute_pass_timestamp_writes("virtual_geometry_shadow_selection")
+        });
+        self.record_view(
+            queue,
+            encoder,
+            pool,
+            instances,
+            view,
+            None,
+            timestamp_writes,
+            1 + slot,
+            VIEW_MODE_SHADOW | VIEW_MODE_CUBE | casters.view_mode(),
+        )
     }
 
     #[cfg(test)]

@@ -19,7 +19,7 @@ const SHADOW_RASTER_BINNED_WGSL: &str =
     include_str!("../../shaders/virtual_geometry/shadow_raster_binned.wgsl");
 const DECODE_WGSL: &str = include_str!("../../shaders/virtual_geometry/decode.wgsl");
 const RENDER_ABI_WGSL: &str = include_str!("../../shaders/virtual_geometry/render_abi.wgsl");
-const VIEW_BYTES: u64 = 64;
+const VIEW_BYTES: u64 = 80;
 
 /// Depth-only virtual-cluster raster for shadow maps.
 pub struct GpuVirtualShadowRaster {
@@ -196,15 +196,37 @@ impl GpuVirtualShadowRaster {
         slot: u32,
         view_projection: [[f32; 4]; 4],
     ) -> Result<(), VirtualGeometryVisibilityError> {
+        self.prepare_view_of_face(queue, slot, view_projection, None)
+    }
+
+    /// [`Self::prepare_view`] for face `face` (0-5, +X -X +Y -Y +Z -Z) of a
+    /// cube selected as a whole (`record_shadow_cube`): clusters that cannot
+    /// reach the face are dropped before rasterization.
+    pub fn prepare_view_of_face(
+        &self,
+        queue: &gpu::Queue,
+        slot: u32,
+        view_projection: [[f32; 4]; 4],
+        face: Option<u32>,
+    ) -> Result<(), VirtualGeometryVisibilityError> {
+        if face.is_some_and(|face| face >= 6) {
+            return Err(VirtualGeometryVisibilityError::InvalidFrame);
+        }
         if slot >= VIRTUAL_SHADOW_VIEW_SLOTS
             || !view_projection.iter().flatten().all(|v| v.is_finite())
         {
             return Err(VirtualGeometryVisibilityError::InvalidFrame);
         }
+        let face_bit = face.map_or(0, |face| {
+            1u32 << (super::VIRTUAL_CUBE_FACE_FLAG_SHIFT + face)
+        });
+        let mut bytes = [0u8; VIEW_BYTES as usize];
+        bytes[..64].copy_from_slice(bytemuck::bytes_of(&view_projection));
+        bytes[64..68].copy_from_slice(&face_bit.to_le_bytes());
         queue.write_buffer(
             &self.view_buffer,
             u64::from(slot) * self.view_slot_bytes,
-            bytemuck::bytes_of(&view_projection),
+            &bytes,
         );
         Ok(())
     }

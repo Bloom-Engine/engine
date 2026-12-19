@@ -26,6 +26,13 @@ const INSTANCE_SHADOW_MOVING: u32 = 16u;
 const VIEW_MODE_SHADOW: u32 = 1u;
 const VIEW_MODE_STATIC_ONLY: u32 = 2u;
 const VIEW_MODE_MOVING_ONLY: u32 = 4u;
+// A light's whole shadow cube in one view: culled against the light's reach,
+// error by the distance along the nearest cube axis, and every selected
+// cluster tagged with the faces it can reach (selected flags bits 20-25,
+// +X -X +Y -Y +Z -Z). The face's slope and near distance ride in
+// view_projection[0].x and [1].y, unused by this mode otherwise.
+const VIEW_MODE_CUBE: u32 = 8u;
+const CUBE_FACE_SHIFT: u32 = 20u;
 
 struct GpuVirtualMeshEntry {
     mesh_id: u32,
@@ -342,6 +349,9 @@ fn cluster_frustum_outside_mask(
             outside_mask |= 1u << plane_index;
         }
     }
+    if (cube_view()) {
+        return outside_mask;
+    }
     let clip = params.view_projection * vec4<f32>(sphere.center, 1.0);
     let w_gradient = vec3<f32>(
         params.view_projection[0].w,
@@ -364,6 +374,14 @@ fn projected_error(
     if (world_error <= 0.0) {
         return 0.0;
     }
+    if (cube_view()) {
+        // A cube face's w is the distance along its axis, the largest
+        // component of the offset from the light for a point in that face.
+        let offset = abs(sphere.center - params.camera_projection.xyz);
+        let nearest = max(max(offset.x, offset.y), offset.z) - sphere.radius;
+        return world_error * params.camera_projection.w
+            / max(nearest, params.view_projection[1].y);
+    }
     let clip = params.view_projection * vec4<f32>(sphere.center, 1.0);
     let clip_w_gradient = vec3<f32>(
         params.view_projection[0].w,
@@ -380,6 +398,32 @@ fn projected_error(
 // caster, as the ordinary shadow pipelines do, and has no camera history.
 fn shadow_view() -> bool {
     return (params.limits.w & VIEW_MODE_SHADOW) != 0u;
+}
+
+fn cube_view() -> bool {
+    return (params.limits.w & VIEW_MODE_CUBE) != 0u;
+}
+
+// The cube faces a world sphere can reach: per face, inside all four side
+// planes of its pyramid (x * slope >= |y| and >= |z| for +X), widened by the
+// radius.
+fn cube_face_mask(sphere: WorldSphere) -> u32 {
+    let c = sphere.center - params.camera_projection.xyz;
+    let slope = params.view_projection[0].x;
+    let reach = -sphere.radius * sqrt(slope * slope + 1.0);
+    var mask = 0u;
+    for (var axis = 0u; axis < 3u; axis++) {
+        let along = c[axis];
+        let a = c[(axis + 1u) % 3u];
+        let b = c[(axis + 2u) % 3u];
+        for (var side = 0u; side < 2u; side++) {
+            let d = select(along, -along, side == 1u) * slope;
+            if (d - a >= reach && d + a >= reach && d - b >= reach && d + b >= reach) {
+                mask |= 1u << (axis * 2u + side);
+            }
+        }
+    }
+    return mask;
 }
 
 fn cone_culled(
@@ -437,6 +481,14 @@ fn emit_missing_requests(
     count: u32,
     priority_bits: u32,
 ) {
+    // A shadow view's requests are not read back (the camera's selection
+    // runs after it and its feedback is the one copied), so a shadow view
+    // writes none. It wants finer clusters than the camera has made
+    // resident around a light, and this loop's duplicate scan over every
+    // missing group was most of its cost: 2 ms of a cube face's 2.4.
+    if (shadow_view()) {
+        return;
+    }
     for (var offset = 0u; offset < count; offset++) {
         let local_cluster = first + offset;
         if (!valid_cluster(mesh, local_cluster)) {
@@ -489,15 +541,18 @@ fn select_group(
     // One final group identifies the entire selected hierarchy path. The CPU
     // owns the validated archive metadata and protects this group plus every
     // ancestor, avoiding an atomic feedback write for every intermediate group.
-    let page_use_index = atomicAdd(&counters.page_use_count, 1u);
-    if (page_use_index < params.dispatch.w) {
-        page_uses.records[page_use_index] = GpuVirtualPageUse(
-            mesh.mesh_id,
-            first,
-            priority_bits
-        );
-    } else {
-        atomicAdd(&counters.page_use_overflow, 1u);
+    // (Not for a shadow view: as with requests, its feedback is not read.)
+    if (!shadow_view()) {
+        let page_use_index = atomicAdd(&counters.page_use_count, 1u);
+        if (page_use_index < params.dispatch.w) {
+            page_uses.records[page_use_index] = GpuVirtualPageUse(
+                mesh.mesh_id,
+                first,
+                priority_bits
+            );
+        } else {
+            atomicAdd(&counters.page_use_overflow, 1u);
+        }
     }
     for (var offset = 0u; offset < count; offset++) {
         let local_cluster = first + offset;
@@ -525,6 +580,10 @@ fn select_group(
             emit_missing_requests(mesh, local_cluster, 1u, priority_bits);
             continue;
         }
+        var face_bits = 0u;
+        if (cube_view()) {
+            face_bits = cube_face_mask(sphere) << CUBE_FACE_SHIFT;
+        }
         let output_index = atomicAdd(&counters.selected_count, 1u);
         if (output_index < params.dispatch.z) {
             selected.records[output_index] = GpuSelectedVirtualCluster(
@@ -538,6 +597,7 @@ fn select_group(
                 (cluster.identity.w
                     & ~(VIRTUAL_CLUSTER_UNIFORM_CHILD_RANGE | VIRTUAL_CLUSTER_UNIFORM_GROUP_BOUNDS))
                     | (mesh.vertex_encoding << 28u)
+                    | face_bits
             );
         } else {
             atomicAdd(&counters.selected_overflow, 1u);

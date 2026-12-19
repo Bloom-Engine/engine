@@ -352,3 +352,62 @@ fn shadow_views_split_moving_instances_from_those_that_hold_still() {
     assert_eq!(select(VirtualShadowCasters::Static), [0, 0]);
     assert_eq!(select(VirtualShadowCasters::Moving), [1, 1]);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_cube_view_selects_once_for_six_faces_and_tags_the_faces_each_cluster_reaches() {
+    let Some((device, queue)) = try_traversal_device() else {
+        eprintln!("no eight-storage-buffer GPU adapter — skipping shadow selection");
+        return;
+    };
+    let mut pool = GpuVirtualGeometryPool::new(&device, gpu_config(5)).unwrap();
+    let mesh = pool
+        .register_mesh(&queue, hierarchy_asset(hierarchy_archive()))
+        .unwrap();
+    make_hierarchy_fully_resident(&mut pool, &queue, mesh);
+    let selector = GpuVirtualHierarchySelector::new(&device, &pool, traversal_config()).unwrap();
+    let instances = [GpuVirtualInstance::identity(mesh, 3)];
+    let select = |position: [f32; 3], resolution: u32| {
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+            label: Some("virtual_geometry_shadow_cube_encoder"),
+        });
+        selector
+            .record_shadow_cube(
+                &queue,
+                &mut encoder,
+                &pool,
+                &instances,
+                VirtualGeometryView::for_shadow_cube(position, 20.0, 0.1, 0.99, resolution, 50.0),
+                4,
+                VirtualShadowCasters::All,
+                None,
+            )
+            .unwrap();
+        queue.submit(std::iter::once(encoder.finish()));
+        read_selection(&device, &queue, &selector).0
+    };
+    // The light 5 m along -X of the clusters (they sit in [0, 1]): all of
+    // them in its +X face. The error is by the distance along that axis,
+    // 5.5 m less the sphere's 1 m, so 2048 texels take the leaves, 128 the
+    // roots (errors 0, 1, 2; 50 texels).
+    let light = [-5.0, 0.5, 0.5];
+    let fine = select(light, 2048);
+    let coarse = select(light, 128);
+    assert_eq!(cluster_indices(&fine), [4, 5, 6, 7]);
+    assert_eq!(cluster_indices(&coarse), [0, 1]);
+    let faces =
+        |record: &GpuSelectedVirtualCluster| record.flags >> VIRTUAL_CUBE_FACE_FLAG_SHIFT & 0x3f;
+    assert!(
+        fine.iter().all(|record| faces(record) == 0b000001),
+        "+X only"
+    );
+    // Above the clusters, looking down: the -Y face.
+    let above = select([0.5, 6.0, 0.5], 2048);
+    assert!(!above.is_empty());
+    assert!(
+        above.iter().all(|record| faces(record) == 0b001000),
+        "-Y only"
+    );
+    // Out of reach: nothing.
+    assert!(select([60.0, 0.5, 0.5], 2048).is_empty());
+}
