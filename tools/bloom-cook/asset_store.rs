@@ -33,6 +33,13 @@ pub fn store_geometry_command(
 ) -> Result<String, String> {
     validate_logical_id(logical_id)?;
     let (profile, geometry_flags) = AssetProfile::split_optional_flags(flags)?;
+    if geometry_flags.iter().any(|flag| flag == "--displace") {
+        return Err(
+            "geometry-store does not take --displace yet (its build key does not \
+                    cover height maps); cook with `bloom-cook geometry`"
+                .to_string(),
+        );
+    }
     let prepared = prepare_geometry(input, &geometry_flags)?;
     let build_key = hex_hash(build_key_for_profile(
         prepared.build_key_sha256(),
