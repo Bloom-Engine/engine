@@ -3947,6 +3947,18 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_get_scene_luminance",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_scene_luminance_age",
+          "params": [],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_is_low_tier_gpu",
           "params": [],
           "returns": "f64"

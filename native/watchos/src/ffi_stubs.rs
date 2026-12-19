@@ -828,6 +828,8 @@
 #[no_mangle] pub extern "C" fn bloom_set_gpu_frame_clock(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_get_gpu_frame_time_us() -> f64 { -1.0 }
 #[no_mangle] pub extern "C" fn bloom_get_gpu_frame_time_age() -> f64 { -1.0 }
+#[no_mangle] pub extern "C" fn bloom_get_scene_luminance(_p0: f64) -> f64 { -1.0 }
+#[no_mangle] pub extern "C" fn bloom_get_scene_luminance_age() -> f64 { -1.0 }
 #[no_mangle] pub extern "C" fn bloom_set_profiler_enabled(_p0: f64) {
 }
 #[no_mangle] pub extern "C" fn bloom_get_profiler_frame_cpu_us() -> f64 {

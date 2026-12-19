@@ -1608,6 +1608,18 @@ impl Renderer {
         self.auto_exposure_rate = rate.clamp(0.0, 1.0);
     }
 
+    /// #819: meter the composite source for `scene_luminance` (luminance_meter.rs), before and
+    /// independent of auto-exposure; only split screen's first view.
+    pub(super) fn record_luminance_meter(&mut self, encoder: &mut gpu::CommandEncoder) {
+        if self.split_view_count() >= 2 && self.split.index != 0 {
+            return;
+        }
+        let mut meter = std::mem::take(&mut self.luminance_meter);
+        let source = self.composite_source_view_for(self.composite_source());
+        meter.record(&self.device, encoder, source);
+        self.luminance_meter = meter;
+    }
+
     /// Auto-exposure measure + adapt pass into the dst slot of the
     /// ping-pong exposure texture. No-op when auto_exposure is off (the
     /// composite keeps reading the stale texture, which manual_exposure
