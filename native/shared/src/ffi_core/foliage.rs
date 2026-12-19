@@ -52,6 +52,21 @@ macro_rules! __bloom_ffi_foliage {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_model_impulse_bend(
+            model: f64,
+            amount: f64,
+            height: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_set_model_impulse_bend", move || {
+                engine().renderer.set_model_impulse_bend(
+                    model.to_bits(),
+                    amount as f32,
+                    height as f32,
+                ) as u8 as f64
+            })
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_impulse_spring(hz: f64, damping: f64) -> f64 {
             $crate::ffi::guard("bloom_set_impulse_spring", move || {
                 engine()

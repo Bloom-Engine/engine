@@ -133,6 +133,7 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_set_impulse_field',
   'bloom_set_impulse_decay_seconds',
   'bloom_set_impulse_spring',
+  'bloom_set_model_impulse_bend',
   'bloom_set_impulse_memory_seconds',
   'bloom_set_foliage_interactor',
   'bloom_set_foliage_interactor_count',

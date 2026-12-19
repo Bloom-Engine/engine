@@ -162,3 +162,4 @@ export {
   setFoliageInteractor, setFoliageInteractorCount, getFoliageInteractorLimit,
   setImpulseSpring, setImpulseMemorySeconds,
 } from './core/impulse';
+export { setModelImpulseBend } from './models/impulse_bend';

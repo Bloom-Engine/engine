@@ -10,6 +10,7 @@
 pub(in crate::renderer) const SCENE_SHADER: &str = concat!(
     include_str!("../../../shaders/common/clouds.wgsl"),
     include_str!("../../../shaders/common/foliage_wind.wgsl"),
+    include_str!("../../../shaders/common/impulse_bend.wgsl"),
     include_str!("../../../shaders/common/cascade_edge.wgsl"),
     include_str!("specular_occlusion.wgsl"),
     include_str!("specular_history.wgsl"),
@@ -24,7 +25,7 @@ struct Uniforms3D {
     // the first morph-arena texel of a morphed draw (0 = not morphed).
     // Static draws: z = foliage amount.
     misc: vec4<f32>,
-    fade: vec4<f32>,
+    fade: vec4<f32>, // xy: dissolve (skinned); zw: the impulse bend (static, common/impulse_bend.wgsl)
 };
 
 struct JointMatrices {
@@ -365,9 +366,6 @@ fn vs_main_scene(in: VertexInputScene) -> VertexOutputScene {
     // per-draw foliage amount — 0 for everything that is not a plant, so the
     // world does not sway. This replaces a sway that only ever moved ALPHA-CUT
     // materials, which meant leaf cards fluttered and every trunk was rigid.
-    //
-    // is_leaf comes from the alpha cutoff, so cards get the fast flutter layer
-    // and wood does not.
     var prev_local = local;
     if (u.misc.z > 0.0 && lighting.wind.z > 0.0) {
         // is_leaf from the alpha cutoff: cards get the fast flutter layer, wood
@@ -380,6 +378,11 @@ fn vs_main_scene(in: VertexInputScene) -> VertexOutputScene {
         var w_prev = lighting.wind;
         w_prev.w = lighting.wind.w - lighting.frame_misc.x;
         prev_local = foliage_wind_local(in.position, u.model, w_prev, u.misc.z, is_leaf);
+    }
+    // The impulse field's bend, this frame and last (setModelImpulseBend: u.fade.zw).
+    if (u.fade.z > 0.0) {
+        let bent = impulse_bend_local(local, prev_local, u.model, u.fade.zw);
+        local = bent[0]; prev_local = bent[1];
     }
     let pos4 = vec4<f32>(local, 1.0);
     let curr = u.mvp * pos4;

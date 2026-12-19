@@ -363,6 +363,12 @@ impl Renderer {
         };
         // Foliage wind amount for this model (0 = not a plant). Rides in misc.z.
         let foliage = self.foliage_wind.get(&handle_bits).copied().unwrap_or(0.0);
+        // The impulse field's bend (amount, height): rides in fade.zw.
+        let bend = self
+            .impulse_bend
+            .get(&handle_bits)
+            .copied()
+            .unwrap_or([0.0; 2]);
         let sheet = self
             .sheet_transmission
             .get(&handle_bits)
@@ -409,7 +415,7 @@ impl Renderer {
                     prev_mvp: previous_mvp,
                     model_tint: tint,
                     misc: [self.immediate_dissolve, 0.0, foliage, sheet],
-                    fade: [0.0; 4],
+                    fade: [0.0, 0.0, bend[0], bend[1]],
                 },
             );
 
@@ -611,6 +617,12 @@ impl Renderer {
         self.has_refractive_model_draws |=
             self.imported_refraction_enabled && self.model_refractive.contains(&handle_bits);
         let foliage = self.foliage_wind.get(&handle_bits).copied().unwrap_or(0.0);
+        // The impulse field's bend (amount, height): rides in fade.zw.
+        let bend = self
+            .impulse_bend
+            .get(&handle_bits)
+            .copied()
+            .unwrap_or([0.0; 2]);
         let sheet = self
             .sheet_transmission
             .get(&handle_bits)
@@ -640,7 +652,7 @@ impl Renderer {
                     prev_mvp: previous_mvp,
                     model_tint: tint,
                     misc: [self.immediate_dissolve, 0.0, foliage, sheet],
-                    fade: [0.0; 4],
+                    fade: [0.0, 0.0, bend[0], bend[1]],
                 },
             );
             self.model_draw_commands.push(CachedModelDraw {
@@ -688,6 +700,12 @@ impl Renderer {
         };
 
         let foliage = self.foliage_wind.get(&handle_bits).copied().unwrap_or(0.0);
+        // The impulse field's bend (amount, height): rides in fade.zw.
+        let bend = self
+            .impulse_bend
+            .get(&handle_bits)
+            .copied()
+            .unwrap_or([0.0; 2]);
         let sheet = self
             .sheet_transmission
             .get(&handle_bits)
@@ -739,7 +757,7 @@ impl Renderer {
                     prev_mvp: previous_mvp,
                     model_tint: tint,
                     misc: [self.immediate_dissolve, 0.0, foliage, sheet],
-                    fade: [0.0; 4],
+                    fade: [0.0, 0.0, bend[0], bend[1]],
                 },
             );
 
@@ -785,6 +803,12 @@ impl Renderer {
         };
 
         let foliage = self.foliage_wind.get(&handle_bits).copied().unwrap_or(0.0);
+        // The impulse field's bend (amount, height): rides in fade.zw.
+        let bend = self
+            .impulse_bend
+            .get(&handle_bits)
+            .copied()
+            .unwrap_or([0.0; 2]);
         let sheet = self
             .sheet_transmission
             .get(&handle_bits)
@@ -824,7 +848,7 @@ impl Renderer {
                     prev_mvp: previous_mvp,
                     model_tint: tint,
                     misc: [self.immediate_dissolve, 0.0, foliage, sheet],
-                    fade: [0.0; 4],
+                    fade: [0.0, 0.0, bend[0], bend[1]],
                 },
             );
 

@@ -552,6 +552,13 @@ pub fn bloom_get_foliage_interactor_limit() -> f64 {
 }
 
 #[wasm_bindgen]
+pub fn bloom_set_model_impulse_bend(model: f64, amount: f64, height: f64) -> f64 {
+    engine()
+        .renderer
+        .set_model_impulse_bend(model.to_bits(), amount as f32, height as f32) as u8 as f64
+}
+
+#[wasm_bindgen]
 pub fn bloom_set_impulse_spring(hz: f64, damping: f64) -> f64 {
     engine()
         .renderer

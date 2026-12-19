@@ -451,6 +451,8 @@ struct ImpulseInteractor {
 };
 struct ImpulseInteractors {
   count:    vec4<u32>,  // x = current, y = previous
+  rect:      vec4<f32>,  // = view.impulse_rect
+  prev_rect: vec4<f32>,  // = view.impulse_prev_rect
   current:  array<ImpulseInteractor, 64>,
   previous: array<ImpulseInteractor, 64>,
 };

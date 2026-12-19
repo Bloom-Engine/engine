@@ -1645,6 +1645,7 @@ impl Renderer {
                 dynamic: true,
                 joint_offset: draw.joint_offset,
                 foliage: 0.0,
+                bend: [0.0; 2],
                 gpu_opaque_shared: false,
                 gpu_index_start: geometry.first_index,
                 gpu_base_vertex: geometry.base_vertex,
