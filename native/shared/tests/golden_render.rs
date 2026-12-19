@@ -1,7 +1,4 @@
-//! Golden-image regression tests — render small reference scenes through
-//! the real engine pipeline (headless) and compare against checked-in
-//! PNGs.
-//!
+//! Render headless reference scenes and compare against checked-in PNGs.
 //! These exist to make renderer architecture work safe: clustered
 //! lighting, the render-graph migration, pass reordering — any change
 //! that should be pixel-neutral gets caught here if it isn't, and any
@@ -84,6 +81,9 @@ mod text_scripts;
 mod traced_room_light;
 #[path = "golden_render/transparency.rs"]
 mod transparency;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "golden_render/ui.rs"]
+mod ui;
 #[path = "golden_render/volumetric_fog.rs"]
 mod volumetric_fog;
 

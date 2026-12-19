@@ -282,3 +282,32 @@ mod surface_recovery_tests {
         ));
     }
 }
+
+impl Renderer {
+    /// Slot zero always contains the logical-pixel identity. The selected
+    /// uniform slot holds the complete 2D camera transform.
+    pub(crate) fn identity_2d(&mut self, draw: impl FnOnce(&mut Self)) {
+        let saved = (self.current_uniform_idx, self.render_mode, self.scissor_2d);
+        self.end_mode_2d();
+        self.scissor_2d = 0;
+        draw(self);
+        (self.current_uniform_idx, self.render_mode, self.scissor_2d) = saved;
+    }
+
+    /// Physical edges, already intersected by layout. Index zero is unbounded.
+    pub(crate) fn clip_2d(&mut self, rect: [u32; 4]) -> bool {
+        let [x, y, right, bottom] = rect;
+        if x >= right.min(self.physical_width()) || y >= bottom.min(self.physical_height()) {
+            return false;
+        }
+        if rect == [0, 0, self.physical_width(), self.physical_height()] {
+            self.scissor_2d = 0;
+        } else {
+            if self.scissors_2d.last() != Some(&rect) {
+                self.scissors_2d.push(rect);
+            }
+            self.scissor_2d = self.scissors_2d.len();
+        }
+        true
+    }
+}

@@ -151,7 +151,7 @@ impl TextRenderer {
         let atlas_width = 1024;
         let atlas_height = 1024;
 
-        Self {
+        let mut renderer = Self {
             fonts: vec![default_font],
             font_data: vec![Cow::Borrowed(DEFAULT_FONT_DATA)],
             glyph_cache: HashMap::new(),
@@ -178,7 +178,68 @@ impl TextRenderer {
             sdf_atlas_row_height: 0,
             sdf_atlas_bind_group_idx: None,
             sdf_atlas_dirty: true,
+        };
+        renderer.reserve_white();
+        renderer
+    }
+
+    // A solid 4x4 tile surrounded by one unused texel. Keep the original
+    // packing origin so non-UI text has identical UVs.
+    fn reserve_white(&mut self) {
+        for row in self.atlas_height - 5..self.atlas_height - 1 {
+            let at = ((row * self.atlas_width + self.atlas_width - 5) * 4) as usize;
+            self.atlas_data[at..at + 16].fill(255);
         }
+    }
+
+    pub(crate) fn ui_white(&mut self, r: &mut Renderer) -> (u32, f32) {
+        self.ensure_atlas_uploaded(r);
+        (
+            self.atlas_bind_group_idx.unwrap(),
+            1. - 3. / self.atlas_width as f32,
+        )
+    }
+
+    pub(crate) fn ui_width(&mut self, font: usize, line: &str, em: f32) -> f32 {
+        if line.is_empty() {
+            return 0.;
+        }
+        let idx = if font < self.fonts.len() { font } else { 0 };
+        self.shapes
+            .get(idx, &self.font_data[idx], line)
+            .width(em, 0.)
+    }
+
+    pub(crate) fn ui_line(
+        &mut self,
+        r: &mut Renderer,
+        font: usize,
+        line: &str,
+        at: [f32; 2],
+        em: f32,
+        dpi: [f32; 2],
+        color: [f32; 4],
+    ) {
+        let idx = if font < self.fonts.len() { font } else { 0 };
+        let size = (em * dpi[1]).round().clamp(1., 1024.) as u32;
+        let shaped = self.shapes.get(idx, &self.font_data[idx], line);
+        for g in &shaped.glyphs {
+            self.rasterize_glyph_id(idx, g.id, size);
+        }
+        let atlas = (self.atlas_width as f32, self.atlas_height as f32);
+        draw_shaped_glyphs(
+            r,
+            &shaped,
+            (at[0], at[1]),
+            em,
+            0.,
+            1. / dpi[1],
+            atlas,
+            self.atlas_bind_group_idx.unwrap(),
+            color,
+            Some(dpi),
+            |id| self.shaped_glyph_cache.get(&(idx, id, size)),
+        );
     }
 
     pub fn load_font(&mut self, data: &[u8]) -> usize {
@@ -249,7 +310,10 @@ impl TextRenderer {
             cy += row;
             row = 0;
         }
-        if cy + gh > self.atlas_height || gw > self.atlas_width {
+        if cy + gh > self.atlas_height
+            || gw > self.atlas_width
+            || (cy + gh > self.atlas_height - 6 && cx + gw > self.atlas_width - 6)
+        {
             self.atlas_full = true;
             return None;
         }
@@ -326,9 +390,15 @@ impl TextRenderer {
                 data[dst..dst + (ow * 4) as usize]
                     .copy_from_slice(&self.atlas_data[src..src + (ow * 4) as usize]);
             }
+            // Clear the old tile before those texels become glyph space.
+            for row in oh - 6..oh {
+                let end = ((row * nw + ow) * 4) as usize;
+                data[end - 24..end].fill(0);
+            }
             self.atlas_data = data;
             self.atlas_width = nw;
             self.atlas_height = nh;
+            self.reserve_white();
             self.atlas_resized = true;
             eprintln!(
                 "bloom text: glyph atlas grew to {nw}x{nh} ({} glyphs)",
@@ -346,6 +416,7 @@ impl TextRenderer {
         self.glyph_cache.clear();
         self.shaped_glyph_cache.clear();
         self.atlas_data.iter_mut().for_each(|b| *b = 0);
+        self.reserve_white();
         self.atlas_cursor_x = 0;
         self.atlas_cursor_y = 0;
         self.atlas_row_height = 0;
@@ -625,6 +696,7 @@ impl TextRenderer {
             atlas,
             atlas_bg,
             color,
+            None,
             |id| self.shaped_glyph_cache.get(&(idx, id, phys_size)),
         );
     }
@@ -781,6 +853,7 @@ impl TextRenderer {
                     crate::renderer::srgb_u8_to_linear(b),
                     (a / 255.0) as f32,
                 ],
+                None,
                 |id| self.sdf_shaped_glyph_cache.get(&(idx, id)),
             );
             return;
@@ -851,6 +924,7 @@ fn draw_shaped_glyphs<'a>(
     atlas: (f32, f32),
     atlas_bg: u32,
     color: [f32; 4],
+    snap: Option<[f32; 2]>,
     glyph_of: impl Fn(u16) -> Option<&'a GlyphInfo>,
 ) {
     let scale = size / shaped.units_per_em;
@@ -863,10 +937,18 @@ fn draw_shaped_glyphs<'a>(
         if let Some(glyph) = glyph_of(placed.id).filter(|g| g.width > 0 && g.height > 0) {
             let (w, h) = (glyph.width as f32, glyph.height as f32);
             let (u, v) = (glyph.atlas_x as f32, glyph.atlas_y as f32);
+            let mut x = pen + placed.x_offset * scale + glyph.x_offset * texel;
+            let mut y = at.1 + size - placed.y_offset * scale - (glyph.y_offset + h) * texel;
+            let mut width = w * texel;
+            if let Some([sx, sy]) = snap {
+                x = (x * sx).round() / sx;
+                y = (y * sy).round() / sy;
+                width = w / sx;
+            }
             renderer.draw_textured_quad(
-                pen + placed.x_offset * scale + glyph.x_offset * texel,
-                at.1 + size - placed.y_offset * scale - (glyph.y_offset + h) * texel,
-                w * texel,
+                x,
+                y,
+                width,
                 h * texel,
                 u / atlas.0,
                 v / atlas.1,
@@ -959,6 +1041,23 @@ fn default_outlines_only(mut data: Vec<u8>) -> Vec<u8> {
 #[cfg(test)]
 mod cmap_tests {
     use super::*;
+
+    #[test]
+    fn ui_white_tile_survives_growth_and_reset() {
+        let mut t = TextRenderer::new();
+        for size in [1024, 2048, 2048] {
+            assert_eq!(t.atlas_width, size);
+            for y in 0..6 {
+                for x in 0..6 {
+                    let p = (((size - 6 + y) * size + size - 6 + x) * 4) as usize;
+                    let border = x == 0 || x == 5 || y == 0 || y == 5;
+                    assert_eq!(&t.atlas_data[p..p + 4], &[if border { 0 } else { 255 }; 4]);
+                }
+            }
+            t.atlas_full = true;
+            t.end_frame();
+        }
+    }
 
     /// How many rows of ink a glyph has at 30 px.
     fn rows(font: &Font, ch: char) -> usize {

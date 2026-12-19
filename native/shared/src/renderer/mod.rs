@@ -1527,6 +1527,8 @@ pub struct Renderer {
     vertices_2d: Vec<Vertex2D>,
     indices_2d: Vec<u32>,
     draw_calls_2d: Vec<DrawCall2D>,
+    scissors_2d: Vec<[u32; 4]>,
+    scissor_2d: usize,
 
     // Per-frame 3D batch
     pub vertices_3d: Vec<Vertex3D>,
@@ -8328,6 +8330,8 @@ impl Renderer {
             vertices_2d: Vec::with_capacity(4096),
             indices_2d: Vec::with_capacity(8192),
             draw_calls_2d: Vec::new(),
+            scissors_2d: Vec::new(),
+            scissor_2d: 0,
             vertices_3d: Vec::with_capacity(16384),
             indices_3d: Vec::with_capacity(32768),
             draw_calls_3d: Vec::new(),
@@ -12166,6 +12170,8 @@ impl Renderer {
         self.vertices_2d.clear();
         self.indices_2d.clear();
         self.draw_calls_2d.clear();
+        self.scissors_2d.clear();
+        self.scissor_2d = 0;
         self.vertices_3d.clear();
         self.indices_3d.clear();
         self.draw_calls_3d.clear();
@@ -12592,37 +12598,7 @@ impl Renderer {
 
             // Draw 2D geometry (no depth testing, always passes)
             if has_2d {
-                pass.set_pipeline(&self.pipeline_2d);
-                pass.set_vertex_buffer(0, self.persistent_vb_2d.slice(..));
-                pass.set_index_buffer(self.persistent_ib_2d.slice(..), gpu::IndexFormat::Uint32);
-
-                let num_calls = self.draw_calls_2d.len();
-                for i in 0..num_calls {
-                    let call = &self.draw_calls_2d[i];
-                    let next_start = if i + 1 < num_calls {
-                        self.draw_calls_2d[i + 1].index_start
-                    } else {
-                        self.indices_2d.len() as u32
-                    };
-                    let count = next_start - call.index_start;
-                    if count == 0 {
-                        continue;
-                    }
-
-                    pass.set_bind_group(
-                        0,
-                        &self.uniform_bind_groups[call.uniform_idx as usize],
-                        &[],
-                    );
-                    if (call.texture_idx as usize) < self.texture_bind_groups.len() {
-                        pass.set_bind_group(
-                            1,
-                            &self.texture_bind_groups[call.texture_idx as usize],
-                            &[],
-                        );
-                    }
-                    pass.draw_indexed(call.index_start..next_start, 0, 0..1);
-                }
+                self.draw_overlay_2d(&mut pass);
             }
         }
 
@@ -13213,10 +13189,13 @@ impl Renderer {
     fn ensure_draw_state(&mut self, texture_idx: u32) {
         let needs_new = self.draw_calls_2d.is_empty() || {
             let last = self.draw_calls_2d.last().unwrap();
-            last.texture_idx != texture_idx || last.uniform_idx != self.current_uniform_idx
+            last.texture_idx != texture_idx
+                || last.uniform_idx != self.current_uniform_idx
+                || last.scissor != self.scissor_2d
         };
         if needs_new {
             self.draw_calls_2d.push(DrawCall2D {
+                scissor: self.scissor_2d,
                 texture_idx,
                 uniform_idx: self.current_uniform_idx,
                 index_start: self.indices_2d.len() as u32,

@@ -589,6 +589,7 @@ impl InstanceData3D {
 // ============================================================
 
 pub(super) struct DrawCall2D {
+    pub(super) scissor: usize,
     pub(super) texture_idx: u32,
     pub(super) uniform_idx: u32,
     pub(super) index_start: u32,
