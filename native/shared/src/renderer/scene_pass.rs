@@ -879,6 +879,9 @@ impl Renderer {
                     );
                 }
             }
+            if let Some(s) = self.imposters.as_deref() {
+                s.draw(&mut pass, &self.lighting_bind_group);
+            }
             // Game-compiled opaque materials share this pass (see
             // `dispatch_opaque_materials` for why they must), also in a frame
             // with no model and no node.

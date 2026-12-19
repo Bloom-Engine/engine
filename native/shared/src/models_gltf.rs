@@ -28,7 +28,7 @@ mod anim_file;
 mod animation;
 use animation::animation_from;
 #[path = "models_gltf_bake.rs"]
-mod bake;
+pub(crate) mod bake;
 #[path = "models_gltf_cor.rs"]
 mod cor;
 pub use cor::cook_cor;

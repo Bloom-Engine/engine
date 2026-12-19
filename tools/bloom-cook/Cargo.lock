@@ -172,6 +172,7 @@ name = "bloom-shared"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "astc-decode",
  "bgpu",
  "block2",
  "bloom-geometry-format",

@@ -163,6 +163,7 @@ fn caster_pipeline(
 /// What drawing the frame's casters reads from the renderer, borrowed field by field so the
 /// passes can hold it while they change the shadow state.
 pub(super) struct CasterDraw<'a> {
+    pub imposters: Option<&'a imposter::System>,
     pub queue: &'a gpu::Queue,
     pub device: &'a gpu::Device,
     pub material_system: &'a material_system::MaterialSystem,
@@ -1155,6 +1156,7 @@ impl Renderer {
             // ranges are disjoint because every write_buffer lands at
             // submit, before any encoded pass executes.
             let draw = CasterDraw {
+                imposters: self.imposters.as_deref().filter(|s| s.active()),
                 queue: &self.queue,
                 device: &self.device,
                 material_system: &self.material_system,

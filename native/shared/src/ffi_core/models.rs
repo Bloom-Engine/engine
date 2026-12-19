@@ -10,6 +10,64 @@
 macro_rules! __bloom_ffi_models {
     () => {
 
+        #[no_mangle]
+        pub extern "C" fn bloom_load_imposter(path_ptr: *const u8) -> f64 {
+            $crate::ffi::guard("bloom_load_imposter", move || {
+                let path = bloom_resolve_asset_path($crate::string_header::str_from_header(path_ptr));
+                let resolved = std::path::Path::new(path.as_ref());
+                match std::fs::read(resolved) {
+                    Ok(bytes) => engine().renderer.load_imposter(&bytes) as f64,
+                    Err(_) => 0.0,
+                }
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_unload_imposter(id: f64) {
+            $crate::ffi::guard("bloom_unload_imposter", move || {
+                engine().renderer.unload_imposter(id as u32);
+            });
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_imposter_lod_bias(bias: f64) {
+            $crate::ffi::guard("bloom_set_imposter_lod_bias", move || {
+                engine().renderer.set_imposter_lod_bias(bias as f32);
+            });
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_draw_imposter(
+            id: f64, key: f64, x: f64, y: f64, z: f64, yaw: f64, scale: f64,
+        ) {
+            $crate::ffi::guard("bloom_draw_imposter", move || {
+                engine().renderer.draw_imposter(
+                    id as u32, key as u64, [x as f32, y as f32, z as f32],
+                    yaw as f32, scale as f32,
+                );
+            });
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_draw_imposter_lod(
+            model: f64, id: f64, key: f64, x: f64, y: f64, z: f64, yaw: f64, scale: f64,
+        ) {
+            $crate::ffi::guard("bloom_draw_imposter_lod", move || {
+                #[cfg(feature = "models3d")]
+                {
+                    let eng = engine();
+                    if let Some(m) = eng.models.get(model) {
+                        if eng.renderer.cache_model_data(model.to_bits(), m) {
+                            eng.renderer.draw_imposter_lod(
+                                model.to_bits(), id as u32, key as u64,
+                                [x as f32, y as f32, z as f32], yaw as f32, scale as f32, 6.24,
+                            );
+                        }
+                    }
+                }
+            });
+        }
+
         // bloom_load_model  [source: curated; gated: models3d]
         #[cfg(feature = "models3d")]
         #[no_mangle]

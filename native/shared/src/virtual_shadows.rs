@@ -1427,6 +1427,25 @@ const DIRECTIONAL_VSM_SCENE_HELPER: &str =
 /// byte-for-byte unchanged when VSM is disabled, avoiding an extra branch or
 /// binding in the default renderer.
 pub(crate) fn directional_scene_shader(source: &str) -> String {
+    let output = directional_receiver(source);
+    let light_index = if source.contains("let light_index = cluster_indices[") {
+        "light_index"
+    } else {
+        "i"
+    };
+    // Match the semantic point-light expression across shader specializations.
+    let point_intensity = "pl.color.w * atten2";
+    let shadowed_point_intensity =
+        format!("pl.color.w * atten2 * sample_local_shadow({light_index}, in.world_pos)");
+    let output = output.replace(point_intensity, &shadowed_point_intensity);
+    debug_assert!(
+        !source.contains("point_light_count") || output.contains(&shadowed_point_intensity),
+        "VSM scene variant must shade its point-light path"
+    );
+    output
+}
+
+pub(crate) fn directional_receiver(source: &str) -> String {
     let helper_marker =
         "fn sample_shadow(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> f32 {";
     let helper_offset = source
@@ -1447,22 +1466,6 @@ pub(crate) fn directional_scene_shader(source: &str) -> String {
     output = output.replace(
         cascade_lookup,
         "return sample_virtual_shadow(cascade, recv_pos, shadow_uv, depth_ref);",
-    );
-    let light_index = if source.contains("let light_index = cluster_indices[") {
-        "light_index"
-    } else {
-        "i"
-    };
-    // Match the semantic point-light intensity expression, not the caller's
-    // indentation. Both metallic/roughness and specular/glossiness paths use
-    // this term, and shader specialization is free to reformat either call.
-    let point_intensity = "pl.color.w * atten2";
-    let shadowed_point_intensity =
-        format!("pl.color.w * atten2 * sample_local_shadow({light_index}, in.world_pos)");
-    let output = output.replace(point_intensity, &shadowed_point_intensity);
-    debug_assert!(
-        !source.contains("point_light_count") || output.contains(&shadowed_point_intensity),
-        "VSM scene variant must shade its point-light path"
     );
     output
 }

@@ -25,6 +25,7 @@ fn default_flat_normal_carries_no_filtered_variance() {
 
 mod alpha_coverage;
 mod bounds;
+pub mod imposter;
 pub(crate) use bounds::transform_aabb;
 
 /// Exact CPU mip policy shared with the offline scene cooker. This is a
@@ -560,6 +561,9 @@ pub(crate) fn srgb_u8_to_linear(c: f64) -> f32 {
 }
 
 pub struct Renderer {
+    imposters: Option<Box<imposter::System>>,
+    pub(crate) draw_frame: u32,
+    imposter_bias: f32,
     pub device: gpu::Device,
     device_negotiation_report: Option<String>,
     pub queue: gpu::Queue,
@@ -8022,6 +8026,9 @@ impl Renderer {
             taa_reactive_layout: None,
             taa_reactive_bind_group_cache: [None, None],
             taa_reactive_bind_group_cache_keys: [None, None],
+            imposters: None,
+            draw_frame: u32::MAX,
+            imposter_bias: 1.,
             taa_frame_index: 0,
             taa_enabled: true,
             temporal_upscale: !cfg!(target_os = "android"),
@@ -12139,6 +12146,10 @@ impl Renderer {
 
     pub(crate) fn begin_frame_at(&mut self, time: f64) {
         self.begin_skin_lod_frame(time);
+        self.draw_frame = self.draw_frame.wrapping_add(1);
+        if let Some(s) = self.imposters.as_mut() {
+            s.begin(time, self.draw_frame);
+        }
         self.texture_streaming_tick();
         self.lighting_upload_tracker.begin_frame();
         self.cull_frame_stats.begin_frame();
@@ -12636,6 +12647,7 @@ impl Renderer {
         perf_ab::begin_frame();
         self.select_surface_passes();
         self.prewarm_pipelines(true);
+        self.prepare_imposters();
         self.texture_streaming_observe_scene(scene);
         self.ensure_card_atlases(scene);
         self.has_refractive_scene_nodes =

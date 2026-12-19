@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
+imposter-cook = ["models3d"]
 default = ["mp3", "jolt", "hot-reload", "models3d", "image-extras", "thai-words"]
 mp3 = ["dep:minimp3"]
 jolt = []
@@ -58,6 +59,7 @@ metal-native = ["bgpu/metal-native"]
 # forwarding to drop gltf/gltf_json/image_dds from the binary entirely.
 # Default-on so existing 3D games are unaffected.
 models3d = [
+    "dep:astc-decode",
     "dep:bloom-geometry-format",
     "dep:bloom-scene-format",
     "dep:gltf",

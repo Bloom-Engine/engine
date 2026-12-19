@@ -228,7 +228,7 @@ impl CompressedImage {
     }
 
     /// Decode level zero to RGBA8 for adapters without the block format.
-    #[cfg(feature = "image-extras")]
+    #[cfg(any(feature = "image-extras", feature = "models3d"))]
     pub fn decode_rgba8(&self) -> Option<Vec<u8>> {
         decode_blocks(self.format, self.width, self.height, self.levels.first()?)
     }
@@ -438,7 +438,7 @@ impl CompressedArray {
     }
 
     /// One layer of one level as RGBA8, for a device without the block format.
-    #[cfg(feature = "image-extras")]
+    #[cfg(any(feature = "image-extras", feature = "models3d"))]
     pub fn decode_rgba8(&self, level: usize, layer: u32) -> Option<Vec<u8>> {
         let width = (self.width >> level).max(1);
         let height = (self.height >> level).max(1);
@@ -448,7 +448,7 @@ impl CompressedArray {
 
 /// The blocks of one image as RGBA8, with what a GPU gives for the channels BC5 lacks: no blue,
 /// opaque.
-#[cfg(feature = "image-extras")]
+#[cfg(any(feature = "image-extras", feature = "models3d"))]
 fn decode_blocks(format: BlockFormat, width: u32, height: u32, blocks: &[u8]) -> Option<Vec<u8>> {
     let bc = |image_format| {
         image_dds::Surface {

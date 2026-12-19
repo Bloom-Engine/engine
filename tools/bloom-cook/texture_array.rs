@@ -320,6 +320,71 @@ fn format(kind: Kind, family: BlockFormat) -> BlockFormat {
     }
 }
 
+/// Impostor levels carry visibility, so the rasterizer owns the mip chain.
+/// Stack block-aligned layers to amortize ASTC context creation. Padding
+/// each layer separately keeps even the 1x1 tail independent.
+pub(crate) fn encode_views(
+    rgba: &[u8],
+    size: u32,
+    layers: u32,
+    srgb: bool,
+    format: BlockFormat,
+) -> Result<CompressedArray, String> {
+    let kind = if srgb { Kind::Color } else { Kind::Data };
+    let quality = Quality::named("medium").unwrap();
+    let mut levels = Vec::new();
+    let stride = rgba.len() / layers as usize;
+    let mut offset = 0;
+    for mip in 0..=size.ilog2() {
+        let w = size >> mip;
+        let width = w.next_multiple_of(BLOCK);
+        let len = (w * w * 4) as usize;
+        let mut slab = Vec::with_capacity((layers * width * width * 4) as usize);
+        for layer in rgba.chunks_exact(stride) {
+            let view = &layer[offset..offset + len];
+            if w == width {
+                slab.extend_from_slice(view);
+            } else {
+                slab.extend(whole_blocks(view, w, w).0);
+            }
+        }
+        // The ASTC context already distributes blocks. The BC encoder
+        // is single-threaded, so give each worker whole rows of layers.
+        let workers = if format == BC7 && w >= 32 {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(8) as u32)
+        } else {
+            1
+        };
+        let batch = (layers.div_ceil(workers) * width * width * 4) as usize;
+        let blocks = std::thread::scope(|scope| {
+            let jobs: Vec<_> = slab
+                .chunks(batch)
+                .map(|part| {
+                    scope.spawn(move || {
+                        let height = part.len() as u32 / (width * 4);
+                        encode(part, width, height, kind, format, quality)
+                    })
+                })
+                .collect();
+            let mut level = Vec::new();
+            for job in jobs {
+                level.extend(job.join().map_err(|_| "array encoder failed")??.0);
+            }
+            Ok::<_, String>(level)
+        })?;
+        levels.push(blocks);
+        offset += len;
+    }
+    Ok(CompressedArray {
+        format,
+        width: size,
+        height: size,
+        layers,
+        srgb,
+        levels,
+    })
+}
+
 /// The blocks, and how many of them had to be encoded again (`encode_astc_xy`).
 fn encode(
     texels: &[u8],
