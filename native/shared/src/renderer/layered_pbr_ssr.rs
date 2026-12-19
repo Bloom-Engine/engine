@@ -230,6 +230,7 @@ fn create_layered_ssr_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
             texture(9, filterable),
             sampler(10, gpu::SamplerBindingType::Filtering),
             texture(11, filterable),
+            texture(12, filterable),
         ],
     })
 }

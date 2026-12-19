@@ -143,6 +143,7 @@ fn fs_virtual_visibility_shade(
     );
     fragment.material_id = selection.material_id;
     fragment.draw_flags = selection.flags & BLOOM_VIRTUAL_FLAG_DOUBLE_SIDED;
+    opaque_receiver = true;
     return shade_main_scene(
         fragment,
         visibility.front_facing,

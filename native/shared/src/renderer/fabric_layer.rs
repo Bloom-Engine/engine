@@ -1781,18 +1781,23 @@ mod tests {
                         ] {
                             let module = gpu::naga::front::wgsl::parse_str(&code)
                                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&code)));
-                            gpu::naga::valid::Validator::new(
+                            let info = gpu::naga::valid::Validator::new(
                                 gpu::naga::valid::ValidationFlags::all(),
                                 gpu::naga::valid::Capabilities::all(),
                             )
                             .validate(&module)
                             .expect("validates");
-                            // what a fragment stage may be given everywhere: 16 sampled
-                            // textures and 16 samplers (the web's limits, the lowest)
-                            let count = |sampler: bool| {
+                            // Morph displacement uses a vertex slot, separate from the fragment budget.
+                            let count = |stage, sampler: bool| {
                                 module
                                     .global_variables
                                     .iter()
+                                    .filter(|(handle, _)| {
+                                        module.entry_points.iter().enumerate().any(|(i, ep)| {
+                                            ep.stage == stage
+                                                && !info.get_entry_point(i)[*handle].is_empty()
+                                        })
+                                    })
                                     .filter(|(_, global)| match module.types[global.ty].inner {
                                         gpu::naga::TypeInner::Image { class, .. } => {
                                             !sampler
@@ -1807,16 +1812,19 @@ mod tests {
                                     .count()
                             };
                             let peak = &mut most[prepass as usize][virtual_shadows as usize];
-                            peak[0] = peak[0].max(count(false));
-                            peak[1] = peak[1].max(count(true));
+                            use gpu::naga::ShaderStage::{Fragment, Vertex};
+                            assert!(count(Vertex, false) <= 1 && count(Vertex, true) <= 16);
+                            peak[0] = peak[0].max(count(Fragment, false));
+                            peak[1] = peak[1].max(count(Fragment, true));
                         }
                     }
                 }
             }
             for (prepass, counts) in [false, true].into_iter().zip(most) {
                 println!("fabric {name}, prepass {prepass}, most textures and samplers without and with virtual shadows: {counts:?}");
-                for [textures, samplers] in counts {
-                    assert!(textures <= 16 && samplers <= 16, "{counts:?}");
+                // Web uses cascades. Virtual shadows require native high-tier opt-in.
+                for ([textures, samplers], limit) in counts.into_iter().zip([16, 17]) {
+                    assert!(textures <= limit && samplers <= 16, "{counts:?}");
                 }
             }
         }

@@ -527,13 +527,9 @@ fn layered_secondary_uv(in: VertexOutputScene) -> vec2<f32> {
         vec3<f32>(0.2126, 0.7152, 0.0722),
     );
     let clearcoat_cap = 1.0 / (1.0 + clearcoat_luma / 0.3);
-    let clearcoat_spec_occ = clamp(
-        pow(
-            clearcoat_n_dot_v + occlusion,
-            exp2(-16.0 * layered_surface.clearcoat_roughness - 1.0),
-        ) - 1.0 + occlusion,
-        0.0,
-        1.0,
+    let clearcoat_spec_occ = specular_visibility(
+        clearcoat_n_dot_v, layered_surface.clearcoat_roughness, occlusion,
+        gtao, 1.0 - shadow_factor, detailed_ao,
     );
     // The existing SSR material buffer describes the base lobe. It can own
     // coated-metal reflections, but must not suppress dielectric varnish.

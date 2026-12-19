@@ -174,7 +174,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 ///
 /// Output is half-res HDR. The TAA pass adds it on top of the
 /// prefiltered IBL specular for the final image.
-pub(in crate::renderer) const SSR_SHADER_WGSL: &str = "
+pub(in crate::renderer) const SSR_SHADER_WGSL: &str = concat!(include_str!("specular_occlusion.wgsl"), "
 // Sky is the cleared depth, exactly 1.0 with one ulp of slack (as TAA and the Hi-Z linearize pass
 // test it). 0.9999 also took far geometry for sky: everything past about 170 m with the
 // default near 0.01 and far 1000.
@@ -202,6 +202,7 @@ struct SsrParams {
     cam_rooms: vec4<f32>,
     /// Two words a room: centre xyz + cos yaw, half extents xyz + sin yaw.
     rooms: array<vec4<f32>, 24>,
+    specular_ao: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: SsrParams;
@@ -215,6 +216,13 @@ struct SsrParams {
 @group(0) @binding(8) var albedo_samp: sampler;
 @group(0) @binding(9) var env_tex: texture_2d<f32>;
 @group(0) @binding(10) var env_samp: sampler;
+@group(0) @binding(12) var gtao_tex: texture_2d<f32>;
+
+fn miss_visibility(uv: vec2<f32>, ndv: f32, roughness: f32, weight: f32) -> f32 {
+    if (u.specular_ao.x == 0.0) { return 1.0; }
+    let pair = textureSampleLevel(gtao_tex, hdr_samp, uv, 0.0).rg;
+    return specular_visibility(ndv, roughness, 1.0, pair, weight, u.specular_ao.y > 0.5);
+}
 
 const PI: f32 = 3.14159265;
 
@@ -353,7 +361,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let mat = textureSampleLevel(mat_tex, mat_samp, in.uv, 0.0).rg;
     let metallic = mat.r;
     let roughness = mat.g;
-    let albedo = textureSampleLevel(albedo_tex, albedo_samp, in.uv, 0.0).rgb;
+    let receiver = textureSampleLevel(albedo_tex, albedo_samp, in.uv, 0.0);
+    let albedo = receiver.rgb;
     // Quarter-resolution, one-ray SSR cannot converge a wide GGX lobe without
     // visible low-frequency blobs. Hand rough surfaces back to the stable,
     // prefiltered environment before that point. Smooth glass, paint and metal
@@ -397,7 +406,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (r.z > 0.0) {
         let fb = compress_environment_specular(
             env_fallback(r, roughness) * fresnel,
-        ) * roughness_fade * u.params.x * env_outdoors(view_pos);
+        ) * roughness_fade * u.params.x * env_outdoors(view_pos)
+          * miss_visibility(in.uv, n_dot_v, roughness, receiver.a);
         let fb_safe = select(vec3<f32>(0.0), fb, fb == fb);
         return vec4<f32>(fb_safe, 0.0);
     }
@@ -481,7 +491,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // March left the screen or found nothing — env fallback (EN-021).
         let fb = compress_environment_specular(
             env_fallback(r, roughness) * fresnel,
-        ) * roughness_fade * u.params.x * env_outdoors(view_pos);
+        ) * roughness_fade * u.params.x * env_outdoors(view_pos)
+          * miss_visibility(in.uv, n_dot_v, roughness, receiver.a);
         let fb_safe = select(vec3<f32>(0.0), fb, fb == fb);
         return vec4<f32>(fb_safe, 0.0);
     }
@@ -519,4 +530,4 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let out_safe = select(vec3<f32>(0.0), out_bounded, out_bounded == out_bounded);
     return vec4<f32>(out_safe, fade);
 }
-";
+");

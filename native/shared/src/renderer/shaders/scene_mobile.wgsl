@@ -143,7 +143,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         lit += room_light_irradiance(in.world_pos, n, in.clip_position.xy) * light_diffuse / PI;
     }
     let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);
-    let direct_shadow = mix(select(0.03, 0.0, room_surface), 1.0, shadow_factor);   // (a room's surface: no floor, as core.rs)
+    let direct_shadow = mix(select(lighting.point_light_count.y, 0.0, room_surface), 1.0, shadow_factor);   // (a room's surface: no floor, as core.rs)
     let legacy_dir = normalize(lighting.light_dir.xyz);
     if (alpha_cutoff > 0.0 && strand_strength == 0.0) {
         // A cut-out: Lambert on the sun's side, a leaf's transmission from the other (as core.rs).
@@ -206,7 +206,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     if (room_surface) {
         irr_raw = 0.5 * (irr_raw + textureSampleLevel(env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(-n)), 0.0).rgb);
     }
-    let irradiance = irr_raw * lighting.camera_pos.w;
+    let irradiance = irr_raw * select(lighting.point_light_count.z, lighting.camera_pos.w, lighting.point_light_count.z < 0.0);   // (set_env_diffuse_intensity)
     let ibl_diffuse = irradiance * light_diffuse * (vec3<f32>(1.0) - env_brdf) * occlusion;
     let max_spec_mip = max(f32(textureNumLevels(env_tex)) - 1.0, 0.0);
     let prefiltered_env = env_sample_lod(reflect(-v, n), roughness * max_spec_mip);
@@ -215,10 +215,10 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let ssr_own = clamp(
         lighting.dir_light_count.z * (1.0 - smoothstep(0.45, 0.70, roughness)),
         0.0, 1.0);
-    let spec_occ = clamp(
-        pow(n_dot_v + occlusion, exp2(-16.0 * roughness - 1.0)) - 1.0 + occlusion,
-        0.0, 1.0,
-    );
+    let prev_ndc = in.prev_clip.xy / in.prev_clip.w;
+    let gtao = reproject_gtao(prev_ndc, in.prev_clip.w);
+    let detailed_ao = BLOOM_DETAILED_SURFACE && lighting.probe_step.w >= 0.5;
+    let spec_occ = specular_visibility(n_dot_v, roughness, occlusion, gtao, 1.0 - shadow_factor, detailed_ao);
     // Cut-out foliage keeps only the share of the sky's reflection the game asks for
     // (set_cutout_env_specular), as the full shader does; without it every crown is pale mint.
     let foliage_spec_occ = select(1.0, 1.0 - lighting.frame_misc.w, alpha_cutoff > 0.0);
@@ -229,7 +229,6 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let hdr = select(vec3<f32>(0.0), hdr_raw, hdr_raw == hdr_raw);
 
     let curr_ndc = in.curr_clip.xy / in.curr_clip.w;
-    let prev_ndc = in.prev_clip.xy / in.prev_clip.w;
     let vel = (curr_ndc - prev_ndc) * 0.5;
     let non_opaque_alpha = select(base_alpha, 1.0, alpha_cutoff > 0.0);
     var out_alpha = select(select(in.color.a, 1.0, lighting.bounce_terms.z > 0.5), non_opaque_alpha, alpha_cutoff != 0.0);

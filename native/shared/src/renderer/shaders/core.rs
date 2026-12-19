@@ -11,6 +11,8 @@ pub(in crate::renderer) const SCENE_SHADER: &str = concat!(
     include_str!("../../../shaders/common/clouds.wgsl"),
     include_str!("../../../shaders/common/foliage_wind.wgsl"),
     include_str!("../../../shaders/common/cascade_edge.wgsl"),
+    include_str!("specular_occlusion.wgsl"),
+    include_str!("specular_history.wgsl"),
     r#"
 struct Uniforms3D {
     mvp: mat4x4<f32>,
@@ -75,6 +77,7 @@ struct Lighting {
     room_lights: array<vec4<f32>, 60>, // five words a room: box centre + cos yaw, half extents + sin yaw, patch + r2, patch normal, flux + fill
     room_occ_count: array<vec4<f32>, 3>, // occluders a room (set_room_occluder): room i in word i / 4, lane i % 4
     room_occ: array<vec4<f32>, 384>, // 16 a room, two words each: capsule end + radius, other end
+    specular_history: vec4<f32>,
 };
 
 override BLOOM_DETAILED_SURFACE: bool = true;
@@ -1661,7 +1664,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // wall that faces it was the warm cream of one wall against the grey of the next, a hard change at the corner)
     // (and with traced room light none either: the rays bring the bounce, and 3 % of the sun in a
     // shut room is a leak)
-    let direct_shadow_raw = mix(select(0.03, 0.0, room_surface || traced_diffuse), 1.0, shadow_factor);
+    let direct_shadow_raw = mix(select(lighting.point_light_count.y, 0.0, room_surface || traced_diffuse), 1.0, shadow_factor);
     let legacy_dir = normalize(lighting.light_dir.xyz);
     // Cloud deck (common/clouds.wgsl). Folded into the SUN shadow only: a cloud
     // blocks the sun, it does not stop the sky from being blue. Multiplying it
@@ -1762,6 +1765,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // convolution — that's the next refinement — but together with
     // the BRDF LUT it captures the bulk of correct PBR appearance.
 
+    let prev_ndc = in.prev_clip.xy / in.prev_clip.w;
     //IBL_STRIP_BEGIN — SH-055 probe: replaced by a flat-ambient fallback when
     // BLOOM_SKIP contains "ibl" (see mod.rs), to measure the split-sum IBL
     // chain's per-fragment cost on mobile GPUs. Only ibl_diffuse/ibl_spec
@@ -1780,7 +1784,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     if (room_surface) {
         irr_raw = 0.5 * (irr_raw + textureSampleLevel(env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(-n)), 0.0).rgb);
     }
-    let irradiance = weather_sky_light(irr_raw * lighting.camera_pos.w);
+    let irradiance = weather_sky_light(irr_raw * select(lighting.point_light_count.z, lighting.camera_pos.w, lighting.point_light_count.z < 0.0));
 
     // For diffuse IBL, the Schlick-with-roughness approximation
     // (Lazarov 2013) handles the average kS factor at grazing angles.
@@ -1792,7 +1796,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     if (any(leaf_through > vec3<f32>(0.0)) && !traced_diffuse) {
         // the sky behind a leaf, through it
         let behind = textureSampleLevel(env_diffuse_tex, env_samp, seamless_equirect_uv(dir_to_equirect_uv(-n)), 0.0).rgb;
-        ibl_diffuse += weather_sky_light(behind * lighting.camera_pos.w) * light_diffuse * leaf_through * occlusion;
+        ibl_diffuse += weather_sky_light(behind * select(lighting.point_light_count.z, lighting.camera_pos.w, lighting.point_light_count.z < 0.0)) * light_diffuse * leaf_through * occlusion;
     }
 
     // Pre-filtered specular sample at mip = roughness * (mips - 1).
@@ -1830,17 +1834,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let f_ms = fss_ess * f_avg / (vec3<f32>(1.0) - f_avg * ems);
     let ms_contribution = f_ms * ems;
 
-    // Specular occlusion (Lagarde 2014, Moving Frostbite to PBR):
-    // attenuate IBL specular by a roughness-weighted blend of the glTF
-    // AO term and NdotV so smooth dielectrics in enclosed/shadowed
-    // cavities stop reflecting bright sky patches that no path-tracer
-    // would let through the occluders. For metals and mirrors this is
-    // near-identity; for rough surfaces it approaches the AO value.
-    let spec_occ = clamp(
-        pow(n_dot_v_ibl + occlusion, exp2(-16.0 * roughness - 1.0))
-            - 1.0 + occlusion,
-        0.0, 1.0,
-    );
+    let gtao = reproject_gtao(prev_ndc, in.prev_clip.w);
+    let detailed_ao = BLOOM_DETAILED_SURFACE && lighting.probe_step.w >= 0.5;
+    let spec_occ = specular_visibility(n_dot_v_ibl, roughness, occlusion, gtao, 1.0 - shadow_factor, detailed_ao);
     let ibl_spec_raw = prefiltered_env
         * (f0 * brdf.x + vec3<f32>(brdf.y) + ms_contribution);
 
@@ -1941,7 +1937,6 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // scaled by 0.5 so the result is in UV-space units. Used by the
     // motion blur pass and TAA per-object reprojection.
     let curr_ndc = in.curr_clip.xy / in.curr_clip.w;
-    let prev_ndc = in.prev_clip.xy / in.prev_clip.w;
     let vel = (curr_ndc - prev_ndc) * 0.5;
 
     // glTF OPAQUE materials (alpha_cutoff == 0) ignore texture alpha by
@@ -1986,6 +1981,7 @@ fn fs_main_scene(
     in: VertexOutputScene,
     @builtin(front_facing) front_facing: bool,
 ) -> SceneOut {
+    opaque_receiver = true;
     return shade_main_scene(in, front_facing);
 }
 

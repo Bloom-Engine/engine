@@ -341,6 +341,8 @@ pub(super) struct LightingUniforms {
     /// and the radius, the other end xyz (w unused). The room light's patch
     /// and fill are shaded by them. See `room_light_irradiance`.
     pub(super) room_occ: [[f32; 4]; MAX_ROOM_LIGHTS * MAX_ROOM_OCCLUDERS * 2],
+    /// xy correct velocity jitter for last frame's depth, z enables the lookup.
+    pub(super) specular_history: [f32; 4],
 }
 
 /// Occluders a room light can have a frame (`set_room_occluder`).
@@ -365,7 +367,8 @@ impl LightingUniforms {
                 direction: [0.0; 4],
                 color: [0.0; 4],
             }; MAX_DIR_LIGHTS],
-            point_light_count: [0.0; 4],
+            // y: the sun's shadow floor (set_sun_shadow_floor)
+            point_light_count: [0.0, super::light_api::SUN_SHADOW_FLOOR, 0.0, 0.0],
             point_lights: [PointLight {
                 position: [0.0; 4],
                 color: [0.0; 4],
@@ -399,6 +402,7 @@ impl LightingUniforms {
             room_lights: [[0.0; 4]; MAX_ROOM_LIGHTS * ROOM_LIGHT_WORDS],
             room_occ_count: [[0.0; 4]; MAX_ROOM_LIGHTS / 4],
             room_occ: [[0.0; 4]; MAX_ROOM_LIGHTS * MAX_ROOM_OCCLUDERS * 2],
+            specular_history: [0.0; 4],
         }
     }
 }
@@ -1363,6 +1367,7 @@ pub(super) struct SsrParams {
     pub(super) cam_rooms: [f32; 4],
     /// The scene's room boxes this frame (set_room_box), two words each.
     pub(super) rooms: [[f32; 4]; MAX_ROOM_LIGHTS * 2],
+    pub(super) specular_ao: [f32; 4],
 }
 
 #[repr(C)]
@@ -1433,6 +1438,7 @@ pub(super) struct CompositeParams {
     /// Night vision: x = cd/m2 per unit of scene radiance (0 = off),
     /// y = the blue shift's strength.
     pub(super) night: [f32; 4],
+    pub(super) white_balance: [[f32; 4]; 3],
 }
 #[cfg(test)]
 mod physical_uv_tests {

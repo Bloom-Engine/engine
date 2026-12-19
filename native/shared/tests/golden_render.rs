@@ -503,10 +503,9 @@ fn try_engine() -> Option<EngineState> {
         ..Default::default()
     }))
     .ok()?;
-    let renderer = Renderer::new_headless(device, queue, W, H);
-    let mut eng = EngineState::new(renderer);
-    // Deterministic native-resolution output: TAA and resolution are
-    // independent controls, so the golden harness sets both explicitly.
+    let mut eng = EngineState::new(Renderer::new_headless(device, queue, W, H));
+    eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
+    // Deterministic: the fixed clock (not a cold run's speed); TAA and resolution set explicitly.
     eng.renderer.set_taa_enabled(false);
     eng.renderer.set_render_scale(1.0);
     Some(eng)
@@ -1930,6 +1929,7 @@ fn try_engine_rt() -> Result<Option<(EngineState, AdapterMetadata)>, String> {
             let renderer =
                 Renderer::new_headless(context.device.clone(), context.queue.clone(), W, H);
             let mut eng = EngineState::new(renderer);
+            eng.set_quality_fixed_timestep(Some(1.0 / 60.0)); // (the fixed clock, as try_engine)
             eng.renderer.set_taa_enabled(false);
             eng.renderer.set_render_scale(1.0);
             // Auto-exposure adapts over the accumulation window; a fixed

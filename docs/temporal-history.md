@@ -41,6 +41,20 @@ cannot represent, including:
 - a parameter change that changes the history's radiance domain;
 - an explicit camera cut/teleport reset.
 
+## GTAO and specular lighting
+
+With SSAO enabled, opaque PBR and clearcoat use the lower of material AO
+and filtered GTAO for the sky reflection. Forward shading reads the previous
+frame's AO and Hi-Z level zero before either is overwritten. It restores the
+previous jitter and rejects off-screen samples, depth mismatches and mixed
+2×2 depth footprints (2% tolerance). Cuts, invalid TAA history and resized
+targets also leave only material AO. With TAA off, GTAO keeps its own history.
+
+SSR misses use the current filtered AO. Hits keep the reflected scene colour.
+The standard path accounts for the AO and contact shadow the composite will
+apply, using the shadow weight stored in the 8-bit albedo target. Detailed
+contact lighting uses coloured multibounce AO and skips that compensation.
+
 ## SSR implementation
 
 SSR now owns `ssr_history_valid` independently of TAA:

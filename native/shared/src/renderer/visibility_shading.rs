@@ -549,6 +549,7 @@ fn fs_visibility_shade(in: VisibilityVertexOut) -> SceneOut {
     );
     fragment.material_id = draw.draw.w;
     fragment.draw_flags = bitcast<u32>(draw.bounds_min.w);
+    opaque_receiver = true;
     return shade_main_scene(fragment, visibility.front_facing, visibility_gradients);
 }
 "#;

@@ -9,6 +9,12 @@ parameters. One TS function changed its type (`loadModelAsync`, below).
 
 ## 0.5.1
 
+With SSAO on, glossy creases reflect less sky. To isolate the specular
+change while keeping GTAO enabled in both images, run
+`cargo test --release --lib specular_occlusion_tests::render_groove -- --ignored`
+in `native/shared`. The 720p views and 4× crops are in `target/specocc/` at the
+repository root. Each crop shows the old lighting on the left.
+
 Existing custom materials need no shader changes. ABI 4 appends two rectangles to
 `PerView` and keeps the group 4 names and bindings for scene readers. Decay now
 follows elapsed time, so a trail lasts the same time at different frame rates.
@@ -24,6 +30,12 @@ Use a power of two from 128 to 1024. Changing extent or resolution clears the fi
 See [Impulse field](impulse-field.md) for an example.
 
 Depth of field with TAA off at native resolution now keeps bloom, SSR, SSGI, fog and light shafts.
+
+[`setWhiteBalance(kelvin, strength)`](quality-presets.md#white-balance) neutralises a light's colour before exposure and defaults to off.
+
+[Bokeh depth of field](depth-of-field.md) is opt-in with `setDepthOfFieldBokeh(true)`. Use `setDepthOfFieldLens` for a physical lens. Existing games keep the 16-tap gather.
+
+With SSAO on, sloped open surfaces no longer darken in vertical bands: GTAO reads full-resolution depth for its horizon scan. Such surfaces render brighter than before; creases keep their shading.
 
 ## Must do
 
@@ -187,7 +199,3 @@ Physics has no new API.
   - Windows adds `hid` and `setupapi`, and Jolt is now inside the engine's library.
 - **Windows:** Direct3D 12 compiles shaders with DXC unless the game ships a cooked shader pack
   ([d3d12-backend-known-issues.md](d3d12-backend-known-issues.md)).
-
-## 0.5.1
-
-- [Bokeh depth of field](depth-of-field.md) is opt-in with `setDepthOfFieldBokeh(true)`. Use `setDepthOfFieldLens` for a physical lens. Existing games keep the 16-tap gather.

@@ -27,9 +27,11 @@ fn try_engine() -> Option<EngineState> {
         ..Default::default()
     }))
     .ok()?;
-    Some(EngineState::new(Renderer::new_headless(
-        device, queue, 64, 64,
-    )))
+    let mut eng = EngineState::new(Renderer::new_headless(device, queue, 64, 64));
+    // The engine's fixed clock: time-driven content (the sky, wind, dither noise, drift) then
+    // depends on the frame count, not on how long a cold first run took.
+    eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
+    Some(eng)
 }
 
 /// A flat grid of `SIDE` x `SIDE` vertices, different for every `index`.

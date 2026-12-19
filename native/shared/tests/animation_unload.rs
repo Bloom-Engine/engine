@@ -35,7 +35,11 @@ fn try_engine() -> Option<EngineState> {
     }))
     .ok()?;
     let renderer = Renderer::new_headless(device, queue, 128, 128);
-    Some(EngineState::new(renderer))
+    let mut eng = EngineState::new(renderer);
+    // The engine's fixed clock: time-driven content (the sky, wind, dither noise, drift) then
+    // depends on the frame count, not on how long a cold first run took.
+    eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
+    Some(eng)
 }
 
 /// Live bytes of the kinds a model and its animation own.
