@@ -8039,8 +8039,10 @@ impl Renderer {
             imposter_bias: 1.,
             taa_frame_index: 0,
             taa_enabled: true,
-            temporal_upscale: !cfg!(target_os = "android"),
-            taa_fast: cfg!(target_os = "android"),
+            // (the device's own temporal path: quality_preset::auto_temporal_mode)
+            temporal_upscale: quality_preset::temporal_flags(quality_preset::auto_temporal_mode())
+                .1,
+            taa_fast: quality_preset::temporal_flags(quality_preset::auto_temporal_mode()).0,
             camera_near: 0.01,
             camera_far: 1000.0,
             taa_history_valid: false,

@@ -678,6 +678,9 @@
 #[no_mangle] pub extern "C" fn bloom_reset_temporal_history() -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_temporal_upscale(_p0: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_auto_camera_cut(_p0: f64, _p1: f64) -> f64 {
     0.0
 }

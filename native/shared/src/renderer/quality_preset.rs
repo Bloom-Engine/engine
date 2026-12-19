@@ -419,6 +419,21 @@ impl Renderer {
         }
     }
 
+    /// The temporal path, by mode: 0 the TAA at the render resolution and then the spatial upscale
+    /// (the fast TAA: the path phones ran), 1 the mobile temporal super resolution (the fast TAA
+    /// reconstructing at the output resolution), 2 the full temporal super resolution, anything
+    /// else the device's own (`auto_temporal_mode`). Switches TAA's flags (`set_taa_fast`,
+    /// `set_temporal_upscale`); the render scale is the game's.
+    pub fn set_temporal_upscale_mode(&mut self, mode: u32) {
+        let (fast, upscale) = temporal_flags(if mode <= 2 {
+            mode
+        } else {
+            auto_temporal_mode()
+        });
+        self.set_taa_fast(fast);
+        self.set_temporal_upscale(upscale);
+    }
+
     /// The fast TAA: the current pixel as rendered, history clamped to its
     /// 5-pixel cross, one bilinear history fetch (`fs_main_fast`), instead of
     /// the full reconstruction with its provenance and detail-lock
@@ -551,5 +566,68 @@ mod tests {
     fn out_of_range_presets_clamp_to_ultra_policy() {
         assert_eq!(quality_preset_config(5), quality_preset_config(4));
         assert_eq!(quality_preset_config(u32::MAX), quality_preset_config(4));
+    }
+}
+
+/// The temporal path a device runs unless the game chooses (`set_temporal_upscale_mode`), by its
+/// class. PROVISIONAL until each class has its own device measurements: Android keeps the
+/// render-resolution fast TAA and the spatial upscale (a temporal pass at a phone's output
+/// resolution may cost several times as much: the mobile TSR waits for a phone's numbers); other
+/// mobile and TV devices of the mid and low classes take the mobile TSR (a third of the full
+/// TSR's cost and, at half resolution, the closer picture); desktops and the high class keep the
+/// full TSR.
+pub(crate) fn auto_temporal_mode_for(
+    class: crate::device_class::DeviceClass,
+    android: bool,
+) -> u32 {
+    use crate::device_class::DeviceClass;
+    if android {
+        return 0;
+    }
+    match class {
+        DeviceClass::Desktop | DeviceClass::MobileHigh => 2,
+        DeviceClass::MobileMid | DeviceClass::MobileLow => 1,
+    }
+}
+
+/// This device's `auto_temporal_mode_for`.
+pub(crate) fn auto_temporal_mode() -> u32 {
+    auto_temporal_mode_for(
+        crate::device_class::device_class(),
+        cfg!(target_os = "android"),
+    )
+}
+
+/// A mode's (fast TAA, temporal upscale) flags.
+pub(crate) const fn temporal_flags(mode: u32) -> (bool, bool) {
+    match mode {
+        0 => (true, false),
+        1 => (true, true),
+        _ => (false, true),
+    }
+}
+
+#[cfg(test)]
+mod temporal_mode_tests {
+    use super::{auto_temporal_mode_for, temporal_flags};
+    use crate::device_class::DeviceClass;
+
+    #[test]
+    fn each_class_gets_its_provisional_temporal_path() {
+        for class in [
+            DeviceClass::Desktop,
+            DeviceClass::MobileHigh,
+            DeviceClass::MobileMid,
+            DeviceClass::MobileLow,
+        ] {
+            assert_eq!(auto_temporal_mode_for(class, true), 0, "Android {class:?}");
+        }
+        assert_eq!(auto_temporal_mode_for(DeviceClass::Desktop, false), 2);
+        assert_eq!(auto_temporal_mode_for(DeviceClass::MobileHigh, false), 2);
+        assert_eq!(auto_temporal_mode_for(DeviceClass::MobileMid, false), 1);
+        assert_eq!(auto_temporal_mode_for(DeviceClass::MobileLow, false), 1);
+        assert_eq!(temporal_flags(0), (true, false));
+        assert_eq!(temporal_flags(1), (true, true));
+        assert_eq!(temporal_flags(2), (false, true));
     }
 }

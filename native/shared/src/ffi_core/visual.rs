@@ -1173,6 +1173,17 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_temporal_upscale — the temporal path: 0 the TAA at the render resolution and the
+        // spatial upscale, 1 the mobile TSR, 2 the full TSR, 3 the device's own (the default).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_temporal_upscale(mode: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_temporal_upscale", move || {
+                engine()
+                    .renderer
+                    .set_temporal_upscale_mode(mode.max(0.0) as u32);
+            })
+        }
+
         // bloom_reset_temporal_history — call before the next 3D camera
         // after a cut, teleport, FOV discontinuity, or world load.
         #[no_mangle]

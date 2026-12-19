@@ -149,3 +149,5 @@ export {
   uiSemantic, uiSemanticLabel,
 } from './ui/index';
 export type { UiStyle } from './ui/index';
+// The temporal path (core/temporal_upscale.ts).
+export { setTemporalUpscale, TemporalUpscale } from './core/temporal_upscale';
