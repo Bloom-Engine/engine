@@ -297,7 +297,7 @@ fn wait(eng: &mut EngineState, handle: f64) {
 
 fn attached(eng: &EngineState, node: f64) -> Option<Arc<crate::models::MeshData>> {
     let node = eng.scene.nodes.get(node).unwrap();
-    node.shared_model_mesh_for_test().cloned()
+    node.shared_model_mesh().cloned()
 }
 
 type TextureLevels = (gpu::TextureFormat, u32, u32, Vec<Vec<u8>>);
@@ -601,7 +601,7 @@ fn a_scene_attach_asked_while_loading_is_done_and_keeps_what_the_game_set_since(
     let model = eng.models.get(handle).unwrap();
     let n = eng.scene.nodes.get(node).unwrap();
     assert!(Arc::ptr_eq(
-        n.shared_model_mesh_for_test().unwrap(),
+        n.shared_model_mesh().unwrap(),
         &model.meshes[0]
     ));
     assert_eq!(
@@ -626,7 +626,7 @@ fn a_scene_attach_asked_while_loading_is_done_and_keeps_what_the_game_set_since(
         .nodes
         .get(other)
         .unwrap()
-        .shared_model_mesh_for_test()
+        .shared_model_mesh()
         .is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

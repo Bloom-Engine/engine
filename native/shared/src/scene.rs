@@ -305,9 +305,8 @@ pub struct LodLevel {
 }
 
 impl SceneNode {
-    /// The model mesh attached to the node, if any. Unit tests only.
-    #[cfg(test)]
-    pub(crate) fn shared_model_mesh_for_test(&self) -> Option<&Arc<MeshData>> {
+    /// The model mesh attached to the node, if any (tests, debug logs).
+    pub(crate) fn shared_model_mesh(&self) -> Option<&Arc<MeshData>> {
         self.shared_model_mesh.as_ref()
     }
 

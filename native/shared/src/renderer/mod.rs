@@ -303,6 +303,8 @@ struct GpuMesh {
     cor: Option<Box<cor_skin::Mesh>>,
     cor_bounds: Vec<bounds::CenterBox>,
     profile_name: Option<std::sync::Arc<str>>,
+    /// The glTF material's name, for debug logs.
+    material_name: Option<std::sync::Arc<str>>,
     skin_candidate: Option<std::sync::Arc<str>>,
     skin_mask: Option<gpu::Buffer>,
     /// A hair mesh made of ribbons (`strand_light.rs`).
@@ -14080,6 +14082,7 @@ impl Renderer {
                     cor,
                     cor_bounds,
                     profile_name,
+                    material_name: mesh.material_name.clone(),
                     strands,
                     skin_candidate,
                     skin_mask,

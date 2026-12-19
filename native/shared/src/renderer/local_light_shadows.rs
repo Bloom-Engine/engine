@@ -37,7 +37,7 @@
 //!
 //! Off by default and absent on mobile and web: see [`supported`].
 
-use super::shadow_pass::ShadowDrawEntry;
+use super::shadow_pass::{CasterOrigin, ShadowDrawEntry};
 use super::*;
 use crate::gpu;
 
@@ -645,6 +645,15 @@ pub(crate) struct PassInputs<'a> {
     pub wind: [f32; 4],
     /// Casters for the cubes alone: figures' ray proxies (`Renderer::lamp_proxies`).
     pub proxies: &'a LampProxies<'a>,
+    /// Where the face log looks up casters' names.
+    pub names: CasterNames<'a>,
+}
+
+/// The scene and the model cache, read only by `BLOOM_SHADOW_FACELOG` to name casters.
+#[derive(Clone, Copy)]
+pub(crate) struct CasterNames<'a> {
+    pub scene: &'a crate::scene::SceneGraph,
+    pub models: &'a std::collections::HashMap<u64, Option<Vec<super::GpuMesh>>>,
 }
 
 /// The frame's ray proxies as lamp-only casters: entries indexing their own buffer lists.
@@ -692,6 +701,7 @@ fn with_proxies<'a>(
         camera_planes: inputs.camera_planes,
         wind: inputs.wind,
         proxies: inputs.proxies,
+        names: inputs.names,
     }
 }
 
@@ -1245,7 +1255,7 @@ impl LocalLightShadows {
                             )
                     });
                 if let Some(log) = self.face_log.as_mut() {
-                    log.casters(frame, slot, plan, inputs.nodes);
+                    log.casters(frame, slot, plan, inputs);
                 }
                 let wants_static = static_work(
                     slot.static_ready[face],
@@ -1569,6 +1579,10 @@ impl Renderer {
                 gpu_base_vertex: geometry.base_vertex,
                 key: 0,
                 local_cast: true,
+                origin: CasterOrigin::Proxy {
+                    model: draw.cache_handle,
+                    mesh: draw.mesh_idx as u32,
+                },
             });
         }
         proxies
