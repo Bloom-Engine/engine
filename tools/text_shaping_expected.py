@@ -12,7 +12,7 @@ import subprocess
 import unicodedata
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "native", "shared")
-BUILT_IN = os.path.join(ROOT, "assets", "default_font.ttf")
+BUILT_IN = os.path.join(ROOT, "assets", "NotoSans-Regular.ttf")
 RTL, LTR = "rtl", "ltr"
 # font, the line as it is written, its pieces on the screen from left to right
 LINES = [

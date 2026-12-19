@@ -1,6 +1,6 @@
 use super::*;
+use crate::text_renderer::DEFAULT_FONT_DATA;
 
-const BUILT_IN: &[u8] = include_bytes!("../assets/default_font.ttf");
 const DEVANAGARI: &[u8] = include_bytes!("../tests/fonts/NotoSansDevanagari-Regular.ttf");
 const THAI: &[u8] = include_bytes!("../tests/fonts/NotoSansThai-Regular.ttf");
 
@@ -12,7 +12,7 @@ fn font(name: &str) -> &'static [u8] {
         "Devanagari" => DEVANAGARI,
         "Hebrew" => include_bytes!("../tests/fonts/NotoSansHebrew-Regular.ttf"),
         "Arabic" => include_bytes!("../tests/fonts/NotoSansArabic-Regular.ttf"),
-        "built-in" => BUILT_IN,
+        "built-in" => DEFAULT_FONT_DATA,
         other => panic!("no font for {other}"),
     }
 }
