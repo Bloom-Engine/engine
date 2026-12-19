@@ -25,10 +25,11 @@ pub enum Knob {
     Taa = 13,
     ShadowFilter = 14,
     AutoResolution = 15,
+    FramePacing = 16,
 }
 
 impl Knob {
-    pub const ALL: [Knob; 16] = [
+    pub const ALL: [Knob; 17] = [
         Knob::OutputScale,
         Knob::RenderScale,
         Knob::QualityPreset,
@@ -45,6 +46,7 @@ impl Knob {
         Knob::Taa,
         Knob::ShadowFilter,
         Knob::AutoResolution,
+        Knob::FramePacing,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -65,6 +67,7 @@ impl Knob {
             Knob::Taa => "taa",
             Knob::ShadowFilter => "shadow-filter",
             Knob::AutoResolution => "auto-resolution",
+            Knob::FramePacing => "frame-pacing",
         }
     }
 
