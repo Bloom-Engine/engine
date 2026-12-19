@@ -12,6 +12,7 @@ mod hiz;
 mod proxy;
 mod residency;
 pub(crate) mod shading;
+mod shadow_raster;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
 mod streaming;
@@ -44,6 +45,7 @@ pub use residency::{
     VirtualGeometryResidency,
 };
 pub use shading::GpuVirtualVisibilityShading;
+pub use shadow_raster::GpuVirtualShadowRaster;
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::{
     ResolvedVirtualGeometryAsset, VirtualGeometryAssetProfile, VirtualGeometrySelectionKind,
@@ -59,7 +61,7 @@ pub use traversal::{
     GpuSelectedVirtualCluster, GpuVirtualHierarchySelector, GpuVirtualInstance,
     GpuVirtualPageRequest, GpuVirtualPageUse, GpuVirtualTraversalConfig,
     GpuVirtualTraversalCounters, VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError,
-    VirtualGeometryView,
+    VirtualGeometryView, VIRTUAL_SHADOW_VIEW_SLOTS,
 };
 pub use visibility::{
     GpuVirtualVisibilityFrame, GpuVirtualVisibilityRaster, VirtualGeometryVisibilityError,

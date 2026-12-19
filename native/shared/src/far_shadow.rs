@@ -239,6 +239,11 @@ impl FarShadowState {
         &self.staging.as_ref().expect("a far batch made it").1
     }
 
+    /// Texels on a side of the map a batch draws into, once one exists.
+    pub fn staging_size(&self) -> Option<u32> {
+        self.staging.as_ref().map(|staging| staging.2)
+    }
+
     /// A uniform buffer and bind group holding at least `nodes` per-node slots.
     pub fn uniforms_for(
         &mut self,

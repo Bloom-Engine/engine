@@ -110,6 +110,9 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
             },
         )
         .expect("enable fixed-budget virtual stress runtime");
+    engine
+        .renderer
+        .set_virtual_geometry_shadows(stress_shadows() == StressShadows::Virtual);
 
     let queue = engine.renderer.queue.clone();
     let virtual_mesh = engine
@@ -328,6 +331,24 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
     eprintln!(
         "virtual stress timings: wall {wall_frame_mean_ms:.3} ms, gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), selector {selector_gpu_mean_ms:.3} ms, emission {draw_emission_gpu_mean_ms:.3} ms"
     );
+    let shadows = stress_shadows();
+    if shadows != StressShadows::Off {
+        // A shadow measurement: report the shadow passes; the gate's
+        // thresholds are for the camera alone.
+        let optional_mean = |label: &str| {
+            profile["passes"]
+                .as_array()
+                .and_then(|passes| passes.iter().find(|pass| pass["label"] == label))
+                .and_then(|pass| pass["gpu_mean_ms"].as_f64())
+                .unwrap_or(0.0)
+        };
+        eprintln!(
+            "virtual stress shadows {shadows:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), shadow_pass {:.3} ms, shadow selection {:.3} ms",
+            optional_mean("shadow_pass"),
+            optional_mean("virtual_geometry_shadow_selection"),
+        );
+        return;
+    }
     assert!(wall_frame_mean_ms <= MAXIMUM_WALL_FRAME_MEAN_MS);
     assert!(gpu_frame_mean_ms <= MAXIMUM_GPU_FRAME_MEAN_MS);
     assert!(gpu_frame_p95_ms <= MAXIMUM_GPU_FRAME_P95_MS);
@@ -560,7 +581,26 @@ fn configure(renderer: &mut Renderer) {
     renderer.set_sharpen_strength(0.0);
     renderer.set_auto_exposure(false);
     renderer.set_manual_exposure(1.0);
-    renderer.set_shadows_enabled(false);
+    renderer.set_shadows_enabled(stress_shadows() != StressShadows::Off);
+}
+
+/// `BLOOM_VIRTUAL_STRESS_SHADOWS`: unset or `off`, the gate as qualified
+/// (no sun shadows); `virtual`, sun shadows with the virtual instances
+/// casting; `empty`, sun shadows with nothing casting. The last two are a
+/// pair for measuring what virtual-geometry shadows cost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StressShadows {
+    Off,
+    Virtual,
+    Empty,
+}
+
+fn stress_shadows() -> StressShadows {
+    match std::env::var("BLOOM_VIRTUAL_STRESS_SHADOWS").as_deref() {
+        Ok("virtual") => StressShadows::Virtual,
+        Ok("empty") => StressShadows::Empty,
+        _ => StressShadows::Off,
+    }
 }
 
 fn warmup_camera(frame: u32, frames: u32) -> [f32; 3] {

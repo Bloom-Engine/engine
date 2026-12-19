@@ -1,0 +1,294 @@
+//! Shadow-view cluster selection: coarser at lower shadow resolution, the
+//! same cut on the GPU as the CPU reference, no normal-cone rejection, and
+//! views that share one encoder with the camera's selection.
+
+use super::*;
+
+/// An orthographic sun view over x and y in [-8, 8] and z in [-10, 10],
+/// depth 0 at z = 10: 1/8 clip units per world unit across.
+fn sun_view_projection() -> [[f32; 4]; 4] {
+    [
+        [0.125, 0.0, 0.0, 0.0],
+        [0.0, 0.125, 0.0, 0.0],
+        [0.0, 0.0, -0.05, 0.0],
+        [0.0, 0.0, 0.5, 1.0],
+    ]
+}
+
+fn sun_view(resolution: u32) -> VirtualGeometryView {
+    // 50 texels: the test hierarchy's errors are whole units (leaves 0,
+    // middle 1, roots 2), so the cut moves between 2048, 512 and 128 texels.
+    VirtualGeometryView::for_shadow_map(sun_view_projection(), [0.0; 3], resolution, 50.0)
+}
+
+fn cluster_indices(selected: &[GpuSelectedVirtualCluster]) -> Vec<u32> {
+    let mut indices = selected
+        .iter()
+        .map(|record| record.cluster_table_index)
+        .collect::<Vec<_>>();
+    indices.sort_unstable();
+    indices
+}
+
+#[test]
+fn shadow_view_scale_is_texels_per_world_unit() {
+    let view = sun_view(2048);
+    assert_eq!(view.projection_scale, 128.0);
+    assert_eq!(sun_view(512).projection_scale, 32.0);
+    assert_eq!(view.target_error_pixels, 50.0);
+    // A light's face: perspective, the scale is the projection's own.
+    let face = VirtualGeometryView::for_shadow_map(
+        [
+            [0.9, 0.0, 0.0, 0.0],
+            [0.0, 0.9, 0.0, 0.0],
+            [0.0, 0.0, -1.0, -1.0],
+            [0.0, 0.0, -0.1, 0.0],
+        ],
+        [0.0; 3],
+        512,
+        1.0,
+    );
+    assert!((face.projection_scale - 0.5 * 512.0 * 0.9).abs() < 1.0e-3);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_shadow_traversal(
+    device: &gpu::Device,
+    queue: &gpu::Queue,
+    pool: &GpuVirtualGeometryPool,
+    selector: &GpuVirtualHierarchySelector,
+    instances: &[GpuVirtualInstance],
+    view: VirtualGeometryView,
+) -> (Vec<GpuSelectedVirtualCluster>, GpuVirtualTraversalCounters) {
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+        label: Some("virtual_geometry_shadow_test_encoder"),
+    });
+    selector
+        .record_shadow_view(queue, &mut encoder, pool, instances, view, 2, None)
+        .unwrap();
+    queue.submit(std::iter::once(encoder.finish()));
+    read_selection(device, queue, selector)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_selection(
+    device: &gpu::Device,
+    queue: &gpu::Queue,
+    selector: &GpuVirtualHierarchySelector,
+) -> (Vec<GpuSelectedVirtualCluster>, GpuVirtualTraversalCounters) {
+    let counter_bytes = read_gpu_buffer(
+        device,
+        queue,
+        selector.counter_buffer(),
+        std::mem::size_of::<GpuVirtualTraversalCounters>() as u64,
+    );
+    let counters = bytemuck::pod_read_unaligned::<GpuVirtualTraversalCounters>(&counter_bytes);
+    let selected_bytes = read_gpu_buffer(
+        device,
+        queue,
+        selector.selected_buffer(),
+        selector.selected_buffer().size(),
+    );
+    let selected = decode_records(
+        &selected_bytes,
+        counters
+            .selected_count
+            .min(selector.config().max_selected_clusters) as usize,
+    );
+    (selected, counters)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn shadow_selection_is_coarser_at_lower_shadow_resolution() {
+    let Some((device, queue)) = try_traversal_device() else {
+        eprintln!("no eight-storage-buffer GPU adapter — skipping shadow selection");
+        return;
+    };
+    let mut pool = GpuVirtualGeometryPool::new(&device, gpu_config(5)).unwrap();
+    let mesh = pool
+        .register_mesh(&queue, hierarchy_asset(hierarchy_archive()))
+        .unwrap();
+    make_hierarchy_fully_resident(&mut pool, &queue, mesh);
+    let selector = GpuVirtualHierarchySelector::new(&device, &pool, traversal_config()).unwrap();
+    let instances = [GpuVirtualInstance::identity(mesh, 5)];
+
+    let mut previous_triangles = u32::MAX;
+    for (resolution, expected) in [
+        (2048, vec![4, 5, 6, 7]),
+        (512, vec![2, 3]),
+        (128, vec![0, 1]),
+    ] {
+        let view = sun_view(resolution);
+        let (gpu, counters) =
+            run_shadow_traversal(&device, &queue, &pool, &selector, &instances, view);
+        let cpu = select_cpu_reference(&pool, selector.config(), &instances, view).unwrap();
+        assert_eq!(cluster_indices(&gpu), expected, "{resolution} texels");
+        assert_eq!(cluster_indices(&gpu), cluster_indices(&cpu.selected));
+        assert_eq!(counters.selected_count, cpu.counters.selected_count);
+        let levels = gpu
+            .iter()
+            .map(|record| record.lod_level)
+            .collect::<Vec<_>>();
+        let triangles = gpu.iter().map(|record| record.triangle_count).sum::<u32>();
+        eprintln!("shadow map {resolution}: clusters {expected:?}, levels {levels:?}, triangles {triangles}");
+        assert!(gpu
+            .iter()
+            .all(|record| record.lod_level == gpu[0].lod_level));
+        assert!(triangles <= previous_triangles);
+        previous_triangles = triangles;
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn shadow_views_cast_both_faces_and_skip_instances_that_do_not_cast() {
+    let Some((device, queue)) = try_traversal_device() else {
+        eprintln!("no eight-storage-buffer GPU adapter — skipping shadow selection");
+        return;
+    };
+    let mut archive = hierarchy_archive();
+    for cluster in &mut archive.clusters {
+        cluster.normal_cone_axis = [0.0, 0.0, 1.0];
+        cluster.normal_cone_cutoff = 1.0;
+    }
+    let mut pool = GpuVirtualGeometryPool::new(&device, gpu_config(1)).unwrap();
+    let mesh = pool
+        .register_mesh(&queue, hierarchy_asset(archive))
+        .unwrap();
+    bind_test_materials(&mut pool, &queue, mesh);
+    let selector = GpuVirtualHierarchySelector::new(&device, &pool, traversal_config()).unwrap();
+    let instance = GpuVirtualInstance::identity(mesh, 41);
+
+    // The camera behind the clusters rejects them by their normal cone...
+    let mut camera = traversal_view(1_000.0);
+    camera.camera_position = [0.5, 0.5, -10.0];
+    let (selected, _, counters) =
+        run_traversal(&device, &queue, &pool, &selector, &[instance], camera);
+    assert!(selected.is_empty());
+    assert_eq!(counters.cone_culled_clusters, 2);
+
+    // ...a shadow view from the same place keeps them: both faces cast.
+    let shadow =
+        VirtualGeometryView::for_shadow_map(sun_view_projection(), [0.5, 0.5, -10.0], 128, 1_000.0);
+    let (selected, counters) =
+        run_shadow_traversal(&device, &queue, &pool, &selector, &[instance], shadow);
+    assert_eq!(cluster_indices(&selected), [0, 1]);
+    assert_eq!(counters.cone_culled_clusters, 0);
+
+    let hidden = instance.with_shadow_casting(false);
+    assert!(!hidden.casts_shadow());
+    assert!(hidden.with_shadow_casting(true).casts_shadow());
+    let (selected, _) = run_shadow_traversal(&device, &queue, &pool, &selector, &[hidden], shadow);
+    assert!(
+        selected.is_empty(),
+        "an instance that casts no shadow is skipped"
+    );
+    let (selected, _, _) = run_traversal(
+        &device,
+        &queue,
+        &pool,
+        &selector,
+        &[hidden],
+        traversal_view(1_000.0),
+    );
+    assert_eq!(selected.len(), 2, "the camera still draws it");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn shadow_and_camera_views_select_in_command_order_within_one_encoder() {
+    let Some((device, queue)) = try_traversal_device() else {
+        eprintln!("no eight-storage-buffer GPU adapter — skipping shadow selection");
+        return;
+    };
+    let mut pool = GpuVirtualGeometryPool::new(&device, gpu_config(5)).unwrap();
+    let mesh = pool
+        .register_mesh(&queue, hierarchy_asset(hierarchy_archive()))
+        .unwrap();
+    make_hierarchy_fully_resident(&mut pool, &queue, mesh);
+    let selector = GpuVirtualHierarchySelector::new(&device, &pool, traversal_config()).unwrap();
+    let emitter = GpuVirtualDrawEmitter::new(&device, &selector).unwrap();
+    let instances = [GpuVirtualInstance::identity(mesh, 9)];
+
+    // Two shadow views and then the camera, as a frame records them: each
+    // view must select with its own parameters, and the camera's selection
+    // must be what is left in the buffers.
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+        label: Some("virtual_geometry_shadow_order_encoder"),
+    });
+    for (slot, resolution) in [(0, 128), (1, 2048)] {
+        selector
+            .record_shadow_view(
+                &queue,
+                &mut encoder,
+                &pool,
+                &instances,
+                sun_view(resolution),
+                slot,
+                None,
+            )
+            .unwrap();
+        emitter.record(&queue, &mut encoder, &selector).unwrap();
+    }
+    selector
+        .record(
+            &queue,
+            &mut encoder,
+            &pool,
+            &instances,
+            traversal_view(150.0),
+        )
+        .unwrap();
+    queue.submit(std::iter::once(encoder.finish()));
+    let (camera, counters) = read_selection(&device, &queue, &selector);
+    assert_eq!(cluster_indices(&camera), [2, 3]);
+    assert_eq!(
+        counters.selected_count, 2,
+        "counters were cleared between views"
+    );
+
+    // And the other way round: the last shadow view's cut is the one left.
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+        label: Some("virtual_geometry_shadow_order_encoder"),
+    });
+    selector
+        .record(
+            &queue,
+            &mut encoder,
+            &pool,
+            &instances,
+            traversal_view(150.0),
+        )
+        .unwrap();
+    selector
+        .record_shadow_view(
+            &queue,
+            &mut encoder,
+            &pool,
+            &instances,
+            sun_view(128),
+            3,
+            None,
+        )
+        .unwrap();
+    queue.submit(std::iter::once(encoder.finish()));
+    let (shadow, _) = read_selection(&device, &queue, &selector);
+    assert_eq!(cluster_indices(&shadow), [0, 1]);
+
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+        label: Some("virtual_geometry_shadow_slot_encoder"),
+    });
+    assert!(matches!(
+        selector.record_shadow_view(
+            &queue,
+            &mut encoder,
+            &pool,
+            &instances,
+            sun_view(128),
+            VIRTUAL_SHADOW_VIEW_SLOTS,
+            None,
+        ),
+        Err(VirtualGeometryTraversalError::ShadowViewSlotOutOfRange { .. })
+    ));
+}

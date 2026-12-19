@@ -36,7 +36,11 @@ pub(crate) struct RendererVirtualGeometry {
     renderer_frame: u64,
     last_failure: Option<String>,
     owned_materials: BTreeMap<VirtualMeshId, Vec<MaterialId>>,
+    shadows: shadows::VirtualShadowState,
 }
+
+#[path = "virtual_geometry_shadows.rs"]
+mod shadows;
 
 impl RendererVirtualGeometry {
     fn new(
@@ -63,6 +67,7 @@ impl RendererVirtualGeometry {
             renderer_frame: 0,
             last_failure: None,
             owned_materials: BTreeMap::new(),
+            shadows: shadows::VirtualShadowState::default(),
         })
     }
 

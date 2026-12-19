@@ -1,0 +1,423 @@
+//! Virtual geometry casts sun shadows (issue #821, step 2).
+//!
+//! The same 1.5 m square is drawn once as an ordinary scene node and once as
+//! a virtual-geometry instance, high above the camera so only its shadow is
+//! in the picture. The two pictures of the shadowed ground must agree within
+//! a stated tolerance, and both must differ clearly from the ground with no
+//! caster. Its own process: the visibility-shade mode is read once.
+
+use bloom_geometry_format::{
+    sha256, CLUSTER_RECORD_BYTES, ENDIAN_TAG, FLAG_COARSE_ROOT, FLAG_DOUBLE_SIDED, HEADER_BYTES,
+    MAGIC, MIN_PAGE_BYTES, NO_RELATION, PAGE_RECORD_BYTES, VERSION,
+};
+use bloom_shared::gpu;
+use bloom_shared::models::{
+    MaterialAlphaMode, MaterialLayeredPbr, MaterialTransmission, MeshData, ModelData,
+    ModelPrimitiveSource,
+};
+use bloom_shared::renderer::{Renderer, Vertex3D};
+use bloom_shared::virtual_geometry::{
+    GpuVirtualGeometryConfig, GpuVirtualInstance, GpuVirtualTraversalConfig, VirtualGeometryAsset,
+};
+use std::sync::Arc;
+
+const SIZE: u32 = 160;
+/// The caster: a horizontal square this wide, this high, its corner here.
+const SIDE: f32 = 1.5;
+const HEIGHT: f32 = 4.0;
+const CORNER: [f32; 2] = [-0.75, -0.75];
+/// Light from the +x side at 45 degrees: the shadow falls 4 m towards -x.
+const SUN: [f64; 3] = [1.0, 1.0, 0.0];
+
+/// The square in its own space: corners (0,0,0) to (SIDE,0,SIDE), facing +y.
+const QUAD: [[f32; 3]; 4] = [
+    [0.0, 0.0, 0.0],
+    [SIDE, 0.0, 0.0],
+    [SIDE, 0.0, SIDE],
+    [0.0, 0.0, SIDE],
+];
+const QUAD_INDICES: [u32; 6] = [0, 2, 1, 0, 3, 2];
+
+fn caster_model() -> [[f32; 4]; 4] {
+    [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [CORNER[0], HEIGHT, CORNER[1], 1.0],
+    ]
+}
+
+fn vertex(position: [f32; 3], normal: [f32; 3]) -> Vertex3D {
+    Vertex3D {
+        position,
+        normal,
+        color: [0.8, 0.8, 0.8, 1.0],
+        uv: [position[0], position[2]],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+        ..Default::default()
+    }
+}
+
+fn mesh(vertices: Vec<Vertex3D>, indices: Vec<u32>) -> MeshData {
+    MeshData {
+        material_name: None,
+        vertices: vertices.into(),
+        secondary_tex_coords: None,
+        fabric: None,
+        indices,
+        texture_idx: None,
+        normal_texture_idx: None,
+        metallic_roughness_texture_idx: None,
+        specular_glossiness_factor: None,
+        emissive_texture_idx: None,
+        occlusion_texture_idx: None,
+        metallic_factor: 0.0,
+        roughness_factor: 1.0,
+        emissive_factor: [0.0; 3],
+        alpha_mode: MaterialAlphaMode::Opaque,
+        alpha_cutoff: 0.0,
+        alpha_coverage_mips: false,
+        double_sided: true,
+        transmission: MaterialTransmission::default(),
+        layered_pbr: MaterialLayeredPbr::default(),
+        texture_params: Default::default(),
+        morph: None,
+    }
+}
+
+fn push_u32(bytes: &mut Vec<u8>, value: u32) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_u64(bytes: &mut Vec<u8>, value: u64) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_f32(bytes: &mut Vec<u8>, value: f32) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+/// A one-cluster, one-page archive of [`QUAD`], double-sided, in the
+/// version 1 (float32) vertex layout.
+fn quad_archive(source_sha256: [u8; 32]) -> VirtualGeometryAsset {
+    let mut payload = Vec::new();
+    for position in QUAD {
+        for value in position
+            .into_iter()
+            .chain([0.0, 1.0, 0.0])
+            .chain([1.0, 0.0, 0.0, 1.0])
+            .chain([position[0], position[2]])
+            .chain([0.0, 0.0])
+            .chain([0.8, 0.8, 0.8, 1.0])
+        {
+            payload.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    let index_offset = payload.len() as u64;
+    payload.extend(QUAD_INDICES.iter().map(|&index| index as u8));
+    payload.resize(payload.len().div_ceil(16) * 16, 0);
+    let payload_hash = sha256(&payload);
+    let page_table_offset = HEADER_BYTES + CLUSTER_RECORD_BYTES;
+    let compatibility_table_offset = page_table_offset + PAGE_RECORD_BYTES;
+    let payload_offset = compatibility_table_offset;
+    let file_bytes = payload_offset + payload.len();
+    let mut bytes = Vec::with_capacity(file_bytes);
+    bytes.extend_from_slice(&MAGIC);
+    push_u32(&mut bytes, VERSION);
+    push_u32(&mut bytes, HEADER_BYTES as u32);
+    push_u32(&mut bytes, ENDIAN_TAG);
+    push_u32(&mut bytes, 0);
+    bytes.extend_from_slice(&source_sha256);
+    bytes.extend_from_slice(&payload_hash);
+    push_u32(&mut bytes, 1);
+    push_u32(&mut bytes, 1);
+    push_u32(&mut bytes, 0);
+    push_u32(&mut bytes, 0);
+    push_u64(&mut bytes, HEADER_BYTES as u64);
+    push_u64(&mut bytes, page_table_offset as u64);
+    push_u64(&mut bytes, compatibility_table_offset as u64);
+    push_u64(&mut bytes, payload_offset as u64);
+    push_u64(&mut bytes, payload.len() as u64);
+    push_u64(&mut bytes, file_bytes as u64);
+    push_u32(&mut bytes, MIN_PAGE_BYTES);
+    push_u32(&mut bytes, 0);
+
+    // The cluster: mesh 0, primitive 0, default material, a coarse root.
+    push_u32(&mut bytes, 0);
+    push_u32(&mut bytes, 0);
+    push_u32(&mut bytes, 0);
+    push_u32(&mut bytes, FLAG_COARSE_ROOT | FLAG_DOUBLE_SIDED);
+    push_u32(&mut bytes, 0);
+    push_u32(&mut bytes, QUAD.len() as u32);
+    push_u32(&mut bytes, QUAD_INDICES.len() as u32 / 3);
+    push_u32(&mut bytes, 0);
+    push_u64(&mut bytes, 0);
+    push_u64(&mut bytes, index_offset);
+    for value in [0.0, 0.0, 0.0, SIDE, 0.0, SIDE] {
+        push_f32(&mut bytes, value);
+    }
+    for value in [SIDE * 0.5, 0.0, SIDE * 0.5] {
+        push_f32(&mut bytes, value);
+    }
+    push_f32(&mut bytes, SIDE * std::f32::consts::FRAC_1_SQRT_2);
+    for value in [0.0, 1.0, 0.0] {
+        push_f32(&mut bytes, value);
+    }
+    push_f32(&mut bytes, -1.0);
+    push_f32(&mut bytes, 0.0);
+    push_u32(&mut bytes, NO_RELATION);
+    push_u32(&mut bytes, NO_RELATION);
+    push_u32(&mut bytes, 0);
+    push_u32(&mut bytes, 72);
+    push_u32(&mut bytes, 0);
+    assert_eq!(bytes.len(), page_table_offset);
+
+    push_u64(&mut bytes, 0);
+    push_u32(&mut bytes, payload.len() as u32);
+    push_u32(&mut bytes, 0);
+    push_u32(&mut bytes, 1);
+    push_u32(&mut bytes, 0);
+    bytes.extend_from_slice(&payload_hash);
+    push_u64(&mut bytes, 0);
+    assert_eq!(bytes.len(), payload_offset);
+    bytes.extend_from_slice(&payload);
+    VirtualGeometryAsset::from_bytes(bytes).expect("the square's archive is valid")
+}
+
+fn take_rgba(renderer: &mut Renderer) -> Vec<u8> {
+    let (_, _, mut pixels) = renderer
+        .screenshot_data
+        .take()
+        .expect("the frame produced a screenshot");
+    if matches!(
+        renderer.surface_format(),
+        gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
+    ) {
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+    }
+    pixels
+}
+
+/// Mean absolute difference over RGB (0-255) and the share of pixels whose
+/// largest channel difference is above `threshold`.
+fn difference(a: &[u8], b: &[u8], threshold: u8) -> (f64, f64) {
+    let mut sum = 0u64;
+    let mut over = 0usize;
+    for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+        let deltas = [0, 1, 2].map(|c| pa[c].abs_diff(pb[c]));
+        sum += deltas.iter().map(|&d| u64::from(d)).sum::<u64>();
+        if deltas.into_iter().max().unwrap_or(0) > threshold {
+            over += 1;
+        }
+    }
+    let pixels = a.len() / 4;
+    (
+        sum as f64 / (pixels * 3) as f64,
+        over as f64 / pixels as f64,
+    )
+}
+
+#[test]
+fn a_virtual_caster_shadows_the_ground_like_the_same_mesh_drawn_ordinarily() {
+    unsafe { std::env::set_var("BLOOM_VISIBILITY_BUFFER", "shade") };
+    unsafe { std::env::set_var("BLOOM_SKIP_SKY", "1") };
+    let mut engine =
+        match bloom_shared::attach::attach_headless_engine(gpu::Backends::PRIMARY, SIZE, SIZE) {
+            Ok(engine) => engine,
+            Err(error) if error.contains("no compatible adapter") => {
+                eprintln!("skip: no native GPU adapter ({error})");
+                return;
+            }
+            Err(error) => panic!("headless renderer failed: {error}"),
+        };
+    {
+        let r = &mut engine.renderer;
+        r.set_render_scale(1.0);
+        r.set_taa_enabled(false);
+        r.set_ssao_enabled(false);
+        r.set_ssr_enabled(false);
+        r.set_ssgi_enabled(false);
+        r.set_bloom_enabled(false);
+        r.set_motion_blur_enabled(false);
+        r.set_sharpen_strength(0.0);
+        r.set_auto_exposure(false);
+        r.set_shadows_enabled(true);
+    }
+    let report: serde_json::Value =
+        serde_json::from_str(&engine.renderer.renderer_capability_report_json())
+            .expect("capability report is JSON");
+    if report["runtime_support"]["gpu_driven"]["visibility_buffer_runtime"]["enabled"] != true {
+        eprintln!("skip: visibility shading unavailable on this device");
+        return;
+    }
+    if let Err(error) = engine.renderer.enable_virtual_geometry(
+        GpuVirtualGeometryConfig {
+            capacity_bytes: u64::from(MIN_PAGE_BYTES) * 2,
+            page_stride_bytes: MIN_PAGE_BYTES,
+            max_meshes: 2,
+            max_page_records: 4,
+            max_cluster_records: 4,
+            max_clusters_per_group: 4,
+            max_hierarchy_levels: 4,
+            max_upload_bytes_per_frame: u64::from(MIN_PAGE_BYTES) * 2,
+            max_upload_pages_per_frame: 2,
+            max_evictions_per_frame: 1,
+        },
+        GpuVirtualTraversalConfig {
+            max_instances: 4,
+            max_selected_clusters: 64,
+            max_page_requests: 4,
+        },
+    ) {
+        eprintln!("skip: virtual geometry unavailable ({error})");
+        return;
+    }
+
+    // The ground: a 12 m square at y = 0, an ordinary node.
+    let ground = engine.scene.create_node();
+    engine.scene.update_geometry(
+        ground,
+        [[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0]]
+            .iter()
+            .map(|p| vertex([p[0], 0.0, p[1]], [0.0, 1.0, 0.0]))
+            .collect(),
+        vec![0, 2, 1, 0, 3, 2],
+    );
+    engine.scene.set_material_color(ground, 0.8, 0.8, 0.8, 1.0);
+
+    // The caster as a virtual instance.
+    let source_hash = [7; 32];
+    let asset = Arc::new(quad_archive(source_hash));
+    let queue = engine.renderer.queue.clone();
+    let virtual_mesh = engine
+        .renderer
+        .virtual_geometry_pool_mut()
+        .expect("enabled")
+        .register_mesh(&queue, asset)
+        .expect("the square registers");
+    let quad_vertices: Vec<Vertex3D> = QUAD.iter().map(|&p| vertex(p, [0.0, 1.0, 0.0])).collect();
+    let model = ModelData {
+        meshes: vec![Arc::new(mesh(quad_vertices.clone(), QUAD_INDICES.to_vec()))],
+        mesh_transforms: vec![bloom_shared::renderer::IDENTITY_MAT4],
+        mesh_cast_shadows: vec![true],
+        mesh_joints: Vec::new(),
+        skin_lod: Default::default(),
+        mesh_sources: vec![Some(ModelPrimitiveSource {
+            mesh_index: 0,
+            primitive_index: 0,
+            placement_index: 0,
+        })],
+        source_geometry_sha256: Some(source_hash),
+        bbox_min: [0.0; 3],
+        bbox_max: [SIDE, 0.0, SIDE],
+    };
+    engine
+        .renderer
+        .bind_model_virtual_materials(virtual_mesh, &model)
+        .expect("the square's material binds");
+    let instance = GpuVirtualInstance::with_render_state(
+        virtual_mesh,
+        1,
+        caster_model(),
+        caster_model(),
+        [1.0; 4],
+    )
+    .expect("a valid placement");
+
+    // The caster as an ordinary node, shown only for the ordinary picture.
+    let ordinary = engine.scene.create_node();
+    engine
+        .scene
+        .update_geometry(ordinary, quad_vertices, QUAD_INDICES.to_vec());
+    engine.scene.set_transform(ordinary, caster_model());
+
+    // Looking straight down at where the shadow falls, from under the caster.
+    let shadow_x = CORNER[0] + SIDE * 0.5 - HEIGHT;
+    let capture = |engine: &mut bloom_shared::EngineState,
+                   ordinary_visible: bool,
+                   virtual_instances: &[GpuVirtualInstance]| {
+        engine.scene.set_visible(ordinary, ordinary_visible);
+        let mut picture = None;
+        for frame in 0..6 {
+            engine.begin_frame();
+            let r = &mut engine.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 1.0);
+            r.begin_mode_3d(
+                shadow_x, 3.0, 0.001, shadow_x, 0.0, 0.0, 0.0, 0.0, -1.0, 70.0, 0.0,
+            );
+            r.set_ambient_light(255.0, 255.0, 255.0, 0.15);
+            r.set_directional_light(SUN[0], SUN[1], SUN[2], 255.0, 255.0, 255.0, 1.0);
+            r.submit_virtual_geometry_current_view(virtual_instances, 1.0)
+                .expect("the virtual submission is bounded");
+            r.screenshot_requested = frame == 5;
+            engine.end_frame();
+            if frame == 5 {
+                picture = Some(take_rgba(&mut engine.renderer));
+            }
+        }
+        picture.expect("a picture")
+    };
+
+    let empty = capture(&mut engine, false, &[]);
+    let ordinary_picture = capture(&mut engine, true, &[]);
+    let virtual_picture = capture(&mut engine, false, &[instance]);
+    // Switched off, the virtual caster casts nothing (and its stand-in is
+    // not in this scene): the ground as with no caster.
+    assert!(engine.renderer.set_virtual_geometry_shadows(false));
+    let virtual_unshadowed = capture(&mut engine, false, &[instance]);
+    assert!(engine.renderer.set_virtual_geometry_shadows(true));
+    let virtual_again = capture(&mut engine, false, &[instance]);
+
+    if let Some(directory) = std::env::var_os("BLOOM_VG_SHADOW_PICTURES") {
+        for (name, pixels) in [
+            ("empty", &empty),
+            ("ordinary", &ordinary_picture),
+            ("virtual", &virtual_picture),
+        ] {
+            let path = std::path::Path::new(&directory).join(format!("{name}.ppm"));
+            let mut ppm = format!("P6\n{SIZE} {SIZE}\n255\n").into_bytes();
+            for pixel in pixels.chunks_exact(4) {
+                ppm.extend_from_slice(&pixel[..3]);
+            }
+            std::fs::write(path, ppm).expect("write picture");
+        }
+    }
+
+    let (shadow_mean, shadow_share) = difference(&empty, &ordinary_picture, 24);
+    let (mean, share) = difference(&ordinary_picture, &virtual_picture, 24);
+    let (off_mean, off_share) = difference(&empty, &virtual_unshadowed, 24);
+    let (again_mean, _) = difference(&virtual_picture, &virtual_again, 24);
+    eprintln!(
+        "sun shadow: ordinary vs no caster mean {shadow_mean:.3}, {:.2} % of pixels; \
+         virtual vs ordinary mean {mean:.4}, {:.3} % of pixels over 24; \
+         virtual shadows off vs no caster mean {off_mean:.4}, {:.3} %; \
+         virtual again vs first {again_mean:.4}",
+        shadow_share * 100.0,
+        share * 100.0,
+        off_share * 100.0,
+    );
+    // The shadow is there: the square's shadow is about 1.5 m of the 4.2 m
+    // the picture spans, a tenth of it.
+    assert!(
+        shadow_share > 0.05,
+        "the ordinary caster's shadow is missing ({:.2} % of pixels changed)",
+        shadow_share * 100.0
+    );
+    // Tolerance: mean difference under 0.5 of 255, and under 0.5 % of the
+    // pixels off by more than 24 (the shadow's edge may land a texel apart).
+    assert!(
+        mean < 0.5 && share < 0.005,
+        "the virtual caster's shadow differs from the ordinary one: mean {mean:.4}, {:.3} % of pixels",
+        share * 100.0
+    );
+    assert!(
+        off_mean < 0.5 && off_share < 0.005,
+        "with virtual shadows switched off the virtual caster still shadows the ground"
+    );
+    assert!(
+        again_mean < 0.5,
+        "switching virtual shadows back on restores them"
+    );
+}
