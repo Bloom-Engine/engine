@@ -570,7 +570,7 @@ fn cloud_shading_follows_the_sun() {
         return;
     }
     let lit = |sun: [f32; 3]| {
-        let mut eng = engine().expect("a GPU");
+        let mut eng = engine()?;
         eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
         eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
         eng.renderer.set_sun_direction(sun[0], sun[1], sun[2], 1.0);
@@ -604,9 +604,13 @@ fn cloud_shading_follows_the_sun() {
                 pic = eng.renderer.screenshot_data.take();
             }
         }
-        pic.expect("no screenshot").2
+        Some(pic.expect("no screenshot").2)
     };
-    let (l, r) = (lit([-0.8, 0.45, -0.2]), lit([0.8, 0.45, -0.2]));
+    // Like the other tests here, none without an adapter (a runner with no Vulkan driver).
+    let (Some(l), Some(r)) = (lit([-0.8, 0.45, -0.2]), lit([0.8, 0.45, -0.2])) else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
     keep("clouds_lit_left.png", &l);
     keep("clouds_lit_right.png", &r);
     let lin = |v: u8| {

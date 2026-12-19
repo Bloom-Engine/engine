@@ -7,6 +7,24 @@ mod sample;
 // Safe-area insets are process-wide.
 static DISPLAY: Mutex<()> = Mutex::new(());
 
+/// How two captures that should be byte-identical differ: the pixel count and
+/// the largest change of a channel, so a failure tells a one-step rounding
+/// difference from a real one.
+fn changed(a: &[u8], b: &[u8]) -> String {
+    let (mut pixels, mut most) = (0, 0);
+    for (p, q) in a.chunks(4).zip(b.chunks(4)) {
+        let d = p
+            .iter()
+            .zip(q)
+            .map(|(x, y)| x.abs_diff(*y))
+            .max()
+            .unwrap_or(0);
+        pixels += usize::from(d > 0);
+        most = most.max(d);
+    }
+    format!(" by at most {most} of 255 ({pixels} pixels)")
+}
+
 fn style(e: &mut EngineState, h: f64, fields: &[(u8, f64)]) -> f64 {
     let id = e.ui_style(h, 0., 0., 0.);
     for &(k, v) in fields {
@@ -193,7 +211,7 @@ fn screen(e: &mut EngineState, scene: &str, w: u32, h: u32, phone: bool) {
     );
     let bar = style(e, u, &[(2, 32.), (16, 17.), (19, gold)]);
     let copy = style(e, u, &[(16, 16.), (2, 56.), (17, 0xb7cfe3ff_u32 as f64)]);
-    let mut baseline = None;
+    let mut baseline: Option<Vec<u8>> = None;
     for scale in [1., 0.5] {
         e.renderer.set_render_scale(scale);
         e.renderer.resize(w, h, lw, lh);
@@ -249,7 +267,8 @@ fn screen(e: &mut EngineState, scene: &str, w: u32, h: u32, phone: bool) {
         if let Some(ref pixels) = baseline {
             assert!(
                 pixels == &rgba,
-                "{name}: TAA half-resolution changed UI pixels"
+                "{name}: TAA half-resolution changed UI pixels{}",
+                changed(pixels, &rgba)
             );
         } else {
             let out = root().join("../../target/ui");
