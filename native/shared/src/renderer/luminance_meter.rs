@@ -6,7 +6,8 @@
 //! `postfx_chain.rs` (HDR, TAA/upscale, depth of field, motion blur, SSS or CAS output, whichever
 //! the settings make last), linear and not pre-exposed — whether auto-exposure is on or off.
 //! The units are the engine's HDR units, not cd/m²: lights are artist-scaled, tuned for an
-//! exposure of 1.0.
+//! exposure of 1.0. The scene compose pass caps the composite source's luminance at 50, so a
+//! brighter pixel is metered as 50.
 //!
 //! One compute workgroup samples a 64×64 grid of that texture and sorts the samples' luminance
 //! into 128 log2 bins over 2^-12..2^20 (a quarter stop each; values outside count in the end
@@ -374,7 +375,8 @@ impl Renderer {
     /// #819 — the scene's luminance before exposure at `percentile` (0..100; 50 is the median),
     /// in the engine's linear HDR units (not cd/m²), from a frame or two ago; None until a
     /// reading has come back (the first call starts the meter). Works with auto-exposure on or
-    /// off; the meter stops 120 frames after the last call.
+    /// off; the meter stops 120 frames after the last call. Readings top out at 50, the scene
+    /// compose pass's luminance cap.
     pub fn scene_luminance(&mut self, percentile: f64) -> Option<f64> {
         self.luminance_meter.read(&self.device, percentile)
     }

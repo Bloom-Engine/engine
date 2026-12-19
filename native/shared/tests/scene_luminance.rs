@@ -4,6 +4,8 @@
 //! metered values are known: a flat field, and a gradient over 12 stops with a few bright spikes.
 //! The meter samples a 64×64 grid; at 256 pixels a side its samples fall on pixel centres
 //! 4g + 2, so the expected percentiles are computed from the same pixels on the CPU.
+//! The scene compose pass caps the composite source at a luminance of 50
+//! (`SCENE_COMPOSE_SHADER_WGSL`), so the metered values stay below that cap.
 
 use bloom_shared::engine::EngineState;
 use bloom_shared::gpu;
@@ -45,16 +47,17 @@ fn fs_main(v: VsOut) -> OpaqueOut {{
     )
 }
 
-/// The gradient: 2^-6 at the left edge to 2^6 at the right, with 1000 on the 16 sample pixels
-/// where x and y are both 2 modulo 64.
-const GRADIENT: &str = "select(exp2(-6.0 + 12.0 * x / 256.0), 1000.0, \
+/// The gradient: 2^-7 at the left edge to 2^5 at the right, with 40 on the 16 sample pixels
+/// where x and y are both 2 modulo 64. All of it is under the compose pass's cap of 50: a
+/// brighter pixel reaches the composite source, and so the meter, as 50.
+const GRADIENT: &str = "select(exp2(-7.0 + 12.0 * x / 256.0), 40.0, \
      u32(x) % 64u == 2u && u32(y) % 64u == 2u)";
 
 fn gradient_at(x: u32, y: u32) -> f64 {
     if x % 64 == 2 && y % 64 == 2 {
-        1000.0
+        40.0
     } else {
-        (-6.0 + 12.0 * x as f64 / 256.0).exp2()
+        (-7.0 + 12.0 * x as f64 / 256.0).exp2()
     }
 }
 

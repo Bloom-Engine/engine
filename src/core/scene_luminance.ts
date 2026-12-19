@@ -14,6 +14,7 @@ declare function bloom_get_scene_luminance_age(): number;
  * exposure of 1.0 looks right. The value is metered from the picture the composite turns into the
  * screen's image (after TAA, upscaling, depth of field, motion blur when they are on), before any
  * exposure, the same picture auto-exposure meters. It works with setAutoExposure on or off.
+ * The scene compose pass caps that picture's luminance at 50, so a brighter pixel reads as 50.
  *
  * The first call starts the meter; its first reading comes back a frame or two later. The meter
  * costs nothing until called and stops 120 frames after the last call. Any number of percentiles a
