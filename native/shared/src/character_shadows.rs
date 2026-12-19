@@ -50,6 +50,13 @@ pub const PARAMS_BINDING: u32 = 7;
 /// (see [`SEED_SHADER`]). Measured in a town street with 8 tiles, drawing the
 /// static houses into every tile cost 17 M triangles by day and 28 M by night.
 pub const TILE_REACH: f32 = 40.0;
+/// Static casters this near a character's bounds (metres) are drawn into its tile at the tile's
+/// resolution, not only seeded from the cascades: a doorway's edge or a branch beside a face casts
+/// a penumbra narrower than a cascade texel, whose blocks showed on the skin (issue 570).
+pub const NEAR_STATIC_REACH: f32 = 0.6;
+/// Most triangles of such static casters drawn into one tile a frame; past it the rest stay
+/// seeded only. (Drawing every static house into every tile cost 17 M triangles a frame.)
+pub const NEAR_STATIC_TRIANGLES: u32 = 200_000;
 /// The least largest extent of a skinned draw's bounds that gets a tile, in metres.
 pub const MIN_CHARACTER: f32 = 0.7;
 /// Extra half-width around a character's light-space extent, in metres: room for
@@ -404,7 +411,17 @@ fn fs_seed(@builtin(position) position: vec4<f32>) -> @builtin(frag_depth) f32 {
     if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
         return 1.0;
     }
-    let d = textureLoad(static_depth, vec2<i32>(uv * seed.misc.y), 0);
+    // The farthest of the 3x3 cascade texels around: every static silhouette shrinks by one
+    // cascade texel (a few millimetres near the camera), so its blocks never reach past the
+    // caster's own edge. Static casters near the character are drawn into the tile at its own
+    // resolution and give the edge back exactly; a farther one's penumbra is wider than the texel.
+    let size = vec2<i32>(textureDimensions(static_depth));
+    let centre = vec2<i32>(uv * seed.misc.y);
+    var d = 0.0;
+    for (var i = 0; i < 9; i = i + 1) {
+        let c = clamp(centre + vec2<i32>(i % 3 - 1, i / 3 - 1), vec2<i32>(0), size - vec2<i32>(1));
+        d = max(d, textureLoad(static_depth, c, 0));
+    }
     if (d >= 1.0) {
         return 1.0;
     }
@@ -516,6 +533,8 @@ pub(crate) struct Caster {
     /// Drawn again every frame (characters, moving props). The rest is in the
     /// cascades' static cache, which seeds the tiles.
     pub(crate) dynamic: bool,
+    /// Its triangles (the budget for static casters drawn into a tile).
+    pub(crate) triangles: u32,
 }
 
 /// One tile to draw this frame: its parameters and its casters (indices into
@@ -590,7 +609,27 @@ impl CharacterShadows {
                 fit_points(light_dir, &seen, size, previous)
             };
             let planes = crate::scene::extract_frustum_planes(&fit.vp);
-            let tile_casters: Vec<usize> = casters
+            // (static casters near the character, nearest first, within the triangle budget)
+            let gap = |c: &Caster| {
+                (0..3)
+                    .map(|a| (lo[a] - c.wmax[a]).max(c.wmin[a] - hi[a]).max(0.0).powi(2))
+                    .sum::<f32>()
+                    .sqrt()
+            };
+            let mut near_static: Vec<(f32, usize)> = casters
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| {
+                    !c.dynamic
+                        && c.wmin[0] <= c.wmax[0]
+                        && gap(c) <= NEAR_STATIC_REACH
+                        && !crate::scene::aabb_outside_frustum(&planes, c.wmin, c.wmax)
+                })
+                .map(|(i, c)| (gap(c), i))
+                .collect();
+            near_static.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut budget = NEAR_STATIC_TRIANGLES;
+            let mut tile_casters: Vec<usize> = casters
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| {
@@ -600,6 +639,12 @@ impl CharacterShadows {
                 })
                 .map(|(i, _)| i)
                 .collect();
+            for (_, i) in near_static {
+                if casters[i].triangles <= budget {
+                    budget -= casters[i].triangles;
+                    tile_casters.push(i);
+                }
+            }
             fits.push((key, fit));
             if tile_casters.len() <= TILE_MAX_CASTERS {
                 plans.push(TilePlan {

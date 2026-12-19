@@ -1223,6 +1223,7 @@ impl Renderer {
                             character: (e.skinned && e.wmin[0] <= e.wmax[0])
                                 .then(|| e.joint_offset.to_bits()),
                             dynamic: e.dynamic,
+                            triangles: e.index_count / 3,
                         }),
                 );
                 // The cascades' light direction (it may hold still while the sun
