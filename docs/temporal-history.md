@@ -165,8 +165,8 @@ Games call `bloom_reset_temporal_history()` before the next 3D camera after a
 camera cut, teleport, discontinuous FOV/projection change, or world load. The
 same operation is available as `Renderer::reset_temporal_history()`.
 
-The reset invalidates TAA/TSR, SSAO, SSR, SSGI, PT, and auto-exposure without
-reallocating their storage. When the next camera begins, it is pinned as its
+The reset invalidates TAA/TSR, SSAO, SSR, SSGI, PT, auto-exposure, and the
+volumetric clouds' and fog's histories without reallocating their storage. When the next camera begins, it is pinned as its
 own previous camera; material, skin-palette, and retained-scene transform
 history are also pinned for that frame. This prevents a cut from creating
 full-screen velocity or motion-blur streaks while every temporal filter seeds

@@ -639,3 +639,58 @@ fn cloud_shading_follows_the_sun() {
         "the clouds' shading follows the sun by {follows:.3} (above 0.18 wanted: a cloud's sunlit side brighter than its far side)"
     );
 }
+
+/// A camera cut (`reset_temporal_history`) starts the clouds afresh. One engine looks at a thin
+/// deck for a while, then (as after a teleport to another sky) the deck turns thick and the game
+/// cuts; 32 frames later (every pixel marched twice) its sky matches that of an engine that saw
+/// the thick deck all along.
+/// Kept, the thin deck's history (most cloud pixels are carried over each frame and marched again
+/// only one frame in sixteen) stayed in the new sky.
+#[test]
+fn a_camera_cut_starts_the_clouds_afresh() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let setup = |eng: &mut EngineState, cover: f32| {
+        eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+        eng.renderer.set_sun_direction(0.5, 0.45, -0.7, 1.0);
+        eng.renderer.set_cloud_shadows(0.0, 1200.0, 0.0006, 0.0);
+        eng.renderer
+            .set_volumetric_clouds(true, 1200.0, 2400.0, cover, 0.05);
+    };
+    let Some(mut cut) = engine() else {
+        return;
+    };
+    setup(&mut cut, 0.3);
+    for _ in 0..60 {
+        frame_yaw(&mut cut, false, 0.0);
+    }
+    setup(&mut cut, 0.7);
+    cut.renderer.reset_temporal_history();
+    for _ in 0..31 {
+        frame_yaw(&mut cut, false, 0.0);
+    }
+    let after = frame_yaw(&mut cut, true, 0.0).unwrap();
+    // (the same number of frames: the clouds drift with the clock)
+    let mut fresh = engine().unwrap();
+    setup(&mut fresh, 0.7);
+    for _ in 0..60 + 31 {
+        frame_yaw(&mut fresh, false, 0.0);
+    }
+    let first = frame_yaw(&mut fresh, true, 0.0).unwrap();
+    keep("clouds_after_cut.png", &after);
+    keep("clouds_fresh.png", &first);
+    // the sky: the rows above the horizon
+    let d = differs(&after, &first, 0..H / 2);
+    eprintln!(
+        "clouds after a cut against a fresh engine: {:.1} % of the sky differs",
+        d * 100.0
+    );
+    // (6 % with the reset, the cut engine's other histories, TAA and exposure, also started
+    // afresh; 90 % without it)
+    assert!(
+        d < 0.15,
+        "after a cut {:.1} % of the sky differs from a fresh engine's (the old sky's clouds stayed)",
+        d * 100.0
+    );
+}
