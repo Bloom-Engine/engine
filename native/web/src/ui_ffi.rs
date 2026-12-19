@@ -71,3 +71,8 @@ pub fn bloom_ui_query(h: f64, field: f64, index: f64, button: f64) -> f64 {
 pub fn bloom_ui_label(h: f64, index: f64) -> String {
     engine().ui_label(h, index).to_owned()
 }
+
+#[wasm_bindgen]
+pub fn bloom_ui_command(h: f64, op: f64, id: f64, arg: f64) {
+    engine().ui_command(h, op, id, arg)
+}

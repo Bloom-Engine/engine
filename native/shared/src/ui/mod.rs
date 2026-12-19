@@ -1,9 +1,11 @@
 //! Runtime UI. Declaration writes one arena while input, drawing and semantic
 //! queries read the other. The only publication point is the swap in end().
 mod api;
+mod focus;
 mod input;
 mod layout;
 mod paint;
+mod scroll;
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +26,11 @@ const BUTTON: u8 = 7;
 const TOGGLE: u8 = 8;
 const SLIDER: u8 = 9;
 const PROGRESS: u8 = 10;
+const SCOPE: u8 = 11;
+const LIST: u8 = 12;
+const BINDING: u8 = 13;
+const DROPDOWN: u8 = 14;
+const OPTION: u8 = 15;
 const DISABLED: u8 = 1;
 const HIDDEN: u8 = 2;
 const FOCUSED: u8 = 4;
@@ -50,6 +57,7 @@ struct Style {
     accent: u32,
     hover: u32,
     pressed: u32,
+    scrim: u32,
     clip: bool,
 }
 
@@ -73,6 +81,7 @@ impl Default for Style {
             accent: 0x64e4beff,
             hover: 0x365471ff,
             pressed: 0x42668aff,
+            scrim: 0,
             clip: false,
         }
     }
@@ -115,7 +124,13 @@ impl Node {
         self.state & (DISABLED | HIDDEN) == 0
     }
     fn control(&self) -> bool {
-        matches!(self.role, BUTTON | TOGGLE | SLIDER)
+        matches!(
+            self.role,
+            BUTTON | TOGGLE | SLIDER | BINDING | DROPDOWN | OPTION
+        )
+    }
+    fn scrollable(&self) -> bool {
+        matches!(self.role, SCROLL | LIST)
     }
     fn focusable(&self) -> bool {
         self.enabled() && self.control()
@@ -125,10 +140,10 @@ impl Node {
             return 0;
         }
         match self.role {
-            BUTTON => 1 | 2,
+            BUTTON | BINDING | DROPDOWN | OPTION => 1 | 2,
             TOGGLE => 1 | 4,
             SLIDER => 1 | 8 | 16 | 32,
-            SCROLL if self.limit > 0. => 64,
+            SCROLL | LIST if self.limit > 0. => 64,
             _ => 0,
         }
     }
@@ -144,6 +159,7 @@ struct Frame {
     nodes: Vec<Node>,
     ids: HashMap<u32, usize>,
     count: usize,
+    modal: usize,
     metrics: Metrics,
 }
 impl Frame {
@@ -154,6 +170,7 @@ impl Frame {
             nodes,
             ids: HashMap::with_capacity(capacity),
             count: 0,
+            modal: 0,
             metrics: Metrics::default(),
         }
     }
@@ -196,21 +213,22 @@ impl Ui {
             skipped: 0,
             building: false,
             errors: 0,
-            input: Interaction::default(),
+            input: Interaction::new(capacity),
             tv,
             revision: 0,
         }
     }
     fn begin(&mut self, mut metrics: Metrics, dt: f64, input: &mut InputState) {
-        self.input.poll(&self.front, dt, input);
         let old = self.front.metrics;
         metrics.revision = old.revision;
+        self.input.poll(&self.front, dt, input, old == metrics);
         if old != metrics {
             metrics.revision = old.revision.wrapping_add(1);
         }
         self.work.metrics = metrics;
         self.work.ids.clear();
         self.work.count = 0;
+        self.work.modal = 0;
         self.work.nodes[0] = Node::default();
         self.parent = 0;
         self.skipped = 0;
@@ -231,12 +249,12 @@ impl Ui {
         max: f64,
         step: f64,
     ) -> f64 {
-        let container = matches!(role, COLUMN | ROW | OVERLAY | SCROLL);
+        let container = matches!(role, COLUMN | ROW | OVERLAY | SCROLL | SCOPE | LIST);
         let f = &mut self.work;
         if !self.building
             || self.skipped != 0
             || id == 0
-            || !(COLUMN..=PROGRESS).contains(&role)
+            || !(COLUMN..=OPTION).contains(&role)
             || f.count + 1 >= f.nodes.len()
             || f.ids.contains_key(&id)
         {
@@ -260,6 +278,17 @@ impl Ui {
         let state = (flags | f.nodes[parent].state) & (DISABLED | HIDDEN);
         let mut s = self.styles.get(style).copied().unwrap_or_default();
         s.em = s.em.max(f.metrics.min_em);
+        if f.nodes[parent].role == LIST {
+            s.size[1] = f.nodes[parent].step as f32;
+            s.min[1] = s.size[1];
+            s.max[1] = s.size[1];
+            s.margin = 0.;
+            s.grow = 0.;
+        }
+        if role == LIST {
+            s.gap = 0.;
+            s.justify = 0;
+        }
         let n = &mut f.nodes[i];
         // Reuse label storage and line breaks on unchanged declarations.
         if n.label != label {
@@ -267,37 +296,55 @@ impl Ui {
             n.label.push_str(label);
             n.lines.key = None;
         }
-        let old = &self.front.nodes[self.front.index(id)];
-        let same = old.role == role;
-        let scroll = if same && role == SCROLL {
-            old.scroll
-                + if self.input.scroll_id == id {
-                    self.input.scroll_by
-                } else {
-                    0.
-                }
+        let old = if i <= self.front.count && self.front.nodes[i].id == id {
+            &self.front.nodes[i]
         } else {
-            0.
+            &self.front.nodes[self.front.index(id)]
         };
+        let same = old.role == role;
         let active = same && state == 0;
-        let click = active && self.input.click == id;
-        let max = max.max(min);
-        if role == TOGGLE && click {
+        let result = if active { self.input.result(id) } else { None };
+        let clicks = result.map_or(0, |r| r.clicks);
+        let mut max = if role == OPTION { max } else { max.max(min) };
+        let mut min = min;
+        let mut step = step;
+        if role == TOGGLE && clicks % 2 != 0 {
             value = if value == 0. { 1. } else { 0. };
         }
+        if role == BINDING || role == DROPDOWN {
+            value = result.and_then(|r| r.selection).unwrap_or(value);
+        }
         if role == SLIDER || role == PROGRESS {
-            if active && role == SLIDER {
-                if let Some(t) = self.input.drag.filter(|_| self.input.drag_id == id) {
+            if let Some(r) = result {
+                if let Some(t) = r.drag {
                     value = min + t * (max - min);
                     if step > 0. && t < 1. {
                         value = min + ((value - min) / step).round() * step;
                     }
-                } else if self.input.focus == id {
-                    value += self.input.adjust * step.max(0.);
                 }
+                value += r.adjust * step.max(0.);
             }
             value = value.max(min).min(max);
         }
+        if role == SCOPE {
+            // A scope uses the scalar slots for its default child (value),
+            // opener (min), dropdown owner (max) and scope flags (step).
+            step = flags as f64;
+            min = if same && old.enabled() {
+                old.min
+            } else {
+                self.input.focus as f64
+            };
+            max = max.max(0.);
+            if flags & focus::MODAL != 0 && state == 0 {
+                f.modal = i;
+            }
+        }
+        let scroll = if matches!(role, SCROLL | LIST) {
+            self.input.motion(id).offset as f32
+        } else {
+            0.
+        };
         *n = Node {
             id,
             role,
@@ -316,8 +363,13 @@ impl Ui {
         if container {
             self.parent = i;
         }
-        if role == BUTTON {
-            f64::from(click)
+        if role == LIST {
+            let previous_height = if same { old.rect.size[1] } else { 0. };
+            self.list_range(i, previous_height);
+            return self.work.nodes[i].min;
+        }
+        if role == BUTTON || role == OPTION {
+            f64::from(clicks != 0)
         } else {
             value
         }
@@ -341,36 +393,66 @@ impl Ui {
         }
         let f = &mut self.work;
         let input = &mut self.input;
-        if !f.eligible(input.focus) {
-            input.focus = f
-                .active()
-                .iter()
-                .find(|n| n.focusable())
-                .map_or(0, |n| n.id);
-            input.reveal = true;
-        }
-        input.wants_keyboard = input.focus != 0;
-        if !f.eligible(input.capture) {
-            input.capture = 0;
-        }
-        for n in &mut f.nodes[1..=f.count] {
+        input.reconcile(&self.front, f);
+        let split = !input.modal_active && input.split.iter().any(|s| s.scope != 0);
+        let pressed = input.pointers.iter().any(|p| p.capture != 0);
+        for i in 1..=f.count {
+            // Input was polled against the previous tree. Publish interaction
+            // states only inside the current top modal, even after reparenting.
+            let interactive = f.inside(i, f.modal);
+            let n = &mut f.nodes[i];
             if n.role == TOGGLE && n.value != 0. {
                 n.state |= CHECKED;
             }
-            if n.focusable() {
+            if interactive && n.focusable() {
                 if input.focus == n.id {
                     n.state |= FOCUSED;
+                    if input.confirm != 0 {
+                        n.state |= PRESSED;
+                    }
+                }
+                if split {
+                    for seat in &input.split {
+                        if seat.focus == n.id {
+                            n.state |= FOCUSED;
+                            if seat.confirm != 0 {
+                                n.state |= PRESSED;
+                            }
+                        }
+                    }
                 }
                 if input.hover == n.id {
                     n.state |= HOVERED;
                 }
-                if input.capture == n.id || (input.confirm && input.focus == n.id) {
+                if (pressed && input.pointers.iter().any(|p| p.capture == n.id))
+                    || input.binding == n.id
+                {
                     n.state |= PRESSED;
                 }
             }
         }
-        f.layout(text, if input.reveal { input.focus } else { 0 });
-        input.reveal = false;
+        let mut reveal = [0; 5];
+        for (i, s) in std::iter::once(&mut input.main)
+            .chain(&mut input.split)
+            .enumerate()
+        {
+            if s.reveal {
+                reveal[i] = s.focus;
+                s.reveal = false;
+            }
+        }
+        f.layout(text, reveal);
+        input.motions.retain_mut(|m| {
+            let n = &f.nodes[f.index(m.id)];
+            if !n.scrollable() {
+                return false;
+            }
+            if n.scroll != m.offset as f32 {
+                m.offset = n.scroll as f64;
+                m.stop();
+            }
+            true
+        });
         self.revision = self.revision.wrapping_add(1);
         std::mem::swap(&mut self.front, &mut self.work);
     }

@@ -40,6 +40,7 @@ impl Ui {
             20 => s.hover = v as u32,
             21 => s.pressed = v as u32,
             22 => s.clip = v != 0.,
+            23 => s.scrim = v as u32,
             _ => return 0.,
         }
         index as f64
@@ -80,6 +81,21 @@ impl Ui {
             15..=18 => m.safe[field as usize - 15] as f64,
             19 => m.min_em as f64,
             20 => m.ring as f64,
+            21 => input.pointers.get(index).is_some_and(|p| p.owned).into(),
+            22 => input.wheel,
+            23 => input.result(index as u32).map_or(0., |r| r.clicks as f64),
+            24 => input.back_scope as f64,
+            25 => input.split.get(index).map_or(0., |s| s.focus as f64),
+            26 => input.revision as f64,
+            27 if self.building
+                && self.skipped == 0
+                && self.work.nodes[self.parent].role == LIST =>
+            {
+                self.work.nodes[self.parent].max
+            }
+            28 => input.overflow as f64,
+            29 => input.binding as f64,
+            45 => input.dropdown as f64,
             _ => {
                 let Some(n) = f.active().get(index) else {
                     return 0.;
@@ -133,8 +149,12 @@ impl EngineState {
     }
     pub fn ui_draw(&mut self, h: f64) {
         if let Some(ui) = self.uis.get(h) {
-            ui.front
-                .draw(&mut self.renderer, &mut self.text, &self.textures);
+            ui.front.draw(
+                &mut self.renderer,
+                &mut self.text,
+                &self.textures,
+                ui.input.debug,
+            );
         }
     }
     pub fn ui_pop(&mut self, h: f64) {
@@ -185,9 +205,48 @@ impl EngineState {
             )
         })
     }
+    pub fn ui_command(&mut self, h: f64, op: f64, id: f64, arg: f64) {
+        let Some(ui) = self.uis.get_mut(h) else {
+            return;
+        };
+        let input = &mut ui.input;
+        match op as u32 {
+            1 => input.debug = id as u8,
+            2 => input.reduced = id != 0.,
+            3 if (0.0..4.0).contains(&arg) => {
+                let scope = id as u32;
+                for (i, s) in input.split.iter_mut().enumerate() {
+                    if i == arg as usize && s.scope != scope {
+                        *s = Default::default();
+                        s.scope = scope;
+                    } else if i != arg as usize && s.scope == scope {
+                        *s = Default::default();
+                    }
+                }
+            }
+            4 => {
+                let list = id as u32;
+                let seat = input
+                    .split
+                    .iter_mut()
+                    .find(|s| s.scope != 0 && ui.front.allowed(ui.front.index(list), s.scope));
+                seat.unwrap_or(&mut input.main).row = Some((list, arg as usize));
+            }
+            _ => ui.errors += 1,
+        }
+    }
     pub fn ui_query(&self, h: f64, field: f64, index: f64, button: f64) -> f64 {
         self.uis.get(h).map_or(0., |u| {
-            u.query(field as u32, index as usize, button as usize)
+            let i = index as usize;
+            let b = button as usize;
+            match field as u32 {
+                46 => (!u.input.key(i) && u.front.modal == 0 && self.input.is_key_down(i)).into(),
+                47 => (!u.input.consumed(i, b)
+                    && u.front.modal == 0
+                    && self.input.gamepad_button_pressed_at(i, b))
+                .into(),
+                _ => u.query(field as u32, i, b),
+            }
         })
     }
     pub fn ui_label(&self, h: f64, index: f64) -> &str {
