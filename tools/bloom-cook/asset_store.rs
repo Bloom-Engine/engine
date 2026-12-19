@@ -6,8 +6,9 @@
 
 use crate::asset_profile::AssetProfile;
 use crate::geometry_cook::{
-    cook_prepared_geometry, geometry_build_key_sha256, prepare_geometry, write_atomically,
-    PreparedGeometry, GEOMETRY_RECIPE_VERSION,
+    cook_prepared_geometry, displaced_build_key_sha256, geometry_build_key_sha256,
+    height_map_sha256s, prepare_geometry, write_atomically, PreparedGeometry,
+    DISPLACEMENT_RECIPE_VERSION, GEOMETRY_RECIPE_VERSION,
 };
 use crate::geometry_format::{
     decode_geometry, hex_hash, sha256, MAX_PAGE_BYTES, MIN_PAGE_BYTES, QUANTIZED_VERSION, VERSION,
@@ -33,13 +34,6 @@ pub fn store_geometry_command(
 ) -> Result<String, String> {
     validate_logical_id(logical_id)?;
     let (profile, geometry_flags) = AssetProfile::split_optional_flags(flags)?;
-    if geometry_flags.iter().any(|flag| flag == "--displace") {
-        return Err(
-            "geometry-store does not take --displace yet (its build key does not \
-                    cover height maps); cook with `bloom-cook geometry`"
-                .to_string(),
-        );
-    }
     let prepared = prepare_geometry(input, &geometry_flags)?;
     let build_key = hex_hash(build_key_for_profile(
         prepared.build_key_sha256(),
@@ -71,6 +65,7 @@ pub fn store_geometry_command(
 
     let source_sha256 = hex_hash(prepared.source_sha256());
     let settings = prepared.settings_json();
+    let dependencies = geometry_dependencies(&source_sha256, &prepared.height_map_sha256s());
     let expected_format_version = prepared.expected_format_version();
     let cooked = cook_prepared_geometry(input, prepared)?;
     let archive = decode_geometry(&cooked.bytes)?;
@@ -101,12 +96,7 @@ pub fn store_geometry_command(
             "sha256": artifact.sha256,
         },
         "build_key_sha256": build_key,
-        "dependencies": [
-            {
-                "kind": "source-closure",
-                "sha256": source_sha256,
-            }
-        ],
+        "dependencies": dependencies,
         "kind": "geometry",
         "logical_id": logical_id,
         "recipe": {
@@ -453,21 +443,20 @@ fn validate_manifest_contract(manifest: &Value) -> Result<ManifestContract, Stri
     }
     let source_sha256_text = manifest_string(manifest, "/source/sha256")?;
     let source_sha256 = parse_hex_hash(source_sha256_text, "manifest source hash")?;
-    let expected_dependencies = json!([
-        {
-            "kind": "source-closure",
-            "sha256": source_sha256_text,
-        }
-    ]);
-    if manifest.pointer("/dependencies") != Some(&expected_dependencies) {
-        return Err("asset manifest has non-canonical dependencies".to_string());
-    }
-
     let settings = manifest
         .pointer("/settings")
         .and_then(Value::as_object)
         .ok_or("asset manifest geometry settings are missing or not an object")?;
-    if settings.len() != 5 {
+    let displacement = settings.get("displacement");
+    if let Some(displacement) = displacement {
+        validate_displacement_settings(displacement)?;
+    }
+    let height_maps = height_map_sha256s(displacement);
+    let expected_dependencies = geometry_dependencies(source_sha256_text, &height_maps);
+    if manifest.pointer("/dependencies") != Some(&expected_dependencies) {
+        return Err("asset manifest has non-canonical dependencies".to_string());
+    }
+    if settings.len() != 5 + usize::from(displacement.is_some()) {
         return Err("asset manifest geometry settings have unknown or missing fields".to_string());
     }
     let max_vertices = manifest_u32(manifest, "/settings/max_vertices_per_meshlet")?;
@@ -504,6 +493,7 @@ fn validate_manifest_contract(manifest: &Value) -> Result<ManifestContract, Stri
         hierarchy_levels,
         vertex_encoding,
     );
+    let base_key = displaced_build_key_sha256(base_key, displacement);
     let profile = manifest_profile(manifest)?;
     let actual_key = hex_hash(build_key_for_profile(base_key, profile.as_ref()));
     if actual_key != build_key_sha256 {
@@ -519,6 +509,56 @@ fn validate_manifest_contract(manifest: &Value) -> Result<ManifestContract, Stri
             VertexEncoding::Quantized => QUANTIZED_VERSION,
         },
     })
+}
+
+/// A geometry manifest's dependencies: the source closure, then each height
+/// map a displaced build read, by content hash.
+fn geometry_dependencies(source_sha256: &str, height_maps: &[String]) -> Value {
+    let mut dependencies = vec![json!({
+        "kind": "source-closure",
+        "sha256": source_sha256,
+    })];
+    dependencies.extend(height_maps.iter().map(|sha256| {
+        json!({
+            "kind": "height-map",
+            "sha256": sha256,
+        })
+    }));
+    Value::Array(dependencies)
+}
+
+/// The shape of a manifest's displacement settings; their values are covered
+/// by the build key, which is recomputed from them.
+fn validate_displacement_settings(displacement: &Value) -> Result<(), String> {
+    let invalid = |what: &str| Err(format!("asset manifest displacement settings: {what}"));
+    let Some(object) = displacement.as_object() else {
+        return invalid("not an object");
+    };
+    if object.len() != 3 {
+        return invalid("unknown or missing fields");
+    }
+    if object.get("recipe_version").and_then(Value::as_u64)
+        != Some(u64::from(DISPLACEMENT_RECIPE_VERSION))
+    {
+        return invalid("unsupported recipe version");
+    }
+    if !object
+        .get("edge_length")
+        .and_then(Value::as_f64)
+        .is_some_and(|edge| edge.is_finite() && edge > 0.0)
+    {
+        return invalid("edge_length must be a positive number");
+    }
+    let Some(heights) = object.get("heights").and_then(Value::as_array) else {
+        return invalid("heights must be an array");
+    };
+    for height in heights {
+        let Some(sha256) = height.get("image_sha256").and_then(Value::as_str) else {
+            return invalid("a height has no image_sha256");
+        };
+        validate_hex_hash(sha256, "manifest height map hash")?;
+    }
+    Ok(())
 }
 
 pub(crate) fn read_manifest(path: &Path) -> Result<Value, String> {

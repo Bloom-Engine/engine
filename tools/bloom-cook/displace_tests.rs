@@ -1,7 +1,9 @@
 use super::*;
+use crate::displace_source::UvTransform;
 use crate::geometry_cook::cook_geometry_command;
 use std::collections::HashMap;
 use std::f32::consts::TAU;
+use std::path::{Path, PathBuf};
 
 fn vertex(position: [f32; 3], normal: [f32; 3], uv: [f32; 2]) -> StaticVertex {
     StaticVertex {
@@ -31,6 +33,7 @@ fn params(scale: f32, midpoint: f32) -> HeightSource {
         image: HeightImage::File(PathBuf::from("unused")),
         wrap: [Wrap::Repeat; 2],
         tex_coord: 0,
+        transform: None,
         scale,
         midpoint,
     }
@@ -342,14 +345,9 @@ fn a_16_bit_png_keeps_its_precision() {
     assert_eq!(field.texels, vec![1000, 1001]);
 }
 
-/// A plane glTF whose material names a height map in its extras, written as
-/// files: the cooked archive loads through the runtime's virtual-geometry
-/// loader, routes against the model as the engine loads it, and its decoded
-/// clusters are the displaced surface.
-#[test]
-fn a_material_height_map_cooks_into_an_archive_the_runtime_loads() {
+fn temporary_directory(label: &str) -> PathBuf {
     let directory = std::env::temp_dir().join(format!(
-        "bloom-cook-displace-{}-{}",
+        "bloom-cook-{label}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -357,13 +355,59 @@ fn a_material_height_map_cooks_into_an_archive_the_runtime_loads() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&directory).unwrap();
-    // Height: a ramp in U, 16-bit, clamped.
-    let size = 256u32;
-    let image = image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_fn(size, size, |x, _| {
-        image::Luma([((x as f32 + 0.5) / size as f32 * 65535.0).round() as u16])
-    });
-    image.save(directory.join("height.png")).unwrap();
+    directory
+}
 
+/// A 16-bit PNG whose texel centres hold `f(u, v)`.
+fn png(size: u32, f: impl Fn(f32, f32) -> f32) -> Vec<u8> {
+    let image = image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_fn(size, size, |x, y| {
+        let (u, v) = (
+            (x as f32 + 0.5) / size as f32,
+            (y as f32 + 0.5) / size as f32,
+        );
+        image::Luma([(f(u, v).clamp(0.0, 1.0) * 65535.0).round() as u16])
+    });
+    let mut bytes = Vec::new();
+    image
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    bytes
+}
+
+/// The height ramp in U the material tests read.
+fn ramp_png() -> Vec<u8> {
+    png(256, |u, _| u)
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let bits = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |bits, (i, &b)| bits | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(DIGITS[(bits >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// A 1 m plane glTF in XZ facing +Y with UV = (x, -z), written with its
+/// buffer beside it. `images` and `material` are the document's own.
+fn write_plane_gltf(
+    directory: &Path,
+    images: serde_json::Value,
+    material: serde_json::Value,
+) -> (PathBuf, String) {
     let positions: [[f32; 3]; 4] = [
         [0.0, 0.0, 0.0],
         [1.0, 0.0, 0.0],
@@ -399,12 +443,10 @@ fn a_material_height_map_cooks_into_an_archive_the_runtime_loads() {
             { "bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2" },
             { "bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR" }
         ],
-        "images": [{ "uri": "height.png" }],
+        "images": images,
         "samplers": [{ "wrapS": 33071, "wrapT": 33071 }],
         "textures": [{ "source": 0, "sampler": 0 }],
-        "materials": [{ "extras": { "BLOOM_displacement": {
-            "heightTexture": { "index": 0 }, "scale": 0.2, "midpoint": 0.0
-        }}}],
+        "materials": [material],
         "meshes": [{ "primitives": [{
             "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
             "indices": 3, "material": 0
@@ -416,7 +458,29 @@ fn a_material_height_map_cooks_into_an_archive_the_runtime_loads() {
     .to_string();
     let gltf = directory.join("plane.gltf");
     std::fs::write(&gltf, &document).unwrap();
-    let flags = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    (gltf, document)
+}
+
+fn flags(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+/// A plane glTF whose material names a height map in its extras, written as
+/// files: the cooked archive loads through the runtime's virtual-geometry
+/// loader, routes against the model as the engine loads it, and its decoded
+/// clusters are the displaced surface.
+#[test]
+fn a_material_height_map_cooks_into_an_archive_the_runtime_loads() {
+    let directory = temporary_directory("displace");
+    // Height: a ramp in U, 16-bit, clamped.
+    std::fs::write(directory.join("height.png"), ramp_png()).unwrap();
+    let (gltf, document) = write_plane_gltf(
+        &directory,
+        json!([{ "uri": "height.png" }]),
+        json!({ "extras": { "BLOOM_displacement": {
+            "heightTexture": { "index": 0 }, "scale": 0.2, "midpoint": 0.0
+        }}}),
+    );
 
     let displaced = directory.join("displaced.bgeo");
     let report = cook_geometry_command(
@@ -494,4 +558,395 @@ fn a_material_height_map_cooks_into_an_archive_the_runtime_loads() {
         cook_geometry_command(&gltf, &overridden, &flags(&["--height-scale", "0.1"])).unwrap_err();
     assert!(error.contains("--displace"), "{error}");
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// A square in XY facing +Z, from (x0, 0) to (x0 + 1, 1), UV = (x - x0, y),
+/// as its own primitive of mesh 0.
+fn square(x0: f32, primitive_index: u32, material: u32) -> StaticPrimitive {
+    let n = [0.0, 0.0, 1.0];
+    let mut square = primitive(
+        vec![
+            vertex([x0, 0.0, 0.0], n, [0.0, 0.0]),
+            vertex([x0 + 1.0, 0.0, 0.0], n, [1.0, 0.0]),
+            vertex([x0 + 1.0, 1.0, 0.0], n, [1.0, 1.0]),
+            vertex([x0, 1.0, 0.0], n, [0.0, 1.0]),
+        ],
+        vec![0, 1, 2, 0, 2, 3],
+    );
+    square.primitive_index = primitive_index;
+    square.material_index = Some(material);
+    square
+}
+
+fn bytes_source(label: &str, bytes: Vec<u8>, scale: f32, midpoint: f32) -> HeightSource {
+    HeightSource {
+        image: HeightImage::Bytes {
+            label: label.to_string(),
+            bytes,
+        },
+        wrap: [Wrap::Clamp; 2],
+        ..params(scale, midpoint)
+    }
+}
+
+/// The surface the primitives of one mesh make together: every edge used
+/// once in each direction, except the edges on the outline `outer` names.
+fn assert_closed_inside(primitives: &[StaticPrimitive], outer: impl Fn([f32; 3]) -> bool) {
+    let mut edges = HashMap::<([u32; 3], [u32; 3]), ([f32; 3], [f32; 3])>::new();
+    for primitive in primitives {
+        for triangle in primitive.indices.chunks_exact(3) {
+            for corner in 0..3 {
+                let a = primitive.vertices[triangle[corner] as usize].position;
+                let b = primitive.vertices[triangle[(corner + 1) % 3] as usize].position;
+                let key = (a.map(f32::to_bits), b.map(f32::to_bits));
+                assert!(edges.insert(key, (a, b)).is_none(), "an edge used twice");
+            }
+        }
+    }
+    for (&(a, b), &(pa, pb)) in &edges {
+        if !edges.contains_key(&(b, a)) {
+            assert!(
+                outer(pa) && outer(pb),
+                "an open edge inside the surface: {pa:?} to {pb:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn two_primitives_sharing_an_edge_stay_closed() {
+    // Two materials on one mesh, meeting at x = 1: the left reads a ramp that
+    // ends high, the right a flat map with another scale and midpoint. Each
+    // alone would move the shared edge to a different height.
+    let mut primitives = vec![square(0.0, 0, 0), square(1.0, 1, 1)];
+    let mut heights = MaterialHeights::default();
+    heights
+        .sources
+        .insert(0, bytes_source("ramp", png(64, |u, _| u), 0.2, 0.0));
+    heights
+        .sources
+        .insert(1, bytes_source("flat", png(4, |_, _| 0.25), 0.5, 0.5));
+    heights.normal_mapped.insert(1);
+    let options = DisplaceOptions {
+        edge_length: 0.1,
+        max_triangles: 1 << 20,
+        height_override: None,
+    };
+    let report = displace_primitives(&mut primitives, &heights, &options).unwrap();
+    assert_eq!(report["displaced"].as_array().unwrap().len(), 2);
+    assert_eq!(report["warnings"][0]["kind"], "normal_map_with_height");
+    assert_eq!(report["warnings"][0]["material"], 1);
+    let on_outline = |p: [f32; 3]| p[0] == 0.0 || p[0] == 2.0 || p[1] == 0.0 || p[1] == 1.0;
+    assert_closed_inside(&primitives, on_outline);
+    // The border took one height: the mean of the two sides' offsets.
+    let left = 0.2 * (63.5 / 64.0);
+    let right = 0.5 * (0.25 - 0.5);
+    for primitive in &primitives {
+        for vertex in primitive.vertices.iter().filter(|v| v.position[0] == 1.0) {
+            let z = vertex.position[2];
+            assert!((z - (left + right) / 2.0).abs() < 1e-4, "border at {z}");
+        }
+        // Away from the border each side keeps its own height.
+        for vertex in primitive.vertices.iter().filter(|v| v.position[0] > 1.2) {
+            assert!((vertex.position[2] - right).abs() < 1e-4);
+        }
+    }
+
+    // The same two primitives displaced one at a time open at the border.
+    let mut apart = vec![square(0.0, 0, 0), square(1.0, 1, 1)];
+    for primitive in &mut apart {
+        let source = &heights.sources[&primitive.material_index.unwrap()];
+        let field = load_height_field(source).unwrap();
+        displace_primitive(primitive, &field, source, 0.1, 1 << 20).unwrap();
+    }
+    let result = std::panic::catch_unwind(|| assert_closed_inside(&apart, on_outline));
+    assert!(result.is_err(), "displaced apart, the border opens");
+}
+
+#[test]
+fn a_primitive_without_height_on_the_border_is_reported() {
+    let mut primitives = vec![square(0.0, 0, 0), square(1.0, 1, 1)];
+    let mut heights = MaterialHeights::default();
+    heights
+        .sources
+        .insert(0, bytes_source("flat", png(4, |_, _| 0.75), 0.1, 0.5));
+    let options = DisplaceOptions {
+        edge_length: 0.5,
+        max_triangles: 1 << 20,
+        height_override: None,
+    };
+    let report = displace_primitives(&mut primitives, &heights, &options).unwrap();
+    assert_eq!(report["without_height"][0]["primitive"], 1);
+    assert_eq!(report["warnings"][0]["kind"], "open_border");
+    assert_eq!(report["warnings"][0]["positions"], 2);
+}
+
+#[test]
+fn near_equal_copies_of_a_position_weld() {
+    // As the UV seam test, but the right square's copies of the shared edge
+    // are off by float rounding (2e-7 on a 2 m mesh, under the millionth of
+    // its size the weld allows): they still move together and the seam stays
+    // closed.
+    let n = [0.0, 0.0, 1.0];
+    let off = 2e-7;
+    let mut seam = primitive(
+        vec![
+            vertex([0.0, 0.0, 0.0], n, [0.0, 0.0]),
+            vertex([1.0, 0.0, 0.0], n, [1.0, 0.0]),
+            vertex([1.0, 1.0, 0.0], n, [1.0, 1.0]),
+            vertex([1.0 + off, 0.0, off], n, [0.0, 0.0]),
+            vertex([2.0, 0.0, 0.0], n, [1.0, 0.0]),
+            vertex([1.0 - off, 1.0 + off, 0.0], n, [0.0, 1.0]),
+            vertex([2.0, 1.0, 0.0], n, [1.0, 1.0]),
+            vertex([0.0, 1.0, 0.0], n, [0.0, 1.0]),
+        ],
+        vec![0, 1, 2, 0, 2, 7, 3, 4, 5, 5, 4, 6],
+    );
+    let ramp = HeightField::from_fn(64, 1, [Wrap::Clamp; 2], |u, _| u);
+    let stats = displace_primitive(&mut seam, &ramp, &params(1.0, 0.0), 0.25, 1 << 16).unwrap();
+    let on_outline = |p: [f32; 3]| p[0] == 0.0 || p[0] == 2.0 || p[1] == 0.0 || p[1] == 1.0;
+    assert_closed_inside(std::slice::from_ref(&seam), on_outline);
+    // One position per place: the copies were snapped onto one point.
+    let mut places = std::collections::HashSet::new();
+    for vertex in &seam.vertices {
+        places.insert([vertex.position[0].to_bits(), vertex.position[1].to_bits()]);
+    }
+    assert_eq!(places.len() as u64, stats.welded_positions);
+
+    // Points a millimetre apart are not one position.
+    let mut apart = primitive(
+        vec![
+            vertex([0.0, 0.0, 0.0], n, [0.0, 0.0]),
+            vertex([1.0, 0.0, 0.0], n, [1.0, 0.0]),
+            vertex([1.0, 1.0, 0.0], n, [1.0, 1.0]),
+            vertex([1.001, 0.0, 0.0], n, [0.0, 0.0]),
+            vertex([2.0, 0.0, 0.0], n, [1.0, 0.0]),
+            vertex([1.001, 1.0, 0.0], n, [0.0, 1.0]),
+        ],
+        vec![0, 1, 2, 3, 4, 5],
+    );
+    let stats = displace_primitive(&mut apart, &ramp, &params(1.0, 0.0), 10.0, 1 << 16).unwrap();
+    assert_eq!(stats.welded_positions, 6);
+}
+
+/// A glTF document for `material_height_source`, with one texture on image 0.
+fn height_document(image_uri: &str, height_texture: serde_json::Value) -> gltf::Document {
+    let document = json!({
+        "asset": { "version": "2.0" },
+        "images": [{ "uri": image_uri }],
+        "samplers": [{ "wrapS": 10497, "wrapT": 33071 }],
+        "textures": [{ "source": 0, "sampler": 0 }],
+        "materials": [{
+            "normalTexture": { "index": 0 },
+            "extras": { "BLOOM_displacement": {
+                "heightTexture": height_texture, "scale": 0.1
+            }}
+        }]
+    });
+    gltf::Gltf::from_slice(document.to_string().as_bytes())
+        .unwrap()
+        .document
+}
+
+#[test]
+fn khr_texture_transform_on_the_height_texture_is_applied() {
+    let document = height_document(
+        "height.png",
+        json!({ "index": 0, "texCoord": 0, "extensions": { "KHR_texture_transform": {
+            "offset": [0.25, 0.0], "rotation": 0.5, "scale": [2.0, 3.0], "texCoord": 1
+        }}}),
+    );
+    let material = document.materials().next().unwrap();
+    let source = material_height_source(&document, &material, &[], None)
+        .unwrap()
+        .unwrap();
+    let transform = source.transform.expect("the transform is read");
+    assert_eq!(source.tex_coord, 1, "the extension's texCoord wins");
+    assert_eq!(source.wrap, [Wrap::Repeat, Wrap::Clamp]);
+    // glTF: T * R * S, R = [cos sin; -sin cos] (as the engine's affine rows).
+    let (s, c) = 0.5f32.sin_cos();
+    let at = transform.apply([0.1, 0.2]);
+    let expected = [c * 0.2 + s * 0.6 + 0.25, -s * 0.2 + c * 0.6];
+    assert!((at[0] - expected[0]).abs() < 1e-6 && (at[1] - expected[1]).abs() < 1e-6);
+    assert_eq!(
+        source.uv([9.0, 9.0], [0.1, 0.2]),
+        at,
+        "read from TEXCOORD_1"
+    );
+
+    // Displaced through it, a plane reads the height where the transform
+    // points: an offset of a quarter turns sin into cos.
+    let f = |u: f32, _: f32| 0.5 + 0.4 * (TAU * u).sin();
+    let field = HeightField::from_fn(1024, 4, [Wrap::Repeat; 2], f);
+    let mut shifted = params(0.1, 0.5);
+    shifted.transform = Some(UvTransform {
+        offset: [0.25, 0.0],
+        rotation: 0.0,
+        scale: [1.0, 1.0],
+    });
+    let mut plane = plane();
+    displace_primitive(&mut plane, &field, &shifted, 0.05, 1 << 20).unwrap();
+    for vertex in &plane.vertices {
+        let [x, _, z] = vertex.position;
+        let expected = 0.1 * 0.4 * (TAU * x).cos();
+        assert!((z - expected).abs() < 1e-4, "x {x}: {z} against {expected}");
+    }
+}
+
+#[test]
+fn a_data_uri_height_map_is_decoded() {
+    let bytes = ramp_png();
+    let uri = format!("data:image/png;base64,{}", base64(&bytes));
+    let document = height_document(&uri, json!({ "index": 0 }));
+    let material = document.materials().next().unwrap();
+    let source = material_height_source(&document, &material, &[], None)
+        .unwrap()
+        .unwrap();
+    match &source.image {
+        HeightImage::Bytes { bytes: decoded, .. } => assert_eq!(decoded, &bytes),
+        other => panic!("{other:?}"),
+    }
+    // Every padding length, and what is refused.
+    for text in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+        let uri = format!(
+            "data:application/octet-stream;base64,{}",
+            base64(text.as_bytes())
+        );
+        assert_eq!(
+            crate::displace_source::decode_data_uri(&uri).unwrap(),
+            text.as_bytes()
+        );
+    }
+    for bad in [
+        "data:image/png,plain",
+        "data:image/png;base64,Zm9v!",
+        "data:image/png;base64",
+    ] {
+        assert!(
+            crate::displace_source::decode_data_uri(bad).is_err(),
+            "{bad}"
+        );
+    }
+
+    // End to end: a plane whose height map is a data URI cooks as the file
+    // version does, and the normal map beside the height is warned about.
+    let directory = temporary_directory("displace-data-uri");
+    let (gltf, _) = write_plane_gltf(
+        &directory,
+        json!([{ "uri": uri }]),
+        json!({
+            "normalTexture": { "index": 0 },
+            "extras": { "BLOOM_displacement": {
+                "heightTexture": { "index": 0 }, "scale": 0.2, "midpoint": 0.0
+            }}
+        }),
+    );
+    let report = cook_geometry_command(
+        &gltf,
+        &directory.join("out.bgeo"),
+        &flags(&["--displace", "0.1"]),
+    )
+    .unwrap();
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let displaced = &report["displacement"]["displaced"][0];
+    assert_eq!(displaced["height_map"], "texture 0 (data URI)");
+    let max_offset = displaced["max_offset"].as_f64().unwrap();
+    assert!(
+        (max_offset - 0.2 * 255.5 / 256.0).abs() < 1e-3,
+        "{max_offset}"
+    );
+    assert_eq!(
+        report["displacement"]["warnings"][0]["kind"],
+        "normal_map_with_height"
+    );
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn geometry_store_rebuilds_when_a_height_changes_and_reuses_it_when_not() {
+    use crate::asset_store::store_geometry_command;
+    let directory = temporary_directory("displace-store");
+    let store = directory.join("store");
+    std::fs::write(directory.join("height.png"), ramp_png()).unwrap();
+    std::fs::write(directory.join("other.png"), png(256, |u, _| 1.0 - u)).unwrap();
+    let material = |scale: f64| {
+        json!({ "extras": { "BLOOM_displacement": {
+            "heightTexture": { "index": 0 }, "scale": scale, "midpoint": 0.0
+        }}})
+    };
+    let (gltf, _) = write_plane_gltf(&directory, json!([{ "uri": "height.png" }]), material(0.2));
+    let store_it = |extra: &[&str]| -> serde_json::Value {
+        let mut list = vec!["--displace", "0.1"];
+        list.extend_from_slice(extra);
+        let report = store_geometry_command("tests/plane", &gltf, &store, &flags(&list)).unwrap();
+        serde_json::from_str(&report).unwrap()
+    };
+    let first = store_it(&[]);
+    assert_eq!(first["cache"], "miss");
+    let again = store_it(&[]);
+    assert_eq!(
+        again["cache"], "hit",
+        "nothing changed: the store is reused"
+    );
+    assert_eq!(again["build_key_sha256"], first["build_key_sha256"]);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(store.join("manifests/tests/plane.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["dependencies"][1]["kind"], "height-map");
+    assert_eq!(
+        manifest["settings"]["displacement"]["heights"][0]["image_sha256"],
+        hex_sha256(&ramp_png())
+    );
+    let inspection = crate::asset_store::inspect_asset_command("tests/plane", &store, &[]).unwrap();
+    let inspection: serde_json::Value = serde_json::from_str(&inspection).unwrap();
+    assert_eq!(inspection["validation"], "pass");
+
+    // A new height map under the same name rebuilds.
+    std::fs::write(directory.join("height.png"), png(256, |u, _| 1.0 - u)).unwrap();
+    let new_map = store_it(&[]);
+    assert_eq!(new_map["cache"], "miss");
+    assert_ne!(new_map["artifact"]["sha256"], first["artifact"]["sha256"]);
+    assert_eq!(store_it(&[])["cache"], "hit");
+
+    // A new scale in the material rebuilds (and the source closure changes).
+    write_plane_gltf(&directory, json!([{ "uri": "height.png" }]), material(0.3));
+    assert_eq!(store_it(&[])["cache"], "miss");
+    assert_eq!(store_it(&[])["cache"], "hit");
+
+    // From the command line: the scale, the midpoint, the wrap, the UV set,
+    // the edge length and the map each rebuild; the same flags again reuse.
+    let map = directory.join("other.png");
+    let map = map.to_str().unwrap();
+    let base = ["--height-map", map, "--height-scale", "0.1"];
+    let with = |extra: &[&'static str]| {
+        let mut list = base.to_vec();
+        list.extend_from_slice(extra);
+        list
+    };
+    let mut keys = std::collections::HashSet::new();
+    for extra in [
+        &[][..],
+        &["--height-midpoint", "0.25"][..],
+        &["--height-wrap", "mirror"][..],
+        &["--height-uv", "1"][..],
+    ] {
+        let list = with(extra);
+        let report = store_it(&list);
+        assert_eq!(report["cache"], "miss", "{extra:?}");
+        assert_eq!(store_it(&list)["cache"], "hit", "{extra:?}");
+        assert!(keys.insert(report["build_key_sha256"].to_string()));
+    }
+    let scaled = ["--height-map", map, "--height-scale", "0.2"];
+    assert_eq!(store_it(&scaled)["cache"], "miss");
+    assert_eq!(store_it(&scaled)["cache"], "hit");
+    let mut list = vec!["--displace", "0.2"];
+    list.extend_from_slice(&scaled);
+    let report = store_geometry_command("tests/plane", &gltf, &store, &flags(&list)).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(report["cache"], "miss", "the edge length is in the key");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    crate::geometry_format::hex_hash(crate::geometry_format::sha256(bytes))
 }

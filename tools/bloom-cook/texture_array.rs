@@ -744,7 +744,7 @@ mod tests {
             }
         }
         for family in [BC7, ASTC] {
-            let cooked = cook(&[layer.clone()], Kind::Normal, family, fast()).unwrap();
+            let cooked = cook(std::slice::from_ref(&layer), Kind::Normal, family, fast()).unwrap();
             assert!(!cooked.array.srgb);
             assert!(cooked.errors[0].contains("degrees"), "{:?}", cooked.errors);
         }
@@ -764,7 +764,8 @@ mod tests {
             image::Rgba([x, y, z, 77])
         });
         for (family, stored) in [(BC7, BlockFormat::Bc5), (ASTC, ASTC)] {
-            let cooked = cook(&[layer.clone()], Kind::NormalXy, family, fast()).unwrap();
+            let cooked =
+                cook(std::slice::from_ref(&layer), Kind::NormalXy, family, fast()).unwrap();
             assert!(!cooked.array.srgb);
             assert_eq!(cooked.array.format, stored);
             assert!(
@@ -862,7 +863,7 @@ mod tests {
         assert_eq!(whole.get_pixel(7, 0).0[2..], [255, 90]);
         for family in [BC7, ASTC] {
             for kind in [Kind::Normal, Kind::NormalXy] {
-                let cooked = cook(&[layer.clone()], kind, family, fast()).unwrap();
+                let cooked = cook(std::slice::from_ref(&layer), kind, family, fast()).unwrap();
                 let texel = texels(&cooked.array, 0, 0).as_chunks::<4>().0[0];
                 let stored = match kind {
                     Kind::NormalXy => rebuilt(&texel),

@@ -22,7 +22,7 @@
 //!   bloom-cook texture-array <out> <layer>... [--linear|--normal|--normal-xy] [--family bc,astc] [--quality Q]
 //!   bloom-cook geometry <in.(glb|gltf)> <out.bgeo> [geometry limits] [--displace EDGE [height flags]]
 //!   bloom-cook geometry-inspect <in.bgeo>
-//!   bloom-cook geometry-store <logical-id> <in.(glb|gltf)> <store> [profile] [limits]
+//!   bloom-cook geometry-store <logical-id> <in.(glb|gltf)> <store> [profile] [limits] [--displace EDGE [height flags]]
 //!   bloom-cook scene-store <logical-id> <in.(glb|gltf)> <store> [profile]
 //!   bloom-cook geometry-load-benchmark <in.glb|gltf> <in.bgeo> [--iterations N]
 //!   bloom-cook asset-inspect <logical-id> <store> [profile]
@@ -44,6 +44,7 @@ mod asset_resolver;
 mod asset_store;
 mod cor;
 mod displace;
+mod displace_source;
 mod geometric_error;
 mod geometry_cook;
 mod geometry_format;
@@ -379,7 +380,7 @@ fn main() -> ExitCode {
             eprintln!("       bloom-cook geometry-inspect <in.bgeo>");
             eprintln!(
                 "       bloom-cook geometry-store <logical-id> <in.glb|gltf> <store-dir> \
-                 [--platform ID --quality ID] [geometry limits]"
+                 [--platform ID --quality ID] [geometry limits] [--displace EDGE [height flags]]"
             );
             eprintln!(
                 "       bloom-cook geometry-load-benchmark <in.glb|gltf> <in.bgeo> \

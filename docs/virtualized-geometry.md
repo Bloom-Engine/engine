@@ -205,9 +205,11 @@ beside `extras.cloth`:
 }]
 ```
 
-- `heightTexture.index` is a glTF texture: its image (a file or a buffer view;
-  data URIs are refused) and its sampler's wrap modes are used. `texCoord` is
-  0 or 1 (default 0).
+- `heightTexture.index` is a glTF texture: its image (a file, a buffer view or
+  a base64 data URI) and its sampler's wrap modes are used. `texCoord` is 0 or
+  1 (default 0). `heightTexture.extensions.KHR_texture_transform` is applied
+  as on any glTF texture (offset, rotation, scale, and its `texCoord`, which
+  wins over the texture info's).
 - `scale` is required: the offset in mesh units for a height of 1 above the
   midpoint (negative carves inward). `midpoint` (default 0.5) is the height
   that leaves the surface where it is.
@@ -220,28 +222,50 @@ beside `extras.cloth`:
 
 How it stays correct:
 
-- **Seams stay closed.** Vertices are welded by exact position first. An edge
-  is split from its two positions, so both triangles on it, and its copies
-  across a UV or normal seam, split it at the same midpoint (no T-junctions).
-  Each welded position takes one height (the mean of its copies' samples) and
-  one direction (the normalized sum of their distinct normals; the face
-  normals if those cancel), so every copy lands on the same point. A cube with
-  a seam on every edge and a UV sphere with a seam and poles stay watertight.
+- **Seams stay closed.** The displaced primitives of one mesh are displaced
+  together. Their vertices are welded by position first: positions closer than
+  a millionth of the mesh's size (the larger of its extent and its largest
+  coordinate) are one, and their copies are snapped onto one point, so copies
+  that an exporter wrote a rounding apart still weld. An edge is split from its
+  two positions, so both triangles on it, its copies across a UV or normal
+  seam, and its copies in another primitive (another material) on the same
+  border, split it at the same midpoint (no T-junctions). Each welded position
+  takes one height and one direction: the mean of its copies' offsets (each
+  primitive's own map, scale and midpoint; each distinct map and texture
+  coordinate counted once) and the normalized sum of their distinct normals
+  (the face normals if those cancel). So every copy lands on the same point. A
+  cube with a seam on every edge, a UV sphere with a seam and poles, and two
+  materials meeting on one edge stay watertight.
+- **Borders with undisplaced primitives.** A primitive without a height is
+  cooked as it is, so a border it shares with a displaced primitive of the
+  same mesh can open. The report warns (`displacement.warnings`, kind
+  `open_border`, with the shared position count); give that material a height
+  with `scale` 0 to keep it still and the border closed. Borders between two
+  different meshes are not welded.
 - **Lighting.** Normals are rebuilt with angle-weighted face normals per
   smoothing group: one position and one source normal, so hard edges stay hard
-  and UV seams stay smooth. Tangents are rebuilt from TEXCOORD_0 on the
-  displaced surface for every vertex that had one; a vertex without one keeps
-  the missing-tangent value. A normal map baked from the same height would now
-  count the relief twice: keep only the finer detail in it.
+  and UV seams and material borders stay smooth. Tangents are rebuilt from
+  TEXCOORD_0 on the displaced surface for every vertex that had one; a vertex
+  without one keeps the missing-tangent value.
+- **Normal maps.** A normal map baked from the same height would now show the
+  relief twice: once in the geometry and once in the shading. Give such a
+  material a detail normal map that holds only what is finer than the
+  displaced geometry (bake it from the high-pass of the height, or from the
+  sculpt against the displaced mesh), or no normal map. The cooker cannot tell
+  what a normal map was baked from, so it warns for every displaced material
+  that has both a `BLOOM_displacement` height and a normal map
+  (`displacement.warnings`, kind `normal_map_with_height`).
 - **Bounded memory.** `--displace-max-triangles` (default 8,000,000, over all
   displaced primitives of one cook) is checked before each refinement pass
   allocates, and one decoded height map is held at a time.
 
 The report's `displacement` section lists, per primitive, the map, wrap,
-scale, midpoint, source and output triangles, passes and largest offset.
-`geometry-store` does not take `--displace` yet: its build key covers the
-source closure, not the height maps. The archive keeps the glTF's own source
-hash, so `attachVirtualGeometry` takes it for the undisplaced model as
+UV set, whether a UV transform applies, scale, midpoint, source and output
+triangles, passes and largest offset, and the warnings above.
+`geometry-store` takes `--displace` and the height flags. Its build key
+covers each height image's content hash and every setting that changes the
+result (see `docs/cooked-asset-store.md`), and it displaces only on a cache
+miss. The archive keeps the glTF's own source hash, so `attachVirtualGeometry` takes it for the undisplaced model as
 before; where virtual geometry is off, the model draws undisplaced. `native/shared/tests/virtual_geometry_displaced_runtime.rs`
 (`BLOOM_DISPLACE_COOK=<bloom-cook>`) renders a plain and a displaced plane
 through virtual geometry and checks that the ridges show.
