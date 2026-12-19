@@ -2287,6 +2287,28 @@ pub fn bloom_set_profiler_enabled(on: f64) {
     engine().profiler.set_enabled(on != 0.0);
 }
 #[wasm_bindgen]
+pub fn bloom_set_gpu_frame_clock(on: f64) -> f64 {
+    if engine().profiler.set_gpu_frame_clock(on != 0.0) {
+        1.0
+    } else {
+        0.0
+    }
+}
+#[wasm_bindgen]
+pub fn bloom_get_gpu_frame_time_us() -> f64 {
+    engine()
+        .profiler
+        .gpu_frame_time()
+        .map_or(-1.0, |(ms, _)| ms * 1000.0)
+}
+#[wasm_bindgen]
+pub fn bloom_get_gpu_frame_time_age() -> f64 {
+    engine()
+        .profiler
+        .gpu_frame_time()
+        .map_or(-1.0, |(_, age)| age as f64)
+}
+#[wasm_bindgen]
 pub fn bloom_get_profiler_frame_cpu_us() -> f64 {
     engine().profiler.avg_frame_cpu_us()
 }

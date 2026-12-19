@@ -58,6 +58,13 @@ pub struct Profiler {
 
     /// The GPU's pass timings (bgpu): `None` without `TIMESTAMP_QUERY`.
     timings: Option<gpu::PassTimings>,
+    /// The GPU frame clock (`set_gpu_frame_clock`): passes timed with the profiler off, read
+    /// without waiting.
+    frame_clock: bool,
+    /// The newest frame's GPU busy time from the clock, in nanoseconds, and that frame's number.
+    clock: Option<(u64, u64)>,
+    /// Frames ended through the pass timings (their own frame count, kept in step).
+    timed_frames: u64,
     /// One-shot warning guard for GPU timestamp-pair exhaustion.
     budget_warned: bool,
 
@@ -310,6 +317,9 @@ impl Profiler {
             rolling: HashMap::new(),
             frame_count: 0,
             timings: None,
+            frame_clock: false,
+            clock: None,
+            timed_frames: 0,
             budget_warned: false,
             frame_total_cpu_us: [0.0; ROLLING_FRAMES],
             frame_total_gpu_us: [0.0; ROLLING_FRAMES],
@@ -391,7 +401,44 @@ impl Profiler {
 
     /// Whether a pass may still be timed this frame; warns once when the budget is used up.
     fn may_time(&mut self) -> bool {
-        self.enabled && self.gpu_enabled
+        (self.enabled || self.frame_clock) && self.gpu_enabled
+    }
+
+    /// Switches the GPU frame clock: how long the GPU worked on a frame, read a few frames late
+    /// and never waited for, for a governor that picks the resolution or frame rate to suit the
+    /// device (`gpu_frame_time`). Cheap enough to stay on in a shipping build: the passes write
+    /// two timestamps each, and a frame's few hundred bytes come back when the GPU has done
+    /// it. With the profiler on as well, its own per-frame wait feeds the clock too. Whether the
+    /// device can time passes (`TIMESTAMP_QUERY`); off, nothing is timed for it.
+    pub fn set_gpu_frame_clock(&mut self, on: bool) -> bool {
+        if !on {
+            self.clock = None;
+        }
+        self.frame_clock = on;
+        self.gpu_enabled
+    }
+
+    /// The GPU frame clock's newest reading: how long the GPU was busy with a frame (its passes'
+    /// spans together, an overlap counted once), in milliseconds, and how many frames ago that
+    /// frame ended (0 to 3: 0 when the GPU had done it by its end, polled, not waited for). `None` while the clock is off, before its first frame
+    /// comes back, or without timestamp queries.
+    pub fn gpu_frame_time(&self) -> Option<(f64, u64)> {
+        let (busy_ns, frame) = self.clock?;
+        let newest = self.timed_frames.checked_sub(1)?;
+        Some((busy_ns as f64 / 1.0e6, newest.saturating_sub(frame)))
+    }
+
+    /// Keeps the newest of `reports` as the frame clock's reading.
+    fn clock_from(&mut self, reports: &[gpu::FrameReport]) {
+        let newest = reports
+            .iter()
+            .filter(|r| !r.passes.is_empty())
+            .max_by_key(|r| r.frame);
+        if let Some(report) = newest {
+            if self.clock.map_or(true, |(_, frame)| report.frame >= frame) {
+                self.clock = Some((report.busy_ns(), report.frame));
+            }
+        }
     }
 
     /// Notes a pass that asked for timing after the frame's `MAX_GPU_PAIRS` were given out.
@@ -432,7 +479,7 @@ impl Profiler {
     /// Resolve this frame's GPU queries for their readback. Call once
     /// per frame, after all passes are encoded and before submit.
     pub fn resolve(&mut self, encoder: &mut gpu::CommandEncoder) {
-        if !self.enabled || !self.gpu_enabled {
+        if !self.may_time() {
             return;
         }
         if let Some(timings) = self.timings.as_mut() {
@@ -451,7 +498,16 @@ impl Profiler {
             self.open_cpu.clear();
             self.cpu_spans.clear();
             self.gpu_union_us = None;
-            if let Some(timings) = self.timings.as_mut() {
+            if self.frame_clock && self.gpu_enabled {
+                // The clock alone: this frame goes on its way back, and whatever frames have
+                // come back since are read, never waited for.
+                let reports = self.timings.as_mut().map_or_else(Vec::new, |timings| {
+                    timings.end_frame(device);
+                    timings.take_reports()
+                });
+                self.timed_frames += 1;
+                self.clock_from(&reports);
+            } else if let Some(timings) = self.timings.as_mut() {
                 timings.discard_frame();
             }
             return;
@@ -522,6 +578,10 @@ impl Profiler {
                 timings.end_frame(device);
                 timings.take_reports()
             });
+            self.timed_frames += 1;
+            if self.frame_clock {
+                self.clock_from(&reports);
+            }
             for report in reports {
                 self.note_dropped(report.dropped);
                 self.apply_timestamps(&report);
