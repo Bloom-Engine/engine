@@ -2,7 +2,7 @@
 
 use crate::displace::{
     displace_primitives, material_height_source, validate_height_params, DisplaceOptions,
-    HeightImage, HeightSource, Wrap,
+    HeightImage, HeightSource, MaterialHeights, Wrap,
 };
 use crate::geometry_format::{
     decode_geometry, encode_geometry, encode_geometry_with_vertex_encoding, geometry_source_sha256,
@@ -16,11 +16,14 @@ use crate::hierarchy::{
 use crate::meshlet::{build_leaf_meshlets, Meshlet, MeshletLimits, StaticPrimitive, StaticVertex};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub(crate) const GEOMETRY_RECIPE_VERSION: u32 = 7;
+/// The displacement recipe a store build key names beside the geometry
+/// recipe: bump it when the same heights would displace differently.
+pub(crate) const DISPLACEMENT_RECIPE_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq)]
 struct CookOptions {
@@ -55,7 +58,7 @@ struct GeometrySource {
     sanitized_non_finite_tangent_vertices: u64,
     /// Height sources named by materials (`extras.BLOOM_displacement`), read
     /// only for a displaced cook.
-    material_heights: BTreeMap<u32, HeightSource>,
+    material_heights: MaterialHeights,
     /// What `--displace` did, for the report.
     displacement: Option<serde_json::Value>,
 }
@@ -63,6 +66,10 @@ struct GeometrySource {
 pub(crate) struct PreparedGeometry {
     options: CookOptions,
     source: GeometrySource,
+    /// What decides a displaced cook's result, for the build key and the
+    /// manifest settings: the edge length and each height source's content
+    /// hash, scale, midpoint, wrap, UV set and transform.
+    displacement_key: Option<serde_json::Value>,
 }
 
 pub(crate) struct CookedGeometry {
@@ -76,24 +83,34 @@ impl PreparedGeometry {
     }
 
     pub fn build_key_sha256(&self) -> [u8; 32] {
-        geometry_build_key_sha256(
+        let base = geometry_build_key_sha256(
             self.source.source_sha256,
             self.options.meshlet_limits.max_vertices,
             self.options.meshlet_limits.max_triangles,
             self.options.page_bytes,
             self.options.hierarchy_levels,
             self.options.vertex_encoding,
-        )
+        );
+        displaced_build_key_sha256(base, self.displacement_key.as_ref())
     }
 
     pub fn settings_json(&self) -> serde_json::Value {
-        json!({
+        let mut settings = json!({
             "hierarchy_levels": self.options.hierarchy_levels,
             "max_triangles_per_meshlet": self.options.meshlet_limits.max_triangles,
             "max_vertices_per_meshlet": self.options.meshlet_limits.max_vertices,
             "page_budget_bytes": self.options.page_bytes,
             "vertex_format": self.options.vertex_encoding.label(),
-        })
+        });
+        if let Some(key) = &self.displacement_key {
+            settings["displacement"] = key.clone();
+        }
+        settings
+    }
+
+    /// The content hashes of the height maps, for the manifest's dependencies.
+    pub fn height_map_sha256s(&self) -> Vec<String> {
+        height_map_sha256s(self.displacement_key.as_ref())
     }
 
     pub fn expected_format_version(&self) -> u32 {
@@ -130,17 +147,66 @@ pub(crate) fn geometry_build_key_sha256(
     hasher.finalize().into()
 }
 
+/// A store build key for a displaced cook: the geometry key extended by the
+/// displacement settings (`None`: the geometry key as it is).
+pub(crate) fn displaced_build_key_sha256(
+    base: [u8; 32],
+    displacement: Option<&serde_json::Value>,
+) -> [u8; 32] {
+    let Some(displacement) = displacement else {
+        return base;
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(b"bloom-geometry-displacement\0");
+    hasher.update(base);
+    // serde_json writes object keys sorted, so this is canonical.
+    hasher.update(serde_json::to_vec(displacement).expect("JSON values serialize"));
+    hasher.finalize().into()
+}
+
+/// The distinct height map hashes a displacement key names, sorted.
+pub(crate) fn height_map_sha256s(displacement: Option<&serde_json::Value>) -> Vec<String> {
+    let mut hashes: Vec<String> = displacement
+        .and_then(|key| key.get("heights"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|height| height.get("image_sha256")?.as_str().map(str::to_string))
+        .collect();
+    hashes.sort();
+    hashes.dedup();
+    hashes
+}
+
+/// Read the source and the height sources, but do not displace yet: a store
+/// whose build key matches never needs to.
 pub(crate) fn prepare_geometry(input: &Path, flags: &[String]) -> Result<PreparedGeometry, String> {
     let options = parse_options(flags)?;
-    let mut source = load_geometry_source_with(input, options.displace.is_some())?;
-    if let Some(displace) = &options.displace {
-        source.displacement = Some(displace_primitives(
-            &mut source.primitives,
-            &source.material_heights,
-            displace,
-        )?);
-    }
-    Ok(PreparedGeometry { options, source })
+    let source = load_geometry_source_with(input, options.displace.is_some())?;
+    let displacement_key = match &options.displace {
+        None => None,
+        Some(displace) => {
+            let heights = match &displace.height_override {
+                Some(source) => vec![source.key_json(None)?],
+                None => source
+                    .material_heights
+                    .sources
+                    .iter()
+                    .map(|(material, height)| height.key_json(Some(*material)))
+                    .collect::<Result<Vec<_>, _>>()?,
+            };
+            Some(json!({
+                "recipe_version": DISPLACEMENT_RECIPE_VERSION,
+                "edge_length": displace.edge_length,
+                "heights": heights,
+            }))
+        }
+    };
+    Ok(PreparedGeometry {
+        options,
+        source,
+        displacement_key,
+    })
 }
 
 pub fn cook_geometry_command(
@@ -161,7 +227,14 @@ pub(crate) fn cook_prepared_geometry(
     prepared: PreparedGeometry,
 ) -> Result<CookedGeometry, String> {
     let options = prepared.options;
-    let source = prepared.source;
+    let mut source = prepared.source;
+    if let Some(displace) = &options.displace {
+        source.displacement = Some(displace_primitives(
+            &mut source.primitives,
+            &source.material_heights,
+            displace,
+        )?);
+    }
     let mut meshlets = Vec::<Meshlet>::new();
     let mut hierarchy = HierarchyStats::default();
     for primitive in &source.primitives {
@@ -472,6 +545,7 @@ impl HeightFlags {
                     image: HeightImage::File(path),
                     wrap: [self.wrap.unwrap_or(Wrap::Repeat); 2],
                     tex_coord: self.tex_coord.unwrap_or(0),
+                    transform: None,
                     scale: self.scale.ok_or(
                         "--height-map needs --height-scale (mesh units for a height of 1)",
                     )?,
@@ -530,7 +604,7 @@ fn load_geometry_source_with(path: &Path, read_heights: bool) -> Result<Geometry
     let mut eligible_triangles = 0u64;
     let mut sanitized_non_finite_tangent_vertices = 0u64;
     let source_meshes = gltf.meshes().len();
-    let mut material_heights = BTreeMap::new();
+    let mut material_heights = MaterialHeights::default();
     if read_heights {
         for material in gltf.materials() {
             let Some(index) = material.index() else {
@@ -539,7 +613,10 @@ fn load_geometry_source_with(path: &Path, read_heights: bool) -> Result<Geometry
             if let Some(height) =
                 material_height_source(&gltf.document, &material, &buffers, path.parent())?
             {
-                material_heights.insert(index as u32, height);
+                material_heights.sources.insert(index as u32, height);
+                if material.normal_texture().is_some() {
+                    material_heights.normal_mapped.insert(index as u32);
+                }
             }
         }
     }

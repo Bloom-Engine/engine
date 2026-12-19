@@ -8,30 +8,37 @@
 //! tessellation stage; the cluster hierarchy scales the detail per device.
 //!
 //! Height comes from the material (`extras.BLOOM_displacement`, see
-//! `material_height_source`) or from `--height-map` on the command line, which
+//! `displace_source`) or from `--height-map` on the command line, which
 //! overrides it for every primitive.
 //!
-//! Seams stay closed: vertices are welded by exact position before anything
-//! moves, so the copies of one position on either side of a UV or normal seam
-//! split the same edges at the same midpoints, take one height (the mean of
-//! their samples) and move along one direction (the normalized sum of their
-//! distinct normals). Normals are recomputed per smoothing group (one
-//! position, one source normal), so hard edges stay hard and UV seams stay
-//! smooth. Memory is bounded by a triangle budget (`--displace-max-triangles`)
-//! that is checked before each refinement pass allocates.
+//! Seams stay closed: the displaced primitives of one mesh are welded together
+//! by position (within a millionth of the mesh's size, and the near copies
+//! snapped together) before anything moves. So the copies of one position on
+//! either side of a UV or normal seam, or on the border between two
+//! primitives, split the same edges at the same midpoints, take one height
+//! (the mean of their samples) and move along one direction (the normalized
+//! sum of their distinct normals). Normals are recomputed per smoothing group
+//! (one position, one source normal), so hard edges stay hard and UV seams and
+//! material borders stay smooth. Memory is bounded by a triangle budget
+//! (`--displace-max-triangles`) that is checked before each refinement pass
+//! allocates.
 
+pub(crate) use crate::displace_source::{
+    load_height_field, material_height_source, validate_height_params, HeightImage, HeightSource,
+};
 use crate::meshlet::{StaticPrimitive, StaticVertex};
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Output triangles the displaced primitives of one cook may hold in total.
 pub(crate) const DEFAULT_MAX_TRIANGLES: u64 = 8_000_000;
 /// Each pass at least halves every edge it splits; 48 passes cover any finite
 /// ratio between a source edge and the target that fits the triangle budget.
 const MAX_PASSES: u32 = 48;
-/// The material extras key that names a height source.
-pub(crate) const MATERIAL_EXTRAS_KEY: &str = "BLOOM_displacement";
+/// Positions closer than this share of the mesh's size (the larger of its
+/// extent and its largest coordinate, since float rounding grows with both)
+/// are one position.
+const WELD_RELATIVE: f64 = 1e-6;
 /// Two copies of a position whose source normals are closer than this (cosine,
 /// about 0.8 degrees) are one smoothing group.
 const SMOOTH_GROUP_COS: f32 = 0.9999;
@@ -55,7 +62,7 @@ impl Wrap {
         }
     }
 
-    fn from_gltf(mode: gltf::texture::WrappingMode) -> Self {
+    pub(crate) fn from_gltf(mode: gltf::texture::WrappingMode) -> Self {
         match mode {
             gltf::texture::WrappingMode::Repeat => Self::Repeat,
             gltf::texture::WrappingMode::ClampToEdge => Self::Clamp,
@@ -63,7 +70,7 @@ impl Wrap {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Repeat => "repeat",
             Self::Clamp => "clamp",
@@ -89,39 +96,6 @@ impl Wrap {
         };
         wrapped as usize
     }
-}
-
-/// Where a height map's bytes come from.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum HeightImage {
-    File(PathBuf),
-    /// An image embedded in a glTF buffer view.
-    Bytes {
-        label: String,
-        bytes: Vec<u8>,
-    },
-}
-
-impl HeightImage {
-    fn label(&self) -> String {
-        match self {
-            Self::File(path) => path.display().to_string(),
-            Self::Bytes { label, .. } => label.clone(),
-        }
-    }
-}
-
-/// A height map and how a material reads it.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct HeightSource {
-    pub image: HeightImage,
-    pub wrap: [Wrap; 2],
-    /// 0 reads TEXCOORD_0, 1 reads TEXCOORD_1.
-    pub tex_coord: u32,
-    /// Offset in mesh units for a height of 1 above the midpoint.
-    pub scale: f32,
-    /// The height (0 to 1) that leaves the surface where it is.
-    pub midpoint: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -225,181 +199,138 @@ fn first_channel<T: Copy>(raw: &[T], channels: usize, convert: impl Fn(T) -> u16
         .collect()
 }
 
-/// The height source a material names in `extras.BLOOM_displacement`:
-///
-/// ```json
-/// "extras": { "BLOOM_displacement": {
-///     "heightTexture": { "index": 3, "texCoord": 0 },
-///     "scale": 0.02, "midpoint": 0.5 } }
-/// ```
-///
-/// `index` is a glTF texture (its image and sampler wrap are used),
-/// `texCoord` defaults to 0, `scale` is required and is in mesh units,
-/// `midpoint` defaults to 0.5. glTF has no standard height field, so this is
-/// Bloom's own, beside `extras.cloth`.
-pub(crate) fn material_height_source(
-    document: &gltf::Document,
-    material: &gltf::Material<'_>,
-    buffers: &[gltf::buffer::Data],
-    base: Option<&Path>,
-) -> Result<Option<HeightSource>, String> {
-    let Some(raw) = material.extras().as_ref() else {
-        return Ok(None);
-    };
-    let extras: serde_json::Value = serde_json::from_str(raw.get())
-        .map_err(|error| format!("material extras are not JSON: {error}"))?;
-    let Some(spec) = extras.get(MATERIAL_EXTRAS_KEY) else {
-        return Ok(None);
-    };
-    let name = format!(
-        "material {} {MATERIAL_EXTRAS_KEY}",
-        material.index().map_or(-1, |index| index as i64)
-    );
-    let number = |key: &str| spec.get(key).and_then(serde_json::Value::as_f64);
-    let scale = number("scale").ok_or_else(|| format!("{name} needs a number \"scale\""))?;
-    let midpoint = match spec.get("midpoint") {
-        None => 0.5,
-        Some(value) => value
-            .as_f64()
-            .ok_or_else(|| format!("{name} \"midpoint\" must be a number"))?,
-    };
-    let texture_info = spec
-        .get("heightTexture")
-        .ok_or_else(|| format!("{name} needs \"heightTexture\": {{\"index\": N}}"))?;
-    let index = texture_info
-        .get("index")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| format!("{name} heightTexture needs an integer \"index\""))?;
-    let tex_coord = match texture_info.get("texCoord") {
-        None => 0,
-        Some(value) => value
-            .as_u64()
-            .filter(|value| *value <= 1)
-            .ok_or_else(|| format!("{name} heightTexture texCoord must be 0 or 1"))?
-            as u32,
-    };
-    let texture = document
-        .textures()
-        .nth(index as usize)
-        .ok_or_else(|| format!("{name} names texture {index}, which does not exist"))?;
-    let sampler = texture.sampler();
-    let wrap = [
-        Wrap::from_gltf(sampler.wrap_s()),
-        Wrap::from_gltf(sampler.wrap_t()),
-    ];
-    let image = match texture.source().source() {
-        gltf::image::Source::View { view, .. } => {
-            let buffer = buffers
-                .get(view.buffer().index())
-                .ok_or_else(|| format!("{name}: buffer {} is missing", view.buffer().index()))?;
-            let bytes = buffer
-                .0
-                .get(view.offset()..view.offset() + view.length())
-                .ok_or_else(|| format!("{name}: the image's buffer view is out of range"))?;
-            HeightImage::Bytes {
-                label: format!("texture {index}"),
-                bytes: bytes.to_vec(),
-            }
-        }
-        gltf::image::Source::Uri { uri, .. } => {
-            if uri.starts_with("data:") {
-                return Err(format!(
-                    "{name}: a data: URI height map is not read; put it in a file or a buffer view"
-                ));
-            }
-            let path = base.map_or_else(|| PathBuf::from(uri), |base| base.join(uri));
-            HeightImage::File(path)
-        }
-    };
-    let source = HeightSource {
-        image,
-        wrap,
-        tex_coord,
-        scale: scale as f32,
-        midpoint: midpoint as f32,
-    };
-    validate_height_params(&source, &name)?;
-    Ok(Some(source))
+/// The height sources the materials name, and which of those materials also
+/// carry a normal map.
+#[derive(Debug, Default)]
+pub(crate) struct MaterialHeights {
+    pub sources: BTreeMap<u32, HeightSource>,
+    /// Materials with both a height and a normal map: if the normal map was
+    /// baked from the same height, the displaced surface shows the relief twice.
+    pub normal_mapped: BTreeSet<u32>,
 }
 
-pub(crate) fn validate_height_params(source: &HeightSource, name: &str) -> Result<(), String> {
-    if !source.scale.is_finite() {
-        return Err(format!("{name}: scale must be finite"));
-    }
-    if !source.midpoint.is_finite() {
-        return Err(format!("{name}: midpoint must be finite"));
-    }
-    if source.tex_coord > 1 {
-        return Err(format!("{name}: texture coordinate set must be 0 or 1"));
-    }
-    Ok(())
+/// The decoded height maps a cook reads. A cook over many 8K maps keeps one in
+/// memory at a time.
+#[derive(Default)]
+struct Fields<'a> {
+    /// Tests: one field for every source.
+    fixed: Option<&'a HeightField>,
+    cached: Option<(HeightSource, HeightField)>,
 }
 
-fn load_height_field(source: &HeightSource) -> Result<HeightField, String> {
-    let label = source.image.label();
-    let field = match &source.image {
-        HeightImage::File(path) => {
-            let bytes = std::fs::read(path)
-                .map_err(|error| format!("read height map {}: {error}", path.display()))?;
-            HeightField::decode(&bytes, source.wrap)
+impl Fields<'_> {
+    fn get(&mut self, source: &HeightSource) -> Result<&HeightField, String> {
+        if let Some(field) = self.fixed {
+            return Ok(field);
         }
-        HeightImage::Bytes { bytes, .. } => HeightField::decode(bytes, source.wrap),
-    };
-    field.map_err(|error| format!("decode height map {label}: {error}"))
+        // The decoded field depends on the image and the wrap only.
+        let same = |key: &HeightSource| key.image == source.image && key.wrap == source.wrap;
+        if self.cached.as_ref().is_none_or(|(key, _)| !same(key)) {
+            drop(self.cached.take()); // free the previous map before decoding the next
+            self.cached = Some((source.clone(), load_height_field(source)?));
+        }
+        Ok(&self.cached.as_ref().expect("cached above").1)
+    }
 }
 
-/// Displace every primitive that has a height source. Primitives without one
-/// are left as they are and listed in the report.
+/// Displace every primitive that has a height source. The displaced
+/// primitives of one mesh are displaced together, so a border they share
+/// stays closed. Primitives without a source are left as they are and listed
+/// in the report.
 pub(crate) fn displace_primitives(
     primitives: &mut [StaticPrimitive],
-    material_heights: &BTreeMap<u32, HeightSource>,
+    heights: &MaterialHeights,
     options: &DisplaceOptions,
 ) -> Result<serde_json::Value, String> {
-    // One decoded map at a time: a cook over many 8K maps keeps one in memory.
-    let mut cached: Option<(HeightSource, HeightField)> = None;
+    let mut fields = Fields::default();
     let mut used = 0u64;
     let mut displaced = Vec::new();
     let mut skipped = Vec::new();
-    for primitive in primitives.iter_mut() {
-        let source = options.height_override.as_ref().or_else(|| {
-            primitive
-                .material_index
-                .and_then(|index| material_heights.get(&index))
-        });
-        let Some(source) = source else {
-            skipped.push(json!({
-                "mesh": primitive.mesh_index,
-                "primitive": primitive.primitive_index,
-            }));
-            continue;
-        };
-        if cached.as_ref().is_none_or(|(key, _)| key != source) {
-            drop(cached.take()); // free the previous map before decoding the next
-            cached = Some((source.clone(), load_height_field(source)?));
+    let mut warnings = Vec::new();
+    let mut normal_mapped_used = BTreeSet::new();
+    let mut meshes = BTreeMap::<u32, Vec<usize>>::new();
+    for (index, primitive) in primitives.iter().enumerate() {
+        meshes.entry(primitive.mesh_index).or_default().push(index);
+    }
+    for (mesh, members) in meshes {
+        let mut parts = Vec::new();
+        let mut plain = Vec::new();
+        for index in members {
+            let primitive = &primitives[index];
+            let material = primitive.material_index;
+            match options
+                .height_override
+                .as_ref()
+                .or_else(|| material.and_then(|material| heights.sources.get(&material)))
+            {
+                Some(source) => {
+                    if options.height_override.is_none() {
+                        if let Some(material) =
+                            material.filter(|m| heights.normal_mapped.contains(m))
+                        {
+                            normal_mapped_used.insert(material);
+                        }
+                    }
+                    parts.push((index, source));
+                }
+                None => {
+                    skipped.push(json!({
+                        "mesh": primitive.mesh_index,
+                        "primitive": primitive.primitive_index,
+                    }));
+                    plain.push(index);
+                }
+            }
         }
-        let field = &cached.as_ref().expect("cached above").1;
+        if parts.is_empty() {
+            continue;
+        }
         let budget = options.max_triangles.saturating_sub(used);
-        let stats = displace_primitive(primitive, field, source, options.edge_length, budget)
-            .map_err(|error| {
-                format!(
-                    "displace mesh {} primitive {}: {error}",
-                    primitive.mesh_index, primitive.primitive_index
-                )
-            })?;
-        used += stats.output_triangles;
-        displaced.push(json!({
-            "mesh": primitive.mesh_index,
-            "primitive": primitive.primitive_index,
-            "height_map": source.image.label(),
-            "wrap": [source.wrap[0].label(), source.wrap[1].label()],
-            "tex_coord": source.tex_coord,
-            "scale": source.scale,
-            "midpoint": source.midpoint,
-            "source_triangles": stats.source_triangles,
-            "output_triangles": stats.output_triangles,
-            "passes": stats.passes,
-            "welded_positions": stats.welded_positions,
-            "max_offset": stats.max_offset,
+        let stats = displace_mesh(
+            primitives,
+            &parts,
+            &plain,
+            &mut fields,
+            options.edge_length,
+            budget,
+        )
+        .map_err(|error| format!("displace mesh {mesh}: {error}"))?;
+        for (&(index, source), part) in parts.iter().zip(&stats.parts) {
+            used += part.output_triangles;
+            displaced.push(json!({
+                "mesh": primitives[index].mesh_index,
+                "primitive": primitives[index].primitive_index,
+                "height_map": source.image.label(),
+                "wrap": [source.wrap[0].label(), source.wrap[1].label()],
+                "tex_coord": source.tex_coord,
+                "uv_transform": source.transform.is_some(),
+                "scale": source.scale,
+                "midpoint": source.midpoint,
+                "source_triangles": part.source_triangles,
+                "output_triangles": part.output_triangles,
+                "passes": stats.passes,
+                "welded_positions": stats.welded_positions,
+                "max_offset": part.max_offset,
+            }));
+        }
+        if stats.open_border_positions > 0 {
+            warnings.push(json!({
+                "kind": "open_border",
+                "mesh": mesh,
+                "positions": stats.open_border_positions,
+                "message": "a primitive without a height shares positions with a displaced one; \
+                            the border between them can open (give it a height, scale 0 to \
+                            hold it still)",
+            }));
+        }
+    }
+    for material in normal_mapped_used {
+        warnings.push(json!({
+            "kind": "normal_map_with_height",
+            "material": material,
+            "message": "this material has both a BLOOM_displacement height and a normal map; \
+                        a normal map baked from the same height shows the relief twice \
+                        (use a detail normal map that holds only the finer detail, or none)",
         }));
     }
     Ok(json!({
@@ -408,9 +339,12 @@ pub(crate) fn displace_primitives(
         "output_triangles": used,
         "displaced": displaced,
         "without_height": skipped,
+        "warnings": warnings,
     }))
 }
 
+/// What displacing one primitive did (tests).
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct DisplaceStats {
     pub source_triangles: u64,
@@ -420,7 +354,25 @@ pub(crate) struct DisplaceStats {
     pub max_offset: f32,
 }
 
+/// What displacing one mesh did, with one entry per displaced primitive.
+#[derive(Debug, Default)]
+struct MeshStats {
+    parts: Vec<PartStats>,
+    passes: u32,
+    welded_positions: u64,
+    /// Welded positions that a primitive without a height also uses.
+    open_border_positions: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PartStats {
+    source_triangles: u64,
+    output_triangles: u64,
+    max_offset: f32,
+}
+
 /// Tessellate, displace and relight one primitive in place.
+#[cfg(test)]
 pub(crate) fn displace_primitive(
     primitive: &mut StaticPrimitive,
     field: &HeightField,
@@ -428,31 +380,156 @@ pub(crate) fn displace_primitive(
     edge_length: f32,
     max_triangles: u64,
 ) -> Result<DisplaceStats, String> {
+    let stats = displace_mesh(
+        std::slice::from_mut(primitive),
+        &[(0, source)],
+        &[],
+        &mut Fields {
+            fixed: Some(field),
+            cached: None,
+        },
+        edge_length,
+        max_triangles,
+    )?;
+    Ok(DisplaceStats {
+        source_triangles: stats.parts[0].source_triangles,
+        output_triangles: stats.parts[0].output_triangles,
+        passes: stats.passes,
+        welded_positions: stats.welded_positions,
+        max_offset: stats.parts[0].max_offset,
+    })
+}
+
+/// Tessellate, displace and relight the displaced primitives of one mesh
+/// (`parts`) together, in place. `plain` are the mesh's primitives without a
+/// height, checked for borders they share with the displaced ones.
+fn displace_mesh(
+    primitives: &mut [StaticPrimitive],
+    parts: &[(usize, &HeightSource)],
+    plain: &[usize],
+    fields: &mut Fields<'_>,
+    edge_length: f32,
+    max_triangles: u64,
+) -> Result<MeshStats, String> {
     if !(edge_length.is_finite() && edge_length > 0.0) {
         return Err(format!("edge length must be positive, got {edge_length}"));
     }
-    let source_triangles = (primitive.indices.len() / 3) as u64;
-    let mut mesh = Work::weld(
-        std::mem::take(&mut primitive.vertices),
-        std::mem::take(&mut primitive.indices),
-    )?;
-    let passes = mesh.tessellate(edge_length, max_triangles)?;
-    let max_offset = mesh.displace(field, source);
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    let mut vertex_part = Vec::new();
+    let mut triangle_part = Vec::new();
+    let mut stats = MeshStats::default();
+    for (part, &(index, _)) in parts.iter().enumerate() {
+        let primitive = &mut primitives[index];
+        let base = u32::try_from(vertices.len()).map_err(|_| "too many vertices")?;
+        let count = primitive.vertices.len();
+        if base.checked_add(count as u32).is_none() || count > u32::MAX as usize {
+            return Err("too many vertices".to_string());
+        }
+        if !primitive.indices.len().is_multiple_of(3) {
+            return Err(format!(
+                "primitive {} has {} indices, not whole triangles",
+                primitive.primitive_index,
+                primitive.indices.len()
+            ));
+        }
+        for &i in &primitive.indices {
+            if i as usize >= count {
+                return Err(format!(
+                    "primitive {} index {i} is out of range",
+                    primitive.primitive_index
+                ));
+            }
+            indices.push(base + i);
+        }
+        let triangles = primitive.indices.len() / 3;
+        triangle_part.extend(std::iter::repeat_n(part as u32, triangles));
+        vertex_part.extend(std::iter::repeat_n(part as u32, count));
+        vertices.append(&mut primitive.vertices);
+        primitive.indices = Vec::new();
+        stats.parts.push(PartStats {
+            source_triangles: triangles as u64,
+            ..PartStats::default()
+        });
+    }
+    let (mut mesh, welder) = Work::weld(vertices, indices, vertex_part, triangle_part)?;
+    let mut shared = BTreeSet::new();
+    for &index in plain {
+        for vertex in &primitives[index].vertices {
+            if let Some(id) = welder.find(vertex.position) {
+                shared.insert(id);
+            }
+        }
+    }
+    drop(welder);
+    stats.open_border_positions = shared.len() as u64;
+    stats.passes = mesh.tessellate(edge_length, max_triangles)?;
+
+    // Each vertex's offset from its own primitive's height source, read one
+    // map at a time.
+    let mut distinct: Vec<&HeightSource> = Vec::new();
+    let part_source: Vec<u32> = parts
+        .iter()
+        .map(|&(_, source)| {
+            let found = distinct.iter().position(|known| *known == source);
+            found.unwrap_or_else(|| {
+                distinct.push(source);
+                distinct.len() - 1
+            }) as u32
+        })
+        .collect();
+    let vertex_source: Vec<u32> = mesh
+        .vertex_part
+        .iter()
+        .map(|&part| part_source[part as usize])
+        .collect();
+    let mut offsets = vec![0.0f32; mesh.vertices.len()];
+    for (index, source) in distinct.iter().enumerate() {
+        let field = fields.get(source)?;
+        let vertices = mesh.vertices.iter().zip(&vertex_source);
+        for ((vertex, &from), offset) in vertices.zip(offsets.iter_mut()) {
+            if from != index as u32 {
+                continue;
+            }
+            let height = field.sample(source.uv(vertex.uv0, vertex.uv1));
+            *offset = (height - source.midpoint) * source.scale;
+        }
+    }
+    let uv_sets: Vec<u32> = distinct.iter().map(|source| source.tex_coord).collect();
+    let moved = mesh.displace(&offsets, &vertex_source, &uv_sets);
+    drop(offsets);
     mesh.relight();
-    let stats = DisplaceStats {
-        source_triangles,
-        output_triangles: (mesh.indices.len() / 3) as u64,
-        passes,
-        welded_positions: u64::from(mesh.position_count),
-        max_offset,
-    };
-    primitive.vertices = mesh.vertices;
-    primitive.indices = mesh.indices;
-    // A flat-lit source (no normals) leaves here with shared vertices inside
-    // each source triangle and rebuilt normals, smooth within it and hard
-    // between them. That is no longer flat lighting: the hierarchy simplifies
-    // it as an ordinary mesh and keeps its normals (#847).
-    primitive.flat_lit = false;
+    stats.welded_positions = u64::from(mesh.position_count);
+
+    // Hand each primitive its own vertices and triangles back.
+    let mut local = vec![0u32; mesh.vertices.len()];
+    let mut counts = vec![0u32; parts.len()];
+    for (vertex, &part) in mesh.vertex_part.iter().enumerate() {
+        local[vertex] = counts[part as usize];
+        counts[part as usize] += 1;
+        let max = &mut stats.parts[part as usize].max_offset;
+        *max = max.max(moved[mesh.position_ids[vertex] as usize].abs());
+    }
+    for (&(index, _), &count) in parts.iter().zip(&counts) {
+        primitives[index].vertices.reserve_exact(count as usize);
+        // A flat-lit source (no normals) leaves here with shared vertices
+        // inside each source triangle and rebuilt normals, smooth within it
+        // and hard between them. That is no longer flat lighting: the
+        // hierarchy simplifies it as an ordinary mesh and keeps its normals
+        // (#847).
+        primitives[index].flat_lit = false;
+    }
+    for (vertex, part) in mesh.vertices.into_iter().zip(&mesh.vertex_part) {
+        primitives[parts[*part as usize].0].vertices.push(vertex);
+    }
+    for (triangle, &part) in mesh.indices.chunks_exact(3).zip(&mesh.triangle_part) {
+        let primitive = &mut primitives[parts[part as usize].0];
+        for &vertex in triangle {
+            debug_assert_eq!(mesh.vertex_part[vertex as usize], part);
+            primitive.indices.push(local[vertex as usize]);
+        }
+        stats.parts[part as usize].output_triangles += 1;
+    }
     Ok(stats)
 }
 
@@ -464,35 +541,145 @@ struct Midpoints {
     positions: HashMap<(u32, u32), u32>,
 }
 
-/// A primitive being displaced: its vertices, and for each the welded
-/// position it is a copy of.
+/// The displaced primitives of one mesh: their vertices, for each the welded
+/// position it is a copy of and the primitive (part) it belongs to, and each
+/// triangle's part.
 struct Work {
     vertices: Vec<StaticVertex>,
     indices: Vec<u32>,
     position_ids: Vec<u32>,
     position_count: u32,
+    vertex_part: Vec<u32>,
+    triangle_part: Vec<u32>,
 }
 
-impl Work {
-    fn weld(vertices: Vec<StaticVertex>, indices: Vec<u32>) -> Result<Self, String> {
-        let mut ids = HashMap::<[u32; 3], u32>::with_capacity(vertices.len());
-        let mut position_ids = Vec::with_capacity(vertices.len());
-        for vertex in &vertices {
+/// Finds the welded position within the weld distance of a point: a hash
+/// grid with cells one weld distance wide, each cell a chain of positions.
+struct Welder {
+    origin: [f64; 3],
+    cell: f64,
+    distance_squared: f64,
+    heads: HashMap<[i64; 3], u32>,
+    next: Vec<u32>,
+    positions: Vec<[f32; 3]>,
+}
+
+impl Welder {
+    const NONE: u32 = u32::MAX;
+
+    fn new(vertices: &[StaticVertex]) -> Result<Self, String> {
+        let mut low = [f64::INFINITY; 3];
+        let mut high = [f64::NEG_INFINITY; 3];
+        for vertex in vertices {
             if !vertex.position.iter().all(|value| value.is_finite()) {
                 return Err("a vertex position is not finite".to_string());
             }
-            // + 0.0 turns -0.0 into 0.0, so the two weld.
-            let key = vertex.position.map(|value| (value + 0.0).to_bits());
-            let next = ids.len() as u32;
-            position_ids.push(*ids.entry(key).or_insert(next));
+            for axis in 0..3 {
+                let value = f64::from(vertex.position[axis]);
+                low[axis] = low[axis].min(value);
+                high[axis] = high[axis].max(value);
+            }
         }
-        let position_count = u32::try_from(ids.len()).map_err(|_| "too many positions")?;
+        let mut size = 0.0f64;
+        for axis in 0..3 {
+            if low[axis] <= high[axis] {
+                size = size
+                    .max(high[axis] - low[axis])
+                    .max(low[axis].abs())
+                    .max(high[axis].abs());
+            }
+        }
+        let distance = size * WELD_RELATIVE;
         Ok(Self {
-            vertices,
-            indices,
-            position_ids,
-            position_count,
+            origin: low.map(|value| if value.is_finite() { value } else { 0.0 }),
+            // Without any extent only equal positions weld; any cell size works.
+            cell: if distance > 0.0 { distance } else { 1.0 },
+            distance_squared: distance * distance,
+            heads: HashMap::with_capacity(vertices.len()),
+            next: Vec::with_capacity(vertices.len()),
+            positions: Vec::with_capacity(vertices.len()),
         })
+    }
+
+    fn cell_of(&self, p: [f32; 3]) -> [i64; 3] {
+        std::array::from_fn(|axis| {
+            ((f64::from(p[axis]) - self.origin[axis]) / self.cell).floor() as i64
+        })
+    }
+
+    /// The first welded position within the weld distance of `p`.
+    fn find(&self, p: [f32; 3]) -> Option<u32> {
+        let cell = self.cell_of(p);
+        let mut best: Option<u32> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let key = [cell[0] + dx, cell[1] + dy, cell[2] + dz];
+                    let mut id = self.heads.get(&key).copied().unwrap_or(Self::NONE);
+                    while id != Self::NONE {
+                        let q = self.positions[id as usize];
+                        let d: f64 = (0..3)
+                            .map(|axis| (f64::from(p[axis]) - f64::from(q[axis])).powi(2))
+                            .sum();
+                        if d <= self.distance_squared && best.is_none_or(|best| id < best) {
+                            best = Some(id);
+                        }
+                        id = self.next[id as usize];
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// The welded position for `p`, made if there is none near it, and the
+    /// point every copy of it takes.
+    fn weld(&mut self, p: [f32; 3]) -> (u32, [f32; 3]) {
+        if let Some(id) = self.find(p) {
+            return (id, self.positions[id as usize]);
+        }
+        let id = self.positions.len() as u32;
+        let key = self.cell_of(p);
+        let head = self.heads.entry(key).or_insert(Self::NONE);
+        self.next.push(*head);
+        *head = id;
+        // + 0.0 turns -0.0 into 0.0.
+        let p = p.map(|value| value + 0.0);
+        self.positions.push(p);
+        (id, p)
+    }
+}
+
+impl Work {
+    /// Weld positions within the weld distance and snap each copy onto its
+    /// welded position, so copies that differ by rounding split, move and
+    /// land as one.
+    fn weld(
+        mut vertices: Vec<StaticVertex>,
+        indices: Vec<u32>,
+        vertex_part: Vec<u32>,
+        triangle_part: Vec<u32>,
+    ) -> Result<(Self, Welder), String> {
+        let mut welder = Welder::new(&vertices)?;
+        let mut position_ids = Vec::with_capacity(vertices.len());
+        for vertex in &mut vertices {
+            let (id, position) = welder.weld(vertex.position);
+            vertex.position = position;
+            position_ids.push(id);
+        }
+        let position_count =
+            u32::try_from(welder.positions.len()).map_err(|_| "too many positions")?;
+        Ok((
+            Self {
+                vertices,
+                indices,
+                position_ids,
+                position_count,
+                vertex_part,
+                triangle_part,
+            },
+            welder,
+        ))
     }
 
     /// Split every edge longer than `edge_length` at its midpoint until none
@@ -529,9 +716,12 @@ impl Work {
             }
             let mut maps = Midpoints::default();
             let mut out = Vec::with_capacity(next as usize * 3);
+            let mut parts = Vec::with_capacity(next as usize);
             let indices = std::mem::take(&mut self.indices);
-            for (triangle, mask) in indices.chunks_exact(3).zip(masks) {
+            let triangle_part = std::mem::take(&mut self.triangle_part);
+            for ((triangle, mask), part) in indices.chunks_exact(3).zip(masks).zip(triangle_part) {
                 let v = [triangle[0], triangle[1], triangle[2]];
+                parts.extend(std::iter::repeat_n(part, mask.count_ones() as usize + 1));
                 match mask.count_ones() {
                     0 => out.extend_from_slice(&v),
                     1 => {
@@ -565,6 +755,7 @@ impl Work {
                 }
             }
             self.indices = out;
+            self.triangle_part = parts;
         }
         Err(format!(
             "tessellation did not reach edge length {edge_length} in {MAX_PASSES} passes"
@@ -631,6 +822,7 @@ impl Work {
         let index = self.vertices.len() as u32;
         self.vertices.push(vertex);
         self.position_ids.push(position_id);
+        self.vertex_part.push(self.vertex_part[a as usize]);
         maps.vertices.insert(key, index);
         index
     }
@@ -655,15 +847,20 @@ impl Work {
     }
 
     /// Move each welded position once, so every copy of it lands on the same
-    /// point. Returns the largest offset.
-    fn displace(&mut self, field: &HeightField, source: &HeightSource) -> f32 {
-        let (offsets, members) = self.groups();
+    /// point: by the mean of its copies' offsets (each distinct source and
+    /// texture coordinate counted once), along the normalized sum of their
+    /// distinct normals. `offsets` and `sources` are per vertex; `uv_sets`
+    /// is the texture coordinate set each source reads. Returns each
+    /// position's offset.
+    fn displace(&mut self, offsets: &[f32], sources: &[u32], uv_sets: &[u32]) -> Vec<f32> {
+        let (offsets_by_position, members) = self.groups();
         let fallback = self.face_normals_by_position();
-        let mut max_offset = 0.0f32;
-        for position in 0..self.position_count as usize {
-            let group = &members[offsets[position] as usize..offsets[position + 1] as usize];
+        let mut moved = vec![0.0f32; self.position_count as usize];
+        for (position, moved) in moved.iter_mut().enumerate() {
+            let group = &members[offsets_by_position[position] as usize
+                ..offsets_by_position[position + 1] as usize];
             let mut direction = [0.0f32; 3];
-            let mut heights = 0.0f64;
+            let mut sum = 0.0f64;
             let mut samples = 0u32;
             for (i, &vertex) in group.iter().enumerate() {
                 let v = &self.vertices[vertex as usize];
@@ -675,12 +872,21 @@ impl Work {
                 {
                     direction = add(direction, normalize_or(normal, [0.0; 3]));
                 }
-                let uv = if source.tex_coord == 0 { v.uv0 } else { v.uv1 };
-                if !group[..i].iter().any(|&other| {
-                    let o = &self.vertices[other as usize];
-                    (if source.tex_coord == 0 { o.uv0 } else { o.uv1 }) == uv
-                }) {
-                    heights += f64::from(field.sample(uv));
+                // Each distinct sample counts once: copies that read the same
+                // texel of the same map are one reading.
+                let read = |index: u32| {
+                    let o = &self.vertices[index as usize];
+                    let source = sources[index as usize];
+                    let uv = if uv_sets[source as usize] == 0 {
+                        o.uv0
+                    } else {
+                        o.uv1
+                    };
+                    (source, uv)
+                };
+                let this = read(vertex);
+                if !group[..i].iter().any(|&other| read(other) == this) {
+                    sum += f64::from(offsets[vertex as usize]);
                     samples += 1;
                 }
             }
@@ -688,15 +894,14 @@ impl Work {
             if direction == [0.0; 3] {
                 direction = normalize_or(fallback[position], [0.0; 3]);
             }
-            let height = (heights / f64::from(samples.max(1))) as f32;
-            let offset = (height - source.midpoint) * source.scale;
-            max_offset = max_offset.max(offset.abs());
+            let offset = (sum / f64::from(samples.max(1))) as f32;
+            *moved = offset;
             for &vertex in group {
                 let p = &mut self.vertices[vertex as usize].position;
                 *p = add(*p, scale(direction, offset));
             }
         }
-        max_offset
+        moved
     }
 
     /// Angle-weighted face normals summed per welded position: the direction

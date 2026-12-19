@@ -158,9 +158,16 @@ build-key, and immutable-artifact contract. Geometry manifests record:
 - geometry recipe name/version;
 - max meshlet vertices/triangles, page budget, hierarchy levels, and vertex
   format;
+- for a `--displace` build, a `settings.displacement` object: its recipe
+  version, the edge length, and for each height source (each material's
+  `BLOOM_displacement`, or the one `--height-map`) the image's content SHA-256,
+  scale, midpoint, wrap modes, UV set and `KHR_texture_transform`. The image's
+  path is not in it: the same bytes under another name reuse the build, and
+  new bytes under the same name rebuild it;
 - a build-key SHA-256 over the recipe version, source closure, and every
   setting above;
-- canonical source dependency records;
+- canonical source dependency records: the source closure, then one
+  `height-map` record per distinct height image hash of a displaced build;
 - relative immutable chunk path, file/payload hashes, byte length, and
   `.bgeo` format version.
 
