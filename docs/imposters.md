@@ -1,5 +1,7 @@
 # Octahedral impostors
 
+Impostors are **off by default**: nothing is allocated until a game loads one. Two limits apply to the GPU split (`setModelImposter`): it supports **rigid single-primitive models only**, and it **assumes placements don't move** when it writes motion vectors. Anything else keeps drawing the mesh. Known follow-up: at 300 m with a low sun, a few extra highlights can appear at deep doorways.
+
 Cook a rigid model once. Place it manually or attach its atlas to a model for per-instance selection. The renderer creates the pipelines on the first successful load. Nothing is baked during play. EN-015's colour atlas and billboard helpers still work independently.
 
 ```sh
