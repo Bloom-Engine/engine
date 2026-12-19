@@ -58,7 +58,8 @@ fn frame(eng: &mut EngineState, draw: impl FnOnce(&mut EngineState)) {
 }
 
 /// One round: load, instance, draw posed for a few frames, let go, and let
-/// the GPU finish with what was freed.
+/// the GPU finish with what was freed: the round ends with the GPU idle and its dropped objects
+/// freed, so `live()` reads the same at the end of every round.
 fn round(eng: &mut EngineState) {
     let data = std::fs::read(FOX).expect("Fox.glb");
     let path = Path::new(FOX);
@@ -120,6 +121,13 @@ fn round(eng: &mut EngineState) {
     for _ in 0..4 {
         frame(eng, |_| {});
     }
+    // A dropped GPU object leaves the live count only once the submissions that may name it are
+    // done (bgpu's Metal frees it then, in a poll or at a frame's end). The frames above submit
+    // but do not wait: the model's texture (its 1024 x 1024 picture with mips, 5,652,480 bytes on
+    // Metal) was most often still counted here, and whether the first and the last round agreed
+    // came down to timing. Waiting for all submitted work frees all that was dropped before the
+    // count is read.
+    let _ = eng.renderer.device.poll(gpu::PollType::wait_indefinitely());
 }
 
 #[test]
