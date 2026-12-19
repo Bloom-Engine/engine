@@ -498,7 +498,12 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_enable_virtual_geometry(pool_megabytes: f64) -> f64 {
             $crate::ffi::guard("bloom_enable_virtual_geometry", move || {
-                match engine().renderer.enable_virtual_models(pool_megabytes.max(0.0) as u32) {
+                // a size is the game's own and wins over the device class's; 0 takes the class's
+                let megabytes = pool_megabytes.max(0.0) as u32;
+                if megabytes > 0 {
+                    $crate::quality_pins::pin($crate::quality_pins::Knob::VirtualGeometryPool);
+                }
+                match engine().renderer.enable_virtual_models(megabytes) {
                     Ok(()) => 1.0,
                     Err(error) => {
                         eprintln!("bloom: virtual geometry stays off: {error}");
@@ -616,6 +621,7 @@ macro_rules! __bloom_ffi_models {
         #[no_mangle]
         pub extern "C" fn bloom_set_virtual_geometry_error_pixels(pixels: f64) -> f64 {
             $crate::ffi::guard("bloom_set_virtual_geometry_error_pixels", move || {
+                $crate::quality_pins::pin($crate::quality_pins::Knob::VirtualGeometryError);
                 let renderer = &mut engine().renderer;
                 renderer.set_virtual_model_error_pixels(pixels as f32);
                 if renderer.virtual_models_enabled() { 1.0 } else { 0.0 }

@@ -209,6 +209,8 @@ pub(super) struct Plan<'a> {
     pub far_due: bool,
     pub vsm_level_vps: [[[f32; 4]; 4]; crate::virtual_shadows::VSM_CLIP_LEVELS as usize],
     pub prepared_local_lights: &'a [crate::virtual_shadows::PreparedLocalShadowLight],
+    /// Virtual-geometry instances that reach each cascade (0 without any).
+    pub virtual_casters: [usize; crate::shadows::NUM_CASCADES],
 }
 
 impl Renderer {
@@ -310,8 +312,40 @@ impl Renderer {
             // cast-shadow node so the ortho volume always covers the
             // scene regardless of what's loaded. No per-scene magic
             // numbers.
-            let scene_bounds =
+            // Virtual geometry casts its own clusters into the cascades
+            // (virtual_geometry_shadows.rs); its stand-in meshes then stay
+            // out of them. The virtual shadow pages draw from the cascades'
+            // caster lists and know no clusters, so with them the stand-ins
+            // keep casting.
+            #[cfg(feature = "models3d")]
+            let virtual_casting = self.virtual_geometry.as_mut().is_some_and(|state| {
+                state.begin_shadow_frame(
+                    &self.device,
+                    gpu::TextureFormat::Depth32Float,
+                    !self.shadow_map.virtual_map.requested(),
+                )
+            });
+            #[cfg(not(feature = "models3d"))]
+            let virtual_casting = false;
+            #[allow(unused_mut)]
+            let mut scene_bounds =
                 scene.compute_shadow_bounds_with_refraction(self.imported_refraction_enabled);
+            // Virtual instances drawn without a scene node (`drawModelVirtual`)
+            // have no stand-in to widen the cascades' depth range: theirs does.
+            #[cfg(feature = "models3d")]
+            if let Some((min, max)) = self
+                .virtual_geometry
+                .as_ref()
+                .filter(|_| virtual_casting)
+                .and_then(|state| state.shadow_bounds())
+            {
+                let (mut bmin, mut bmax) = scene_bounds.unwrap_or((min, max));
+                for axis in 0..3 {
+                    bmin[axis] = bmin[axis].min(min[axis]);
+                    bmax[axis] = bmax[axis].max(max[axis]);
+                }
+                scene_bounds = Some((bmin, bmax));
+            }
             crate::far_shadow::follow_camera(&mut self.shadow_map, self.current_camera_pos);
             self.shadow_map.compute_cascade_vps(
                 light_dir,
@@ -524,6 +558,8 @@ impl Renderer {
             let lod_from = self.shadow_map.lod_from.min(crate::shadows::NUM_CASCADES);
             let lod_level = self.shadow_map.lod_level;
             let mut lod_pairs: Vec<(usize, usize)> = Vec::new();
+            // Entries of virtual models' stand-in meshes.
+            let mut stand_ins: Vec<usize> = Vec::new();
             for (i, (handle, node)) in scene.nodes.iter().enumerate() {
                 // gi_only proxies duplicate geometry that already casts through
                 // the material-command path below — including them would
@@ -567,6 +603,9 @@ impl Renderer {
                     .filter(|(_, count)| *count == index_count)
                     .map(|(slice, _)| (slice.first_index, slice.base_vertex));
                 let world_transform = node.world_transform();
+                if node.shadow_proxy {
+                    stand_ins.push(shadow_nodes.len());
+                }
                 shadow_nodes.push(ShadowDrawEntry {
                     vb_idx,
                     layout: vb_layout,
@@ -602,6 +641,9 @@ impl Renderer {
                             shadow_ibs.push(lib);
                             let lshared =
                                 lslice.map(|slice| (slice.first_index, slice.base_vertex));
+                            if node.shadow_proxy {
+                                stand_ins.push(shadow_nodes.len());
+                            }
                             shadow_nodes.push(ShadowDrawEntry {
                                 vb_idx: lvb_idx,
                                 layout: llayout,
@@ -1041,6 +1083,14 @@ impl Renderer {
                 cascade_mask[b] = ((1u32 << lod_from) - 1) as u8;
                 cascade_mask[l] = !cascade_mask[b];
             }
+            if virtual_casting {
+                // The clusters cast into the cascades and the lights' cubes
+                // themselves; the stand-ins would cast a second time.
+                for &i in &stand_ins {
+                    cascade_mask[i] = 0;
+                    shadow_nodes[i].local_cast = false;
+                }
+            }
             for (i, entry) in shadow_nodes.iter().enumerate() {
                 let has_bounds = entry.wmin[0] <= entry.wmax[0];
                 for c in 0..crate::shadows::NUM_CASCADES {
@@ -1075,6 +1125,8 @@ impl Renderer {
             let instanced_meshes =
                 material_shadow::cached_meshes(&self.model_gpu_cache, &self.gpu_driven);
             let mut instanced_cached = [0usize; crate::shadows::NUM_CASCADES];
+            #[allow(unused_mut)] // filled only with models3d
+            let mut virtual_casters = [0usize; crate::shadows::NUM_CASCADES];
             for c in 0..crate::shadows::NUM_CASCADES {
                 let mut h = FNV_OFFSET;
                 for &ei in cascade_indices[c].iter() {
@@ -1082,6 +1134,16 @@ impl Renderer {
                         continue;
                     }
                     h = fnv1a_bytes(h, &shadow_nodes[ei].sig.to_le_bytes());
+                }
+                // Virtual instances are static casters of the cascade: one
+                // that moves redraws the cascades it is in.
+                #[cfg(feature = "models3d")]
+                if virtual_casting {
+                    if let Some(state) = self.virtual_geometry.as_ref() {
+                        let (signature, count) = state.shadow_signature(&cascade_planes[c]);
+                        h = fnv1a_bytes(h, &signature.to_le_bytes());
+                        virtual_casters[c] = count;
+                    }
                 }
                 // Instanced materials that cast (material_shadow.rs).
                 (cascade_sigs[c], instanced_cached[c]) = self
@@ -1224,8 +1286,23 @@ impl Renderer {
                 far_due,
                 vsm_level_vps,
                 prepared_local_lights: &prepared_local_lights,
+                virtual_casters,
             };
-            cascades::record(&mut self.shadow_map, &draw, &plan, encoder, profiler);
+            #[cfg(feature = "models3d")]
+            let virtual_geometry = self
+                .virtual_geometry
+                .as_mut()
+                .filter(|state| virtual_casting && state.shadows_active());
+            #[cfg(not(feature = "models3d"))]
+            let virtual_geometry = virtual_casters::NoVirtualCasters;
+            cascades::record(
+                &mut self.shadow_map,
+                &draw,
+                &plan,
+                encoder,
+                profiler,
+                virtual_geometry,
+            );
 
             // Issue #132 — render a bounded number of dirty directional
             // pages. Static pages persist. Up to four pages touched by bounded
@@ -1435,9 +1512,17 @@ impl Renderer {
                     models: &self.model_gpu_cache,
                 },
             };
+            // The cubes' static faces take the virtual clusters too.
+            #[cfg(feature = "models3d")]
+            let virtual_geometry = self
+                .virtual_geometry
+                .as_mut()
+                .filter(|state| virtual_casting && state.shadows_active());
+            #[cfg(not(feature = "models3d"))]
+            let virtual_geometry = virtual_casters::NoVirtualCasters;
             self.shadow_map
                 .local_lights
-                .record(encoder, profiler, &local_inputs);
+                .record(encoder, profiler, &local_inputs, virtual_geometry);
             // Cache bookkeeping — next frame skips every cascade whose VP
             // and caster content stay put.
             self.shadow_caster_tf = caster_ids_now;
@@ -1455,6 +1540,8 @@ impl Renderer {
 
 #[path = "shadow_cascades.rs"]
 mod cascades;
+#[path = "shadow_virtual_casters.rs"]
+pub(crate) mod virtual_casters;
 #[path = "shadow_virtual_pages.rs"]
 mod virtual_pages;
 

@@ -37,6 +37,7 @@
 //!
 //! Off by default and absent on mobile and web: see [`supported`].
 
+use super::shadow_pass::virtual_casters::{self, VirtualCasters};
 use super::shadow_pass::{CasterOrigin, ShadowDrawEntry};
 use super::*;
 use crate::gpu;
@@ -506,6 +507,17 @@ struct FacePlan {
     static_entries: Vec<usize>,
     new_entries: Vec<usize>,
     dynamic_entries: Vec<usize>,
+    /// The virtual-geometry instances that reach the face (their signature),
+    /// or `None`.
+    virtual_signature: Option<u64>,
+    /// Virtual instances reach a face whose cache holds none.
+    virtual_new: bool,
+}
+
+impl FacePlan {
+    fn has_new(&self) -> bool {
+        !self.new_entries.is_empty() || self.virtual_new
+    }
 }
 
 /// Squared distance from `position` to a caster's box.
@@ -530,6 +542,9 @@ struct Slot {
     /// The static casters in that drawing, by content signature, with the
     /// bounds they had.
     drawn: [std::collections::HashMap<u64, Bounds>; FACES],
+    /// The virtual-geometry instances in that drawing (`FacePlan`'s
+    /// signature when it was drawn).
+    virtual_drawn: [Option<u64>; FACES],
     /// Movers were drawn into the live layer last time it was touched, so it
     /// must be refreshed from the cache even if none are left.
     live_stale: [bool; FACES],
@@ -916,6 +931,7 @@ impl LocalLightShadows {
                             crate::scene::extract_frustum_planes(&vps[face])
                         });
                         slot.static_ready = [false; FACES];
+                        slot.virtual_drawn = [None; FACES];
                         for drawn in slot.drawn.iter_mut() {
                             drawn.clear();
                         }
@@ -955,6 +971,7 @@ impl LocalLightShadows {
                 }),
                 static_ready: [false; FACES],
                 drawn: std::array::from_fn(|_| std::collections::HashMap::new()),
+                virtual_drawn: [None; FACES],
                 live_stale: [false; FACES],
                 waiting_since: [None; FACES],
                 rebuilt_frame: [0; FACES],
@@ -973,6 +990,7 @@ impl LocalLightShadows {
         encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         inputs: &PassInputs<'_>,
+        mut virtual_geometry: VirtualCasters<'_>,
     ) {
         if self.gpu.is_none() {
             return;
@@ -999,11 +1017,11 @@ impl LocalLightShadows {
             profiler.begin("local_light_shadows");
             self.assign_slots(&selected, resolution);
             if inputs.proxies.nodes.is_empty() {
-                self.draw_faces(encoder, profiler, inputs);
+                self.draw_faces(encoder, profiler, inputs, &mut virtual_geometry);
             } else {
                 let mut all = Default::default();
                 let joined = with_proxies(inputs, &mut all);
-                self.draw_faces(encoder, profiler, &joined);
+                self.draw_faces(encoder, profiler, &joined, &mut virtual_geometry);
             }
             profiler.end("local_light_shadows");
         }
@@ -1057,30 +1075,64 @@ impl LocalLightShadows {
         encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         inputs: &PassInputs<'_>,
+        virtual_geometry: &mut VirtualCasters<'_>,
     ) {
         let frame = self.frame;
         let gpu = self.gpu.as_ref().expect("checked by record");
         let stride = crate::shadows::SHADOW_UNIFORM_STRIDE as usize;
+        // What virtual geometry reaches each face of each lit cube (worked
+        // out before `draw` holds the casters for the frame).
+        let virtual_signatures: [[Option<u64>; FACES]; MAX_LIGHTS] = std::array::from_fn(|index| {
+            let slot = self.slots[index]
+                .as_ref()
+                .filter(|slot| slot.last_selected_frame == frame);
+            std::array::from_fn(|face| {
+                slot.and_then(|slot| {
+                    virtual_casters::signature(virtual_geometry, &slot.face_planes[face])
+                })
+            })
+        });
         let draw_cursor = std::cell::Cell::new(0usize);
+        // Shadow-view slots for the faces that draw virtual clusters.
+        let mut virtual_slot = virtual_casters::FIRST_LOCAL_SLOT;
         let mut build_budget = STATIC_FACES_PER_FRAME;
         let mut added_draws = 0usize;
         let mut near: Vec<usize> = Vec::new();
         let mut current: std::collections::HashSet<u64> = std::collections::HashSet::new();
         let mut uniform_data: Vec<u8> = Vec::new();
 
-        // Draw `entries` into one face. False (nothing recorded) when the
-        // frame's uniform slots are used up.
+        // Draw `entries`, and with `eye` the virtual clusters the face's
+        // view selects from there, into one face. False (nothing recorded)
+        // when the frame's uniform or shadow-view slots are used up.
         let mut draw = |encoder: &mut gpu::CommandEncoder,
                         profiler: &mut crate::profiler::Profiler,
                         view: &gpu::TextureView,
                         clear: bool,
                         face_vp: [[f32; 4]; 4],
                         entries: &[usize],
+                        eye: Option<[f32; 3]>,
                         stats: &mut FrameStats|
          -> bool {
-            if draw_cursor.get() + entries.len() > DRAW_SLOTS {
+            if draw_cursor.get() + entries.len() > DRAW_SLOTS
+                || (eye.is_some() && virtual_slot >= virtual_casters::SLOTS)
+            {
                 return false;
             }
+            // The selection is a compute pass: ahead of the face's pass.
+            let virtual_drawn = eye.is_some_and(|eye| {
+                let recorded = virtual_casters::record(
+                    virtual_geometry,
+                    inputs.queue,
+                    encoder,
+                    profiler,
+                    virtual_slot,
+                    face_vp,
+                    eye,
+                    gpu.maps.resolution,
+                );
+                virtual_slot += 1;
+                recorded
+            });
             uniform_data.clear();
             uniform_data.resize(stride * entries.len(), 0);
             for (slot, &entry_index) in entries.iter().enumerate() {
@@ -1148,6 +1200,10 @@ impl LocalLightShadows {
                     0..1,
                 );
             }
+            if virtual_drawn {
+                virtual_casters::draw(virtual_geometry, &mut pass, virtual_slot - 1);
+            }
+            drop(pass);
             draw_cursor.set(draw_cursor.get() + entries.len());
             stats.draws += entries.len() as u32;
             stats.triangles += entries
@@ -1223,6 +1279,13 @@ impl LocalLightShadows {
                 plan.static_entries.clear();
                 plan.new_entries.clear();
                 plan.dynamic_entries.clear();
+                // Virtual instances are static casters of the face: new ones
+                // are added to its drawing, a change to ones it holds (moved,
+                // gone, refined by newly resident pages) rebuilds it.
+                plan.virtual_signature = virtual_signatures[slot_index][face];
+                let virtual_changed = plan.virtual_signature != slot.virtual_drawn[face];
+                plan.virtual_new = virtual_changed && slot.virtual_drawn[face].is_none();
+                let virtual_gone = virtual_changed && slot.virtual_drawn[face].is_some();
                 current.clear();
                 let planes = &slot.face_planes[face];
                 for &index in &near {
@@ -1244,22 +1307,23 @@ impl LocalLightShadows {
                 }
                 // A drawn caster that is no longer submitted although its
                 // place is on screen has really gone (see `static_work`).
-                plan.gone_in_view = slot.drawn[face].len() + plan.new_entries.len() > current.len()
-                    && slot.drawn[face].iter().any(|(signature, bounds)| {
-                        !current.contains(signature)
-                            && bounds.0[0] <= bounds.1[0]
-                            && !crate::scene::aabb_outside_frustum(
-                                &inputs.camera_planes,
-                                bounds.0,
-                                bounds.1,
-                            )
-                    });
+                plan.gone_in_view = virtual_gone
+                    || slot.drawn[face].len() + plan.new_entries.len() > current.len()
+                        && slot.drawn[face].iter().any(|(signature, bounds)| {
+                            !current.contains(signature)
+                                && bounds.0[0] <= bounds.1[0]
+                                && !crate::scene::aabb_outside_frustum(
+                                    &inputs.camera_planes,
+                                    bounds.0,
+                                    bounds.1,
+                                )
+                        });
                 if let Some(log) = self.face_log.as_mut() {
                     log.casters(frame, slot, plan, inputs);
                 }
                 let wants_static = static_work(
                     slot.static_ready[face],
-                    !plan.new_entries.is_empty(),
+                    plan.has_new(),
                     plan.gone_in_view,
                     true,
                 ) != StaticWork::Nothing;
@@ -1289,13 +1353,13 @@ impl LocalLightShadows {
             let mut refreshed = false;
             let wanted = static_work(
                 slot.static_ready[face],
-                !plan.new_entries.is_empty(),
+                plan.has_new(),
                 plan.gone_in_view,
                 true,
             );
             let work = static_work(
                 slot.static_ready[face],
-                !plan.new_entries.is_empty(),
+                plan.has_new(),
                 plan.gone_in_view,
                 frame >= slot.rebuilt_frame[face] + REBUILD_INTERVAL,
             );
@@ -1313,6 +1377,7 @@ impl LocalLightShadows {
                             true,
                             slot.face_vps[face],
                             &plan.static_entries,
+                            plan.virtual_signature.map(|_| slot.position),
                             &mut self.stats,
                         ) =>
                 {
@@ -1321,6 +1386,7 @@ impl LocalLightShadows {
                         slot.rebuilt_frame[face] = frame;
                     }
                     slot.static_ready[face] = true;
+                    slot.virtual_drawn[face] = plan.virtual_signature;
                     slot.drawn[face].clear();
                     for &index in &plan.static_entries {
                         let entry = &inputs.nodes[index];
@@ -1344,9 +1410,13 @@ impl LocalLightShadows {
                             false,
                             slot.face_vps[face],
                             &plan.new_entries,
+                            plan.virtual_new.then_some(slot.position),
                             &mut self.stats,
                         ) =>
                 {
+                    if plan.virtual_new {
+                        slot.virtual_drawn[face] = plan.virtual_signature;
+                    }
                     added_draws += plan.new_entries.len();
                     for &index in &plan.new_entries {
                         let entry = &inputs.nodes[index];
@@ -1434,6 +1504,7 @@ impl LocalLightShadows {
                             false,
                             slot.face_vps[face],
                             dynamic_entries,
+                            None,
                             &mut self.stats,
                         );
                         self.stats.dynamic_faces += 1;

@@ -26,6 +26,15 @@ const WORKGROUP_SIZE: u32 = 64;
 const INSTANCE_CONE_CULL_SAFE: u32 = 1 << 0;
 const INSTANCE_NEGATIVE_DETERMINANT: u32 = 1 << 1;
 const INSTANCE_PREVIOUS_HIZ_ELIGIBLE: u32 = 1 << 2;
+const INSTANCE_NO_SHADOW: u32 = 1 << 3;
+/// `TraversalParams::limits[3]`: the selection is for a shadow view.
+const VIEW_MODE_SHADOW: u32 = 1;
+/// Parameter slots for shadow views, after the camera's slot 0. Every view of
+/// a frame has its own slot: queue writes all land before the frame's first
+/// command, so views that shared one would all select with the last one's.
+pub const VIRTUAL_SHADOW_VIEW_SLOTS: u32 = 16;
+/// Bytes between two parameter slots (at least the device's uniform offset alignment).
+const PARAMS_SLOT_BYTES: u64 = 256;
 const SELECTED_VERTEX_ENCODING_SHIFT: u32 = 28;
 const SELECTED_VERTEX_ENCODING_MASK: u32 = 3;
 const ID_SLOT_MASK: u32 = (1 << 20) - 1;
@@ -208,6 +217,23 @@ impl GpuVirtualInstance {
         ]
     }
 
+    /// Whether shadow views select this instance (true unless switched off).
+    pub const fn casts_shadow(self) -> bool {
+        self.instance_info[2] & INSTANCE_NO_SHADOW == 0
+    }
+
+    /// Leave this instance out of shadow views (`false`), or put it back.
+    /// The camera view draws it either way.
+    #[must_use]
+    pub const fn with_shadow_casting(mut self, cast: bool) -> Self {
+        self.instance_info[2] = if cast {
+            self.instance_info[2] & !INSTANCE_NO_SHADOW
+        } else {
+            self.instance_info[2] | INSTANCE_NO_SHADOW
+        };
+        self
+    }
+
     pub(crate) fn set_previous_hiz_eligible(&mut self, eligible: bool) {
         self.instance_info[2] = (self.instance_info[2] & !INSTANCE_PREVIOUS_HIZ_ELIGIBLE)
             | u32::from(eligible) * INSTANCE_PREVIOUS_HIZ_ELIGIBLE;
@@ -232,6 +258,35 @@ pub struct VirtualGeometryView {
     /// the absolute vertical projection scale).
     pub projection_scale: f32,
     pub target_error_pixels: f32,
+}
+
+impl VirtualGeometryView {
+    /// The selection view of a shadow map: `view_projection` is the map's
+    /// (orthographic for a sun cascade, perspective for a light's face),
+    /// `resolution` its size in texels, `eye` the light's position (any point
+    /// for an orthographic map). Error is measured in shadow texels, so a
+    /// map with fewer texels over the same area takes coarser clusters.
+    pub fn for_shadow_map(
+        view_projection: [[f32; 4]; 4],
+        eye: [f32; 3],
+        resolution: u32,
+        target_error_texels: f32,
+    ) -> Self {
+        let row = |r: usize| {
+            (view_projection[0][r] * view_projection[0][r]
+                + view_projection[1][r] * view_projection[1][r]
+                + view_projection[2][r] * view_projection[2][r])
+                .sqrt()
+        };
+        Self {
+            frustum_planes: crate::scene::extract_frustum_planes(&view_projection),
+            view_projection,
+            camera_position: eye,
+            // Clip units per world unit (at w = 1) times texels per clip unit.
+            projection_scale: 0.5 * resolution as f32 * row(0).max(row(1)),
+            target_error_pixels: target_error_texels,
+        }
+    }
 }
 
 /// One fixed-size selected cluster record consumed by later indirect emission.
@@ -374,6 +429,7 @@ pub struct GpuVirtualHierarchySelector {
     queue_pipelines: Vec<gpu::ComputePipeline>,
     queue_groups_per_level: u32,
     max_workgroups_per_dimension: u32,
+    params_slot_bytes: u64,
 }
 
 impl GpuVirtualHierarchySelector {
@@ -426,10 +482,12 @@ impl GpuVirtualHierarchySelector {
             traversal_counter_buffer_bytes(queue_groups_per_level),
             gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST | gpu::BufferUsages::COPY_SRC,
         );
+        let params_slot_bytes =
+            PARAMS_SLOT_BYTES.max(u64::from(limits.min_uniform_buffer_offset_alignment));
         let params_buffer = create_buffer(
             device,
             "virtual_geometry_traversal_params",
-            std::mem::size_of::<TraversalParams>() as u64,
+            params_slot_bytes * u64::from(1 + VIRTUAL_SHADOW_VIEW_SLOTS),
             gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
         );
         let hiz = GpuVirtualHiZ::new(device);
@@ -446,7 +504,14 @@ impl GpuVirtualHierarchySelector {
                 binding(5, &request_buffer),
                 binding(6, &counter_buffer),
                 binding(7, &page_use_buffer),
-                binding(8, &params_buffer),
+                gpu::BindGroupEntry {
+                    binding: 8,
+                    resource: gpu::BindingResource::Buffer(gpu::BufferBinding {
+                        buffer: &params_buffer,
+                        offset: 0,
+                        size: gpu::BufferSize::new(std::mem::size_of::<TraversalParams>() as u64),
+                    }),
+                },
             ],
         });
         let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -506,6 +571,7 @@ impl GpuVirtualHierarchySelector {
             queue_pipelines,
             queue_groups_per_level,
             max_workgroups_per_dimension: device.limits().max_compute_workgroups_per_dimension,
+            params_slot_bytes,
         })
     }
 
@@ -518,6 +584,57 @@ impl GpuVirtualHierarchySelector {
         view: VirtualGeometryView,
     ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
         self.record_internal(queue, encoder, pool, instances, view, None, None)
+    }
+
+    /// Select clusters for shadow view `slot` (below
+    /// [`VIRTUAL_SHADOW_VIEW_SLOTS`]): a sun cascade or a light's face. The
+    /// same hierarchy, cut by projected error in the shadow map's texels
+    /// (`view.projection_scale`, see [`VirtualGeometryView::for_shadow_map`]),
+    /// and culled against the shadow frustum. Both faces cast, as with the
+    /// ordinary shadow pipelines, so normal cones reject nothing; the
+    /// camera's occlusion history is not used; instances made with
+    /// `with_shadow_casting(false)` are skipped. The selection replaces the
+    /// previous one in this selector's buffers, in command order: record a
+    /// view's emission and draw before the next view's selection.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_shadow_view(
+        &self,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        pool: &GpuVirtualGeometryPool,
+        instances: &[GpuVirtualInstance],
+        view: VirtualGeometryView,
+        slot: u32,
+        profiler: Option<&mut crate::profiler::Profiler>,
+    ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
+        if slot >= VIRTUAL_SHADOW_VIEW_SLOTS {
+            return Err(VirtualGeometryTraversalError::ShadowViewSlotOutOfRange {
+                slot,
+                capacity: VIRTUAL_SHADOW_VIEW_SLOTS,
+            });
+        }
+        const LABEL: &str = "virtual_geometry_shadow_selection";
+        let mut profiler = profiler;
+        if let Some(profiler) = profiler.as_deref_mut() {
+            profiler.begin(LABEL);
+        }
+        let timestamp_writes = profiler
+            .as_deref_mut()
+            .and_then(|profiler| profiler.compute_pass_timestamp_writes(LABEL));
+        let result = self.record_view(
+            queue,
+            encoder,
+            pool,
+            instances,
+            view,
+            None,
+            timestamp_writes,
+            1 + slot,
+        );
+        if let Some(profiler) = profiler {
+            profiler.end(LABEL);
+        }
+        result
     }
 
     #[cfg(test)]
@@ -559,6 +676,7 @@ impl GpuVirtualHierarchySelector {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_internal(
         &self,
         queue: &gpu::Queue,
@@ -569,6 +687,32 @@ impl GpuVirtualHierarchySelector {
         hiz_frame: Option<VirtualGeometryHiZFrame>,
         timestamp_writes: Option<gpu::ComputePassTimestampWrites<'_>>,
     ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
+        self.record_view(
+            queue,
+            encoder,
+            pool,
+            instances,
+            view,
+            hiz_frame,
+            timestamp_writes,
+            0,
+        )
+    }
+
+    /// Slot 0 is the camera; a higher slot is a shadow view.
+    #[allow(clippy::too_many_arguments)]
+    fn record_view(
+        &self,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        pool: &GpuVirtualGeometryPool,
+        instances: &[GpuVirtualInstance],
+        view: VirtualGeometryView,
+        hiz_frame: Option<VirtualGeometryHiZFrame>,
+        timestamp_writes: Option<gpu::ComputePassTimestampWrites<'_>>,
+        slot: u32,
+    ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
+        let shadow = slot != 0;
         if pool.id() != self.pool_id {
             return Err(VirtualGeometryTraversalError::PoolMismatch);
         }
@@ -604,15 +748,15 @@ impl GpuVirtualHierarchySelector {
             });
         }
 
-        queue.write_buffer(
+        // Cleared in command order, not by a queue write: a frame can select
+        // for several views (shadows, then the camera) one after another.
+        encoder.clear_buffer(
             &self.counter_buffer,
             0,
-            bytemuck::bytes_of(&GpuVirtualTraversalCounters::default()),
-        );
-        queue.write_buffer(
-            &self.counter_buffer,
-            std::mem::size_of::<GpuVirtualTraversalCounters>() as u64,
-            &[0u8; TRAVERSAL_QUEUE_HEADER_BYTES as usize],
+            Some(
+                std::mem::size_of::<GpuVirtualTraversalCounters>() as u64
+                    + TRAVERSAL_QUEUE_HEADER_BYTES,
+            ),
         );
         let params = TraversalParams {
             planes: view.frustum_planes,
@@ -639,10 +783,15 @@ impl GpuVirtualHierarchySelector {
                 pool.config().max_hierarchy_levels,
                 pool.config().max_clusters_per_group,
                 self.queue_groups_per_level,
-                0,
+                if shadow { VIEW_MODE_SHADOW } else { 0 },
             ],
         };
-        queue.write_buffer(&self.params_buffer, 0, bytemuck::bytes_of(&params));
+        let params_offset = u64::from(slot) * self.params_slot_bytes;
+        queue.write_buffer(
+            &self.params_buffer,
+            params_offset,
+            bytemuck::bytes_of(&params),
+        );
         let fallback_hiz_frame = VirtualGeometryHiZFrame {
             frame_index: 0,
             view_projection: view.view_projection,
@@ -651,11 +800,15 @@ impl GpuVirtualHierarchySelector {
             camera_cut: true,
         };
         let hiz_frame = hiz_frame.unwrap_or(fallback_hiz_frame);
-        self.hiz.prepare_selection(
-            queue,
-            hiz_frame,
-            hiz_frame.frame_index != 0 && self.hiz.history_valid_for(hiz_frame),
-        );
+        // A shadow view ignores the camera's occlusion history (the shader
+        // checks the view mode), so it leaves the camera's HiZ setup alone.
+        if !shadow {
+            self.hiz.prepare_selection(
+                queue,
+                hiz_frame,
+                hiz_frame.frame_index != 0 && self.hiz.history_valid_for(hiz_frame),
+            );
+        }
 
         if !prepared_instances.is_empty() {
             queue.write_buffer(
@@ -670,7 +823,7 @@ impl GpuVirtualHierarchySelector {
                 timestamp_writes,
             });
             pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_bind_group(0, &self.bind_group, &[params_offset as u32]);
             pass.set_bind_group(1, self.hiz.sample_bind_group(), &[]);
             pass.dispatch_workgroups(workgroups_x, instances.len() as u32, 1);
             // Each level's dispatch covers the whole level; invocations past
@@ -791,8 +944,8 @@ fn create_layout(device: &gpu::Device) -> gpu::BindGroupLayout {
         visibility: gpu::ShaderStages::COMPUTE,
         ty: gpu::BindingType::Buffer {
             ty: gpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
+            has_dynamic_offset: true,
+            min_binding_size: gpu::BufferSize::new(std::mem::size_of::<TraversalParams>() as u64),
         },
         count: None,
     });
@@ -942,7 +1095,8 @@ fn validate_instance(instance: GpuVirtualInstance) -> Result<(), VirtualGeometry
     if !finite
         || instance.instance_info[0] & ID_SLOT_MASK == 0
         || instance.normal_rows != expected_normal_rows
-        || instance.instance_info[2] & !INSTANCE_PREVIOUS_HIZ_ELIGIBLE != expected_flags
+        || instance.instance_info[2] & !(INSTANCE_PREVIOUS_HIZ_ELIGIBLE | INSTANCE_NO_SHADOW)
+            != expected_flags
         || !finite_affine(instance.previous_model)
     {
         return Err(VirtualGeometryTraversalError::InvalidInstanceTransform {

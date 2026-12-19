@@ -16,6 +16,11 @@ pub enum VirtualGeometryTraversalError {
         capacity: u32,
     },
     InvalidView,
+    /// A shadow view asked for a parameter slot the selector does not have.
+    ShadowViewSlotOutOfRange {
+        slot: u32,
+        capacity: u32,
+    },
     InvalidInstanceTransform {
         instance: u32,
     },
@@ -70,6 +75,10 @@ impl fmt::Display for VirtualGeometryTraversalError {
                 "virtual-geometry traversal received {requested} instances but has capacity for {capacity}"
             ),
             Self::InvalidView => write!(formatter, "invalid virtual-geometry camera data"),
+            Self::ShadowViewSlotOutOfRange { slot, capacity } => write!(
+                formatter,
+                "virtual-geometry shadow view slot {slot} is outside the selector's {capacity} slots"
+            ),
             Self::InvalidInstanceTransform { instance } => write!(
                 formatter,
                 "virtual-geometry instance {instance} has a non-finite or singular transform"

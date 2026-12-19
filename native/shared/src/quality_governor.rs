@@ -1,9 +1,11 @@
 //! The quality governor (issue #769): on a phone, tablet or TV it holds a frame-time target by
 //! changing a few settings one step at a time, and backs off when the device heats up.
 //!
-//! It starts from what the device class chose (`device_class`) and moves four knobs:
+//! It starts from what the device class chose (`device_class`) and moves five knobs:
 //!
 //! - render scale, in steps of about 10%, between the class's floor and 1.0 (native output);
+//! - virtual geometry's error threshold, doubled per step up to `GEOMETRY_ERROR_MAX_FACTOR` x
+//!   the class's, only while virtual geometry is on (`Governor::set_geometry_active`);
 //! - bloom, on or off;
 //! - shadows, on or off;
 //! - output scale (the swapchain), in steps of about 15% down to `MIN_OUTPUT_SCALE`. A change
@@ -11,18 +13,21 @@
 //!
 //! **Down**, when the smoothed frame time is over `DOWN_AT` x target (after `DOWN_COOLDOWN_S`):
 //! the first of these that applies: render scale back to where the class started it, then
-//! further down to the floor, then bloom off, shadows off, output scale down.
+//! further down to the floor, then coarser virtual geometry, bloom off, shadows off, output
+//! scale down.
 //!
 //! **Up**, when the smoothed frame time has stayed under `UP_AT` x target for `UP_HOLD_S`
-//! (and `UP_COOLDOWN_S` after the last step): the reverse: output scale up, shadows on, bloom on
-//! (each only back to where the class started), then render scale up towards 1.0.
+//! (and `UP_COOLDOWN_S` after the last step): the reverse: output scale up, shadows on, bloom on,
+//! finer virtual geometry (each only back to where the class started), then render scale up
+//! towards 1.0.
 //!
 //! **A step that buys nothing is undone.** When a render-scale step down has not made the
 //! frame at least `MIN_GAIN` faster, the scene is not limited by its pixels there (a phone
 //! drawing many triangles is limited by its vertices and binning): the step is taken back and
 //! render scale is left out of the steps down for `NO_GAIN_HOLD_S`. Measured on a Pixel 4a
 //! with the Sponza scene, the render scale went from 0.67 to 0.40 and the main pass stayed at
-//! 11.6 ms.
+//! 11.6 ms. Such a frame is what the geometry rung is for: it comes next. A geometry step
+//! that buys nothing is undone and held out the same way.
 //!
 //! The time is the GPU's busy time of a frame where the device has timestamp queries (the GPU
 //! frame clock, `Profiler::set_gpu_frame_clock`: read a few frames late, never waited for; it
@@ -64,6 +69,9 @@ pub const FULL_PACE_MS: f32 = 12.0;
 const EMA_ALPHA: f32 = 0.1;
 /// Frames after a step before its effect is judged (the EMA's window).
 const SETTLE_FRAMES: u32 = 12;
+/// Virtual geometry's error threshold goes up to this many times the class's (2 px on the
+/// low class: 8 px).
+pub const GEOMETRY_ERROR_MAX_FACTOR: f32 = 4.0;
 
 /// The knobs' values.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,6 +80,8 @@ pub struct State {
     pub output_scale: f32,
     pub bloom: bool,
     pub shadows: bool,
+    /// Virtual geometry's projected-error threshold, in render pixels (larger is coarser).
+    pub geometry_error: f32,
     /// Frames a second the governor paces to: the display's rate (60) or half of it (30).
     pub pace_hz: f32,
 }
@@ -93,8 +103,13 @@ pub trait GovernorSink {
     fn set_output_scale(&mut self, scale: f32);
     fn set_bloom_enabled(&mut self, on: bool);
     fn set_shadows_enabled(&mut self, on: bool);
+    fn set_virtual_geometry_error_pixels(&mut self, pixels: f32);
     /// Hold frames to `hz` (the engine's frame pacing); 0 = the display's own rate.
     fn set_frame_pacing(&mut self, hz: f32);
+    /// Whether virtual geometry is on, so that its error threshold changes anything.
+    fn virtual_geometry_active(&self) -> bool {
+        false
+    }
 }
 
 /// Make `to` from `from`, each knob unless the game pinned it.
@@ -110,6 +125,9 @@ pub fn apply(from: &State, to: &State, pins: &Pins, sink: &mut impl GovernorSink
     }
     if to.shadows != from.shadows && !pins.is_pinned(Knob::Shadows) {
         sink.set_shadows_enabled(to.shadows);
+    }
+    if to.geometry_error != from.geometry_error && !pins.is_pinned(Knob::VirtualGeometryError) {
+        sink.set_virtual_geometry_error_pixels(to.geometry_error);
     }
     if to.pace_hz != from.pace_hz && !pins.is_pinned(Knob::FramePacing) {
         sink.set_frame_pacing(if to.pace_hz >= FULL_HZ {
@@ -188,6 +206,8 @@ fn changed(a: &State, b: &State) -> Option<Knob> {
         Some(Knob::Shadows)
     } else if a.bloom != b.bloom {
         Some(Knob::Bloom)
+    } else if a.geometry_error != b.geometry_error {
+        Some(Knob::VirtualGeometryError)
     } else if a.render_scale != b.render_scale {
         Some(Knob::RenderScale)
     } else {
@@ -214,10 +234,14 @@ pub struct Governor {
     held_s: f32,
     hot_s: f32,
     cool_s: f32,
-    /// A render-scale step down waiting to be judged: the smoothed time before it.
+    /// A render-scale or geometry step down waiting to be judged: the smoothed time before it.
     judging: Option<(Step, f32)>,
     /// Render scale bought nothing: left out of the steps down for this long.
     render_no_gain_s: f32,
+    /// Coarser geometry bought nothing: left out of the steps down for this long.
+    geometry_no_gain_s: f32,
+    /// Virtual geometry is on: its error threshold is a rung of the ladder.
+    geometry_active: bool,
     /// How long the frame has been over its target / under `FULL_PACE_MS` at half pace.
     slow_s: f32,
     comfortable_s: f32,
@@ -253,6 +277,8 @@ impl Governor {
             cool_s: 0.0,
             judging: None,
             render_no_gain_s: 0.0,
+            geometry_no_gain_s: 0.0,
+            geometry_active: false,
             slow_s: 0.0,
             comfortable_s: 0.0,
         }
@@ -264,6 +290,23 @@ impl Governor {
 
     pub fn smoothed_ms(&self) -> f32 {
         self.ema_ms
+    }
+
+    /// Whether virtual geometry is on. Off, its rung is skipped: a coarser threshold would buy
+    /// nothing.
+    pub fn set_geometry_active(&mut self, active: bool) {
+        self.geometry_active = active;
+    }
+
+    /// The coarsest error threshold the governor goes to.
+    fn geometry_error_max(&self) -> f32 {
+        self.start.geometry_error * GEOMETRY_ERROR_MAX_FACTOR
+    }
+
+    fn geometry_ok(&self, pins: &Pins) -> bool {
+        self.geometry_active
+            && self.start.geometry_error > 0.0
+            && !pins.is_pinned(Knob::VirtualGeometryError)
     }
 
     /// The next state down, `None` at the bottom.
@@ -292,6 +335,15 @@ impl Governor {
             let next = round2(s.render_scale * 0.9).max(self.floors.render_scale);
             return Some(State {
                 render_scale: next,
+                ..s
+            });
+        }
+        if self.geometry_ok(pins)
+            && self.geometry_no_gain_s <= 0.0
+            && s.geometry_error < self.geometry_error_max() - 1e-3
+        {
+            return Some(State {
+                geometry_error: round2(s.geometry_error * 2.0).min(self.geometry_error_max()),
                 ..s
             });
         }
@@ -328,6 +380,11 @@ impl Governor {
             State { shadows: true, ..s }
         } else if !s.bloom && self.start.bloom && !pins.is_pinned(Knob::Bloom) {
             State { bloom: true, ..s }
+        } else if self.geometry_ok(pins) && s.geometry_error > self.start.geometry_error + 1e-3 {
+            State {
+                geometry_error: round2(s.geometry_error / 2.0).max(self.start.geometry_error),
+                ..s
+            }
         } else if s.pace_hz < self.ceiling_hz
             && self.comfortable_s >= FULL_PACE_AFTER_S
             && !pins.is_pinned(Knob::FramePacing)
@@ -349,6 +406,7 @@ impl Governor {
                 || next.output_scale > cap.output_scale
                 || (next.shadows && !cap.shadows)
                 || (next.bloom && !cap.bloom)
+                || next.geometry_error < cap.geometry_error
                 || next.render_scale > cap.render_scale
             {
                 return None;
@@ -376,9 +434,13 @@ impl Governor {
         } else {
             0.0
         };
-        // judge a render-scale step down once its effect shows
-        self.judging = (why == Why::Slow && step.knob() == Some(Knob::RenderScale))
-            .then_some((step, self.ema_ms));
+        // judge a render-scale or geometry step down once its effect shows
+        self.judging = (why == Why::Slow
+            && matches!(
+                step.knob(),
+                Some(Knob::RenderScale | Knob::VirtualGeometryError)
+            ))
+        .then_some((step, self.ema_ms));
         // the frame time after a step is a new one
         self.ema_ms = 0.0;
         self.ema_frames = 0;
@@ -429,6 +491,7 @@ impl Governor {
     pub fn frame(&mut self, frame_ms: f32, dt_s: f32, pins: &Pins) -> Option<Step> {
         self.age_s += dt_s;
         self.render_no_gain_s = (self.render_no_gain_s - dt_s).max(0.0);
+        self.geometry_no_gain_s = (self.geometry_no_gain_s - dt_s).max(0.0);
         if !(frame_ms.is_finite() && frame_ms > 0.0)
             || self.age_s < GRACE_S
             || frame_ms > self.target_ms() * HITCH_FACTOR
@@ -464,11 +527,19 @@ impl Governor {
         }
         if let Some((step, before)) = self.judging.take() {
             if self.ema_ms > before * (1.0 - MIN_GAIN) {
-                // render scale is not what limits this frame: take the step back
-                self.render_no_gain_s = NO_GAIN_HOLD_S;
-                let back = State {
-                    render_scale: step.from.render_scale,
-                    ..self.state
+                // that knob is not what limits this frame: take the step back
+                let back = if step.knob() == Some(Knob::VirtualGeometryError) {
+                    self.geometry_no_gain_s = NO_GAIN_HOLD_S;
+                    State {
+                        geometry_error: step.from.geometry_error,
+                        ..self.state
+                    }
+                } else {
+                    self.render_no_gain_s = NO_GAIN_HOLD_S;
+                    State {
+                        render_scale: step.from.render_scale,
+                        ..self.state
+                    }
                 };
                 return Some(self.take(back, Why::NoGain));
             }
@@ -497,7 +568,7 @@ impl Governor {
 pub fn step_line(step: &Step) -> String {
     let r = step.to;
     format!(
-        "bloom quality: {} ({:.1} ms smoothed, target {:.1} ms): pace {} fps render-scale {:.2} output-scale {:.2} bloom {} shadows {}",
+        "bloom quality: {} ({:.1} ms smoothed, target {:.1} ms): pace {} fps render-scale {:.2} output-scale {:.2} bloom {} shadows {} geometry-error {}",
         step.why.label(),
         step.ms,
         1000.0 / step.from.pace_hz.max(1.0),
@@ -506,6 +577,7 @@ pub fn step_line(step: &Step) -> String {
         r.output_scale,
         if r.bloom { "on" } else { "off" },
         if r.shadows { "on" } else { "off" },
+        r.geometry_error,
     )
 }
 
@@ -533,6 +605,10 @@ pub fn start(renderer: &crate::renderer::Renderer, ceiling_hz: f32) -> Option<Ru
         output_scale: renderer.output_scale(),
         bloom: renderer.bloom_enabled,
         shadows: renderer.shadow_map.enabled,
+        #[cfg(feature = "models3d")]
+        geometry_error: renderer.virtual_model_error_pixels(),
+        #[cfg(not(feature = "models3d"))]
+        geometry_error: 0.0,
         pace_hz: FULL_HZ,
     };
     let render_floor: f32 =
@@ -570,6 +646,8 @@ impl Running {
         sink: &mut impl GovernorSink,
     ) {
         let pins = crate::quality_pins::pins();
+        self.governor
+            .set_geometry_active(sink.virtual_geometry_active());
         self.since_thermal_s += dt_s;
         if self.since_thermal_s >= 1.0 {
             let reading = Thermal {
@@ -613,6 +691,7 @@ mod tests {
         output_scale: 0.68,
         bloom: true,
         shadows: true,
+        geometry_error: 2.0,
         pace_hz: 30.0,
     };
     const LOW_FLOORS: Floors = Floors {
@@ -753,6 +832,9 @@ mod tests {
             }
             fn set_shadows_enabled(&mut self, _: bool) {
                 self.0.push("shadows")
+            }
+            fn set_virtual_geometry_error_pixels(&mut self, _: f32) {
+                self.0.push("geometry")
             }
             fn set_frame_pacing(&mut self, _: f32) {
                 self.0.push("pace")
@@ -895,6 +977,137 @@ mod tests {
         assert_eq!(g.state.pace_hz, 60.0);
     }
 
+    /// The knobs of every step down from `g`'s state to the bottom, and back up to the top.
+    fn ladder(g: &mut Governor, pins: &Pins) -> (Vec<Option<Knob>>, Vec<Option<Knob>>) {
+        let mut down = Vec::new();
+        while let Some(to) = g.down(pins) {
+            down.push(changed(&g.state, &to));
+            g.state = to;
+        }
+        let mut up = Vec::new();
+        while let Some(to) = g.up(pins) {
+            up.push(changed(&g.state, &to));
+            g.state = to;
+        }
+        (down, up)
+    }
+
+    #[test]
+    fn with_virtual_geometry_the_ladder_has_a_geometry_rung_after_render_scale() {
+        let pins = Pins::new();
+        let mut g = low_governor(30.0);
+        g.set_geometry_active(true);
+        let (down, up) = ladder(&mut g, &pins);
+        let render = Some(Knob::RenderScale);
+        let geometry = Some(Knob::VirtualGeometryError);
+        // 0.67 -> 0.60 -> 0.54 -> 0.49 -> 0.44 -> 0.40, then 2 -> 4 -> 8 px, then the rest
+        assert_eq!(
+            down,
+            [
+                render,
+                render,
+                render,
+                render,
+                render,
+                geometry,
+                geometry,
+                Some(Knob::Bloom),
+                Some(Knob::Shadows),
+                Some(Knob::OutputScale),
+                Some(Knob::OutputScale),
+            ]
+        );
+        // up: the reverse, geometry back to the class's 2 px and no finer
+        let first_render = up.iter().position(|k| *k == render).unwrap();
+        assert_eq!(
+            &up[..first_render],
+            [
+                Some(Knob::OutputScale),
+                Some(Knob::OutputScale),
+                Some(Knob::Shadows),
+                Some(Knob::Bloom),
+                geometry,
+                geometry,
+            ]
+        );
+        assert_eq!(g.state.geometry_error, LOW_START.geometry_error);
+    }
+
+    #[test]
+    fn without_virtual_geometry_or_with_the_game_s_own_error_there_is_no_geometry_rung() {
+        for (active, pinned) in [(false, false), (true, true)] {
+            let pins = Pins::new();
+            if pinned {
+                pins.pin(Knob::VirtualGeometryError);
+            }
+            let mut g = low_governor(30.0);
+            g.set_geometry_active(active);
+            let (down, up) = ladder(&mut g, &pins);
+            assert!(
+                !down.contains(&Some(Knob::VirtualGeometryError)),
+                "{down:?}"
+            );
+            assert!(!up.contains(&Some(Knob::VirtualGeometryError)), "{up:?}");
+            assert_eq!(g.state.geometry_error, LOW_START.geometry_error);
+        }
+    }
+
+    #[test]
+    fn a_vertex_bound_frame_takes_coarser_geometry_after_render_scale_bought_nothing() {
+        let pins = Pins::new();
+        let mut g = low_governor(30.0);
+        g.set_geometry_active(true);
+        // triangle-bound: render scale changes nothing; coarser clusters do
+        let ms = |s: &State| 20.0 + 20.0 * (2.0 / s.geometry_error).powi(2);
+        let steps = run(&mut g, ms, 20.0, &pins);
+        assert_eq!(steps[0].knob(), Some(Knob::RenderScale));
+        assert_eq!(steps[1].why, Why::NoGain);
+        assert_eq!(steps[2].knob(), Some(Knob::VirtualGeometryError));
+        assert_eq!(steps[2].to.geometry_error, 4.0);
+        assert_eq!(g.state.render_scale, LOW_START.render_scale);
+        // 25 ms at 4 px holds 30 fps: bloom and shadows stay
+        assert!(g.state.bloom && g.state.shadows, "{steps:?}");
+        assert!(g.smoothed_ms() <= g.target_ms() * DOWN_AT);
+        let mut seen = Vec::new();
+        struct Seen<'a>(&'a mut Vec<f32>);
+        impl GovernorSink for Seen<'_> {
+            fn set_render_scale(&mut self, _: f32) {}
+            fn set_output_scale(&mut self, _: f32) {}
+            fn set_bloom_enabled(&mut self, _: bool) {}
+            fn set_shadows_enabled(&mut self, _: bool) {}
+            fn set_virtual_geometry_error_pixels(&mut self, px: f32) {
+                self.0.push(px)
+            }
+            fn set_frame_pacing(&mut self, _: f32) {}
+        }
+        apply(&steps[2].from, &steps[2].to, &pins, &mut Seen(&mut seen));
+        assert_eq!(seen, [4.0]);
+        // the game's own threshold is never moved
+        let pinned = Pins::new();
+        pinned.pin(Knob::VirtualGeometryError);
+        seen.clear();
+        apply(&steps[2].from, &steps[2].to, &pinned, &mut Seen(&mut seen));
+        assert!(seen.is_empty());
+    }
+
+    #[test]
+    fn a_geometry_step_that_buys_nothing_is_undone_and_effects_go_instead() {
+        let pins = Pins::new();
+        let mut g = low_governor(30.0);
+        g.set_geometry_active(true);
+        // only bloom and shadows cost anything
+        let ms =
+            |s: &State| 30.0 + if s.bloom { 4.0 } else { 0.0 } + if s.shadows { 4.0 } else { 0.0 };
+        let steps = run(&mut g, ms, 20.0, &pins);
+        let geometry = steps
+            .iter()
+            .position(|s| s.knob() == Some(Knob::VirtualGeometryError))
+            .unwrap();
+        assert_eq!(steps[geometry + 1].why, Why::NoGain);
+        assert_eq!(g.state.geometry_error, LOW_START.geometry_error);
+        assert!(!g.state.bloom, "{steps:?}");
+    }
+
     #[test]
     fn the_step_line_says_what_and_why() {
         let pins = Pins::new();
@@ -905,5 +1118,6 @@ mod tests {
             line.starts_with("bloom quality: over its frame time (45.0 ms smoothed, target 33.3 ms): pace 30 fps render-scale 0.60"),
             "{line}"
         );
+        assert!(line.ends_with("geometry-error 2"), "{line}");
     }
 }

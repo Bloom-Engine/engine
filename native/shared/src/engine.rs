@@ -501,7 +501,19 @@ impl crate::quality_governor::GovernorSink for GovernedEngine<'_> {
     fn set_shadows_enabled(&mut self, on: bool) {
         self.renderer.set_shadows_enabled(on);
     }
+    fn set_virtual_geometry_error_pixels(&mut self, pixels: f32) {
+        #[cfg(feature = "models3d")]
+        self.renderer.set_virtual_model_error_pixels(pixels);
+        #[cfg(not(feature = "models3d"))]
+        let _ = pixels;
+    }
     fn set_frame_pacing(&mut self, hz: f32) {
         *self.pace_fps = hz as f64;
+    }
+    fn virtual_geometry_active(&self) -> bool {
+        #[cfg(feature = "models3d")]
+        return self.renderer.virtual_models_enabled();
+        #[cfg(not(feature = "models3d"))]
+        false
     }
 }

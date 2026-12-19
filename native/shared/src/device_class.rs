@@ -307,6 +307,87 @@ pub struct ClassSettings {
     pub lens_effects_off: bool,
     /// The frame rate the class aims at (the run-time governor's target).
     pub target_hz: f32,
+    /// Virtual geometry's budgets on this class (its error threshold is set on the renderer
+    /// like the other settings; the rest when the game enables virtual geometry).
+    pub virtual_geometry: VirtualGeometryBudget,
+}
+
+/// What virtual geometry may take on a class (issue #821, step 3): the page pool and error
+/// threshold, and the fixed allocations made when it is enabled. See
+/// `docs/virtualized-geometry.md`, "Device classes", for why these values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VirtualGeometryBudget {
+    /// The page pool, in MiB, when the game does not give a size (`enableVirtualGeometry()`).
+    pub pool_megabytes: u32,
+    /// The projected error, in render pixels, at which finer clusters are brought in.
+    pub error_pixels: f32,
+    /// Clusters of every attached archive together: 128 bytes each on the GPU and again on
+    /// the CPU.
+    pub max_cluster_records: u32,
+    /// Clusters one selection may draw (32 bytes each, plus a 16-byte indirect draw).
+    pub max_selected_clusters: u32,
+    /// Virtual placements in one frame (224 bytes each).
+    pub max_instances: u32,
+    /// Page bytes uploaded in one frame; pages and evictions in one frame are this over the
+    /// 64 KiB page.
+    pub max_upload_bytes_per_frame: u64,
+    /// CPU bytes held by page reads in flight or waiting for upload.
+    pub max_io_bytes: u64,
+}
+
+const MIB: u64 = 1024 * 1024;
+
+/// The virtual geometry budget of `class`. Desktop's is what the engine used before classes
+/// had one, so desktop pictures and tests are unchanged.
+pub const fn virtual_geometry_budget(class: DeviceClass) -> VirtualGeometryBudget {
+    match class {
+        DeviceClass::Desktop | DeviceClass::MobileHigh => VirtualGeometryBudget {
+            pool_megabytes: 128,
+            error_pixels: 1.0,
+            max_cluster_records: 1_048_576,
+            max_selected_clusters: 1_048_576,
+            max_instances: 65_535,
+            max_upload_bytes_per_frame: 16 * MIB,
+            max_io_bytes: 32 * MIB,
+        },
+        DeviceClass::MobileMid => VirtualGeometryBudget {
+            pool_megabytes: 96,
+            error_pixels: 1.5,
+            max_cluster_records: 524_288,
+            max_selected_clusters: 262_144,
+            max_instances: 32_768,
+            max_upload_bytes_per_frame: 8 * MIB,
+            max_io_bytes: 16 * MIB,
+        },
+        DeviceClass::MobileLow => VirtualGeometryBudget {
+            pool_megabytes: 64,
+            error_pixels: 2.0,
+            max_cluster_records: 262_144,
+            max_selected_clusters: 131_072,
+            max_instances: 16_384,
+            max_upload_bytes_per_frame: 4 * MIB,
+            max_io_bytes: 8 * MIB,
+        },
+    }
+}
+
+/// The virtual geometry budget of this process: its decided class's, else desktop's (a
+/// headless renderer, a tool, or a class not decided yet).
+pub fn decided_virtual_geometry_budget() -> VirtualGeometryBudget {
+    virtual_geometry_budget(DECIDED.get().map_or(DeviceClass::Desktop, |d| d.class))
+}
+
+/// The page pool's size in MiB: the game's own (`requested_megabytes` above 0, which pinned
+/// the knob) wins; 0 takes the class's.
+pub fn virtual_geometry_pool_megabytes(
+    requested_megabytes: u32,
+    budget: &VirtualGeometryBudget,
+) -> u32 {
+    if requested_megabytes > 0 {
+        requested_megabytes
+    } else {
+        budget.pool_megabytes
+    }
 }
 
 /// The output scale is never chosen below this: a 4K TV of the low class gets 1080p, not less.
@@ -330,6 +411,7 @@ pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<C
             skin_lod_bias: Some(0.7),
             lens_effects_off: true,
             target_hz: 30.0,
+            virtual_geometry: virtual_geometry_budget(DeviceClass::MobileLow),
         }),
         DeviceClass::MobileMid => Some(ClassSettings {
             output_megapixels: 2.1,
@@ -342,6 +424,7 @@ pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<C
             skin_lod_bias: None,
             lens_effects_off: false,
             target_hz: 60.0,
+            virtual_geometry: virtual_geometry_budget(DeviceClass::MobileMid),
         }),
         DeviceClass::MobileHigh => Some(ClassSettings {
             output_megapixels: 3.7,
@@ -354,6 +437,7 @@ pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<C
             skin_lod_bias: None,
             lens_effects_off: false,
             target_hz: 60.0,
+            virtual_geometry: virtual_geometry_budget(DeviceClass::MobileHigh),
         }),
     }
 }
@@ -383,6 +467,7 @@ pub trait QualitySink {
     fn set_chromatic_aberration(&mut self, strength: f32);
     fn set_motion_blur_enabled(&mut self, on: bool);
     fn set_film_grain(&mut self, strength: f32);
+    fn set_virtual_geometry_error_pixels(&mut self, pixels: f32);
 }
 
 /// The settings needed before the renderer is built (the shadow maps' size, and the texture
@@ -466,6 +551,11 @@ pub fn apply_to(
             sink.set_film_grain(0.0);
             said.push("film-grain off".to_owned());
         }
+    }
+    if !pins.is_pinned(Knob::VirtualGeometryError) {
+        let px = settings.virtual_geometry.error_pixels;
+        sink.set_virtual_geometry_error_pixels(px);
+        said.push(format!("virtual-geometry-error {px}"));
     }
     said.join(" ")
 }
@@ -701,6 +791,9 @@ mod tests {
         fn set_film_grain(&mut self, strength: f32) {
             self.calls.push(format!("grain {strength}"));
         }
+        fn set_virtual_geometry_error_pixels(&mut self, pixels: f32) {
+            self.calls.push(format!("vg-error {pixels}"));
+        }
     }
 
     #[test]
@@ -738,7 +831,8 @@ mod tests {
                 "skin 0.7",
                 "ca 0",
                 "motion false",
-                "grain 0"
+                "grain 0",
+                "vg-error 2"
             ]
         );
         assert!(said.starts_with("preset 1 output-scale 0.68 (1080x2340, at most 1.2 MP)"));
@@ -767,7 +861,7 @@ mod tests {
             ..Default::default()
         };
         apply_to(&low, &pins, &mut seen);
-        assert_eq!(seen.calls.len(), 9);
+        assert_eq!(seen.calls.len(), 10);
     }
 
     #[test]
@@ -786,6 +880,128 @@ mod tests {
             .calls
             .iter()
             .any(|c| c.starts_with("output") || c.starts_with("ca")));
-        assert_eq!(seen.calls.len(), 7);
+        assert_eq!(seen.calls.len(), 8);
+    }
+
+    #[test]
+    fn each_class_has_its_virtual_geometry_budget() {
+        let budget = |class| virtual_geometry_budget(class);
+        let low = budget(DeviceClass::MobileLow);
+        let mid = budget(DeviceClass::MobileMid);
+        let high = budget(DeviceClass::MobileHigh);
+        let desktop = budget(DeviceClass::Desktop);
+        assert_eq!(
+            (
+                low.pool_megabytes,
+                low.error_pixels,
+                low.max_cluster_records
+            ),
+            (64, 2.0, 262_144)
+        );
+        assert_eq!(
+            (
+                mid.pool_megabytes,
+                mid.error_pixels,
+                mid.max_cluster_records
+            ),
+            (96, 1.5, 524_288)
+        );
+        assert_eq!(
+            (
+                high.pool_megabytes,
+                high.error_pixels,
+                high.max_cluster_records
+            ),
+            (128, 1.0, 1_048_576)
+        );
+        // desktop keeps what the engine used before classes had a budget
+        assert_eq!(desktop, high);
+        assert_eq!(desktop.max_selected_clusters, 1_048_576);
+        assert_eq!(desktop.max_instances, 65_535);
+        assert_eq!(desktop.max_upload_bytes_per_frame, 16 * MIB);
+        assert_eq!(desktop.max_io_bytes, 32 * MIB);
+        // a lower class never gets more of anything
+        for (lower, upper) in [(low, mid), (mid, high)] {
+            assert!(lower.pool_megabytes < upper.pool_megabytes);
+            assert!(lower.error_pixels > upper.error_pixels);
+            assert!(lower.max_cluster_records < upper.max_cluster_records);
+            assert!(lower.max_selected_clusters < upper.max_selected_clusters);
+            assert!(lower.max_instances < upper.max_instances);
+            assert!(lower.max_upload_bytes_per_frame < upper.max_upload_bytes_per_frame);
+            assert!(lower.max_io_bytes < upper.max_io_bytes);
+        }
+        // and each mobile class's settings carry its budget
+        for class in [
+            DeviceClass::MobileLow,
+            DeviceClass::MobileMid,
+            DeviceClass::MobileHigh,
+        ] {
+            assert_eq!(
+                class_settings(class, Some(6 << 30))
+                    .unwrap()
+                    .virtual_geometry,
+                budget(class)
+            );
+        }
+    }
+
+    #[test]
+    fn the_low_class_fixed_virtual_geometry_memory_fits_a_3_gb_tv() {
+        // What enabling virtual geometry allocates up front at the low budget, GPU and CPU:
+        // pool, cluster table (GPU and its CPU copy), selected clusters and their indirect
+        // draws, instances, one frame's uploads and the page reads' reservation.
+        let fixed = |b: VirtualGeometryBudget| {
+            u64::from(b.pool_megabytes) * MIB
+                + 2 * 128 * u64::from(b.max_cluster_records)
+                + (32 + 16) * u64::from(b.max_selected_clusters)
+                + 224 * u64::from(b.max_instances)
+                + b.max_upload_bytes_per_frame
+                + b.max_io_bytes
+        };
+        let low = fixed(virtual_geometry_budget(DeviceClass::MobileLow));
+        let desktop = fixed(virtual_geometry_budget(DeviceClass::Desktop));
+        // under 10% of the 1.9 GB a 3 GB TV gives the whole app
+        assert!(low < 190 * MIB, "{}", low / MIB);
+        assert!(desktop > 3 * low, "{} {}", desktop / MIB, low / MIB);
+    }
+
+    #[test]
+    fn the_game_sized_pool_wins_and_zero_takes_the_class() {
+        let low = virtual_geometry_budget(DeviceClass::MobileLow);
+        assert_eq!(virtual_geometry_pool_megabytes(0, &low), 64);
+        assert_eq!(virtual_geometry_pool_megabytes(256, &low), 256);
+        // a process with no class decided is desktop
+        assert_eq!(
+            decided_virtual_geometry_budget().pool_megabytes,
+            DECIDED
+                .get()
+                .map_or(128, |d| virtual_geometry_budget(d.class).pool_megabytes)
+        );
+    }
+
+    #[test]
+    fn a_game_set_virtual_geometry_error_survives_the_class() {
+        use crate::quality_pins::{Knob, Pins};
+        let low = class_settings(DeviceClass::MobileLow, Some(3 << 30)).unwrap();
+        let pins = Pins::new();
+        pins.pin(Knob::VirtualGeometryError);
+        let mut seen = Seen {
+            size: (3840, 2160),
+            ..Default::default()
+        };
+        let said = apply_to(&low, &pins, &mut seen);
+        assert!(!seen.calls.iter().any(|c| c.starts_with("vg-error")));
+        assert!(!said.contains("virtual-geometry-error"));
+        // the rest of the class is still set
+        assert_eq!(seen.calls.len(), 9);
+        // unpinned, the mid class sets its own
+        let mid = class_settings(DeviceClass::MobileMid, Some(4 << 30)).unwrap();
+        let mut seen = Seen {
+            size: (3840, 2160),
+            ..Default::default()
+        };
+        let said = apply_to(&mid, &Pins::new(), &mut seen);
+        assert_eq!(seen.calls.last().unwrap(), "vg-error 1.5");
+        assert!(said.ends_with("virtual-geometry-error 1.5"));
     }
 }

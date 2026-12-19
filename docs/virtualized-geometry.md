@@ -16,7 +16,7 @@ streaming or cross-backend qualification.
 ```ts
 requestVirtualGeometry();                       // BEFORE initWindow
 initWindow(1600, 900, "game");
-if (enableVirtualGeometry(128)) {               // page pool, MB of GPU memory
+if (enableVirtualGeometry()) {                  // page pool sized for the device
   const house = loadModel("house.glb");
   if (attachVirtualGeometry(house, "house.bgeo")) {
     const node = createSceneNode();
@@ -31,8 +31,10 @@ if (enableVirtualGeometry(128)) {               // page pool, MB of GPU memory
   is fixed when the device is created, so the call only counts before
   `initWindow`.
 - `enableVirtualGeometry(mb)` creates the page pool and the producer chain.
-  It returns false on a device or start-up mode that cannot run it; every
-  later call then returns false too and the game draws the model as usual.
+  Without a size (or with 0) the device class sizes the pool (see "Device
+  classes" below); a size given is used on every device. It returns false on
+  a device or start-up mode that cannot run it; every later call then returns
+  false too and the game draws the model as usual.
 - `attachVirtualGeometry(model, path)` registers a cooked archive for a
   loaded model. The archive must be cooked from the very file the model was
   loaded from (the source hash is checked). Cook with a hierarchy:
@@ -40,28 +42,138 @@ if (enableVirtualGeometry(128)) {               // page pool, MB of GPU memory
 - `attachVirtualModelToNode(node, model, mesh)` is the retained form and the
   one to use: the node can be moved, hidden and destroyed like any other.
   `drawModelVirtual(model, matrix, tint)` is the immediate form; it draws the
-  clusters but casts no shadow and feeds no GI.
+  clusters and casts them into the sun's cascades and the local lights'
+  shadow cubes, but feeds no GI.
 - `setVirtualGeometryErrorPixels(px)` sets the on-screen error at which finer
-  clusters are brought in (default 1). `virtualGeometryStat(i)` reads resident
-  bytes, pool bytes, resident pages and instances.
+  clusters are brought in (default 1; 1.5 on a mid-class phone or TV, 2 on a
+  low one). Once a game sets it, neither the device class nor the quality
+  governor changes it. `virtualGeometryStat(i)` reads resident bytes, pool
+  bytes, resident pages and instances.
 
-### Shadows and GI: the stand-in mesh
+### Device classes
 
-Virtual clusters are rasterized for the camera only. Shadow maps, the ray
-scene, mesh cards and the distance field consume ordinary triangles, so a
-virtual model also keeps a **stand-in mesh**: one consistent cut through its
-own hierarchy at a chosen geometric error, decoded on the CPU when the
-archive is attached (`virtual_geometry/proxy.rs`). A node made by
-`attachVirtualModelToNode` holds that mesh with `gi_only` and the new
-`shadow_proxy` flag: it is in every GI input and in the sun-shadow pass, and
-in no camera pass. `setVirtualGeometryProxyError(f)` sets the cut's error as
-a share of the model's bounds diagonal (default 0.002, 2 cm on a 10 m house;
-0 keeps every source triangle). Call it before attaching.
+Phones and TVs take coarser clusters and a smaller pool without a change in
+the game (issue #821, step 3). The class (`device_class.rs`, see
+`docs/quality-presets.md`) sets the error threshold when the renderer starts,
+and the pool and the other fixed allocations when virtual geometry is
+enabled (`device_class::virtual_geometry_budget`):
+
+| Class | Pool | Error | Cluster records | Selected | Instances | Upload a frame | Page reads | Fixed memory |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| desktop, high | 128 MiB | 1 px | 1,048,576 | 1,048,576 | 65,535 | 16 MiB | 32 MiB | about 494 MiB |
+| mid | 96 MiB | 1.5 px | 524,288 | 262,144 | 32,768 | 8 MiB | 16 MiB | about 267 MiB |
+| low | 64 MiB | 2 px | 262,144 | 131,072 | 16,384 | 4 MiB | 8 MiB | about 150 MiB |
+
+Why these values:
+
+- **The pool is not the largest cost.** The cluster table holds every
+  attached archive's clusters, 128 bytes each on the GPU and again on the
+  CPU. At the desktop's million records that is 256 MiB, twice the pool. On
+  the low class it is the first thing cut, to 32 MiB on each side: 262,144
+  records still hold the whole 10M-source-triangle stress archive (245,500
+  clusters, every level).
+- **Low: 64 MiB pool, 2 px.** A 3 GB TV leaves about 1.9 GB to the whole
+  app, so virtual geometry gets under 10% of it: about 150 MiB in all,
+  against about 494 MiB at desktop budgets. The error is measured in render
+  pixels; such a TV renders about 1286 x 723 (1080p output at render scale
+  0.67), and at 2 px that is about 0.23 million error-sized cells, the same
+  as the 10M stress gate's 640 x 360 at 1 px, which settled at 955 pages in a
+  hard 64 MiB pool. A Pixel 4a (about 492 x 1066 rendered) needs fewer.
+  Doubling the error cuts the selected triangles of a surface about four
+  times; the low class's GPUs are limited by triangles more than pixels (the
+  Pixel 4a's Sponza main pass did not change between render scale 0.67 and
+  0.40).
+- **Mid: 96 MiB, 1.5 px.** The 4 GB A15 TV and current phones: half the
+  desktop's cluster records and a quarter of its selection.
+- **High and desktop: unchanged.** 8 GB and larger phones carry the desktop
+  budget at the desktop's 1 px.
+- **Selection, instances, uploads, page reads.** The stress gate selected
+  10,220 clusters in its last frame; the low class's 131,072 leave more than
+  ten times that. Uploads of 4 MiB (64 pages) a frame and 8 MiB of page reads
+  in flight keep the staging and CPU memory small; streaming then takes a few
+  frames longer to settle, while the resident ancestors stand in.
+
+The coarse roots of every attached archive stay resident, so content for the
+low class should be cooked with enough hierarchy levels that its roots fit
+well inside 64 MiB (the Bistro's 909 root pages, about 58 MiB, do not leave
+room to stream; an archive whose roots do not fit is refused and the model is
+drawn as usual).
+
+On a mobile class the quality governor also coarsens the threshold when the
+frame is over its time: after render scale, before bloom, doubling it up to
+four times the class's value (8 px on the low class), and back as the frame
+recovers. It never moves a threshold the game set.
+
+Under `BLOOM_QUALITY_LOG=1` enabling virtual geometry prints one line with
+the pool, error and budgets it used.
+
+### Shadows: the clusters themselves
+
+Every virtual instance of the frame casts into the sun's cascades and the
+local lights' shadow cubes through its own cluster hierarchy
+(`renderer/virtual_geometry_shadows.rs`, `renderer/shadow_virtual_casters.rs`).
+For each cascade, and each cube face, whose static depth is redrawn, the
+selector walks the hierarchy once more from that view (the cascade's
+orthographic one, the face's perspective one from the light), the emitter
+writes its indirect draws, and the view's static depth pass draws them with
+one indirect call (`virtual_geometry/shadow_raster.rs`, the ordinary shadow
+pipelines' depth state: no culling, the same bias). All of it stays on the
+GPU. A frame has 16 shadow-view slots: the three cascades, then up to 13
+face builds; a face that finds none left waits for the next frame, as it
+does for the face budget.
+
+- **Error in shadow texels.** A shadow view measures projected error in
+  texels of its map (`VirtualGeometryView::for_shadow_map`): a cascade that
+  spreads 2048 texels over 100 m takes far coarser clusters than the camera
+  does close up, and a smaller map coarser still.
+  `Renderer::set_virtual_geometry_shadow_error(texels)` sets the threshold
+  (default 1; Rust only for now).
+- **Culled per cascade.** Groups are culled against the cascade's frustum;
+  normal cones reject nothing (both faces cast, as with ordinary casters) and
+  the camera's occlusion history is not used.
+- **One selector for every view.** The camera's selector, emitter and
+  instance table serve the shadow views too: counters and emission state are
+  cleared in command order and each view has its own parameter slot
+  (`VIRTUAL_SHADOW_VIEW_SLOTS`), and the shadow pass is recorded before the
+  camera's selection, so no extra selection buffers exist.
+- **Residency.** Shadow views request no pages. They refine as far as the
+  camera's feedback has made resident; the coarse roots are always resident,
+  so a cascade never draws a hole, only a coarser cut further away.
+- **Cache.** Virtual instances are static casters of the cascade cache: the
+  cascade's signature covers every casting instance that reaches it, with its
+  transform, and the pool's upload count. A cascade is redrawn when one of
+  them moves or newly resident pages could refine it, and is kept otherwise.
+  A cube face's cache works the same way within its own rules
+  (`local_light_shadows.rs`): virtual instances newly reaching a face are
+  added to its drawing; a change to those it holds rebuilds it, at most once
+  in its rebuild interval.
+- A scene node with `setCastShadow(false)` leaves its instance out of the
+  shadow views (`GpuVirtualInstance::with_shadow_casting`).
+- Instances without a node (`drawModelVirtual`) widen the cascades' depth
+  range with their bounds, as stand-ins do for nodes.
+- `Renderer::set_virtual_geometry_shadows(false)` goes back to the stand-in
+  for the cascades and the cubes (Rust only for now; on by default).
+
+With the virtual shadow pages (`BLOOM_VSM=1`) the cascades and cubes keep
+drawing the stand-in mesh: the pages draw from the cascades' caster lists and
+know no clusters yet.
+
+### GI: the stand-in mesh
+
+The ray scene, mesh cards and the distance field consume ordinary triangles, so a virtual model also keeps a
+**stand-in mesh**: one consistent cut through its own hierarchy at a chosen
+geometric error, decoded on the CPU when the archive is attached
+(`virtual_geometry/proxy.rs`). A node made by `attachVirtualModelToNode`
+holds that mesh with `gi_only` and the `shadow_proxy` flag: it is in every GI
+input and in the character shadow tiles, and in no camera pass; with
+virtual shadows on it stays out of the cascades and the local lights' cubes.
+`setVirtualGeometryProxyError(f)` sets the cut's error as a share of the
+model's bounds diagonal (default 0.002, 2 cm on a 10 m house; 0 keeps every
+source triangle). Call it before attaching.
 
 The stand-in is ordinary geometry and costs ordinary memory: at the default
 error a mesh that simplifies well keeps a small share of its triangles, one
-that does not keeps most of them. Local-light shadow passes do not draw it
-yet.
+that does not keeps most of them.
 
 ### Known limits of this first game-facing version
 
@@ -119,6 +231,81 @@ compatibility-routed primitive. For a packed cook it also constructs the
 equivalent float32 artifact in memory and reports exact payload/root-page byte
 reductions. `geometry-inspect` validates the complete artifact before
 reporting it.
+
+### Displacement: relief from real geometry (#821)
+
+`--displace <edge>` turns a height map into geometry at cook time. The cooker
+tessellates each primitive that has a height source until no edge is longer
+than `<edge>` (in the mesh's own units), moves every vertex along its normal by
+`(height - midpoint) * scale`, recomputes normals and tangents, and builds the
+meshlets and hierarchy from the result. The runtime needs no tessellation
+stage: the cluster hierarchy brings the detail in and out per device, and the
+shadow stand-in mesh is cut from the displaced hierarchy too.
+
+```shell
+# Height from the materials (see below), clusters every 2 cm.
+bloom-cook geometry wall.glb wall.bgeo --displace 0.02 --hierarchy-levels 8
+
+# One height map for every primitive, from the command line.
+bloom-cook geometry wall.glb wall.bgeo --displace 0.02 --hierarchy-levels 8 \
+  --height-map wall_height.png --height-scale 0.03 --height-midpoint 0.5 \
+  --height-wrap repeat --height-uv 0
+```
+
+glTF has no standard height field, so a material names its own in its extras,
+beside `extras.cloth`:
+
+```json
+"materials": [{
+  "name": "plaster",
+  "extras": { "BLOOM_displacement": {
+    "heightTexture": { "index": 3, "texCoord": 0 },
+    "scale": 0.03,
+    "midpoint": 0.5
+  } }
+}]
+```
+
+- `heightTexture.index` is a glTF texture: its image (a file or a buffer view;
+  data URIs are refused) and its sampler's wrap modes are used. `texCoord` is
+  0 or 1 (default 0).
+- `scale` is required: the offset in mesh units for a height of 1 above the
+  midpoint (negative carves inward). `midpoint` (default 0.5) is the height
+  that leaves the surface where it is.
+- The first channel is the height; 16-bit PNGs keep their 16 bits. Sampling is
+  bilinear at glTF texel centres with the sampler's repeat, clamp or mirror.
+- `--height-map` overrides every material; its `--height-scale` is required,
+  and `--height-midpoint` (0.5), `--height-wrap` (repeat) and `--height-uv` (0)
+  default as shown. Primitives with no height source are cooked unchanged and
+  listed under `displacement.without_height` in the report.
+
+How it stays correct:
+
+- **Seams stay closed.** Vertices are welded by exact position first. An edge
+  is split from its two positions, so both triangles on it, and its copies
+  across a UV or normal seam, split it at the same midpoint (no T-junctions).
+  Each welded position takes one height (the mean of its copies' samples) and
+  one direction (the normalized sum of their distinct normals; the face
+  normals if those cancel), so every copy lands on the same point. A cube with
+  a seam on every edge and a UV sphere with a seam and poles stay watertight.
+- **Lighting.** Normals are rebuilt with angle-weighted face normals per
+  smoothing group: one position and one source normal, so hard edges stay hard
+  and UV seams stay smooth. Tangents are rebuilt from TEXCOORD_0 on the
+  displaced surface for every vertex that had one; a vertex without one keeps
+  the missing-tangent value. A normal map baked from the same height would now
+  count the relief twice: keep only the finer detail in it.
+- **Bounded memory.** `--displace-max-triangles` (default 8,000,000, over all
+  displaced primitives of one cook) is checked before each refinement pass
+  allocates, and one decoded height map is held at a time.
+
+The report's `displacement` section lists, per primitive, the map, wrap,
+scale, midpoint, source and output triangles, passes and largest offset.
+`geometry-store` does not take `--displace` yet: its build key covers the
+source closure, not the height maps. The archive keeps the glTF's own source
+hash, so `attachVirtualGeometry` takes it for the undisplaced model as
+before; where virtual geometry is off, the model draws undisplaced. `native/shared/tests/virtual_geometry_displaced_runtime.rs`
+(`BLOOM_DISPLACE_COOK=<bloom-cook>`) renders a plain and a displaced plane
+through virtual geometry and checks that the ridges show.
 
 `geometry-store` uses the same cooker but writes the immutable artifact under
 its complete SHA-256 and atomically maps a logical ID to it. Its recipe key

@@ -20,7 +20,7 @@
 //!   bloom-cook cor <in.glb> <out.glb> [--all-skins]
 //!   bloom-cook glb-compress <in.glb> <out.glb> [--astc WxH] [--normal-astc WxH|keep] [--mask-astc WxH] [--quality Q]
 //!   bloom-cook texture-array <out> <layer>... [--linear|--normal|--normal-xy] [--family bc,astc] [--quality Q]
-//!   bloom-cook geometry <in.(glb|gltf)> <out.bgeo> [geometry limits]
+//!   bloom-cook geometry <in.(glb|gltf)> <out.bgeo> [geometry limits] [--displace EDGE [height flags]]
 //!   bloom-cook geometry-inspect <in.bgeo>
 //!   bloom-cook geometry-store <logical-id> <in.(glb|gltf)> <store> [profile] [limits]
 //!   bloom-cook scene-store <logical-id> <in.(glb|gltf)> <store> [profile]
@@ -43,6 +43,7 @@ mod asset_profile;
 mod asset_resolver;
 mod asset_store;
 mod cor;
+mod displace;
 mod geometric_error;
 mod geometry_cook;
 mod geometry_format;
@@ -364,7 +365,10 @@ fn main() -> ExitCode {
             eprintln!(
                 "       bloom-cook geometry <in.glb|gltf> <out.bgeo> \
                  [--max-vertices N] [--max-triangles N] [--page-bytes N] \
-                 [--hierarchy-levels N] [--vertex-format float32|quantized32]"
+                 [--hierarchy-levels N] [--vertex-format float32|quantized32]\n\
+                 \x20        [--displace EDGE [--displace-max-triangles N] \
+                 [--height-map IMG --height-scale S [--height-midpoint M] \
+                 [--height-wrap repeat|clamp|mirror] [--height-uv 0|1]]]"
             );
             eprintln!(
                 "       bloom-cook world-tiles <in.glb> <out-dir> <prefix> [--tile M] \
