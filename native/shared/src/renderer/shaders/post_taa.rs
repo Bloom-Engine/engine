@@ -789,12 +789,43 @@ fn fs_main(in: VsOut) -> TaaOut {
 // reconstruction filters, provenance and lock heuristics above, a fraction of
 // their registers and fetches. Writes the same targets; the provenance keeps
 // the depth key and no confidence.
+//
+// Upscaling (render scale below native: the mobile temporal super resolution), it reconstructs
+// instead of upscaling afterwards: the current frame read at this output pixel's unjittered
+// input position from its 2x2 input texels, weighted sharper than bilinear; the frame's weight
+// in the blend scaled by how near its nearest input texel lies (an input sample on the pixel
+// counts fully, one between pixels less, so the jittered frames build the output resolution up
+// over time); and history from another surface (its depth key against the depth this point had
+// in the previous camera) not blended in. At native it is the fast TAA as before, byte for byte.
 @fragment
 fn fs_main_fast(in: VsOut) -> TaaOut {
     let dims = vec2<i32>(textureDimensions(composed_tex));
     let max_coord = dims - vec2<i32>(1);
-    let coord = clamp(vec2<i32>(in.uv * vec2<f32>(dims)), vec2<i32>(0), max_coord);
-    let current_sample = textureLoad(composed_tex, coord, 0);
+    // (uniform: the pass's input and output resolutions differ)
+    let upscaling = abs(u.params.w) < 0.999;
+    let src_uv = select(in.uv, in.uv + u.params.yz, upscaling);
+    let coord = clamp(vec2<i32>(src_uv * vec2<f32>(dims)), vec2<i32>(0), max_coord);
+    var current_sample = textureLoad(composed_tex, coord, 0);
+    var sample_weight = 1.0;
+    if (upscaling) {
+        let p = src_uv * vec2<f32>(dims) - 0.5;
+        let base = vec2<i32>(floor(p));
+        let f = p - floor(p);
+        var acc = vec4<f32>(0.0);
+        var wsum = 0.0;
+        var wmax = 0.0;
+        for (var i = 0; i < 4; i = i + 1) {
+            let o = vec2<i32>(i & 1, i >> 1);
+            let d = vec2<f32>(o) - f;
+            let w = exp(-2.0 * dot(d, d));
+            acc = acc + textureLoad(composed_tex, clamp(base + o, vec2<i32>(0), max_coord), 0) * w;
+            wsum = wsum + w;
+            wmax = max(wmax, w);
+        }
+        current_sample = acc / wsum;
+        // 1 with an input texel on the pixel, exp(-1) with the pixel midway between four
+        sample_weight = wmax;
+    }
 
     var closest_coord = coord;
     var depth = textureLoad(depth_tex, coord, 0);
@@ -839,6 +870,31 @@ fn fs_main_fast(in: VsOut) -> TaaOut {
         alpha = 1.0;
     } else {
         history_sample = textureSampleLevel(history_tex, history_samp, prev_uv, 0.0);
+        if (upscaling && alpha < 0.999) {
+            // (the sample weight averages about 0.6 over the jitter phases: the mean blend weight
+            // stays the one asked for)
+            alpha = min(alpha * sample_weight / 0.6, 1.0);
+            // (not with a still camera and no motion here: the jitter alone alternates which depth
+            // owns the pixel on thin geometry, and rejecting that discards good history every
+            // few frames, the full TSR's static exemption)
+            let still = u.params.x > 0.0 && length(vel) < 0.000001;
+            if (depth < TAA_SKY_DEPTH && !still) {
+                let world = world_h.xyz / world_h.w;
+                let prev_clip = u.prev_vp * vec4<f32>(world, 1.0);
+                let expected = select(
+                    prev_clip.z / max(abs(prev_clip.w), 0.000001),
+                    prev_clip.w,
+                    perspective,
+                );
+                let hd = vec2<i32>(textureDimensions(history_depth_tex));
+                let hc = clamp(vec2<i32>(floor(prev_uv * vec2<f32>(hd))), vec2<i32>(0), hd - vec2<i32>(1));
+                let history_key = textureLoad(history_depth_tex, hc, 0).r;
+                let tolerance = 0.02 + abs(expected) * 0.005;
+                if (abs(history_key - expected) > 2.0 * tolerance) {
+                    alpha = 1.0;
+                }
+            }
+        }
     }
     let gamma = mix(1.25, 0.25, smoothstep(0.0005, 0.008, length(vel)));
     let h = rgb_to_ycocg(history_sample.rgb);
