@@ -178,14 +178,14 @@ fn source(building: bool) -> StagedModel {
         textures,
     }
 }
+fn height(x: f32, z: f32) -> f32 {
+    let t = ((x * x + z * z).sqrt() - 18.).max(0.);
+    (t / 42.).min(1.)
+        * (3. * (0.05 * x).sin() + 2. * (0.099 * z).sin() - 0.05 * z
+            + 0.035 * x * (0.023 * z).cos())
+}
 fn ground() -> MeshData {
     let mut g = Geometry::default();
-    let height = |x: f32, z: f32| {
-        let t = ((x * x + z * z).sqrt() - 18.).max(0.);
-        (t / 42.).min(1.)
-            * (3. * (0.05 * x).sin() + 2. * (0.099 * z).sin() - 0.05 * z
-                + 0.035 * x * (0.023 * z).cos())
-    };
     for j in -100..=100 {
         for i in -100..=100 {
             let x = i as f32 * 6.;
@@ -802,6 +802,19 @@ fn precision(raw: &[u8], compressed: &[u8], family: &str) {
     let [_, (_, a), (_, depth)] = pipeline::arrays(spec, raw, gpu::Features::empty()).unwrap();
     let [_, (_, b), (_, z)] = pipeline::arrays(spec, compressed, gpu::Features::empty()).unwrap();
     assert!(depth == z && a.len() == b.len());
+    let direct = pipeline::arrays(
+        spec,
+        compressed,
+        gpu::Features::TEXTURE_COMPRESSION_BC | gpu::Features::TEXTURE_COMPRESSION_ASTC,
+    )
+    .unwrap();
+    let bytes = direct.iter().map(|(_, data)| data.len()).sum::<usize>();
+    assert_eq!(bytes, 14_776_346);
+    assert_eq!(raw.len() - HEADER, 36_918_050);
+    eprintln!(
+        "{family} arrays: {bytes} bytes, decoded: {} bytes",
+        raw.len() - HEADER
+    );
     let mut rough = 0.;
     let mut angle = 0.;
     let mut count = 0.;
@@ -844,7 +857,8 @@ fn crops() {
             image::imageops::replace(&mut sheet, &enlarged, (i * (3 * w + 10)) as i64, top);
         }
     }
-    sheet.save(format!("{ROOT}/crops_round2.png")).unwrap();
+    sheet.save(format!("{ROOT}/crops_round3.png")).unwrap();
+    defects(&sheet);
 }
 
 /// Depth before a plane just behind the tree, between 0.5 and 2.4 m
@@ -1000,3 +1014,95 @@ fn compressed_layout_and_fallback() {
         assert!(pipeline::arrays(spec, &bad, format.required_feature()).is_none());
     }
 }
+// Take the two crops from the same pixels as the review sheet. If the
+// round-two sheet is still present, put that baseline in the middle.
+fn defects(after: &image::RgbImage) {
+    let before = image::open(format!("{ROOT}/crops_round2.png"))
+        .ok()
+        .map(|p| p.into_rgb8());
+    let mut sheet = image::RgbImage::from_pixel(3 * 320 + 16, 2 * 240 + 8, image::Rgb([255; 3]));
+    let mut report = String::new();
+    for (row, (x0, y0, top, x, y)) in [(911, 501, 620, 960, 510), (893, 500, 870, 940, 510)]
+        .into_iter()
+        .enumerate()
+    {
+        for (i, (label, src)) in [
+            ("mesh", Some(after)),
+            ("before", before.as_ref()),
+            ("after", Some(after)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let Some(src) = src else { continue };
+            let get = |u: u32, v: u32| {
+                *src.get_pixel(
+                    if i == 0 { 0 } else { 490 } + 3 * (u - x0),
+                    top + 3 * (v - y0),
+                )
+            };
+            let pixel = |u, v| {
+                let [r, g, b] = get(u, v).0.map(f64::from);
+                0.2126 * r + 0.7152 * g + 0.0722 * b
+            };
+            let crop = image::RgbImage::from_fn(320, 240, |u, v| get(x + u / 4, y + v / 4));
+            image::imageops::replace(&mut sheet, &crop, 328 * i as i64, 248 * row as i64);
+            if row == 0 {
+                for (face, x0, x1, y0, y1) in
+                    [("wall", 976, 987, 541, 553), ("pier", 970, 974, 537, 563)]
+                {
+                    let (mut sum, mut hp, mut n) = (0., 0., 0.);
+                    for v in y0..y1 {
+                        for u in x0..x1 {
+                            let c = pixel(u, v);
+                            sum += c;
+                            if u > x0 && u + 1 < x1 && v > y0 && v + 1 < y1 {
+                                hp += (c - 0.25
+                                    * (pixel(u - 1, v)
+                                        + pixel(u + 1, v)
+                                        + pixel(u, v - 1)
+                                        + pixel(u, v + 1)))
+                                .abs();
+                            }
+                            n += 1.;
+                        }
+                    }
+                    writeln!(
+                        report,
+                        "{label} {face} mean {:.3}, high pass {:.3}",
+                        sum / n,
+                        hp / f64::from((x1 - x0 - 2) * (y1 - y0 - 2))
+                    )
+                    .unwrap();
+                }
+            } else {
+                for (face, xs, ys) in [
+                    ("tower outer", 972..978, 529..536),
+                    ("tower inner", 982..987, 530..540),
+                    ("left edge", 960..966, 539..551),
+                ] {
+                    let mut peak = 0.;
+                    let mut width = 0.;
+                    for v in ys.clone() {
+                        peak += xs.clone().map(|u| pixel(u, v)).fold(0., f64::max);
+                        width += xs.clone().filter(|&u| pixel(u, v) > 155.).count() as f64;
+                    }
+                    writeln!(
+                        report,
+                        "{label} {face} mean peak {:.3}, width {:.3} px",
+                        peak / ys.len() as f64,
+                        width / ys.len() as f64
+                    )
+                    .unwrap();
+                }
+            }
+        }
+    }
+    if before.is_some() {
+        sheet.save(format!("{ROOT}/defects_round3.png")).unwrap();
+    }
+    eprintln!("{report}");
+    std::fs::write(format!("{ROOT}/defects.txt"), report).unwrap();
+}
+
+mod split;

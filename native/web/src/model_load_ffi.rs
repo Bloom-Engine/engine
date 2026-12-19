@@ -132,6 +132,13 @@ pub fn bloom_unload_imposter(id: f64) {
     engine().renderer.unload_imposter(id as u32)
 }
 #[wasm_bindgen]
+pub fn bloom_set_model_imposter(model: f64, id: f64) {
+    engine()
+        .renderer
+        .set_model_imposter(model.to_bits(), id as u32)
+}
+
+#[wasm_bindgen]
 pub fn bloom_set_imposter_lod_bias(bias: f64) {
     engine().renderer.set_imposter_lod_bias(bias as f32)
 }

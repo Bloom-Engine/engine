@@ -570,6 +570,7 @@ impl Renderer {
                 self.cor = Default::default();
             }
         }
+        self.set_model_imposter(handle_bits, 0);
         self.skin_lod.forget_model(handle_bits);
         self.model_joints.remove(&handle_bits);
         if let Some(Some(meshes)) = self.model_gpu_cache.remove(&handle_bits) {

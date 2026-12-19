@@ -215,7 +215,9 @@ fn shader(vsm: bool) -> String {
             "fn d_ggx(",
             "// Evaluate the legacy KHR_materials_pbrSpecularGlossiness",
         ),
+        include_str!("instance_cull/dither.wgsl"),
         include_str!("imposter/surface.wgsl"),
+        include_str!("imposter/instanced.wgsl"),
     ]
     .join("\n");
     if vsm {
@@ -263,6 +265,8 @@ pub(super) struct System {
     layout: gpu::BindGroupLayout,
     camera: gpu::RenderPipeline,
     caster: gpu::RenderPipeline,
+    split_camera: gpu::RenderPipeline,
+    split_caster: gpu::RenderPipeline,
     assets: HashMap<u32, Asset>,
     next: u32,
     time: f64,
@@ -279,6 +283,31 @@ impl System {
             a.history.retain(|_, h| frame.wrapping_sub(h.frame) <= 1);
             a.levels.retain(|_, (f, _)| frame.wrapping_sub(*f) < 180);
         }
+    }
+    pub(super) fn write_split(
+        &self,
+        id: u32,
+        queue: &gpu::Queue,
+        vp: Matrix,
+        prev: Matrix,
+        eye: V,
+        ortho: bool,
+        frame: u32,
+        light: V,
+    ) {
+        self.assets[&id].write(queue, 0, vp, prev, eye, ortho, frame, unit(light));
+    }
+    pub(super) fn split_spec(&self, id: u32) -> Option<(f32, f32, f64)> {
+        let s = self.assets.get(&id)?.spec;
+        Some((
+            6.24_f32.min(0.8 * s.size as f32 / (2. * s.r)),
+            if s.hemi {
+                s.center[1]
+            } else {
+                f32::NEG_INFINITY
+            },
+            self.time,
+        ))
     }
     pub(super) fn active(&self) -> bool {
         self.assets.values().any(|a| !a.instances.is_empty())
@@ -305,6 +334,7 @@ impl Renderer {
         id
     }
     pub fn unload_imposter(&mut self, id: u32) {
+        self.material_system.instance_cull.forget_atlas(id);
         if let Some(s) = self.imposters.as_mut() {
             s.assets.remove(&id);
         }
@@ -492,6 +522,7 @@ impl Renderer {
                 eye,
                 ortho,
                 self.draw_frame,
+                light,
             );
         }
     }

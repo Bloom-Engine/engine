@@ -305,6 +305,13 @@ impl MaterialSystem {
         }
     }
 
+    pub(super) fn split_cascades(&self, material: MaterialHandle) -> Option<usize> {
+        match self.shadows.casters.get(&material) {
+            None => Some(0),
+            Some(c) => (c.cast.share == 1.).then_some(c.cast.cascades),
+        }
+    }
+
     /// This frame's material draws that cast into `cascade` at `stage`.
     fn shadow_draws(
         &self,
@@ -325,7 +332,10 @@ impl MaterialSystem {
                 return None;
             }
             // Both a changing pose and field decay affect every selected cascade.
-            let visible = if command.skin.is_some() || impulse {
+            let visible = if command.skin.is_some()
+                || impulse
+                || self.instance_cull.split(command.draw_slot).is_some()
+            {
                 cascade < caster.cast.cascades && stage == CasterStage::Moving
             } else {
                 caster.cast.drawn_in(cascade, stage)
@@ -501,6 +511,10 @@ impl MaterialSystem {
                 &self.skin_zero,
             );
             pass.set_index_buffer(mesh.index.slice(..), mesh.index.format());
+            if let Some(batch) = self.instance_cull.split(command.draw_slot) {
+                batch.draw_mesh(pass, cascade + 1);
+                continue;
+            }
             let instances = self.draw_instance_tiles(
                 pass,
                 &mesh,

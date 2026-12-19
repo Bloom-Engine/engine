@@ -103,6 +103,14 @@ impl Renderer {
     /// an immediate-mode GPU, but a tile-based one reloads and stores all
     /// four targets and depth for it: 10 ms a frame on an A12Z at 2049x1536.
     pub(super) fn dispatch_opaque_materials<'a>(&'a self, pass: &mut gpu::RenderPass<'a>) {
+        if let Some(sys) = self.imposters.as_ref() {
+            sys.split_draw(
+                pass,
+                &self.material_system.instance_cull,
+                0,
+                Some(&self.lighting_bind_group),
+            );
+        }
         let camera_planes = crate::scene::extract_frustum_planes(&mat4_multiply(
             self.current_proj_matrix_unjittered,
             self.current_view_matrix,

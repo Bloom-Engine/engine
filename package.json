@@ -1285,6 +1285,14 @@
           "returns": "void"
         },
         {
+          "name": "bloom_set_model_imposter",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
           "name": "bloom_set_imposter_lod_bias",
           "params": [
             "f64"

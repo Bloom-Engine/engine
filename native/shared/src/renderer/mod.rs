@@ -12726,6 +12726,9 @@ impl Renderer {
                 label: Some("bloom_encoder"),
             });
         self.frame_resource_stats.created_command_encoder();
+        // Selection writes the state and camera lists consumed by the shadow
+        // and HDR graph nodes. End its compute pass before either node runs.
+        self.record_instance_cull(&mut encoder);
 
         if !self.split.active || self.split.index == 0 {
             self.impulse_field.advance(

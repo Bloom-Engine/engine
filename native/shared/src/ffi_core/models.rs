@@ -30,6 +30,13 @@ macro_rules! __bloom_ffi_models {
         }
 
         #[no_mangle]
+        pub extern "C" fn bloom_set_model_imposter(model: f64, id: f64) {
+            $crate::ffi::guard("bloom_set_model_imposter", move || {
+                engine().renderer.set_model_imposter(model.to_bits(), id as u32);
+            });
+        }
+
+        #[no_mangle]
         pub extern "C" fn bloom_set_imposter_lod_bias(bias: f64) {
             $crate::ffi::guard("bloom_set_imposter_lod_bias", move || {
                 engine().renderer.set_imposter_lod_bias(bias as f32);

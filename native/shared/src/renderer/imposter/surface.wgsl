@@ -1,5 +1,7 @@
 // Local coordinates are relative to the centre, in sphere diameters.
 struct Params {
+    sphere: vec4<f32>,
+    light: vec4<f32>,
     vp: mat4x4<f32>,
     previous: mat4x4<f32>,
     grid: vec4<f32>, // columns, hemisphere, cutoff, orthographic
@@ -28,6 +30,7 @@ struct Quad {
     @location(4) @interpolate(flat) indices: vec4<f32>,
     @location(5) @interpolate(flat) weights: vec4<f32>,
     @location(6) @interpolate(flat) sun: vec4<f32>,
+    @location(7) @interpolate(flat) tint: vec3<f32>,
 };
 fn yaw(v: vec3<f32>, cs: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(dot(v.xz, cs), v.y, dot(v.zx, cs * vec2<f32>(1,-1)));
@@ -52,13 +55,16 @@ fn world(p: vec3<f32>, c: vec4<f32>, cs: vec2<f32>) -> vec3<f32> {
     return c.xyz + yaw(p,cs)*c.w;
 }
 @vertex fn vs(v: Input, @builtin(vertex_index) id: u32) -> Quad {
+    return quad(v,id);
+}
+fn quad(v: Input,id:u32) -> Quad {
     let corners=array<vec2<f32>,6>(vec2<f32>(-1,-1),vec2<f32>(1,-1),vec2<f32>(1,1),
         vec2<f32>(1,1),vec2<f32>(-1,1),vec2<f32>(-1,-1));
     let dir = select(params.eye.xyz-v.centre.xyz, params.eye.xyz, params.grid.w>0.0);
     let b = basis(normalize(yaw(dir, v.rotations.xy*vec2<f32>(1,-1))));
     let plane = b*vec3<f32>(corners[id]*0.5,0);
     let clip = params.vp * vec4<f32>(world(plane,v.centre,v.rotations.xy),1);
-    return Quad(clip,plane,v.centre,v.previous,v.rotations,v.indices,v.weights,v.sun);
+    return Quad(clip,plane,v.centre,v.previous,v.rotations,v.indices,v.weights,v.sun,vec3<f32>(1));
 }
 
 fn address(p: vec3<f32>, b: mat3x3<f32>) -> vec2<f32> {
@@ -83,21 +89,48 @@ fn hit(p: vec3<f32>, ray: vec3<f32>, layer: i32, level: i32) -> Hit {
     let z0 = abs(textureLoad(depths,pixel(uv0,level),layer,level).x);
     let step = select(0.0,(z0-0.5-dot(p,b[2]))/slope,z0>0.0);
     let uv = address(p+step*ray,b);
-    let px = pixel(uv,level);
-    let depth = textureLoad(depths,px,layer,level).x;
+    var px = pixel(uv,level);
+    var detail=level;
+    // A vertical return can be narrower than a coarse texel. Keep a
+    // grazing face only if the ray/plane intersection projects back
+    // inside its actual level-zero texel, including at a depth step.
+    if params.grid.y>0.0 && level>0 && params.grid.w==0.0 {
+        let fine=pixel(uv,0);
+        let size=f32(textureDimensions(depths).x);
+        var best=0.5;
+        for(var i=-2; i<=2; i++) {
+            let at=fine+vec2<i32>(i,0);
+            if at.x<0 || at.x>=i32(size) {continue;}
+            let d=textureLoad(depths,at,layer,0).x;
+            if d<=0.0 { continue; }
+            let m=oct_normal((textureLoad(surface,at,layer,0).ra*255.0-128.0)/127.0);
+            if dot(m,ray)<0.12 || dot(m,ray)>0.6 {continue;}
+            let xy=(vec2<f32>(at)+0.5)/size;
+            let point=b*vec3<f32>(xy.x-0.5,0.5-xy.y,d-0.5);
+            let t=dot(point-p,m)/dot(ray,m);
+            let e=abs(address(p+t*ray,b)-xy)*size;
+            if e.x<best && e.y<0.5 {
+                px=at;
+                detail=0;
+                best=e.x;
+            }
+        }
+    }
+    let depth = textureLoad(depths,px,layer,detail).x;
     let z = abs(depth);
     var c = textureSampleLevel(base,linear_sampler,uv,layer,f32(level));
 
     if z==0.0 || any(abs(uv-0.5)>vec2<f32>(0.5)) { c.a=0.0; }
-    let s = textureLoad(surface,px,layer,level);
+    if detail!=level { c=vec4<f32>(textureLoad(base,px,layer,detail).rgb,c.a); }
+    let s = textureLoad(surface,px,layer,detail);
     let n = oct_normal((s.ra*255.0-128.0)/127.0);
     var t = (z-0.5-dot(p,b[2]))/slope;
-    if params.grid.y>0.0 && dot(n,ray)>0.35 {
-        let size = f32(textureDimensions(depths,level).x);
+    if params.grid.y>0.0 && dot(n,ray)>0.12 {
+        let size = f32(textureDimensions(depths,detail).x);
         let xy = (vec2<f32>(px)+0.5)/size-0.5;
         let centre = b*vec3<f32>(xy.x,-xy.y,z-0.5);
         let corrected = dot(centre-p,n)/dot(ray,n);
-        t += clamp(corrected-t,-1.0/size,1.0/size);
+        t += clamp(corrected-t,-4.0/size,4.0/size);
     }
     return Hit(c,n,s.g,s.b,
         t,select(0.0,1.0,depth<0.0));
@@ -123,13 +156,18 @@ fn survives(a: f32, leaf: f32, level: i32) -> bool {
     return clamp(clip.z/clip.w,0.0,1.0);
 }
 
-fn visibility(p: vec3<f32>, n:vec3<f32>, layer: i32) -> f32 {
+fn blocker(p:vec3<f32>,light:vec3<f32>, layer:i32) -> f32 {
+    let b=capture_basis(layer);
+    let z=abs(textureLoad(depths,pixel(address(p,b),0),layer,0).x);
+    return (z-0.5-dot(p,b[2]))/max(dot(light,b[2]),0.25);
+}
+fn visibility(p: vec3<f32>, n:vec3<f32>, delta_p: vec3<f32>, layer: i32) -> f32 {
     let b=capture_basis(layer);
     let size=f32(textureDimensions(depths).x);
     // Offset the receiver before projection, like the live cascade
     // filter. A depth-only offset leaves a displaced grazing silhouette.
     let receiver=p+select(vec3<f32>(0),n/size,params.grid.y>0.0);
-    let uv=address(receiver,b);
+    let uv=address(select(receiver,p+delta_p,dot(delta_p,delta_p)>0.0),b);
     let ref_z=0.5+dot(receiver,b[2]);
     let coord=uv*size-0.5;
     let nd=dot(n,b[2]);
@@ -145,7 +183,11 @@ fn visibility(p: vec3<f32>, n:vec3<f32>, layer: i32) -> f32 {
             bias=(0.45/size-dot(dp,n))/nd;
         }
         let weight=1.0-abs(delta);
-        lit+=select(0.0,weight.x*weight.y,z<=ref_z+bias+0.00048828125);
+        var limit=ref_z+bias+0.00048828125;
+        if dot(delta_p,delta_p)>0.0 {
+            limit=max(limit,0.5+dot(p+delta_p,b[2])-2.0/size);
+        }
+        lit+=select(0.0,weight.x*weight.y,z<=limit);
     }
     return lit;
 }
@@ -169,22 +211,30 @@ struct Color {
     var hits: array<Hit,3>;
     var coverage=0.0;
     var front=-2.0;
+    var strongest=0.0;
+    var chosen=0.0;
     for(var i=0;i<i32(q.indices.w);i++){
         let h=hit(q.plane,ray,i32(q.indices[i]),level);
         hits[i]=h;
         let a=q.weights[i]*h.base.a;
         coverage+=a;
         if a>0.025 {front=max(front,h.t);}
+        if a>strongest {strongest=a;chosen=h.t;}
     }
-    let tolerance=2.0/f32(textureDimensions(depths,level).x);
+    // A stray view in front of a wall must not overrule the dominant
+    // covered sample. Compare reconstructed points along the same ray.
+    let solid=params.grid.y>0.0;
+    let tolerance=select(2.0,0.65,solid)/f32(textureDimensions(depths,level).x);
     var sum=0.0;
     var color=vec3<f32>(0);
     var normal=vec3<f32>(0);
     var terms=vec4<f32>(0);
     for(var i=0;i<i32(q.indices.w);i++){
         let h=hits[i];
-        if front-h.t>tolerance {continue;}
-        let w=q.weights[i]*h.base.a;
+        let error=abs(select(front,chosen,solid)-h.t)/tolerance;
+        if error>=1.0 {continue;}
+        let agreement=select(1.0,1.0-smoothstep(0.35,1.0,error),solid);
+        let w=q.weights[i]*h.base.a*agreement;
         sum+=w;
         color+=w*h.base.rgb;
         normal+=w*h.n;
@@ -195,7 +245,11 @@ struct Color {
     let p=q.plane+ray*terms.z;
     let pos=world(p,q.centre,q.rotations.xy);
     let g=cross(dpdy(pos),dpdx(pos));
-    if sum<=0.0 || !survives(coverage,terms.w,level) || dissolved(q.weights.w,q.clip.xy){discard;}
+    if sum<=0.0 || !survives(coverage,terms.w,level) {discard;}
+    if q.sun.w<0.0 {
+        if !bloom_keep_imposter(q.clip.xy,u32(q.weights.w)) {discard;}
+        color*=q.tint;
+    } else if dissolved(q.weights.w,q.clip.xy) {discard;}
     let n=normalize(yaw(normal,q.rotations.xy));
     let v=yaw(ray,q.rotations.xy);
     let geo=select(v,normalize(g),dot(g,g)>1e-14);
@@ -206,7 +260,29 @@ struct Color {
         if distance<=lighting.shadow_cascade_splits.z {
             shadow=sample_shadow(pos,geo,q.clip.xy);
         } else {
-            shadow=mix(visibility(p,normalize(normal),i32(q.sun.x)),visibility(p,normalize(normal),i32(q.sun.y)),q.sun.z);
+            let light=yaw(l,inverse);
+            let local_n=normalize(normal);
+            // Grazing hits locate the surface poorly along the ray. Test
+            // the eye-facing edge of its footprint for self-occlusion.
+            let grazing=1.0-smoothstep(0.3,0.6,dot(local_n,ray));
+            let receiver=p+select(0.0,1.5*grazing/f32(textureDimensions(depths,level).x),solid)*ray;
+            let a=i32(q.sun.x);
+            let b=i32(q.sun.y);
+            let zero=vec3<f32>(0);
+            shadow=mix(visibility(receiver,local_n,zero,a),visibility(receiver,local_n,zero,b),q.sun.z);
+            // Near the pole the two captures can have very different
+            // azimuths. Reproject to a common blocker on the sun ray.
+            // A face normal to the sun also supports this correction.
+            // Oblique light on a wall can see unrelated side blockers.
+            let align=smoothstep(0.6,0.9,max(light.y,dot(local_n,light)));
+            if solid && align>0.0 {
+                let t=max(blocker(receiver,light,a),blocker(receiver,light,b));
+                if t>3.0/f32(textureDimensions(depths).x) {
+                    let reprojection=mix(visibility(receiver,local_n,t*light,a),
+                                         visibility(receiver,local_n,t*light,b),q.sun.z);
+                    shadow=mix(shadow,reprojection,align);
+                }
+            }
         }
     }
     let direct=mix(lighting.point_light_count.y,1.0,shadow)*

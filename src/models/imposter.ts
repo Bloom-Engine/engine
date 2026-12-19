@@ -4,6 +4,7 @@ declare function bloom_load_imposter(path: number): number;
 declare function bloom_unload_imposter(id: number): void;
 declare function bloom_draw_imposter(id: number, key: number, x: number, y: number, z: number, yaw: number, scale: number): void;
 declare function bloom_draw_imposter_lod(model: number, id: number, key: number, x: number, y: number, z: number, yaw: number, scale: number): void;
+declare function bloom_set_model_imposter(model: number, id: number): void;
 declare function bloom_set_imposter_lod_bias(bias: number): void;
 
 /** Load an offline .bimp. Zero means the asset could not be loaded. */
@@ -27,4 +28,9 @@ export function drawImposterLod(model: Model, id: number, key: number, position:
 
 export function setImposterLodBias(bias: number): void {
   bloom_set_imposter_lod_bias(bias);
+}
+
+/** Split rigid single-mesh drawMeshWithMaterialInstancedAt draws on the GPU. Zero detaches. */
+export function setModelImposter(model: Model, id: number): void {
+  bloom_set_model_imposter(model.handle, id);
 }

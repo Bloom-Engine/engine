@@ -163,32 +163,31 @@ fn reduce<const N: usize>(p: [Pixel; N], width: usize) -> Pixel {
         if v.base[3] == 0 {
             continue;
         }
-        let mut n = [0.; 3];
         let mut sum = 0;
         for t in p {
             if (t.z - v.z).abs() <= 1.5 / width as f32 {
                 sum += t.base[3] as u32;
-                n = from_fn(|i| n[i] + t.normal[i] * t.base[3] as f32);
             }
         }
         if sum > score || sum == score && v.z > best.z {
             best = v;
-            best.normal = unit(n);
             score = sum
         }
     }
+    // A material belongs to one hit, even at a hard edge within the
+    // winning cluster. Only coverage integrates the entire footprint.
+    let area: usize = p.iter().map(|t| t.base[3] as usize).sum();
+    best.base[3] = ((area + N / 2) / N) as u8;
     best
 }
 fn append(mut frame: Vec<Pixel>, s: Spec, arrays: &mut [Vec<u8>; 3]) {
     let mut w = s.size as usize;
-    let mut base: Vec<_> = frame.iter().flat_map(|p| p.base).collect();
-    dilate_visible_rgb(&mut base, 0, w, w);
-    let (chain, _) = build_cooked_color_mip_chain(s.size, s.size, &base, Some(s.cutoff), true);
-    let mut off = 0;
     loop {
+        let start = arrays[0].len();
+        arrays[0].extend(frame.iter().flat_map(|p| p.base));
+        dilate_visible_rgb(&mut arrays[0], start, w, w);
         let surface_start = arrays[1].len();
-        for (i, p) in frame.iter_mut().enumerate() {
-            p.base[3] = chain[off + 4 * i + 3];
+        for p in &frame {
             // Exact zero at 128 keeps axis-aligned walls flat. Keep the
             // binary foliage flag out of the lossy roughness channel.
             let [x, y] = encode(p.normal, false).map(|v| (128. + v * 127.).round() as u8);
@@ -216,7 +215,6 @@ fn append(mut frame: Vec<Pixel>, s: Spec, arrays: &mut [Vec<u8>; 3]) {
         if w == 1 {
             break;
         }
-        off += 4 * w * w;
         // 96 -> ... -> 6 -> 3 -> 1. Include the same nine samples
         // as the area filter for the last step.
         if w == 3 {
@@ -231,7 +229,6 @@ fn append(mut frame: Vec<Pixel>, s: Spec, arrays: &mut [Vec<u8>; 3]) {
         }
         w /= 2;
     }
-    arrays[0].extend(chain);
 }
 
 /// The source has already been decoded by Bloom's path-aware glTF importer.
@@ -420,5 +417,29 @@ fn depth_clusters_do_not_bridge_air() {
         )
         .z,
         far.z
+    );
+}
+
+#[test]
+fn one_hit_owns_the_whole_material() {
+    let edge = Pixel {
+        z: 0.61,
+        base: [240, 40, 20, 255],
+        normal: [-1., 0., 0.],
+        rough: 0.7,
+        ao: 0.9,
+        ..Default::default()
+    };
+    let wall = Pixel {
+        z: 0.60,
+        base: [40, 20, 80, 255],
+        normal: [0., 0., 1.],
+        ..Default::default()
+    };
+    let hit = reduce([wall, edge, wall, Pixel::default()], 64);
+    assert_eq!(hit.base, [240, 40, 20, 191]);
+    assert_eq!(
+        (hit.z, hit.normal, hit.rough, hit.ao),
+        (edge.z, edge.normal, edge.rough, edge.ao)
     );
 }

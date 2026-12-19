@@ -310,6 +310,13 @@ pub(super) fn record(
                 }
                 if let Some(s) = draw.imposters {
                     s.shadow(&mut shadow_pass, draw.queue, cascade, cascade_vp);
+                    s.split_shadow(
+                        &mut shadow_pass,
+                        &draw.material_system.instance_cull,
+                        draw.queue,
+                        cascade,
+                        cascade_vp,
+                    );
                 }
                 if plan.instanced_moving[cascade] {
                     draw.material_system.draw_shadow_casters(

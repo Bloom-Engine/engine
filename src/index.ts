@@ -225,4 +225,4 @@ export type {
   PhysicsRayHit, CollisionInfo,
 } from './physics/index';
 
-export { loadImposter, unloadImposter, drawImposter, drawImposterLod, setImposterLodBias } from './models/imposter';
+export { loadImposter, unloadImposter, drawImposter, drawImposterLod, setModelImposter, setImposterLodBias } from './models/imposter';

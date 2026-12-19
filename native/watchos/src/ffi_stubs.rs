@@ -1639,3 +1639,5 @@
 }
 #[no_mangle] pub extern "C" fn bloom_set_imposter_lod_bias(_p0: f64) {
 }
+#[no_mangle] pub extern "C" fn bloom_set_model_imposter(_p0: f64, _p1: f64) {
+}

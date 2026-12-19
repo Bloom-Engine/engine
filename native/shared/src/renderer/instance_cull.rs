@@ -12,14 +12,17 @@
 //! copy at vertex slot 1 and draws indirectly, so materials read their instance inputs as before
 //! (no ABI change) and the first instance stays 0 (no INDIRECT_FIRST_INSTANCE).
 //!
-//! Only the main view's draws (`MaterialSystem::dispatch`) are culled. The planar probes, the
+//! Without an attached impostor only the main view's draws (`MaterialSystem::dispatch`) are culled. The planar probes, the
 //! shadow casters and the sorted translucent pass draw the whole buffer, with the origin applied
 //! to the CPU's tile test. The order of the copies changes from frame to frame: opaque and cut-out
 //! materials only (translucent commands never get here).
 
+pub(crate) mod material;
+mod split;
 use super::material_system::{InstanceDrawInfo, MaterialSystem};
 use super::Renderer;
 use crate::gpu;
+pub(super) use split::fade_layout;
 
 /// Bytes of one instance record (`InstanceData3D`).
 const RECORD: u64 = 48;
@@ -105,6 +108,7 @@ struct Gpu {
 
 #[derive(Default)]
 pub(crate) struct InstanceCull {
+    splits: Option<Box<split::Splits>>,
     gpu: Option<Gpu>,
     /// By draw slot: this frame's culled draws.
     placed: Vec<Option<Placed>>,
@@ -143,10 +147,16 @@ impl InstanceCull {
     /// Forget everything of last frame's culling (with the frame's commands).
     pub(crate) fn new_frame(&mut self) {
         self.placed.clear();
+        if let Some(s) = &mut self.splits {
+            s.active.clear();
+        }
     }
 
     /// An instance buffer went away: its source bind group goes with it.
     pub(crate) fn forget(&mut self, handle: u32) {
+        if let Some(s) = &mut self.splits {
+            s.forget(handle);
+        }
         if let Some(slot) = self.sources.get_mut((handle as usize).wrapping_sub(1)) {
             *slot = None;
         }
@@ -322,15 +332,18 @@ impl Renderer {
     /// scene pass, after the frame's draws were submitted.
     pub(super) fn record_instance_cull(&mut self, encoder: &mut gpu::CommandEncoder) {
         let skipped = self.dbg_skip("instance_cull");
-        let ms = &mut self.material_system;
-        ms.instance_cull.new_frame();
-        if ms.instance_cull.off || skipped {
+        self.material_system.instance_cull.new_frame();
+        if self.material_system.instance_cull.off || skipped {
             return;
         }
         let planes = crate::scene::extract_frustum_planes(&super::mat4_multiply(
             self.current_proj_matrix_unjittered,
             self.current_view_matrix,
         ));
+        if self.material_system.instance_cull.splits.is_some() {
+            self.record_splits(encoder, planes);
+        }
+        let ms = &mut self.material_system;
         let mut jobs: Vec<(Job, u32)> = Vec::new();
         let mut args: Vec<u32> = Vec::new();
         let mut placed: Vec<(usize, Placed)> = Vec::new();
@@ -340,7 +353,7 @@ impl Renderer {
                 continue;
             };
             // a skinned figure's instances (#758) reach past the mesh's bounds: drawn whole
-            if cmd.skin.is_some() {
+            if cmd.skin.is_some() || ms.instance_cull.split(cmd.draw_slot).is_some() {
                 continue;
             }
             let Some(count) = wants_cull(ms, info) else {

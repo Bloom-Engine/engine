@@ -100,7 +100,7 @@ impl System {
             label: Some("imposter"),
             source: gpu::ShaderSource::Wgsl(shader(r.shadow_map.virtual_map.requested()).into()),
         });
-        let make = |shadow: bool| {
+        let make = |shadow: bool, split: bool| {
             let groups = [Some(&layout), Some(&r.lighting_layout)];
             let pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("imposter"),
@@ -117,6 +117,12 @@ impl System {
                 targets[1] = None;
                 targets[3] = None;
             }
+            let manual = [gpu::VertexBufferLayout {
+                array_stride: 96,
+                step_mode: gpu::VertexStepMode::Instance,
+                attributes: &attrs,
+            }];
+            let instances = [InstanceData3D::desc(), instance_cull::fade_layout()];
             device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
                 label: Some(if shadow {
                     "imposter shadow"
@@ -126,13 +132,9 @@ impl System {
                 layout: Some(&pl),
                 vertex: gpu::VertexState {
                     module: &module,
-                    entry_point: Some("vs"),
+                    entry_point: Some(if split { "split_vs" } else { "vs" }),
                     compilation_options: Default::default(),
-                    buffers: &[gpu::VertexBufferLayout {
-                        array_stride: 96,
-                        step_mode: gpu::VertexStepMode::Instance,
-                        attributes: &attrs,
-                    }],
+                    buffers: if split { &instances } else { &manual },
                 },
                 fragment: Some(gpu::FragmentState {
                     module: &module,
@@ -158,13 +160,54 @@ impl System {
             })
         };
         Self {
-            camera: make(false),
-            caster: make(true),
+            camera: make(false, false),
+            split_camera: make(false, true),
+            caster: make(true, false),
+            split_caster: make(true, true),
             layout,
             assets: HashMap::new(),
             next: 1,
             time: 0.,
         }
+    }
+    pub(in crate::renderer) fn split_draw<'a>(
+        &'a self,
+        pass: &mut gpu::RenderPass<'a>,
+        cull: &'a instance_cull::InstanceCull,
+        view: usize,
+        lighting: Option<&'a gpu::BindGroup>,
+    ) {
+        let Some(index) = cull.quad() else { return };
+        let mut bound = false;
+        for batch in cull.batches().filter(|b| b.cascades >= view) {
+            let asset = &self.assets[&batch.asset];
+            if !bound {
+                if let Some(group) = lighting {
+                    pass.set_pipeline(&self.split_camera);
+                    pass.set_bind_group(1, group, &[]);
+                } else {
+                    pass.set_pipeline(&self.split_caster);
+                }
+                pass.set_index_buffer(index.slice(..), gpu::IndexFormat::Uint16);
+                bound = true;
+            }
+            pass.set_bind_group(0, &asset.groups[view].1, &[]);
+            batch.draw_quad(pass, view);
+        }
+    }
+    pub(in crate::renderer) fn split_shadow<'a>(
+        &'a self,
+        pass: &mut gpu::RenderPass<'a>,
+        cull: &'a instance_cull::InstanceCull,
+        queue: &gpu::Queue,
+        cascade: usize,
+        vp: Matrix,
+    ) {
+        let light = crate::character_shadows::light_dir_of(&vp);
+        for b in cull.batches().filter(|b| b.cascades > cascade) {
+            self.assets[&b.asset].write(queue, cascade + 1, vp, vp, light, true, 0, light);
+        }
+        self.split_draw(pass, cull, cascade + 1, None);
     }
     pub(in crate::renderer) fn draw<'a>(
         &'a self,
@@ -200,6 +243,7 @@ impl System {
                 crate::character_shadows::light_dir_of(&vp),
                 true,
                 0,
+                crate::character_shadows::light_dir_of(&vp),
             );
             a.draw(pass, cascade + 1);
         }
@@ -247,7 +291,7 @@ impl Asset {
         let groups = from_fn(|_| {
             let buf = device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("imposter view"),
-                size: 160,
+                size: 192,
                 usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -286,6 +330,7 @@ impl Asset {
         eye: V,
         ortho: bool,
         frame_index: u32,
+        light: V,
     ) {
         let mut params = [[0.; 4]; 10];
         params[..4].copy_from_slice(&vp);
@@ -298,7 +343,12 @@ impl Asset {
         ];
         params[9][..3].copy_from_slice(&eye);
         params[9][3] = (frame_index % 64) as f32;
-        queue.write_buffer(&self.groups[i].0, 0, bytemuck::cast_slice(&params));
+        let [x, y, z] = self.spec.center;
+        let mut data = [[0.; 4]; 12];
+        data[0] = [x, y, z, 2. * self.spec.r];
+        data[1][..3].copy_from_slice(&light);
+        data[2..].copy_from_slice(&params);
+        queue.write_buffer(&self.groups[i].0, 0, bytemuck::cast_slice(&data));
     }
     fn draw<'a>(&'a self, pass: &mut gpu::RenderPass<'a>, i: usize) {
         if self.instances.is_empty() {
