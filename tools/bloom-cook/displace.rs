@@ -448,6 +448,11 @@ pub(crate) fn displace_primitive(
     };
     primitive.vertices = mesh.vertices;
     primitive.indices = mesh.indices;
+    // A flat-lit source (no normals) leaves here with shared vertices inside
+    // each source triangle and rebuilt normals, smooth within it and hard
+    // between them. That is no longer flat lighting: the hierarchy simplifies
+    // it as an ordinary mesh and keeps its normals (#847).
+    primitive.flat_lit = false;
     Ok(stats)
 }
 
