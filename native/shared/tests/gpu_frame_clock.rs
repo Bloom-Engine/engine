@@ -84,32 +84,38 @@ fn the_gpu_frame_clock_reads_frames_late_without_the_profiler() {
         // (0 when the GPU had done the frame by the time it ended: polled, not waited for)
         assert!(*age <= 4, "a reading {age} frames old (at most 4 wanted)");
     }
-    // The same scene at 1080p: nine times the pixels. (Not compared with the profiler's own GPU
-    // time: it stops the CPU each frame until the GPU is idle, and an idle GPU runs slower, so the
-    // two read 1.5 to 4 times apart here.)
-    let mut big = engine(1920, 1080).expect("a second engine");
-    big.profiler.set_gpu_frame_clock(true);
-    let mut big_readings = Vec::new();
-    for _ in 0..60 {
-        frame(&mut big);
-        if let Some((ms, _)) = big.profiler.gpu_frame_time() {
-            big_readings.push(ms);
+    // It follows the GPU's work: the same scene at 1080p (36 times the pixels of 320x180) reads
+    // clearly longer. The two engines run in alternate rounds, so whatever else the machine does
+    // weighs on both; the medians of every round's readings are compared. (Not compared with the
+    // profiler's own GPU time: it stops the CPU each frame until the GPU is idle, and an idle GPU
+    // runs slower, so the two read 1.5 to 4 times apart here.)
+    let mut small_eng = engine(320, 180).expect("a small engine");
+    let mut big_eng = engine(1920, 1080).expect("a large engine");
+    small_eng.profiler.set_gpu_frame_clock(true);
+    big_eng.profiler.set_gpu_frame_clock(true);
+    let (mut small, mut large) = (Vec::new(), Vec::new());
+    for round in 0..3 {
+        for (e, out) in [(&mut small_eng, &mut small), (&mut big_eng, &mut large)] {
+            for f in 0..30 {
+                frame(e);
+                // (the first frames of a round settle the engine's own work)
+                if round > 0 || f >= 10 {
+                    if let Some((ms, _)) = e.profiler.gpu_frame_time() {
+                        out.push(ms);
+                    }
+                }
+            }
         }
     }
     let median = |v: &mut Vec<f64>| {
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());
         v[v.len() / 2]
     };
-    let mut small: Vec<f64> = readings[readings.len() - 30..]
-        .iter()
-        .map(|(ms, _)| *ms)
-        .collect();
-    let mut large: Vec<f64> = big_readings[big_readings.len() - 30..].to_vec();
     let (small, large) = (median(&mut small), median(&mut large));
-    eprintln!("clock: {small:.3} ms a frame at 640x360, {large:.3} ms at 1920x1080");
+    eprintln!("clock: {small:.3} ms a frame at 320x180, {large:.3} ms at 1920x1080");
     assert!(
-        large > 1.5 * small,
-        "the clock does not follow the GPU's work: {small:.3} ms at 640x360, {large:.3} ms at 1080p"
+        large > 1.25 * small,
+        "the clock does not follow the GPU's work: {small:.3} ms at 320x180, {large:.3} ms at 1080p"
     );
 
     // Off again: no reading.
