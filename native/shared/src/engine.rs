@@ -28,6 +28,7 @@ fn parse_quality_fixed_timestep(value: Option<&str>) -> Option<f64> {
 pub struct EngineState {
     pub renderer: Renderer,
     pub text: TextRenderer,
+    pub(crate) uis: crate::handles::HandleRegistry<crate::ui::Ui>,
     pub input: InputState,
     pub audio: AudioMixer,
     pub textures: TextureManager,
@@ -125,6 +126,7 @@ impl EngineState {
         Self {
             renderer,
             text: TextRenderer::new(),
+            uis: Default::default(),
             input: InputState::new(),
             audio: AudioMixer::new(),
             textures: TextureManager::new(),
@@ -200,6 +202,9 @@ impl EngineState {
         }
 
         self.input.begin_frame();
+        for (_, ui) in self.uis.iter_mut() {
+            ui.release_buttons(&self.input);
+        }
         self.renderer.begin_frame_at(self.renderer_time());
         // All submissions and split views must see one shader generation.
         self.renderer.poll_material_hot_reload();

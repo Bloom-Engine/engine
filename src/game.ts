@@ -139,5 +139,15 @@ export {
 } from './physics/index';
 export type { BodyHandle as RigidBodyHandle, ConstraintHandle as JointHandle } from './physics/index';
 
+export {
+  UiRole, UiAlign, UiState, UiAction, UiField, UiMetric,
+  uiStyle, uiCreate, uiDestroy, uiBegin, uiEnd, uiDraw,
+  uiPop, uiFocus, uiNeighbours, uiBeginColumn, uiBeginRow, uiBeginOverlay,
+  uiBeginScroll, uiText, uiImage, uiButton, uiToggle, uiSlider,
+  uiProgress, uiSemanticCount, uiSemanticRevision, uiErrors, uiWantsPointer, uiWantsKeyboard,
+  uiButtonConsumed, uiKeyConsumed, uiBack, uiActiveSeat, uiFocused, uiMetric,
+  uiSemantic, uiSemanticLabel,
+} from './ui/index';
+export type { UiStyle } from './ui/index';
 // The temporal path (core/temporal_upscale.ts).
 export { setTemporalUpscale, TemporalUpscale } from './core/temporal_upscale';

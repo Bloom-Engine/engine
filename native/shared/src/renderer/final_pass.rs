@@ -294,12 +294,13 @@ impl Renderer {
     }
 
     /// The frame's 2D draws, into a pass that targets the output.
-    fn draw_overlay_2d(&self, pass: &mut gpu::RenderPass<'_>) {
+    pub(super) fn draw_overlay_2d(&self, pass: &mut gpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline_2d);
         pass.set_vertex_buffer(0, self.persistent_vb_2d.slice(..));
         pass.set_index_buffer(self.persistent_ib_2d.slice(..), gpu::IndexFormat::Uint32);
 
         let index_count = self.indices_2d.len() as u32;
+        let mut current = 0;
         for (index, call) in self.draw_calls_2d.iter().enumerate() {
             let next_start = self
                 .draw_calls_2d
@@ -307,6 +308,20 @@ impl Renderer {
                 .map_or(index_count, |next| next.index_start);
             if next_start == call.index_start {
                 continue;
+            }
+            if call.scissor != current {
+                let (w, h) = (self.physical_width(), self.physical_height());
+                let [x, y, right, bottom] = if call.scissor == 0 {
+                    [0, 0, w, h]
+                } else {
+                    self.scissors_2d[call.scissor - 1]
+                };
+                let (right, bottom) = (right.min(w), bottom.min(h));
+                if x >= right || y >= bottom {
+                    continue;
+                }
+                pass.set_scissor_rect(x, y, right - x, bottom - y);
+                current = call.scissor;
             }
             pass.set_bind_group(0, &self.uniform_bind_groups[call.uniform_idx as usize], &[]);
             if let Some(texture) = self.texture_bind_groups.get(call.texture_idx as usize) {
