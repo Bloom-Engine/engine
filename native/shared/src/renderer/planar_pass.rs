@@ -321,7 +321,12 @@ impl Renderer {
                 position: self.lighting_uniforms.point_lights[i].position,
                 color: self.lighting_uniforms.point_lights[i].color,
             }),
-            shadow_splits: self.lighting_uniforms.shadow_cascade_splits,
+            // (.w, the TSR mip-LOD bias, stays 0 on the material path, as in material_api.rs)
+            shadow_splits: {
+                let mut splits = self.lighting_uniforms.shadow_cascade_splits;
+                splits[3] = 0.0;
+                splits
+            },
             shadow_view: self.lighting_uniforms.shadow_view_matrix,
             shadow_cascades: self.lighting_uniforms.shadow_cascade_vps,
             impulse_rect: self.impulse_field.rect,

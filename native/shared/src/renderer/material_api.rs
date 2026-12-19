@@ -10,6 +10,9 @@ use crate::gpu;
 #[cfg(test)]
 #[path = "array_anisotropy_tests.rs"]
 mod array_anisotropy_tests;
+#[cfg(test)]
+#[path = "mip_bias_tests.rs"]
+mod mip_bias_tests;
 
 impl Renderer {
     /// Read-only capability, limit, residency, and diagnostic report for the
@@ -849,7 +852,13 @@ impl Renderer {
                 position: self.lighting_uniforms.point_lights[index].position,
                 color: self.lighting_uniforms.point_lights[index].color,
             }),
-            shadow_splits: self.lighting_uniforms.shadow_cascade_splits,
+            // (.w, the TSR mip-LOD bias, stays 0 on the material path: given to it, its texture
+            // mips flipped per panel under TAA jitter; shadow_pass.rs keeps it 0 there too)
+            shadow_splits: {
+                let mut splits = self.lighting_uniforms.shadow_cascade_splits;
+                splits[3] = 0.0;
+                splits
+            },
             shadow_view: self.lighting_uniforms.shadow_view_matrix,
             shadow_cascades: self.lighting_uniforms.shadow_cascade_vps,
             impulse_rect: self.impulse_field.rect,
