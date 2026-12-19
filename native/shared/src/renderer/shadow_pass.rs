@@ -1122,6 +1122,7 @@ impl Renderer {
             let instanced_meshes =
                 material_shadow::cached_meshes(&self.model_gpu_cache, &self.gpu_driven);
             let mut instanced_cached = [0usize; crate::shadows::NUM_CASCADES];
+            #[allow(unused_mut)] // filled only with models3d
             let mut virtual_casters = [0usize; crate::shadows::NUM_CASCADES];
             for c in 0..crate::shadows::NUM_CASCADES {
                 let mut h = FNV_OFFSET;
