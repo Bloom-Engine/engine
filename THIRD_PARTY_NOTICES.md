@@ -1,12 +1,20 @@
 # Third-party notices
 
-The engine is under the MIT licence (LICENSE). The data below comes from others and is compiled
-into every build of the engine. **A game that ships the engine must pass this notice on**: show or
-include the section below and the text of the licence it names, for example on the game's credits or
-licences screen or as files beside the game.
+The engine is under the MIT licence (LICENSE). It embeds data from others as described below.
+**A game that ships the engine must pass this notice on.** Include the applicable sections and
+the text of each licence they name, for example on the game's credits or licences screen or as
+files beside the game.
 
 (Libraries the engine is built with carry their own licences in their own packages and under
 `native/third_party`; this file does not list them.)
+
+## Noto Sans Regular 2.015, with symbols from Noto Sans Mono, Noto Sans Symbols 2 and Noto Sans Math
+
+- Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic, https://github.com/notofonts/symbols, https://github.com/notofonts/math)
+- Sources: Noto Sans 2.015 and Noto Sans Mono 2.015 (https://github.com/notofonts/latin-greek-cyrillic/releases), Noto Sans Symbols 2 2.008 (https://github.com/notofonts/symbols/releases), Noto Sans Math 3.000 (https://github.com/notofonts/math/releases).
+- Licence: SIL Open Font License 1.1 (OFL), included in `native/shared/assets/OFL-NotoSans.txt`.
+- Used in: `native/shared/assets/NotoSans-Regular.ttf`, the shared renderer's default font.
+- Modified: yes. Noto Sans Regular (unhinted) with box drawing and block elements (U+2500-259F) from Noto Sans Mono, and arrows, math operators, geometric shapes, card suits and music notes from Noto Sans Math and Noto Sans Symbols 2, merged by `tools/default_font.py` from pinned, hash-checked release files.
 
 ## Sheen table of "Practical Multiple-Scattering Sheen Using Linearly Transformed Cosines"
 

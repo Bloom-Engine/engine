@@ -9,6 +9,8 @@ parameters. One TS function changed its type (`loadModelAsync`, below).
 
 ## 0.5.1
 
+The default font is now Noto Sans (proportional, OFL) instead of Courier New, which could not be redistributed. Text measurements and wrapping change; games that rely on monospace should load their own font. Box drawing, block elements, arrows, common math symbols, geometric shapes, card suits and music notes are kept (box drawing keeps cell-width glyphs). Arabic and Hebrew are no longer in the default font: load a font for them until the per-script fallback chain lands.
+
 `readFile` now reads a file that is not entirely valid UTF-8 with its bad bytes as U+FFFD
 (once logged, naming the file) instead of returning `""`, and drops a leading byte-order mark,
 the same on every platform as on the web. Web asset paths are percent-encoded per segment, so
