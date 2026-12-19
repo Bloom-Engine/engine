@@ -113,6 +113,13 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
     engine
         .renderer
         .set_virtual_geometry_shadows(stress_shadows() == StressShadows::Virtual);
+    // `BLOOM_VIRTUAL_STRESS_SHADOW_ERROR`: the shadow views' error in texels.
+    if let Some(texels) = std::env::var("BLOOM_VIRTUAL_STRESS_SHADOW_ERROR")
+        .ok()
+        .and_then(|value| value.parse::<f32>().ok())
+    {
+        engine.renderer.set_virtual_geometry_shadow_error(texels);
+    }
 
     let queue = engine.renderer.queue.clone();
     let virtual_mesh = engine
@@ -343,8 +350,9 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
                 .unwrap_or(0.0)
         };
         eprintln!(
-            "virtual stress shadows {shadows:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), shadow_pass {:.3} ms, shadow selection {:.3} ms",
+            "virtual stress shadows {shadows:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), cascades {:.3} ms, lamp cube {:.3} ms, shadow selection {:.3} ms",
             optional_mean("shadow_pass"),
+            optional_mean("local_light_shadows"),
             optional_mean("virtual_geometry_shadow_selection"),
         );
         return;
@@ -582,11 +590,35 @@ fn configure(renderer: &mut Renderer) {
     renderer.set_auto_exposure(false);
     renderer.set_manual_exposure(1.0);
     renderer.set_shadows_enabled(stress_shadows() != StressShadows::Off);
+    if stress_shadows() != StressShadows::Off {
+        // One shadowed lamp that moves a little every frame: a moving light
+        // redraws its whole cube each frame, so the cube's cost is measured
+        // every frame rather than once.
+        renderer.set_local_light_shadows(1, 512);
+        renderer.light_config(3, if stress_lamp_still() { 0.0 } else { 1.0 });
+    }
+}
+
+/// The shadow measurement's lamp: over the middle of the field, its reach
+/// on the ground the camera looks at.
+const STRESS_LAMP: [f32; 3] = [CAMERA_CENTER[0], 12.0, CAMERA_CENTER[2]];
+const STRESS_LAMP_RANGE: f32 = 40.0;
+static STRESS_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `BLOOM_VIRTUAL_STRESS_LAMP=still`: the lamp holds still, so its cube is
+/// drawn once and then kept (the cost after that is the cache's).
+fn stress_lamp_still() -> bool {
+    std::env::var("BLOOM_VIRTUAL_STRESS_LAMP").is_ok_and(|value| value == "still")
+}
+
+/// `BLOOM_VIRTUAL_STRESS_LAMP=0` leaves the lamp out: the sun's cascades alone.
+fn stress_lamp() -> bool {
+    std::env::var("BLOOM_VIRTUAL_STRESS_LAMP").map_or(true, |value| value != "0")
 }
 
 /// `BLOOM_VIRTUAL_STRESS_SHADOWS`: unset or `off`, the gate as qualified
-/// (no sun shadows); `virtual`, sun shadows with the virtual instances
-/// casting; `empty`, sun shadows with nothing casting. The last two are a
+/// (no shadows); `virtual`, sun shadows and one moving shadowed lamp with the
+/// virtual instances casting; `empty`, the same with nothing casting. The last two are a
 /// pair for measuring what virtual-geometry shadows cost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StressShadows {
@@ -657,6 +689,24 @@ fn render_frame(
     engine
         .renderer
         .set_directional_light(0.4, 0.8, -0.2, 255.0, 244.0, 220.0, 1.5);
+    if stress_shadows() != StressShadows::Off && stress_lamp() {
+        let frame = STRESS_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let wobble = if stress_lamp_still() {
+            0.0
+        } else {
+            (frame % 2) as f32 * 0.05
+        };
+        engine.renderer.add_point_light_with_shadow(
+            STRESS_LAMP[0] + wobble,
+            STRESS_LAMP[1],
+            STRESS_LAMP[2],
+            STRESS_LAMP_RANGE,
+            1.0,
+            0.9,
+            0.7,
+            200.0,
+        );
+    }
     engine
         .renderer
         .submit_virtual_geometry_current_view(instances, stress_target_error_pixels())

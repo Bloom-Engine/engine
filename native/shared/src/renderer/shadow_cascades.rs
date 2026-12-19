@@ -39,6 +39,7 @@ pub(super) fn record(
         };
         let dyn_now = entries.iter().any(|&ei| draw.nodes[ei].dynamic)
             || plan.instanced_moving[cascade]
+            || plan.virtual_moving[cascade]
             || draw.imposters.is_some();
         if !static_stale && !dyn_now && !sm.had_dynamic[cascade] {
             // Live texture already holds exactly this content.
@@ -73,6 +74,7 @@ pub(super) fn record(
             let keep_clear =
                 nothing_static && sm.static_cache_clear[cascade] && !sm.always_fresh && !is_far;
             if !keep_clear {
+                sm.static_redraws += 1;
                 let (static_buffer, static_bind_group, static_base) =
                     match (is_far, sm.far_state.uniforms.as_ref()) {
                         (true, Some(far_uniforms)) => (&far_uniforms.0, &far_uniforms.1, 0usize),
@@ -127,6 +129,7 @@ pub(super) fn record(
                         } else {
                             crate::shadows::cascade_map_size()
                         },
+                        false,
                     );
                 {
                     let shadow_ts = profiler.pass_timestamp_writes("shadow_pass");
@@ -287,6 +290,21 @@ pub(super) fn record(
                     &uniform_data[..dyn_entries.len() * stride],
                 );
             }
+            // Virtual instances that move this frame, over the restored
+            // static depth like the other movers (their selection goes
+            // ahead of the pass).
+            let virtual_moving_drawn = plan.virtual_moving[cascade]
+                && virtual_casters::record(
+                    &mut virtual_casters,
+                    draw.queue,
+                    encoder,
+                    profiler,
+                    virtual_casters::FIRST_MOVING_CASCADE_SLOT + cascade as u32,
+                    cascade_vp,
+                    [0.0; 3],
+                    crate::shadows::cascade_map_size(),
+                    true,
+                );
             {
                 let shadow_ts = profiler.pass_timestamp_writes("shadow_pass");
                 let mut shadow_pass = encoder.begin_render(&gpu::RenderTargets {
@@ -347,6 +365,13 @@ pub(super) fn record(
                         draw.queue,
                         cascade,
                         cascade_vp,
+                    );
+                }
+                if virtual_moving_drawn {
+                    virtual_casters::draw(
+                        &virtual_casters,
+                        &mut shadow_pass,
+                        virtual_casters::FIRST_MOVING_CASCADE_SLOT + cascade as u32,
                     );
                 }
                 if plan.instanced_moving[cascade] {

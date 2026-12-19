@@ -209,8 +209,11 @@ pub(super) struct Plan<'a> {
     pub far_due: bool,
     pub vsm_level_vps: [[[f32; 4]; 4]; crate::virtual_shadows::VSM_CLIP_LEVELS as usize],
     pub prepared_local_lights: &'a [crate::virtual_shadows::PreparedLocalShadowLight],
-    /// Virtual-geometry instances that reach each cascade (0 without any).
+    /// Virtual-geometry instances holding still that reach each cascade (0
+    /// without any).
     pub virtual_casters: [usize; crate::shadows::NUM_CASCADES],
+    /// A virtual-geometry instance that moves this frame reaches the cascade.
+    pub virtual_moving: [bool; crate::shadows::NUM_CASCADES],
 }
 
 impl Renderer {
@@ -1127,6 +1130,8 @@ impl Renderer {
             let mut instanced_cached = [0usize; crate::shadows::NUM_CASCADES];
             #[allow(unused_mut)] // filled only with models3d
             let mut virtual_casters = [0usize; crate::shadows::NUM_CASCADES];
+            #[allow(unused_mut)]
+            let mut virtual_moving = [false; crate::shadows::NUM_CASCADES];
             for c in 0..crate::shadows::NUM_CASCADES {
                 let mut h = FNV_OFFSET;
                 for &ei in cascade_indices[c].iter() {
@@ -1143,6 +1148,9 @@ impl Renderer {
                         let (signature, count) = state.shadow_signature(&cascade_planes[c]);
                         h = fnv1a_bytes(h, &signature.to_le_bytes());
                         virtual_casters[c] = count;
+                        // Movers stay out of the far map, as other movers do.
+                        virtual_moving[c] = !(far_on && c == far_cascade)
+                            && state.shadow_moving(&cascade_planes[c]);
                     }
                 }
                 // Instanced materials that cast (material_shadow.rs).
@@ -1287,6 +1295,7 @@ impl Renderer {
                 vsm_level_vps,
                 prepared_local_lights: &prepared_local_lights,
                 virtual_casters,
+                virtual_moving,
             };
             #[cfg(feature = "models3d")]
             let virtual_geometry = self
