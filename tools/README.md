@@ -9,6 +9,8 @@ The companion binaries below close the loop between the Bloom realtime
 renderer and reference ground truth. The quality harness reuses them; direct
 invocation remains useful for investigation and reference generation.
 
+[`python3 tools/default_font.py <download-dir>`](default_font.py) rebuilds the built-in font from four pinned Noto fonts using fontTools.
+
 ## `bloom-cook` — offline asset cooking
 
 The cooker produces BC7 native color/data textures, capability-neutral RGBA8

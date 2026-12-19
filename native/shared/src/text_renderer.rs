@@ -4,7 +4,7 @@ use fontdue::{Font, FontSettings};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-static DEFAULT_FONT_DATA: &[u8] = include_bytes!("../assets/default_font.ttf");
+pub(crate) static DEFAULT_FONT_DATA: &[u8] = include_bytes!("../assets/NotoSans-Regular.ttf");
 
 struct GlyphInfo {
     atlas_x: u32,
@@ -1041,6 +1041,29 @@ fn default_outlines_only(mut data: Vec<u8>) -> Vec<u8> {
 #[cfg(test)]
 mod cmap_tests {
     use super::*;
+
+    #[test]
+    fn default_font_latin_and_symbol_coverage_and_advances() {
+        let mut text = TextRenderer::new();
+        let font = &text.fonts[0];
+        for ch in (' '..='~')
+            .chain('\u{a0}'..='\u{24f}') // includes İ and ı
+            .chain('\u{1e00}'..='\u{1eff}') // includes ệ
+            .chain("←↑→↓■▲●∞≤≠♠♥♪".chars())
+        {
+            assert_ne!(font.lookup_glyph_index(ch), 0, "U+{:04X}", ch as u32);
+        }
+
+        // Box Drawing and Block Elements share one cell width.
+        let cell = font.metrics('─', 20.0).advance_width;
+        assert!(cell > 0.0);
+        for ch in '\u{2500}'..='\u{259f}' {
+            assert_ne!(font.lookup_glyph_index(ch), 0, "U+{:04X}", ch as u32);
+            let advance = font.metrics(ch, 20.0).advance_width;
+            assert_eq!(advance, cell, "U+{:04X}", ch as u32);
+        }
+        assert!(text.measure_text("iii", 20) < text.measure_text("WWW", 20));
+    }
 
     #[test]
     fn ui_white_tile_survives_growth_and_reset() {
