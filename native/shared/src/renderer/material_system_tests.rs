@@ -67,6 +67,10 @@ mod tests {
         let mut required_limits = gpu::Limits::downlevel_defaults();
         required_limits.max_bind_groups = 5;
         required_limits.max_uniform_buffer_binding_size = 64 << 10;
+        // The scene and impulse render tests need more than the downlevel
+        // 16 textures when local shadows are present. Limit tests inject 16.
+        required_limits.max_sampled_textures_per_shader_stage =
+            adapter.limits().max_sampled_textures_per_shader_stage;
         let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some("material-test-device"),
             required_features: gpu::Features::empty(),

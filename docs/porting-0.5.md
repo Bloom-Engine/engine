@@ -23,8 +23,10 @@ follows elapsed time, so a trail lasts the same time at different frame rates.
 
 Use `compileMaterialInstanced(source, true)` or `compileMaterial(source, true)` to
 enable `impulse_at`, `impulse_push` and `impulse_prev_at`. These opaque or cutout
-materials keep the five PBR maps and omit scene inputs, planar sampling and terrain
-arrays. Existing `splatImpulse` calls work with either layout.
+materials keep the five PBR maps and omit scene inputs and planar reflections.
+Existing `splatImpulse` calls work with either layout.
+
+The material ABI now exposes group 2 bindings 14–17 (terrain arrays and sampler) to both vertex and fragment shaders and adds them to [`readsImpulse`](impulse-field.md#choosing-the-bindings).
 
 `setImpulseField(extentMetres, texels, followCamera)` defaults to `(128, 256, false)`.
 Use a power of two from 128 to 1024. Changing extent or resolution clears the field.
