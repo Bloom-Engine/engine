@@ -190,8 +190,8 @@ fn take_buffers<'a>(
                     let mut decoded = Vec::new();
                     let _ = base64_decode(encoded, &mut decoded);
                     decoded
-                } else if let Some(bytes) =
-                    base_dir.and_then(|dir| std::fs::read(dir.join(uri)).ok())
+                } else if let Some(bytes) = base_dir
+                    .and_then(|dir| std::fs::read(crate::text_file::gltf_uri_path(dir, uri)).ok())
                 {
                     bytes
                 } else {
@@ -353,7 +353,7 @@ fn import_gltf_with_textures(
                         });
                         (decoded, uri.to_string())
                     } else if let Some(dir) = base_dir {
-                        let primary = dir.join(uri);
+                        let primary = crate::text_file::gltf_uri_path(dir, uri);
                         if let Ok(b) = std::fs::read(&primary) {
                             (Some(b), uri.to_string())
                         } else {
@@ -967,7 +967,7 @@ fn load_gltf_staged_impl(
                     if uri.starts_with("data:") {
                         return None;
                     }
-                    let path = base_dir?.join(uri);
+                    let path = crate::text_file::gltf_uri_path(base_dir?, uri);
                     let length = std::fs::metadata(&path).ok()?.len();
                     Some(crate::staging::StagedImageSource {
                         path,
@@ -1026,7 +1026,7 @@ fn load_gltf_staged_impl(
                     });
                     (decoded, uri.to_string())
                 } else if let Some(dir) = base_dir {
-                    match std::fs::read(dir.join(uri)) {
+                    match std::fs::read(crate::text_file::gltf_uri_path(dir, uri)) {
                         Ok(bytes) => (Some(bytes), uri.to_string()),
                         Err(_) => {
                             let swapped = swap_extension(uri, "dds");
