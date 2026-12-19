@@ -44,6 +44,9 @@ const MAX_GAMEPAD_AXES: usize = 8;
 const MAX_GAMEPAD_BUTTONS: usize = 16;
 const MAX_TOUCH_POINTS: usize = 10;
 
+#[cfg(any(target_vendor = "apple", test))]
+pub mod apple_touches;
+
 /// Pads after the first (local multiplayer). Pad 0 stays the legacy single-pad
 /// state on `InputState` itself, so every id-less call means exactly what it did.
 pub const MAX_EXTRA_GAMEPADS: usize = 3;
