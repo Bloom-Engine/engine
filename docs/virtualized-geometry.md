@@ -118,9 +118,9 @@ orthographic one, the face's perspective one from the light), the emitter
 writes its indirect draws, and the view's static depth pass draws them with
 one indirect call (`virtual_geometry/shadow_raster.rs`, the ordinary shadow
 pipelines' depth state: no culling, the same bias). All of it stays on the
-GPU. A frame has 16 shadow-view slots: the three cascades, then up to 13
-face builds; a face that finds none left waits for the next frame, as it
-does for the face budget.
+GPU. A frame has 32 shadow-view slots: three for the cascades' static
+casters, three for their movers, then up to 26 cube-face views; a face that
+finds none left waits for the next frame, as it does for the face budget.
 
 - **Error in shadow texels.** A shadow view measures projected error in
   texels of its map (`VirtualGeometryView::for_shadow_map`): a cascade that
@@ -147,6 +147,15 @@ does for the face budget.
   (`local_light_shadows.rs`): virtual instances newly reaching a face are
   added to its drawing; a change to those it holds rebuilds it, at most once
   in its rebuild interval.
+- **Moving instances.** An instance whose transform changed since last frame
+  (`GpuVirtualInstance::with_shadow_moving`, set by the shadow pass from the
+  instance's previous transform) is a mover: it stays out of the cascades'
+  and cube faces' static caches and their signatures, and is drawn every
+  frame over the restored cache in the dynamic pass and the live cube layer,
+  by a second shadow view that selects movers only. So a moving instance
+  redraws no static cache; it joins the cache (one redraw) the first frame it
+  holds still. Shadow-view slots: three static cascade views, three moving
+  cascade views, then cube faces (32 in all).
 - A scene node with `setCastShadow(false)` leaves its instance out of the
   shadow views (`GpuVirtualInstance::with_shadow_casting`).
 - Instances without a node (`drawModelVirtual`) widen the cascades' depth

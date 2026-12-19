@@ -64,7 +64,16 @@ fn run_shadow_traversal(
         label: Some("virtual_geometry_shadow_test_encoder"),
     });
     selector
-        .record_shadow_view(queue, &mut encoder, pool, instances, view, 2, None)
+        .record_shadow_view(
+            queue,
+            &mut encoder,
+            pool,
+            instances,
+            view,
+            2,
+            VirtualShadowCasters::All,
+            None,
+        )
         .unwrap();
     queue.submit(std::iter::once(encoder.finish()));
     read_selection(device, queue, selector)
@@ -226,6 +235,7 @@ fn shadow_and_camera_views_select_in_command_order_within_one_encoder() {
                 &instances,
                 sun_view(resolution),
                 slot,
+                VirtualShadowCasters::All,
                 None,
             )
             .unwrap();
@@ -269,6 +279,7 @@ fn shadow_and_camera_views_select_in_command_order_within_one_encoder() {
             &instances,
             sun_view(128),
             3,
+            VirtualShadowCasters::All,
             None,
         )
         .unwrap();
@@ -287,8 +298,57 @@ fn shadow_and_camera_views_select_in_command_order_within_one_encoder() {
             &instances,
             sun_view(128),
             VIRTUAL_SHADOW_VIEW_SLOTS,
+            VirtualShadowCasters::All,
             None,
         ),
         Err(VirtualGeometryTraversalError::ShadowViewSlotOutOfRange { .. })
     ));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn shadow_views_split_moving_instances_from_those_that_hold_still() {
+    let Some((device, queue)) = try_traversal_device() else {
+        eprintln!("no eight-storage-buffer GPU adapter — skipping shadow selection");
+        return;
+    };
+    let mut pool = GpuVirtualGeometryPool::new(&device, gpu_config(5)).unwrap();
+    let mesh = pool
+        .register_mesh(&queue, hierarchy_asset(hierarchy_archive()))
+        .unwrap();
+    make_hierarchy_fully_resident(&mut pool, &queue, mesh);
+    let selector = GpuVirtualHierarchySelector::new(&device, &pool, traversal_config()).unwrap();
+    let still = GpuVirtualInstance::identity(mesh, 1);
+    let moving = GpuVirtualInstance::identity(mesh, 2).with_shadow_moving(true);
+    assert!(moving.shadow_moving() && !still.shadow_moving());
+    assert!(!moving.with_shadow_moving(false).shadow_moving());
+    let instances = [still, moving];
+    let select = |casters| {
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+            label: Some("virtual_geometry_shadow_split_encoder"),
+        });
+        selector
+            .record_shadow_view(
+                &queue,
+                &mut encoder,
+                &pool,
+                &instances,
+                sun_view(128),
+                0,
+                casters,
+                None,
+            )
+            .unwrap();
+        queue.submit(std::iter::once(encoder.finish()));
+        let (selected, _) = read_selection(&device, &queue, &selector);
+        let mut owners = selected
+            .iter()
+            .map(|record| record.instance_index)
+            .collect::<Vec<_>>();
+        owners.sort_unstable();
+        owners
+    };
+    assert_eq!(select(VirtualShadowCasters::All), [0, 0, 1, 1]);
+    assert_eq!(select(VirtualShadowCasters::Static), [0, 0]);
+    assert_eq!(select(VirtualShadowCasters::Moving), [1, 1]);
 }

@@ -563,3 +563,119 @@ fn a_virtual_caster_shadows_a_point_light_like_the_same_mesh_drawn_ordinarily() 
         "with virtual shadows off the stand-in should cast its larger shadow"
     );
 }
+
+/// How [`slide`] moves the square.
+#[derive(Clone, Copy, PartialEq)]
+enum Slide {
+    Ordinary,
+    Virtual,
+    /// The ordinary square standing still where the others end: the
+    /// reference for their last frame.
+    OrdinaryAtEnd,
+}
+
+/// The square sliding along +x, 2 cm a frame, under the sun and the lamp at
+/// once; the last frame's picture and how many static shadow caches (sun
+/// cascades, cube faces) were redrawn over the last 20 frames.
+fn slide(scene: &mut Scene, how: Slide) -> (Vec<u8>, [u64; 2]) {
+    const FRAMES: u32 = 60;
+    let virtual_mover = how == Slide::Virtual;
+    let at = |frame: u32| {
+        let frame = if how == Slide::OrdinaryAtEnd {
+            FRAMES - 1
+        } else {
+            frame
+        };
+        let mut model = caster_model();
+        model[3][0] += frame as f32 * 0.02;
+        model
+    };
+    let mut before = [0; 2];
+    let mut picture = None;
+    for frame in 0..FRAMES {
+        if frame + 20 == FRAMES {
+            before = scene.engine.renderer.shadow_cache_redraws();
+        }
+        let engine = &mut scene.engine;
+        engine.scene.set_visible(scene.ordinary, !virtual_mover);
+        if !virtual_mover {
+            engine.scene.set_transform(scene.ordinary, at(frame));
+        }
+        engine.begin_frame();
+        let r = &mut engine.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 1.0);
+        r.begin_mode_3d(-3.0, 3.0, 0.001, -3.0, 0.0, 0.0, 0.0, 0.0, -1.0, 70.0, 0.0);
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.05);
+        r.set_directional_light(SUN[0], SUN[1], SUN[2], 255.0, 255.0, 255.0, 0.6);
+        r.add_point_light_with_shadow(LAMP[0], LAMP[1], LAMP[2], 20.0, 1.0, 1.0, 1.0, 120.0);
+        let instances = if virtual_mover {
+            vec![GpuVirtualInstance::with_render_state(
+                scene.instance.mesh_id(),
+                1,
+                at(frame),
+                at(frame.saturating_sub(1)),
+                [1.0; 4],
+            )
+            .expect("a valid placement")]
+        } else {
+            Vec::new()
+        };
+        r.submit_virtual_geometry_current_view(&instances, 1.0)
+            .expect("the virtual submission is bounded");
+        r.screenshot_requested = frame + 1 == FRAMES;
+        engine.end_frame();
+        if frame + 1 == FRAMES {
+            picture = Some(take_rgba(&mut engine.renderer));
+        }
+    }
+    let after = scene.engine.renderer.shadow_cache_redraws();
+    (
+        picture.expect("a picture"),
+        [after[0] - before[0], after[1] - before[1]],
+    )
+}
+
+#[test]
+fn a_moving_virtual_caster_draws_over_the_shadow_caches_without_redrawing_them() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    let (ordinary_picture, ordinary_redraws) = slide(&mut scene, Slide::Ordinary);
+    let (virtual_picture, virtual_redraws) = slide(&mut scene, Slide::Virtual);
+    let (reference, _) = slide(&mut scene, Slide::OrdinaryAtEnd);
+    // The ordinary mover lags: a rigid mover is redrawn into a light's cube
+    // every other frame. Its difference is printed, not judged.
+    let (lag_mean, lag_share) = difference(&reference, &ordinary_picture, 24);
+    if let Some(directory) = std::env::var_os("BLOOM_VG_SHADOW_PICTURES") {
+        for (name, pixels) in [
+            ("slide-ordinary", &ordinary_picture),
+            ("slide-virtual", &virtual_picture),
+            ("slide-reference", &reference),
+        ] {
+            let path = std::path::Path::new(&directory).join(format!("{name}.ppm"));
+            let mut ppm = format!("P6\n{SIZE} {SIZE}\n255\n").into_bytes();
+            for pixel in pixels.chunks_exact(4) {
+                ppm.extend_from_slice(&pixel[..3]);
+            }
+            std::fs::write(path, ppm).expect("write picture");
+        }
+    }
+    let (mean, share) = difference(&reference, &virtual_picture, 24);
+    eprintln!(
+        "moving caster: static caches redrawn over 20 frames, ordinary {ordinary_redraws:?}, \
+         virtual {virtual_redraws:?}; last frame against the square standing there: virtual \
+         mean {mean:.4}, {:.3} % of pixels over 24; ordinary mover mean {lag_mean:.4}, {:.3} %",
+        share * 100.0,
+        lag_share * 100.0
+    );
+    assert_eq!(
+        virtual_redraws,
+        [0, 0],
+        "a moving virtual instance redrew static shadow caches (cascades, cube faces)"
+    );
+    assert!(
+        mean < 0.5 && share < 0.005,
+        "the moving virtual caster's shadows differ from the square standing where it is: mean {mean:.4}, {:.3} %",
+        share * 100.0
+    );
+}

@@ -512,6 +512,9 @@ struct FacePlan {
     virtual_signature: Option<u64>,
     /// Virtual instances reach a face whose cache holds none.
     virtual_new: bool,
+    /// A virtual instance that moves this frame reaches the face: drawn over
+    /// the cache into the live layer, like the other movers.
+    virtual_moving: bool,
 }
 
 impl FacePlan {
@@ -755,6 +758,8 @@ pub(crate) struct LocalLightShadows {
     logged: FrameStats,
     /// `BLOOM_SHADOW_FACELOG`: see [`face_log`].
     face_log: Option<face_log::FaceLog>,
+    /// Static faces built since start (`Renderer::shadow_cache_redraws`).
+    faces_built: u64,
 }
 
 impl LocalLightShadows {
@@ -816,6 +821,7 @@ impl LocalLightShadows {
                 .is_ok_and(|value| value == "2"),
             logged: FrameStats::default(),
             face_log: face_log::FaceLog::from_env(),
+            faces_built: 0,
         }
     }
 
@@ -1092,6 +1098,16 @@ impl LocalLightShadows {
                 })
             })
         });
+        let virtual_moving: [[bool; FACES]; MAX_LIGHTS] = std::array::from_fn(|index| {
+            let slot = self.slots[index]
+                .as_ref()
+                .filter(|slot| slot.last_selected_frame == frame);
+            std::array::from_fn(|face| {
+                slot.is_some_and(|slot| {
+                    virtual_casters::moving(virtual_geometry, &slot.face_planes[face])
+                })
+            })
+        });
         let draw_cursor = std::cell::Cell::new(0usize);
         // Shadow-view slots for the faces that draw virtual clusters.
         let mut virtual_slot = virtual_casters::FIRST_LOCAL_SLOT;
@@ -1102,7 +1118,8 @@ impl LocalLightShadows {
         let mut uniform_data: Vec<u8> = Vec::new();
 
         // Draw `entries`, and with `eye` the virtual clusters the face's
-        // view selects from there, into one face. False (nothing recorded)
+        // view selects from there (the moving ones, or those holding still),
+        // into one face. False (nothing recorded)
         // when the frame's uniform or shadow-view slots are used up.
         let mut draw = |encoder: &mut gpu::CommandEncoder,
                         profiler: &mut crate::profiler::Profiler,
@@ -1110,7 +1127,7 @@ impl LocalLightShadows {
                         clear: bool,
                         face_vp: [[f32; 4]; 4],
                         entries: &[usize],
-                        eye: Option<[f32; 3]>,
+                        eye: Option<([f32; 3], bool)>,
                         stats: &mut FrameStats|
          -> bool {
             if draw_cursor.get() + entries.len() > DRAW_SLOTS
@@ -1119,7 +1136,7 @@ impl LocalLightShadows {
                 return false;
             }
             // The selection is a compute pass: ahead of the face's pass.
-            let virtual_drawn = eye.is_some_and(|eye| {
+            let virtual_drawn = eye.is_some_and(|(eye, moving)| {
                 let recorded = virtual_casters::record(
                     virtual_geometry,
                     inputs.queue,
@@ -1129,6 +1146,7 @@ impl LocalLightShadows {
                     face_vp,
                     eye,
                     gpu.maps.resolution,
+                    moving,
                 );
                 virtual_slot += 1;
                 recorded
@@ -1283,6 +1301,7 @@ impl LocalLightShadows {
                 // are added to its drawing, a change to ones it holds (moved,
                 // gone, refined by newly resident pages) rebuilds it.
                 plan.virtual_signature = virtual_signatures[slot_index][face];
+                plan.virtual_moving = virtual_moving[slot_index][face];
                 let virtual_changed = plan.virtual_signature != slot.virtual_drawn[face];
                 plan.virtual_new = virtual_changed && slot.virtual_drawn[face].is_none();
                 let virtual_gone = virtual_changed && slot.virtual_drawn[face].is_some();
@@ -1327,8 +1346,10 @@ impl LocalLightShadows {
                     plan.gone_in_view,
                     true,
                 ) != StaticWork::Nothing;
-                let wants_live =
-                    slot.in_view && (slot.live_stale[face] || !plan.dynamic_entries.is_empty());
+                let wants_live = slot.in_view
+                    && (slot.live_stale[face]
+                        || !plan.dynamic_entries.is_empty()
+                        || plan.virtual_moving);
                 if wants_static || wants_live {
                     plan.waiting_since = *slot.waiting_since[face].get_or_insert(frame);
                     used += 1;
@@ -1377,7 +1398,7 @@ impl LocalLightShadows {
                             true,
                             slot.face_vps[face],
                             &plan.static_entries,
-                            plan.virtual_signature.map(|_| slot.position),
+                            plan.virtual_signature.map(|_| (slot.position, false)),
                             &mut self.stats,
                         ) =>
                 {
@@ -1393,6 +1414,7 @@ impl LocalLightShadows {
                         slot.drawn[face].insert(entry.sig, (entry.wmin, entry.wmax));
                     }
                     self.stats.static_faces += 1;
+                    self.faces_built += 1;
                     refreshed = true;
                     if let Some(log) = log.as_mut() {
                         log.line(format_args!(
@@ -1410,7 +1432,7 @@ impl LocalLightShadows {
                             false,
                             slot.face_vps[face],
                             &plan.new_entries,
-                            plan.virtual_new.then_some(slot.position),
+                            plan.virtual_new.then_some((slot.position, false)),
                             &mut self.stats,
                         ) =>
                 {
@@ -1445,7 +1467,11 @@ impl LocalLightShadows {
                 // Nothing this light reaches is on screen: keep its
                 // cache warm (above) and leave the movers for its return.
                 slot.live_stale[face] = true;
-            } else if refreshed || slot.live_stale[face] || !dynamic_entries.is_empty() {
+            } else if refreshed
+                || slot.live_stale[face]
+                || !dynamic_entries.is_empty()
+                || plan.virtual_moving
+            {
                 // Rigid movers alone (a spinning pickup) are redrawn every
                 // other frame; a face with a skinned character in it, every
                 // frame. Faces alternate so the work is spread evenly.
@@ -1489,14 +1515,14 @@ impl LocalLightShadows {
                             depth_or_array_layers: 1,
                         },
                     );
-                    slot.live_stale[face] = !dynamic_entries.is_empty();
+                    slot.live_stale[face] = !dynamic_entries.is_empty() || plan.virtual_moving;
                     if let Some(log) = log.as_mut() {
                         log.line(format_args!(
                             "frame {frame} light {slot_index} face {face}: live layer copied from the cache, {} moving on top (cache redrawn {refreshed})",
                             dynamic_entries.len()
                         ));
                     }
-                    if !dynamic_entries.is_empty() {
+                    if !dynamic_entries.is_empty() || plan.virtual_moving {
                         draw(
                             encoder,
                             profiler,
@@ -1504,7 +1530,7 @@ impl LocalLightShadows {
                             false,
                             slot.face_vps[face],
                             dynamic_entries,
-                            None,
+                            plan.virtual_moving.then_some((slot.position, true)),
                             &mut self.stats,
                         );
                         self.stats.dynamic_faces += 1;
@@ -1657,6 +1683,16 @@ impl Renderer {
             });
         }
         proxies
+    }
+
+    /// Shadow caches redrawn since start: the sun's static cascade depths,
+    /// and the local lights' static cube faces built. A caster that moves
+    /// draws over these caches and should not add to either (tests, logs).
+    pub fn shadow_cache_redraws(&self) -> [u64; 2] {
+        [
+            self.shadow_map.static_redraws,
+            self.shadow_map.local_lights.faces_built,
+        ]
     }
 
     /// Triangles drawn into the lights' shadow cubes last frame (tests, logs).
