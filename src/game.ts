@@ -138,3 +138,6 @@ export {
   destroyConstraint as destroyJoint,
 } from './physics/index';
 export type { BodyHandle as RigidBodyHandle, ConstraintHandle as JointHandle } from './physics/index';
+
+// The temporal path (core/temporal_upscale.ts).
+export { setTemporalUpscale, TemporalUpscale } from './core/temporal_upscale';
