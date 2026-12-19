@@ -192,8 +192,7 @@ fn visibility(p: vec3<f32>, n:vec3<f32>, delta_p: vec3<f32>, layer: i32) -> f32 
     return lit;
 }
 fn dissolved(d: f32, frag: vec2<f32>) -> bool {
-    let p = floor(frag) + 5.588238 * params.eye.w;
-    let n = fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+    let n = bloom_dissolve_noise(frag, params.eye.w);
     return select((n < d), (n >= 1.0 + d), d < 0.0);
 }
 struct Color {

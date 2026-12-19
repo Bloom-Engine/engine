@@ -100,76 +100,22 @@ impl System {
             label: Some("imposter"),
             source: gpu::ShaderSource::Wgsl(shader(r.shadow_map.virtual_map.requested()).into()),
         });
-        let make = |shadow: bool, split: bool| {
-            let groups = [Some(&layout), Some(&r.lighting_layout)];
-            let pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
-                label: Some("imposter"),
-                bind_group_layouts: &groups[..if shadow { 1 } else { 2 }],
-                immediate_size: 0,
-            });
-            let attrs: [_; 6] = from_fn(|i| gpu::VertexAttribute {
-                format: gpu::VertexFormat::Float32x4,
-                offset: i as u64 * 16,
-                shader_location: i as u32,
-            });
-            let mut targets = skin_scattering::main_pass_targets(None);
-            if cfg!(lean_mrt) {
-                targets[1] = None;
-                targets[3] = None;
-            }
-            let manual = [gpu::VertexBufferLayout {
-                array_stride: 96,
-                step_mode: gpu::VertexStepMode::Instance,
-                attributes: &attrs,
-            }];
-            let instances = [InstanceData3D::desc(), instance_cull::fade_layout()];
-            device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
-                label: Some(if shadow {
-                    "imposter shadow"
-                } else {
-                    "imposter camera"
-                }),
-                layout: Some(&pl),
-                vertex: gpu::VertexState {
-                    module: &module,
-                    entry_point: Some(if split { "split_vs" } else { "vs" }),
-                    compilation_options: Default::default(),
-                    buffers: if split { &instances } else { &manual },
-                },
-                fragment: Some(gpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(if shadow { "caster" } else { "camera" }),
-                    targets: if shadow { &[] } else { &targets },
-                    compilation_options: Default::default(),
-                }),
-                primitive: Default::default(),
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-                depth_stencil: Some(gpu::DepthStencilState {
-                    format: if shadow {
-                        gpu::TextureFormat::Depth32Float
-                    } else {
-                        DEPTH_FORMAT
-                    },
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(gpu::CompareFunction::Less),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-            })
-        };
         Self {
-            camera: make(false, false),
-            split_camera: make(false, true),
-            caster: make(true, false),
-            split_caster: make(true, true),
+            camera: Cameras::new(r, &layout, &module),
+            atmosphere: None,
+            atmosphere_error: String::new(),
+            caster: make(r, &layout, &module, true, false),
+            split_caster: make(r, &layout, &module, true, true),
             layout,
             assets: HashMap::new(),
             next: 1,
             time: 0.,
         }
     }
+    fn cameras(&self) -> &Cameras {
+        self.atmosphere.as_ref().unwrap_or(&self.camera)
+    }
+
     pub(in crate::renderer) fn split_draw<'a>(
         &'a self,
         pass: &mut gpu::RenderPass<'a>,
@@ -183,7 +129,7 @@ impl System {
             let asset = &self.assets[&batch.asset];
             if !bound {
                 if let Some(group) = lighting {
-                    pass.set_pipeline(&self.split_camera);
+                    pass.set_pipeline(&self.cameras().split);
                     pass.set_bind_group(1, group, &[]);
                 } else {
                     pass.set_pipeline(&self.split_caster);
@@ -217,7 +163,7 @@ impl System {
         if !self.active() {
             return;
         }
-        pass.set_pipeline(&self.camera);
+        pass.set_pipeline(&self.cameras().manual);
         pass.set_bind_group(1, lighting, &[]);
         for a in self.assets.values() {
             a.draw(pass, 0)
@@ -358,4 +304,88 @@ impl Asset {
         pass.set_vertex_buffer(0, self.buffer.as_ref().unwrap().0.slice(..));
         pass.draw(0..6, 0..self.instances.len() as u32);
     }
+}
+
+pub(super) struct Cameras {
+    pub(super) manual: gpu::RenderPipeline,
+    pub(super) split: gpu::RenderPipeline,
+}
+impl Cameras {
+    pub(super) fn new(
+        r: &Renderer,
+        layout: &gpu::BindGroupLayout,
+        module: &gpu::ShaderModule,
+    ) -> Self {
+        Self {
+            manual: make(r, layout, module, false, false),
+            split: make(r, layout, module, false, true),
+        }
+    }
+}
+
+fn make(
+    r: &Renderer,
+    layout: &gpu::BindGroupLayout,
+    module: &gpu::ShaderModule,
+    shadow: bool,
+    split: bool,
+) -> gpu::RenderPipeline {
+    let device = &r.device;
+    let groups = [Some(layout), Some(&r.lighting_layout)];
+    let pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+        label: Some("imposter"),
+        bind_group_layouts: &groups[..if shadow { 1 } else { 2 }],
+        immediate_size: 0,
+    });
+    let attrs: [_; 6] = from_fn(|i| gpu::VertexAttribute {
+        format: gpu::VertexFormat::Float32x4,
+        offset: i as u64 * 16,
+        shader_location: i as u32,
+    });
+    let mut targets = skin_scattering::main_pass_targets(None);
+    if cfg!(lean_mrt) {
+        targets[1] = None;
+        targets[3] = None;
+    }
+    let manual = [gpu::VertexBufferLayout {
+        array_stride: 96,
+        step_mode: gpu::VertexStepMode::Instance,
+        attributes: &attrs,
+    }];
+    let instances = [InstanceData3D::desc(), instance_cull::fade_layout()];
+    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some(if shadow {
+            "imposter shadow"
+        } else {
+            "imposter camera"
+        }),
+        layout: Some(&pl),
+        vertex: gpu::VertexState {
+            module,
+            entry_point: Some(if split { "split_vs" } else { "vs" }),
+            compilation_options: Default::default(),
+            buffers: if split { &instances } else { &manual },
+        },
+        fragment: Some(gpu::FragmentState {
+            module,
+            entry_point: Some(if shadow { "caster" } else { "camera" }),
+            targets: if shadow { &[] } else { &targets },
+            compilation_options: Default::default(),
+        }),
+        primitive: Default::default(),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+        depth_stencil: Some(gpu::DepthStencilState {
+            format: if shadow {
+                gpu::TextureFormat::Depth32Float
+            } else {
+                DEPTH_FORMAT
+            },
+            depth_write_enabled: Some(true),
+            depth_compare: Some(gpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+    })
 }

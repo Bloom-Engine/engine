@@ -1,8 +1,8 @@
 # Octahedral impostors
 
-Impostors are **off by default**: nothing is allocated until a game loads one. Two limits apply to the GPU split (`setModelImposter`): it supports **rigid single-primitive models only**, and it **assumes placements don't move** when it writes motion vectors. Anything else keeps drawing the mesh. Known follow-up: at 300 m with a low sun, a few extra highlights can appear at deep doorways.
+Impostors are **off by default**: GPU resources are allocated when a game first loads one or sets a custom atmosphere. Two limits apply to the GPU split (`setModelImposter`): it supports **rigid single-primitive models only**, and it **assumes placements don't move** when it writes motion vectors. Anything else keeps drawing the mesh. Known follow-up: at 300 m with a low sun, a few extra highlights can appear at deep doorways.
 
-Cook a rigid model once. Place it manually or attach its atlas to a model for per-instance selection. The renderer creates the pipelines on the first successful load. Nothing is baked during play. EN-015's colour atlas and billboard helpers still work independently.
+Cook a rigid model once. Place it manually or attach its atlas to a model for per-instance selection. Nothing is baked during play. EN-015's colour atlas and billboard helpers still work independently.
 
 ```sh
 bloom-cook imposter olive.glb olive.bimp --grid 13 --size 128 --format bc7
@@ -32,7 +32,7 @@ unloadImposter(olive);
 
 Use one call per placement per frame. The last argument of the direct draw is optional. Give moving placements a unique, stable positive integer key per asset. With zero, motion history follows draw order. Scale must be positive. Web uses the usual byte preloads. A failed load returns zero. The helper keeps the mesh for missing packages, skinned models, active ray scenes and buildings viewed from below their centre. Use the helper wherever the original geometry is required. Direct draws have no associated ray geometry.
 
-The helper uses the largest projected pixels per metre across cameras, multiplied by scale and the bias set by `setImposterLodBias` (default 1). The reference threshold is 6.24 px/m, capped so the sphere spans at most 80% of a capture at the threshold. In perspective the projection factor is render height times the absolute vertical projection scale divided by twice the eye distance. Orthographic cameras omit the distance. Enter below 90%, return above 110%, and hold for half a second after a switch. Opposing noise thresholds fade over 0.25 s. The camera's choice switches shadow casters halfway through. In the manual helper the impostor advances the dissolve with its own rendered frame index. Scene geometry still uses elapsed wind time at 60 Hz. At different rates or during a pause the phases can diverge, so individual fade pixels can overlap or leave gaps.
+The helper uses the largest projected pixels per metre across cameras, multiplied by scale and the bias set by `setImposterLodBias` (default 1). The reference threshold is 6.24 px/m, capped so the sphere spans at most 80% of a capture at the threshold. In perspective the projection factor is render height times the absolute vertical projection scale divided by twice the eye distance. Orthographic cameras omit the distance. Enter below 90%, return above 110%, and hold for half a second after a switch. Opposing noise thresholds fade over 0.25 s. The camera's choice switches shadow casters halfway through. The mesh and impostor use the same TAA frame count modulo 64 for their noise, even after a resize or a history reset. They draw each pixel covered by both silhouettes exactly once. The silhouettes can still differ at the edges.
 
 ## GPU selection for instanced materials
 
@@ -55,9 +55,41 @@ No attachment uses the ordinary #770 path. Missing atlases, incompatible shader 
 
 Selection runs on the original instance buffer before the shadow and HDR passes. Each source index owns a level and age, keyed by model, material, instance buffer and ordinal among draws sharing those handles. Keep source order and this relative draw order stable. Moving the origin preserves history. Releasing the buffer or changing the attachment drops it. Unused batches expire after 180 frames. The compute shader takes the maximum demand across the current camera and split cameras, using the same render height, unjittered projection, distance, scale, bias and threshold as the manual helper. The first sample uses the threshold directly. Subsequent switches use the 90%/110% band and 0.5 s hold.
 
-Selection updates invisible sources too. The camera frustum compacts into separate mesh and indexed quad lists. During the 0.25 s fade both lists receive the instance. A parallel float per output stores an exact integer threshold and the same frame phase for both pipelines. They take opposite sides of one 16-bit pixel hash, including ties. This partitions the mask exactly wherever both silhouettes cover the pixel. Geometry and cutout differences can still change coverage at edges.
+Selection updates invisible sources too. The camera frustum compacts into separate mesh and indexed quad lists. During the 0.25 s fade both lists receive the instance. A parallel float per output packs the threshold, fade direction and TAA frame phase for both pipelines. Both use the scene shader’s interleaved gradient noise. The incoming level takes values at or above the threshold and the outgoing level takes values below it. This partitions the mask exactly wherever both silhouettes cover the pixel. Geometry and cutout differences can still change coverage at edges.
 
 Once the cascade matrices are fitted, a second compute pass tests **all original instances** against each enabled light frustum. It reads the camera state, switching casters at 0.125 s without fading or making a light-space level decision. Split casters use fresh moving overlays. A compute pass boundary separates each producer from its consumers. Camera and cascades each have two disjoint indexed indirect draws with first instance zero. There is no runtime readback. The eight record ranges, state and two camera dissolve ranges cost 400 bytes per source slot plus 384 bytes per draw (4,000,384 bytes at 10,000 slots). A 288-byte light uniform and 12-byte index buffer are shared.
+
+## Custom atmosphere
+
+Import `loadImposter`, `unloadImposter`, `drawImposter`, `drawImposterLod`, `setImposterLodBias`, `setModelImposter`, `setImposterAtmosphere` and `getImposterAtmosphereError` from `@bloomengine/engine/core` or the package root.
+
+If your opaque material adds haze, give `setImposterAtmosphere(wgsl: string): number` the same WGSL function. One hook covers all manual and GPU-selected impostors, including assets loaded later. It runs after lighting, just before the camera pass writes HDR. It leaves depth, coverage, motion, albedo and shadow casters alone. Bloom still applies its own aerial perspective and height fog from depth in the composite afterwards. Games using only those effects can leave the hook unset.
+
+Supply a single function with the signature below. `hdr` is linear, scene-referred RGB before exposure. Return colour in the same space. `world_pos` is the reconstructed surface point and `camera_pos` is the eye, both in world-space metres.
+
+- `sample_env(dir: vec3<f32>, lod: f32) -> vec3<f32>` takes a world-space direction and explicit mip level. It samples the same prefiltered specular sky as the material helper in `common/pbr.wgsl`, including seam clamping and environment intensity.
+- `env_mip_count() -> f32` returns the number of levels. The last level is `env_mip_count() - 1.0`. In a custom material you can define the equivalent helper with `return f32(textureNumLevels(env_tex));`.
+
+This example starts at 400 m, uses an exponential scale of 850 m and increases the haze weight between 600 m and 2 km. It lifts the view direction toward the sky and samples 35% of the way along the mip chain.
+
+```wgsl
+fn imposter_atmosphere(hdr: vec3<f32>, world_pos: vec3<f32>, camera_pos: vec3<f32>) -> vec3<f32> {
+    let ray = world_pos - camera_pos;
+    let d = length(ray);
+    let direction = normalize(ray / max(d, 0.001) + vec3<f32>(0.0, 0.18, 0.0));
+    let sky = sample_env(direction, 0.35 * (env_mip_count() - 1.0));
+    let amount = 1.0 - exp(-max(d - 400.0, 0.0) / 850.0);
+    return mix(hdr, sky, amount * mix(0.8, 1.0, smoothstep(600.0, 2000.0, d)));
+}
+```
+
+Set the hook at load time. Pass `""` to restore the original pipelines. Success returns zero and clears the previous diagnostic. On WGSL parse, validation or pipeline creation failure the setter returns nonzero, logs the diagnostic and keeps the previous pair of colour pipelines. Read the message with `getImposterAtmosphereError()`. On the web, WGSL checks are synchronous. For valid WGSL, zero means the browser accepted the request for validation. WebGPU reports device errors asynchronously, so the previous pair stays active until the browser clears both pipelines. A late failure is logged and available through the same getter. A later call supersedes any pending change.
+
+```ts
+if (setImposterAtmosphere(hazeSource) !== 0) {
+  console.error(getImposterAtmosphereError());
+}
+```
 
 ## BIMP v1
 
@@ -87,9 +119,11 @@ The GPU split, Desktop and MobileHigh use the containing octahedral triangle. Ma
 
 Within shadow reach the existing cascade and virtual receiver filters own the shadow, avoiding a second, coarser occlusion test on the same surface. Outside, two light captures compare the reconstructed point with four bilinearly weighted depth taps each. On buildings the shader offsets the receiver along the normal, then compares each tap against the receiver plane at that texel centre. The tolerance includes half-float rounding. For overhead light or a wall facing the sun directly, reproject the two maps onto a common estimated blocker along the sun ray. With low oblique light the views can see different side blockers, so keep the two original comparisons. At grazing angles test the eye-facing edge of the receiver footprint. A light-facing draw overlays the live cascades. It does not populate virtual pages or local light maps. Virtual pages have their own residency and invalidation budget. A moving or fading placement would have to invalidate both its previous and current pages.
 
-The camera layout binds three arrays plus six shared lighting textures (environment, BRDF table, cascade array, diffuse environment, GTAO history and depth history), two optional virtual shadow textures and one optional local shadow texture. The maximum is 12 of WebGPU's 16. The caster layout uses three. Material ABI v4 is unchanged. The rest of the engine still has its own texture requirements.
+The camera layout binds three arrays plus six shared lighting textures (environment, BRDF table, cascade array, diffuse environment, GTAO history and depth history), two optional virtual shadow textures and one optional local shadow texture. The existing group 1 environment is an equirectangular HDR texture. The stock shader reads its dimensions for seam clamping. Only the hook samples its specular radiance. Both layouts use at most 12 of WebGPU's 16 sampled textures (3 + 6 + 2 + 1). The caster layout uses three. Material ABI v4 is unchanged. The rest of the engine still has its own texture requirements.
 
 ## Reproducing the proof
+
+For the atmosphere comparison, run `cargo test --release --manifest-path native/shared/Cargo.toml --lib imposter::proof::haze -- --include-ignored --nocapture --test-threads=1`. The tests use a raw atlas and need no external assets. The colour test compares mean display RGB (0–255) over tree pixels selected by depth at 600 m and 2 km. At the midpoint of the 0.25 s fade it uses the two reference depths to identify the mesh and impostor pixels in the same frame. The hill test writes `target/haze/hill.png` with hazed mesh terrain on both sides, stock impostors on the left and the hook on the right.
 
 Run from the repository root with a shared target directory.
 
@@ -126,7 +160,7 @@ For the manual switch the trunk rows agreed at 568 (130 m) and 561 (170 m). Mesh
 
 ### Split proof
 
-`split_hill.png` places 10,000 olives and 164 blocks on rolling ground out to roughly 600 m. The initial visible lists contained 343 mesh and 6,911 impostor olives plus 71 mesh and 49 impostor blocks. `split_lists` compares each output record, its source identity, extra fields, dissolve and all eight counts to a CPU reference over ten time and bias samples. Initial olive mesh/impostor counts were 530/3,226, 530/9,470 and 530/9,470 for the three cascades. Each sample included 6,997 off-camera caster entries summed across cascades. See `split_counts.txt` for the hold, midpoint changes and reverse transition. All 4,765 fade pairs agreed. The test exhausts all 65,536 hash values and runs both production predicates over all 2,073,600 pixels for each of eight observed masks on the GPU. There were zero holes or overlaps. Only the tests read these buffers back.
+`split_hill.png` places 10,000 olives and 164 blocks on rolling ground out to roughly 600 m. The initial visible lists contained 343 mesh and 6,911 impostor olives plus 71 mesh and 49 impostor blocks. `split_lists` compares each output record, its source identity, extra fields, dissolve and all eight counts to a CPU reference over ten time and bias samples. Initial olive mesh/impostor counts were 530/3,226, 530/9,470 and 530/9,470 for the three cascades. Each sample included 6,997 off-camera caster entries summed across cascades. See `split_counts.txt` for the hold, midpoint changes and reverse transition. All 4,765 fade pairs agreed. The test checks all 65,536 fixed-point noise samples and runs both production predicates over all 2,073,600 pixels for each of eight observed masks on the GPU. There were zero holes or overlaps. Only the tests read these buffers back.
 
 `split_cost` moves the eye back so all visible olives qualify for the atlas. It times the real selection and culling, three fresh cascades with 900 m shadow distance, and the 1080p opaque material pass together, excluding post effects, CPU submission and readback. The ordinary and attached models share the geometry, material and input records. There are 16 warmups and 128 alternating measured frames, 64 per mode. GPU timestamps and per-frame totals are in `split_timing.csv` and quartiles in `split_timing.txt`. The far camera submitted 9,689 quads and the cascades submitted 761, 8,632 and 10,000.
 

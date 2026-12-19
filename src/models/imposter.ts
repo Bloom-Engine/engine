@@ -7,6 +7,19 @@ declare function bloom_draw_imposter_lod(model: number, id: number, key: number,
 declare function bloom_set_model_imposter(model: number, id: number): void;
 declare function bloom_set_imposter_lod_bias(bias: number): void;
 
+declare function bloom_set_imposter_atmosphere(wgsl: number): number;
+declare function bloom_get_imposter_atmosphere_error(): string;
+
+/** Set the shared HDR colour hook. Empty WGSL clears it. Zero means success (WebGPU device validation can finish later). */
+export function setImposterAtmosphere(wgsl: string): number {
+  return bloom_set_imposter_atmosphere(wgsl as any);
+}
+
+/** Diagnostic from the last failed setter, cleared on success. */
+export function getImposterAtmosphereError(): string {
+  return bloom_get_imposter_atmosphere_error();
+}
+
 /** Load an offline .bimp. Zero means the asset could not be loaded. */
 export function loadImposter(path: string): number {
   return bloom_load_imposter(path as any);
