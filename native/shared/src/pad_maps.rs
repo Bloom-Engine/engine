@@ -355,7 +355,7 @@ impl AndroidPad {
                 trigger(a.ltrigger, a.brake, self.left_trigger_key),
                 trigger(a.rtrigger, a.gas, self.right_trigger_key),
             ],
-            buttons: self.held | self.tapped,
+            buttons: self.held,
         };
         // The d-pad comes as a hat, as keys, or as both.
         f.set_button(BUTTON_DPAD_UP, a.hat_y < -0.5);
@@ -453,6 +453,39 @@ impl AndroidPads {
         }
     }
 
+    /// Android can deliver multiple transitions between polls. Sample
+    /// each change before applying the legacy one-frame tap extension.
+    pub fn poll_events(
+        &mut self,
+        input: &mut InputState,
+        events: &[crate::input_events::Record<AndroidPadEvent>],
+    ) {
+        self.slots.begin_poll();
+        for r in events {
+            self.event(r.event);
+            match r.event {
+                AndroidPadEvent::Key { id, .. } | AndroidPadEvent::Axes { id, .. } => {
+                    // Preserve connection order for numbering even when
+                    // a later pad produces the first transition.
+                    for p in &self.pads {
+                        let number = self.slots.claim(p.id);
+                        if p.id == id {
+                            if let Some(number) = number {
+                                input.set_pad(number, Some(&p.frame()));
+                            }
+                            break;
+                        }
+                    }
+                }
+                AndroidPadEvent::ReleaseAll => {
+                    input.events.push(crate::input_events::Event::FocusLost)
+                }
+                _ => {}
+            }
+        }
+        self.report(input);
+    }
+
     /// One poll: hands every pad's state to `input`.
     pub fn report(&mut self, input: &mut InputState) {
         self.slots.begin_poll();
@@ -464,6 +497,7 @@ impl AndroidPads {
         for p in self.pads.iter_mut() {
             if let Some(number) = self.slots.claim(p.id) {
                 input.set_pad(number, Some(&p.frame()));
+                input.latch_pad_taps(number, p.tapped);
                 p.tapped = 0;
             }
         }

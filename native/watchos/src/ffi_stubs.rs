@@ -1659,6 +1659,8 @@
 #[no_mangle] pub extern "C" fn bloom_ui_widget(_p0: f64, _p1: f64, _p2: f64, _p3: i64, _p4: f64, _p5: f64, _p6: f64, _p7: f64, _p8: f64, _p9: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_ui_command(_p0: f64, _p1: f64, _p2: f64, _p3: f64) {
+}
 #[no_mangle] pub extern "C" fn bloom_ui_query(_p0: f64, _p1: f64, _p2: f64, _p3: f64) -> f64 {
     0.0
 }

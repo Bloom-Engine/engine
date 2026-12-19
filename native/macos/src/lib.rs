@@ -809,6 +809,12 @@ pub extern "C" fn bloom_begin_drawing() {
                         let keycode = event.keyCode();
                         let bloom_key = map_keycode(keycode);
                         if bloom_key > 0 {
+                            if event.isARepeat() {
+                                engine()
+                                    .input
+                                    .events
+                                    .push(bloom_shared::input_events::Event::Repeat(bloom_key));
+                            }
                             engine().input.set_key_down(bloom_key);
                         }
                         // Extract typed characters for text input (E3b).
@@ -850,24 +856,32 @@ pub extern "C" fn bloom_begin_drawing() {
                                 .set_mouse_position(loc.x, frame.size.height - loc.y);
                         }
                     }
-                    NSEventType::LeftMouseDown => {
-                        engine().input.set_mouse_button_down(0);
-                    }
-                    NSEventType::LeftMouseUp => {
-                        engine().input.set_mouse_button_up(0);
-                    }
-                    NSEventType::RightMouseDown => {
-                        engine().input.set_mouse_button_down(1);
-                    }
-                    NSEventType::RightMouseUp => {
-                        engine().input.set_mouse_button_up(1);
-                    }
-                    NSEventType::ScrollWheel => {
-                        // NSEvent's scrollingDeltaY is positive when scrolling up
-                        // (away from the user). Normalize to "positive = zoom in"
-                        // by flipping the sign — matches editor orbit convention.
-                        let dy: f64 = unsafe { msg_send![&*event, scrollingDeltaY] };
-                        engine().input.accumulate_mouse_wheel(dy);
+                    NSEventType::LeftMouseDown
+                    | NSEventType::LeftMouseUp
+                    | NSEventType::RightMouseDown
+                    | NSEventType::RightMouseUp
+                    | NSEventType::ScrollWheel => {
+                        let loc = event.locationInWindow();
+                        let input = &mut engine().input;
+                        let (x, y) = unsafe { &WINDOW }
+                            .as_ref()
+                            .and_then(|w| w.contentView())
+                            .map(|v| (loc.x, v.frame().size.height - loc.y))
+                            .unwrap_or((input.mouse_x, input.mouse_y));
+                        if event_type == NSEventType::ScrollWheel {
+                            let dy: f64 = unsafe { msg_send![&*event, scrollingDeltaY] };
+                            input.wheel_at(x, y, dy);
+                        } else {
+                            let right = matches!(
+                                event_type,
+                                NSEventType::RightMouseDown | NSEventType::RightMouseUp
+                            );
+                            let down = matches!(
+                                event_type,
+                                NSEventType::LeftMouseDown | NSEventType::RightMouseDown
+                            );
+                            input.mouse_button_at(right as usize, down, x, y);
+                        }
                     }
                     _ => {}
                 }

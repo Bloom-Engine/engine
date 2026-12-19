@@ -4,12 +4,13 @@
 //! mapping is `bloom_shared::pad_maps`'s.
 
 use bloom_shared::input::InputState;
+use bloom_shared::input_events::EventQueue;
 use bloom_shared::pad_maps::{android_takes_key, AndroidAxes, AndroidPadEvent, AndroidPads};
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 /// From the UI thread, in order.
-static EVENTS: Mutex<Vec<AndroidPadEvent>> = Mutex::new(Vec::new());
+static EVENTS: LazyLock<Mutex<EventQueue<AndroidPadEvent>>> = LazyLock::new(Default::default);
 static PADS: Mutex<AndroidPads> = Mutex::new(AndroidPads::new());
 
 fn queue(event: AndroidPadEvent) {
@@ -20,15 +21,9 @@ fn queue(event: AndroidPadEvent) {
 
 /// Game thread, before `begin_frame`.
 pub fn poll(input: &mut InputState) {
-    let events = EVENTS
-        .lock()
-        .map(|mut events| std::mem::take(&mut *events))
-        .unwrap_or_default();
-    if let Ok(mut pads) = PADS.lock() {
-        for event in events {
-            pads.event(event);
-        }
-        pads.report(input);
+    if let (Ok(mut events), Ok(mut pads)) = (EVENTS.lock(), PADS.lock()) {
+        let records = input.events.receive(&mut *events);
+        pads.poll_events(input, records);
     }
 }
 

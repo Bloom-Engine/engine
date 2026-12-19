@@ -93,12 +93,12 @@ fn drain_pending_keys(eng: &mut EngineState) {
                 if is_down && is_up {
                     // Both pressed and released in same frame — register as down now,
                     // re-queue the up for next frame
-                    eng.input.set_key_down(key);
+                    eng.input.polled_only(|i| i.set_key_down(key));
                     pending_key_up(key);
                 } else if is_down {
-                    eng.input.set_key_down(key);
+                    eng.input.polled_only(|i| i.set_key_down(key));
                 } else if is_up {
-                    eng.input.set_key_up(key);
+                    eng.input.polled_only(|i| i.set_key_up(key));
                 }
             }
         }
@@ -211,10 +211,10 @@ unsafe extern "C" fn bloom_touches_ended(_this: *mut c_void, _sel: Sel, touches:
 }
 
 unsafe extern "C" fn bloom_touches_cancelled(_this: *mut c_void, _sel: Sel, touches: *const AnyObject, _event: *const AnyObject) {
-    handle_touches(touches, TouchPhase::Ended);
+    handle_touches(touches, TouchPhase::Cancelled);
 }
 
-enum TouchPhase { Began, Moved, Ended }
+enum TouchPhase { Began, Moved, Ended, Cancelled }
 
 unsafe fn handle_touches(touches: *const AnyObject, phase: TouchPhase) {
     if touches.is_null() { return; }
@@ -253,7 +253,7 @@ unsafe fn handle_touches(touches: *const AnyObject, phase: TouchPhase) {
                     None => continue,
                 }
             }
-            TouchPhase::Ended => {
+            TouchPhase::Ended | TouchPhase::Cancelled => {
                 match TOUCH_MAP.iter().position(|&p| p == touch_id) {
                     Some(i) => {
                         TOUCH_MAP[i] = std::ptr::null();
@@ -265,20 +265,30 @@ unsafe fn handle_touches(touches: *const AnyObject, phase: TouchPhase) {
         };
 
         if let Some(eng) = ENGINE.get_mut() {
-            let active = !matches!(phase, TouchPhase::Ended);
+            let active = !matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
             // Scale touch from points to pixels to match getScreenWidth/Height
             let sx = loc.x * SCREEN_SCALE;
             let sy = loc.y * SCREEN_SCALE;
-            eng.input.set_touch(index, sx, sy, active);
+            use bloom_shared::input_events::{post, Event, Phase};
+            let kind = match phase {
+                TouchPhase::Began => Phase::Down,
+                TouchPhase::Moved => Phase::Move,
+                TouchPhase::Ended => Phase::Up,
+                TouchPhase::Cancelled => Phase::Cancel,
+            };
+            post(Event::Pointer(index, kind, [sx as f32, sy as f32]));
+            eng.input.polled_only(|input| {
+                input.set_touch(index, sx, sy, active);
 
-            if index == 0 {
-                eng.input.set_mouse_position(sx, sy);
-                if active {
-                    eng.input.set_mouse_button_down(0);
-                } else {
-                    eng.input.set_mouse_button_up(0);
+                if index == 0 {
+                    input.set_mouse_position(sx, sy);
+                    if active {
+                        input.set_mouse_button_down(0);
+                    } else {
+                        input.set_mouse_button_up(0);
+                    }
                 }
-            }
+            });
         }
     }
 }
@@ -318,6 +328,7 @@ unsafe fn handle_presses(presses: *const AnyObject, down: bool) {
         let press_type = send_i64(press, Sel::register(c"type"));
         let key = bloom_shared::pad_maps::uikit_press_key(press_type);
         if let Some(k) = key {
+            bloom_shared::input_events::post(bloom_shared::input_events::Event::Remote(k, down));
             if down { pending_key_down(k); } else { pending_key_up(k); }
         } else if press_type != 6 {
             static UNK_LOG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -416,6 +427,9 @@ unsafe extern "C" fn bloom_window_send_event(this: *mut c_void, sel: Sel, event:
                     let up = phase == 3 || phase == 4;
                     let key = bloom_shared::pad_maps::uikit_press_key(press_type);
                     if let Some(k) = key {
+                        if down || up {
+                            bloom_shared::input_events::post(bloom_shared::input_events::Event::Remote(k, down));
+                        }
                         if down { pending_key_down(k); }
                         if up { pending_key_up(k); }
                     }
@@ -447,6 +461,7 @@ unsafe extern "C" fn bloom_window_send_event(this: *mut c_void, sel: Sel, event:
                             40 => Some(265), 41 => Some(27), 44 => Some(32), _ => None,
                         };
                         if let Some(k) = bloom_key {
+                            bloom_shared::input_events::post(bloom_shared::input_events::Event::Remote(k, is_down.as_bool()));
                             if is_down.as_bool() { pending_key_down(k); }
                             else { pending_key_up(k); }
                         }
@@ -1416,6 +1431,7 @@ pub extern "C" fn bloom_begin_drawing() {
         std::io::Write::write_all(&mut std::io::stderr(), b"[bloom-visionos] first bloom_begin_drawing\n").ok();
     }
     // Every pad, on the game thread (GameController's values may be read there).
+    bloom_shared::input_events::drain_platform(&mut engine().input);
     bloom_shared::apple_pads::poll_pads(
         &mut engine().input,
         bloom_shared::apple_pads::Pad0Rule::FirstExtendedElseMicro,
