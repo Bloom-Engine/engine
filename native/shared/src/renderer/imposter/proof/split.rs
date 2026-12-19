@@ -214,7 +214,7 @@ impl Oracle {
         (
             !self.far || elapsed < 0.25,
             self.far || elapsed < 0.25,
-            if self.far { t } else { 1. - t },
+            1. - t,
             self.far == (t >= 0.5),
         )
     }
@@ -224,6 +224,7 @@ fn check_lists(
     h: &Hill,
     states: &mut [Oracle],
     now: f64,
+    phase: u32,
     masks: &mut std::collections::BTreeSet<(u32, u32)>,
 ) -> ([usize; 8], usize, usize) {
     let c = counts(r, 0);
@@ -272,8 +273,9 @@ fn check_lists(
             })
         });
         let ppm = r.projected_pixels_per_metre(pos, r.render_extent().1) * p[4] * r.imposter_bias;
-        let (near, far, share, casts_far) = states[i].choose(now == 0., now, ppm, limit);
-        let cut = ((r.draw_frame % 64) << 17) | ((share * 65536.).round() as u32);
+        let (near, far, boundary, casts_far) = states[i].choose(now == 0., now, ppm, limit);
+        let cut =
+            ((states[i].far as u32) << 23) | (phase << 17) | (boundary * 65536.).round() as u32;
         let mut reference = [None; 8];
         if visible[0] {
             if near {
@@ -318,13 +320,24 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>){
     );
     for &(a, b) in masks {
         assert_eq!(a >> 17, b >> 17);
-        // Exhaust the hash range too, including equality at the boundary.
+        // Check every fixed-point noise value, including exact ties.
+        let incoming = b >> 23 != 0;
         for n in 0..65536 {
-            assert_ne!(n >= (a & 131071), n < (b & 131071));
+            let mesh = (n < (a & 131071)) == incoming;
+            let imposter = (n >= (b & 131071)) == incoming;
+            assert_ne!(mesh, imposter);
         }
+        let phase = (b >> 17) & 63;
+        let boundary = b & 131071;
+        let compare = if incoming { ">=" } else { "<" };
         writeln!(
             code,
-            "if bloom_keep_mesh(p,{a}u)==bloom_keep_imposter(p,{b}u) {{ atomicAdd(&errors,1u); }}"
+            "{{
+                let expected = bloom_dissolve_noise(p, {phase}.0) {compare} {boundary}.0 / 65536.0;
+                if bloom_keep_mesh(p,{a}u)==expected || bloom_keep_imposter(p,{b}u)!=expected {{
+                    atomicAdd(&errors,1u);
+                }}
+            }}"
         )
         .unwrap();
     }
@@ -393,11 +406,14 @@ fn split_lists() {
         (0.875, 0.6),
     ] {
         let r = &mut e.renderer;
+        r.set_taa_enabled(time > 0.);
         r.begin_frame_at(time);
+        let phase = r.taa_frame_index % 64;
         r.set_imposter_lod_bias(bias);
         h.submit(r, 4, false);
         e.end_frame();
-        let (c, pairs, outside) = check_lists(&e.renderer, &h, &mut states, time, &mut masks);
+        let (c, pairs, outside) =
+            check_lists(&e.renderer, &h, &mut states, time, phase, &mut masks);
         if time == 0.0625 {
             assert_eq!(pairs, 0);
         }

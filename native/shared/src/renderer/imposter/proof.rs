@@ -213,16 +213,18 @@ fn ground() -> MeshData {
     }
     g.mesh(false)
 }
-fn engine(timing: bool) -> EngineState {
+fn headless(timing: bool, width: u32, height: u32) -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
         ..crate::gpu_env::descriptor()
     });
-    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let adapter = crate::test_device::found(
+        "imposter: no adapter",
+        pollster::block_on(instance.request_adapter(&Default::default())).ok(),
+    )?;
     eprintln!("{:?}", adapter.get_info());
     let codec = adapter.features()
         & (gpu::Features::TEXTURE_COMPRESSION_BC | gpu::Features::TEXTURE_COMPRESSION_ASTC);
-    assert!(codec.contains(gpu::Features::TEXTURE_COMPRESSION_BC));
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_limits: adapter.limits(),
         required_features: codec
@@ -234,7 +236,7 @@ fn engine(timing: bool) -> EngineState {
         ..Default::default()
     }))
     .unwrap();
-    let mut e = EngineState::new(Renderer::new_headless(device, queue, W, H));
+    let mut e = EngineState::new(Renderer::new_headless(device, queue, width, height));
     e.set_quality_fixed_timestep(Some(1. / 60.));
     let r = &mut e.renderer;
     r.set_taa_enabled(false);
@@ -246,6 +248,15 @@ fn engine(timing: bool) -> EngineState {
     r.set_fog_density(0.);
     r.set_render_scale(1.);
     r.set_manual_exposure(1.);
+    Some(e)
+}
+fn engine(timing: bool) -> EngineState {
+    let mut e = headless(timing, W, H).unwrap();
+    let r = &mut e.renderer;
+    assert!(r
+        .device
+        .features()
+        .contains(gpu::Features::TEXTURE_COMPRESSION_BC));
     r.set_shadows_enabled(true);
     r.set_shadows_always_fresh(true);
     r.set_procedural_sky(true, 1., 1., 0.25);
@@ -295,6 +306,12 @@ fn finish(e: &mut EngineState) -> Shot {
         .chunks_exact(4)
         .flat_map(|b| [b[2], b[1], b[0]])
         .collect();
+    Shot {
+        rgb,
+        depth: depth(r),
+    }
+}
+fn depth(r: &Renderer) -> Vec<f32> {
     let mut enc = r.device.create_command_encoder(&Default::default());
     let read = r.record_quality_texture(
         &mut enc,
@@ -306,8 +323,88 @@ fn finish(e: &mut EngineState) -> Shot {
     );
     r.queue.submit([enc.finish()]);
     let bytes = read_bytes(r, &read.buffer);
-    let depth = bytemuck::cast_slice(&bytes).to_vec();
-    Shot { rgb, depth }
+    assert_eq!(read.padded_bytes_per_row, read.width * 4);
+    bytemuck::cast_slice(&bytes).to_vec()
+}
+
+#[test]
+fn imposter_lod_covers_once_across_resize() {
+    let Some(mut e) = headless(false, 192, 192) else {
+        return;
+    };
+    let src = source(true);
+    let r = &mut e.renderer;
+    r.set_platform_upscaler(false);
+    assert!(r.cache_model_data(1, &src.model));
+    let id = r.load_imposter(&cook::bake(&src, true, 5, 64).unwrap());
+    assert_ne!(id, 0);
+
+    // Replay the same jitter sequence for each side. Reading separate depth
+    // buffers exposes overlaps that depth testing a combined draw would hide.
+    let mut replay = |key, mesh: bool, fade: bool| {
+        e.renderer.resize(192, 192, 192, 192);
+        e.renderer.set_taa_enabled(false);
+        let mut masks = Vec::new();
+        for (frame, time) in [0., 1., 1.05, 1.10, 1.15, 1.20].into_iter().enumerate() {
+            let r = &mut e.renderer;
+            if frame == 1 {
+                r.set_taa_enabled(true);
+            }
+            if frame == 4 {
+                let before = r.draw_frame;
+                r.resize(256, 192, 256, 192);
+                assert_eq!(r.draw_frame, before);
+            }
+            r.begin_frame_at(time);
+            assert_eq!(r.taa_frame_index, [0, 0, 1, 2, 0, 1][frame]);
+            r.begin_mode_3d(0., 5., 16., 0., 4., 0., 0., 1., 0., 60., 0.);
+            if fade {
+                r.set_imposter_lod_bias(if frame == 0 { 1. } else { 0.1 });
+                r.draw_imposter_lod(1, id, key, [0.; 3], 0., 1., 2.);
+                if frame >= 2 {
+                    let a = r.imposters.as_mut().unwrap().assets.get_mut(&id).unwrap();
+                    assert_eq!((r.model_draw_commands.len(), a.instances.len()), (1, 1));
+                    if mesh {
+                        a.instances.clear();
+                        a.keys.clear();
+                    } else {
+                        r.model_draw_commands.clear();
+                    }
+                }
+            } else if mesh {
+                r.draw_model_cached_rotated(1, [0.; 3], 1., 0., [1.; 4]);
+            } else {
+                assert!(r.draw_imposter(id, key, [0.; 3], 0., 1.));
+            }
+            e.end_frame();
+            if frame >= 2 {
+                masks.push(depth(&e.renderer));
+            }
+        }
+        masks
+    };
+    let far = replay(1, false, true);
+    let near = replay(2, true, true);
+    let mesh = replay(3, true, false);
+    let quad = replay(4, false, false);
+    let (mut holes, mut overlaps) = (0, 0);
+    for i in 0..far.len() {
+        let mut counts = [0; 4];
+        for p in 0..mesh[i].len() {
+            if mesh[i][p] < 1. && quad[i][p] < 1. {
+                counts[(near[i][p] < 1.) as usize + 2 * (far[i][p] < 1.) as usize] += 1;
+            }
+        }
+        let [empty, mesh_only, quad_only, both] = counts;
+        eprintln!(
+            "frame {}: {empty} holes, {both} overlaps, {mesh_only} mesh, {quad_only} impostor",
+            i + 2
+        );
+        assert!(mesh_only + both > 100 && quad_only + both > 100);
+        holes += empty;
+        overlaps += both;
+    }
+    assert_eq!((holes, overlaps), (0, 0), "(holes, overlaps)");
 }
 fn read_bytes(r: &Renderer, b: &gpu::Buffer) -> Vec<u8> {
     let slice = b.slice(..);

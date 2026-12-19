@@ -521,7 +521,7 @@ impl Renderer {
                 self.velocity_ref_vp,
                 eye,
                 ortho,
-                self.draw_frame,
+                self.taa_frame_index,
                 light,
             );
         }
