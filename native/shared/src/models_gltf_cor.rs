@@ -318,10 +318,12 @@ impl Skins {
         meshes: &mut [Arc<MeshData>],
         scale: f32,
         cancel: &AtomicBool,
+        label: Option<&str>,
     ) -> Option<()> {
         if self.affected.is_empty() {
             return Some(());
         }
+        let mut with_centres = 0usize;
         let nodes: Vec<_> = gltf.nodes().map(|n| n.skin().map(|s| s.index())).collect();
         let placements = bake::selected_scene_instances(gltf);
         let mut by_mesh = vec![Vec::new(); placements.len()];
@@ -378,6 +380,7 @@ impl Skins {
                 };
                 let data = Arc::make_mut(&mut meshes[i]);
                 (data.vertices.cor_levels, data.vertices.cor_min_ppm) = self.settings[skin];
+                with_centres += 1;
                 if let Some(centers) = expanded.get(&primitive) {
                     data.vertices.cor = Some(Arc::clone(centers));
                     continue;
@@ -403,7 +406,30 @@ impl Skins {
         if !external.is_empty() {
             Arc::make_mut(meshes.first_mut()?).vertices.external_buffers = Some(Arc::new(external));
         }
+        if crate::device_class::quality_log_enabled() {
+            crate::ffi::log_error(&self.log_line(label, with_centres));
+        }
         Some(())
+    }
+
+    // Lets a study confirm which figures load with CoR (BLOOM_QUALITY_LOG=1).
+    pub(super) fn log_line(&self, label: Option<&str>, with_centres: usize) -> String {
+        let on: Vec<_> = self.settings.iter().filter(|(n, _)| *n > 0).collect();
+        let explicit = on.iter().filter_map(|(_, ppm)| *ppm).reduce(f32::max);
+        let from = match explicit {
+            Some(ppm) => format!("{ppm} px/m"),
+            None => "the renderer's default".to_owned(),
+        };
+        let levels = on.iter().map(|(n, _)| *n).max().unwrap_or(0);
+        format!(
+            "[bloom] centre-of-rotation skinning: {}: {} of {} skins, {} primitives with centres, finest {} level(s), from {}",
+            label.unwrap_or("model"),
+            on.len(),
+            self.settings.len(),
+            with_centres,
+            levels,
+            from
+        )
     }
 }
 
