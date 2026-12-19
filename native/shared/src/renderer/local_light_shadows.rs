@@ -41,6 +41,8 @@ use super::shadow_pass::ShadowDrawEntry;
 use super::*;
 use crate::gpu;
 
+mod face_log;
+
 /// Lights that can hold a shadow cube at once.
 pub const MAX_LIGHTS: usize = 8;
 const FACES: usize = 6;
@@ -726,6 +728,8 @@ pub(crate) struct LocalLightShadows {
     log: bool,
     log_casters: bool,
     logged: FrameStats,
+    /// `BLOOM_SHADOW_FACELOG`: see [`face_log`].
+    face_log: Option<face_log::FaceLog>,
 }
 
 impl LocalLightShadows {
@@ -786,6 +790,7 @@ impl LocalLightShadows {
             log_casters: std::env::var("BLOOM_LOCAL_LIGHT_SHADOW_LOG")
                 .is_ok_and(|value| value == "2"),
             logged: FrameStats::default(),
+            face_log: face_log::FaceLog::from_env(),
         }
     }
 
@@ -1239,6 +1244,9 @@ impl LocalLightShadows {
                                 bounds.1,
                             )
                     });
+                if let Some(log) = self.face_log.as_mut() {
+                    log.casters(frame, slot, plan, inputs.nodes);
+                }
                 let wants_static = static_work(
                     slot.static_ready[face],
                     !plan.new_entries.is_empty(),
@@ -1281,6 +1289,10 @@ impl LocalLightShadows {
                 plan.gone_in_view,
                 frame >= slot.rebuilt_frame[face] + REBUILD_INTERVAL,
             );
+            let mut log = self
+                .face_log
+                .as_mut()
+                .filter(|log| log.watches(slot.position, frame));
             match work {
                 StaticWork::Build
                     if (build_budget > 0 || slot.moving)
@@ -1306,6 +1318,12 @@ impl LocalLightShadows {
                     }
                     self.stats.static_faces += 1;
                     refreshed = true;
+                    if let Some(log) = log.as_mut() {
+                        log.line(format_args!(
+                            "frame {frame} light {slot_index} face {face}: cached layer built, {} static",
+                            plan.static_entries.len()
+                        ));
+                    }
                 }
                 StaticWork::Add
                     if added_draws < STATIC_ADDED_DRAWS_PER_FRAME
@@ -1326,6 +1344,12 @@ impl LocalLightShadows {
                     }
                     self.stats.added_faces += 1;
                     refreshed = true;
+                    if let Some(log) = log.as_mut() {
+                        log.line(format_args!(
+                            "frame {frame} light {slot_index} face {face}: cached layer added to, {} new",
+                            plan.new_entries.len()
+                        ));
+                    }
                 }
                 _ => {}
             }
@@ -1386,6 +1410,12 @@ impl LocalLightShadows {
                         },
                     );
                     slot.live_stale[face] = !dynamic_entries.is_empty();
+                    if let Some(log) = log.as_mut() {
+                        log.line(format_args!(
+                            "frame {frame} light {slot_index} face {face}: live layer copied from the cache, {} moving on top (cache redrawn {refreshed})",
+                            dynamic_entries.len()
+                        ));
+                    }
                     if !dynamic_entries.is_empty() {
                         draw(
                             encoder,
