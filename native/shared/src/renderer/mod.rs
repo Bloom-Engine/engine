@@ -91,6 +91,7 @@ mod lighting;
 mod lighting_upload;
 pub(crate) mod local_light_shadows;
 pub mod low_tier;
+mod device_class_apply;
 mod material_api;
 pub mod material_indirection;
 pub(crate) mod material_instancing;
@@ -2092,14 +2093,20 @@ impl Renderer {
         logical_width: u32,
         logical_height: u32,
     ) -> Self {
-        Self::new_impl(
+        // Issue 769: a phone's, tablet's or TV's class makes its settings here, each unless the
+        // game set it (`crate::quality_pins`). Only a renderer with a window: the headless ones
+        // (golden tests, tools) and desktop classes are left as they were.
+        crate::device_class::renderer_starting();
+        let mut renderer = Self::new_impl(
             device,
             queue,
             Some(surface),
             surface_config,
             logical_width,
             logical_height,
-        )
+        );
+        crate::device_class::renderer_built(&mut renderer);
+        renderer
     }
 
     /// Headless renderer: no swapchain; frames render into an offscreen
