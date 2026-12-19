@@ -1204,6 +1204,18 @@ pub extern "C" fn JNI_OnLoad(_vm: *mut libc::c_void, _reserved: *mut libc::c_voi
     if sysprop("debug.bloom.skipsky") == "1" {
         std::env::set_var("BLOOM_SKIP_SKY", "1");
     }
+    // Engine environment variables from a property, for diagnostics on a phone where an app
+    // has no environment of its own: comma-separated NAME=value pairs, names BLOOM_* or BGPU_*
+    // only, e.g.
+    //   adb shell setprop debug.bloom.env BLOOM_PASS_STATS=1,BLOOM_QUALITY_LOG=1
+    for pair in sysprop("debug.bloom.env").split(',') {
+        if let Some((name, value)) = pair.split_once('=') {
+            let name = name.trim();
+            if name.starts_with("BLOOM_") || name.starts_with("BGPU_") {
+                std::env::set_var(name, value.trim());
+            }
+        }
+    }
     // Issue 769 — force a device class (low|mid|high|desktop) and print the quality decisions:
     //   adb shell setprop debug.bloom.class low
     //   adb shell setprop debug.bloom.qualitylog 1

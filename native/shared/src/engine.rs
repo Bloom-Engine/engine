@@ -40,6 +40,15 @@ pub struct EngineState {
     pub profiler: Profiler,
     pub screenshot_pending: bool,
     pub drs: DrsController,
+    /// The quality governor on a phone, tablet or TV (`quality_governor`, issue 769); `None`
+    /// elsewhere, and where the game or `BLOOM_GOVERNOR=0` turned it off.
+    pub governor: Option<crate::quality_governor::Running>,
+    /// Whether `governor` was looked at yet (it starts at the first frame).
+    governor_checked: bool,
+    /// Whether the governor reads the GPU frame clock (else the frame's wall time).
+    governor_clock: bool,
+    /// The frame of the clock's last reading the governor took.
+    governor_last_frame: u64,
     /// EN-026 / EN-027 — particle pools and the decal ring. Both are pure CPU
     /// state that feeds dynamic instance buffers; they own no GPU resources of
     /// their own beyond the buffer handles they were given at creation.
@@ -138,6 +147,10 @@ impl EngineState {
             profiler,
             screenshot_pending: false,
             drs: DrsController::new(),
+            governor: None,
+            governor_checked: false,
+            governor_clock: false,
+            governor_last_frame: u64::MAX,
             particles: crate::particles::ParticleManager::new(),
             decals: crate::decals::DecalManager::new(),
             world_stream: crate::world_stream::WorldStream::default(),
@@ -175,6 +188,45 @@ impl EngineState {
     /// default order of magnitude.
     pub const MAX_DELTA_TIME: f64 = 0.25;
 
+    /// The quality governor's frame (issue 769): started at the first frame on a mobile class,
+    /// fed the GPU's frame time read late from the profiler's timestamps.
+    fn govern(&mut self) {
+        if !self.governor_checked {
+            self.governor_checked = true;
+            self.governor = crate::quality_governor::start(&self.renderer, self.target_fps as f32);
+            // the GPU frame clock (profiler.rs): the GPU's busy time a few frames late, never
+            // waited for; false without timestamp queries
+            self.governor_clock =
+                self.governor.is_some() && self.profiler.set_gpu_frame_clock(true);
+        }
+        // a game that turns DRS on later takes the render scale over
+        if self.drs.enabled {
+            self.governor = None;
+        }
+        let Some(governor) = self.governor.as_mut() else {
+            return;
+        };
+        let dt = self.delta_time as f32;
+        let mut sink = GovernedEngine {
+            renderer: &mut self.renderer,
+            pace_fps: &mut self.pace_fps,
+        };
+        if self.governor_clock {
+            // each frame's reading once: the clock repeats its newest until a newer one comes
+            let reading = self.profiler.gpu_frame_time().and_then(|(ms, age)| {
+                let frame = self.frame_count.saturating_sub(age);
+                (frame != self.governor_last_frame).then(|| {
+                    self.governor_last_frame = frame;
+                    ms as f32
+                })
+            });
+            governor.frame(reading, 0.0, dt, &mut sink);
+        } else {
+            // no timestamps: the frame's wall time
+            governor.frame_cpu_only(dt * 1000.0, dt, &mut sink);
+        }
+    }
+
     pub fn begin_frame(&mut self) {
         let now = Instant::now();
         self.delta_time = if let Some(fixed_timestep) = self.quality_fixed_timestep {
@@ -192,6 +244,7 @@ impl EngineState {
         // when disabled (default) — and the controller's own cooldown
         // + hysteresis bound how often a step actually happens.
         self.drs.tick(self.delta_time, &mut self.renderer);
+        self.govern();
 
         self.fps_frame_count += 1;
         let fps_elapsed = now.duration_since(self.fps_timer).as_secs_f64();
@@ -426,5 +479,29 @@ mod tests {
         ] {
             assert_eq!(parse_quality_fixed_timestep(invalid), None);
         }
+    }
+}
+
+/// What the quality governor changes: the renderer's knobs and the engine's frame pacing.
+struct GovernedEngine<'a> {
+    renderer: &'a mut crate::renderer::Renderer,
+    pace_fps: &'a mut f64,
+}
+
+impl crate::quality_governor::GovernorSink for GovernedEngine<'_> {
+    fn set_render_scale(&mut self, scale: f32) {
+        self.renderer.set_render_scale(scale);
+    }
+    fn set_output_scale(&mut self, scale: f32) {
+        self.renderer.set_output_scale(scale);
+    }
+    fn set_bloom_enabled(&mut self, on: bool) {
+        self.renderer.set_bloom_enabled(on);
+    }
+    fn set_shadows_enabled(&mut self, on: bool) {
+        self.renderer.set_shadows_enabled(on);
+    }
+    fn set_frame_pacing(&mut self, hz: f32) {
+        *self.pace_fps = hz as f64;
     }
 }
