@@ -35,4 +35,10 @@ impl QualitySink for Renderer {
     fn set_film_grain(&mut self, strength: f32) {
         Renderer::set_film_grain(self, strength);
     }
+    fn set_virtual_geometry_error_pixels(&mut self, pixels: f32) {
+        #[cfg(feature = "models3d")]
+        Renderer::set_virtual_model_error_pixels(self, pixels);
+        #[cfg(not(feature = "models3d"))]
+        let _ = pixels;
+    }
 }

@@ -26,10 +26,14 @@ pub enum Knob {
     ShadowFilter = 14,
     AutoResolution = 15,
     FramePacing = 16,
+    /// The virtual geometry page pool's size (`enableVirtualGeometry` with a size).
+    VirtualGeometryPool = 17,
+    /// The virtual geometry projected-error threshold (`setVirtualGeometryErrorPixels`).
+    VirtualGeometryError = 18,
 }
 
 impl Knob {
-    pub const ALL: [Knob; 17] = [
+    pub const ALL: [Knob; 19] = [
         Knob::OutputScale,
         Knob::RenderScale,
         Knob::QualityPreset,
@@ -47,6 +51,8 @@ impl Knob {
         Knob::ShadowFilter,
         Knob::AutoResolution,
         Knob::FramePacing,
+        Knob::VirtualGeometryPool,
+        Knob::VirtualGeometryError,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -68,6 +74,8 @@ impl Knob {
             Knob::ShadowFilter => "shadow-filter",
             Knob::AutoResolution => "auto-resolution",
             Knob::FramePacing => "frame-pacing",
+            Knob::VirtualGeometryPool => "virtual-geometry-pool",
+            Knob::VirtualGeometryError => "virtual-geometry-error",
         }
     }
 
