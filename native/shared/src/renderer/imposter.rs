@@ -241,6 +241,7 @@ fn validate_shader() {
     }
 }
 
+mod atmosphere;
 mod pipeline;
 type Matrix = [[f32; 4]; 4];
 type Vec4 = [f32; 4];
@@ -263,9 +264,10 @@ struct Asset {
 }
 pub(super) struct System {
     layout: gpu::BindGroupLayout,
-    camera: gpu::RenderPipeline,
+    camera: pipeline::Cameras,
+    atmosphere: Option<pipeline::Cameras>,
+    atmosphere_error: String,
     caster: gpu::RenderPipeline,
-    split_camera: gpu::RenderPipeline,
     split_caster: gpu::RenderPipeline,
     assets: HashMap<u32, Asset>,
     next: u32,
@@ -521,7 +523,7 @@ impl Renderer {
                 self.velocity_ref_vp,
                 eye,
                 ortho,
-                self.draw_frame,
+                self.taa_frame_index,
                 light,
             );
         }

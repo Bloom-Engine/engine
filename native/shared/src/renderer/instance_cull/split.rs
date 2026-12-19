@@ -409,7 +409,7 @@ impl Renderer {
                 count,
                 initialized: 0,
                 delta: 0.,
-                phase: self.draw_frame % 64,
+                phase: self.taa_frame_index % 64,
             };
             pending.push((
                 cmd.draw_slot,
@@ -448,7 +448,7 @@ impl Renderer {
                 self.velocity_ref_vp,
                 eye,
                 ortho,
-                self.draw_frame,
+                job.phase,
                 std::array::from_fn(|i| self.lighting_uniforms.light_dir[i]),
             );
             let buffer = &ms.instance_buffers[key.buffer as usize - 1]

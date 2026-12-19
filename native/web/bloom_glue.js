@@ -285,6 +285,8 @@ function buildFfiImports() {
     const strFn = bloom[name + '_str'];
     if (strFn) imports[name] = (source) => strFn(String(source));
   }
+  imports.bloom_set_imposter_atmosphere = (source) =>
+    bloom.bloom_set_imposter_atmosphere(String(source));
   imports.bloom_compile_material_instanced_bucket = (source, bucket, readsScene) =>
     bloom.bloom_compile_material_instanced_bucket(String(source), bucket, readsScene);
 

@@ -71,9 +71,9 @@ fn select_camera(@builtin(global_invocation_id) id:vec3<u32>){
     state[i]=s;
     if !visible(job.planes,centre,scale) {return;}
     let t=min(1.0,s.age*4.0);
-    let far_share=select(1.0-t,t,s.far!=0u);
-    // One fixed-point boundary for both shaders, including exact ties.
-    let cut=(job.phase<<17u) | u32(round(far_share*65536.0));
+    // Exactly representable in f32: 17 bits for the inclusive 0..65536
+    // boundary, six for phase and one for which level is coming in.
+    let cut=(s.far<<23u) | (job.phase<<17u) | u32(round((1.0-t)*65536.0));
     if s.age<0.25 || s.far==0u {emit(i,0u,cut);}
     if s.age<0.25 || s.far==1u {emit(i,1u,cut);}
 }
