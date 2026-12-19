@@ -14,6 +14,7 @@ declare function bloom_ui_label(h: number, index: number): string;
 export const UiRole = {
   COLUMN: 1, ROW: 2, OVERLAY: 3, SCROLL: 4, TEXT: 5, IMAGE: 6,
   BUTTON: 7, TOGGLE: 8, SLIDER: 9, PROGRESS: 10,
+  SCOPE: 11, LIST: 12, KEY_BINDING: 13, DROPDOWN: 14, OPTION: 15,
 } as const;
 export const UiAlign = { START: 0, CENTER: 1, END: 2, STRETCH: 3 } as const;
 export const UiState = { DISABLED: 1, HIDDEN: 2, FOCUSED: 4, HOVERED: 8, PRESSED: 16, CHECKED: 32 } as const;
@@ -34,6 +35,8 @@ export interface UiStyle {
   padding?: number; margin?: number; gap?: number; grow?: number;
   align?: number; justify?: number; font?: number; fontSize?: number;
   foreground?: number; background?: number; accent?: number; hover?: number; pressed?: number;
+  /** Full viewport tint behind a modal scope. Transparent by default. */
+  scrim?: number;
   clip?: boolean;
 }
 
@@ -61,6 +64,7 @@ export function uiStyle(ui: number, style: UiStyle): number {
   if (style.hover !== undefined) bloom_ui_style(ui, id, 20, style.hover);
   if (style.pressed !== undefined) bloom_ui_style(ui, id, 21, style.pressed);
   if (style.clip) bloom_ui_style(ui, id, 22, 1);
+  if (style.scrim !== undefined) bloom_ui_style(ui, id, 23, style.scrim);
   return id;
 }
 
@@ -131,3 +135,60 @@ export function uiFocused(ui: number): number { return bloom_ui_query(ui, 9, 0, 
 export function uiMetric(ui: number, metric: number): number { return bloom_ui_query(ui, metric, 0, 0); }
 export function uiSemantic(ui: number, index: number, field: number): number { return bloom_ui_query(ui, field, index, 0); }
 export function uiSemanticLabel(ui: number, index: number): string { return bloom_ui_label(ui, index); }
+
+declare function bloom_ui_command(h: number, op: number, id: number, arg: number): void;
+
+export const UiScope = { MODAL: 4, RESTORE_FOCUS: 8 } as const;
+export const UiDebug = { FOCUS: 1, HIT: 2, ROUTING: 4 } as const;
+export const UiPointer = { MOUSE: 10 } as const;
+
+export function uiSetDebug(ui: number, flags: number): void { bloom_ui_command(ui, 1, flags, 0); }
+export function uiSetReducedMotion(ui: number, reduced: boolean): void { bloom_ui_command(ui, 2, reduced ? 1 : 0, 0); }
+export function uiBindSeat(ui: number, scopeId: number, pad: number): void { bloom_ui_command(ui, 3, scopeId, pad); }
+export function uiFocusListRow(ui: number, id: number, row: number): void { bloom_ui_command(ui, 4, id, row); }
+
+export function uiPointerConsumed(ui: number, pointerId: number): boolean { return bloom_ui_query(ui, 21, pointerId, 0) !== 0; }
+export function uiRemainingWheel(ui: number): number { return bloom_ui_query(ui, 22, 0, 0); }
+export function uiActivationCount(ui: number, id: number): number { return bloom_ui_query(ui, 23, id, 0); }
+export function uiBackScope(ui: number): number { return bloom_ui_query(ui, 24, 0, 0); }
+export function uiSeatFocused(ui: number, pad: number): number { return bloom_ui_query(ui, 25, pad, 0); }
+export function uiPromptRevision(ui: number): number { return bloom_ui_query(ui, 26, 0, 0); }
+export function uiQueueOverflow(ui: number): number { return bloom_ui_query(ui, 28, 0, 0); }
+export function uiCapturing(ui: number): number { return bloom_ui_query(ui, 29, 0, 0); }
+export function uiDropdownOpen(ui: number): number { return bloom_ui_query(ui, 45, 0, 0); }
+export function uiGameKeyDown(ui: number, key: number): boolean { return bloom_ui_query(ui, 46, key, 0) !== 0; }
+export function uiGamePadButtonPressed(ui: number, button: number, pad: number = 0): boolean {
+  return bloom_ui_query(ui, 47, pad, button) !== 0;
+}
+
+export function uiBeginScope(ui: number, id: number, flags: number = 0, defaultFocus: number = 0, style: number = 0): void {
+  bloom_ui_widget(ui, id, 11, "", style, flags, defaultFocus, 0, 0, 0);
+}
+
+/** Returns the first row to declare. End the loop when uiListRow returns false, then pop. */
+export function uiBeginList(ui: number, id: number, count: number, rowHeight: number, style: number = 0): number {
+  return bloom_ui_widget(ui, id, 12, "", style, 0, count, 0, 0, rowHeight);
+}
+export function uiListRow(ui: number, row: number): boolean { return row < bloom_ui_query(ui, 27, 0, 0); }
+
+/** Values below 512 are keys. Pad buttons encode as 512 + 16 * pad + button. */
+export function uiKeyBinding(ui: number, id: number, label: string, value: number, style: number = 0, flags: number = 0): number {
+  return bloom_ui_widget(ui, id, 13, label, style, flags, value, 0, 575, 0);
+}
+
+export function uiDropdown(ui: number, id: number, label: string, selected: number, style: number = 0, flags: number = 0): number {
+  return bloom_ui_widget(ui, id, 14, label, style, flags, selected, 0, 0, 0);
+}
+
+/** Declare last, outside any clipping scroll view. Reserves popup, popup+1 and popup+2+i. */
+export function uiDropdownPopup(ui: number, id: number, popup: number, selected: number, options: string[],
+  overlayStyle: number, listStyle: number, optionStyle: number): void {
+  if (uiDropdownOpen(ui) !== id) return;
+  bloom_ui_widget(ui, popup, 11, "", overlayStyle, 12, popup + 2 + selected, 0, id, 0);
+  uiBeginScroll(ui, popup + 1, listStyle);
+  for (let i = 0; i < options.length; i++) {
+    bloom_ui_widget(ui, popup + 2 + i, 15, options[i], optionStyle, 0, i, id, 0, 0);
+  }
+  uiPop(ui);
+  uiPop(ui);
+}

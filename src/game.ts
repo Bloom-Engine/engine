@@ -147,6 +147,10 @@ export {
   uiProgress, uiSemanticCount, uiSemanticRevision, uiErrors, uiWantsPointer, uiWantsKeyboard,
   uiButtonConsumed, uiKeyConsumed, uiBack, uiActiveSeat, uiFocused, uiMetric,
   uiSemantic, uiSemanticLabel,
+  UiScope, UiDebug, UiPointer, uiSetDebug, uiSetReducedMotion, uiBindSeat, uiFocusListRow,
+  uiPointerConsumed, uiRemainingWheel, uiActivationCount, uiBackScope, uiSeatFocused,
+  uiPromptRevision, uiQueueOverflow, uiCapturing, uiDropdownOpen, uiGameKeyDown,
+  uiGamePadButtonPressed, uiBeginScope, uiBeginList, uiListRow, uiKeyBinding, uiDropdown, uiDropdownPopup,
 } from './ui/index';
 export type { UiStyle } from './ui/index';
 // The temporal path (core/temporal_upscale.ts).

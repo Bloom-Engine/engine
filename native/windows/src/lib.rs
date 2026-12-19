@@ -326,6 +326,17 @@ mod win32 {
         }
     }
 
+    unsafe fn mouse_button(hwnd: HWND, msg: u32, lparam: LPARAM) {
+        if let Some(eng) = ENGINE.get_mut() {
+            let scale = dpi_scale(hwnd);
+            let x = (lparam.0 as i16 as f64) / scale;
+            let y = ((lparam.0 >> 16) as i16 as f64) / scale;
+            let right = matches!(msg, WM_RBUTTONDOWN | WM_RBUTTONUP);
+            let down = matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN);
+            eng.input.mouse_button_at(right as usize, down, x, y);
+        }
+    }
+
     unsafe extern "system" fn wndproc(
         hwnd: HWND,
         msg: u32,
@@ -345,6 +356,20 @@ mod win32 {
                     eng.should_close = true;
                 }
                 LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                if let Some(eng) = ENGINE.get_mut() {
+                    let delta = (wparam.0 >> 16) as i16 as f64 / 120.;
+                    eng.input.events.push(bloom_shared::input_events::Event::Wheel(
+                        [eng.input.mouse_x as f32, eng.input.mouse_y as f32], delta));
+                }
+                LRESULT(0)
+            }
+            WM_KILLFOCUS => {
+                if let Some(eng) = ENGINE.get_mut() {
+                    eng.input.events.push(bloom_shared::input_events::Event::FocusLost);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_KEYDOWN => {
                 let bloom_key = map_keycode(resolve_modifier_vk(wparam.0 as u32, lparam.0));
@@ -457,28 +482,8 @@ mod win32 {
                 }
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
-            WM_LBUTTONDOWN => {
-                if let Some(eng) = ENGINE.get_mut() {
-                    eng.input.set_mouse_button_down(0);
-                }
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            }
-            WM_LBUTTONUP => {
-                if let Some(eng) = ENGINE.get_mut() {
-                    eng.input.set_mouse_button_up(0);
-                }
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            }
-            WM_RBUTTONDOWN => {
-                if let Some(eng) = ENGINE.get_mut() {
-                    eng.input.set_mouse_button_down(1);
-                }
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            }
-            WM_RBUTTONUP => {
-                if let Some(eng) = ENGINE.get_mut() {
-                    eng.input.set_mouse_button_up(1);
-                }
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
+                mouse_button(hwnd, msg, lparam);
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             0x0005 /* WM_SIZE */ => {
@@ -644,6 +649,18 @@ mod win32 {
                     }
                 }
             }
+            WM_MOUSEWHEEL => {
+                if let Some(eng) = ENGINE.get_mut() {
+                    let delta = (wparam.0 >> 16) as i16 as f64 / 120.;
+                    eng.input.events.push(bloom_shared::input_events::Event::Wheel(
+                        [eng.input.mouse_x as f32, eng.input.mouse_y as f32], delta));
+                }
+            }
+            WM_KILLFOCUS => {
+                if let Some(eng) = ENGINE.get_mut() {
+                    eng.input.events.push(bloom_shared::input_events::Event::FocusLost);
+                }
+            }
             WM_KEYDOWN => {
                 let k = map_keycode(resolve_modifier_vk(wparam.0 as u32, lparam.0));
                 if k > 0 {
@@ -664,10 +681,9 @@ mod win32 {
                 let y = (((lparam.0 >> 16) & 0xFFFF) as i16 as f64) / scale;
                 if let Some(eng) = ENGINE.get_mut() { eng.input.set_mouse_position(x, y); }
             }
-            WM_LBUTTONDOWN => { if let Some(eng) = ENGINE.get_mut() { eng.input.set_mouse_button_down(0); } }
-            WM_LBUTTONUP   => { if let Some(eng) = ENGINE.get_mut() { eng.input.set_mouse_button_up(0);   } }
-            WM_RBUTTONDOWN => { if let Some(eng) = ENGINE.get_mut() { eng.input.set_mouse_button_down(1); } }
-            WM_RBUTTONUP   => { if let Some(eng) = ENGINE.get_mut() { eng.input.set_mouse_button_up(1);   } }
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
+                mouse_button(hwnd, msg, lparam);
+            }
             _ => {}
         }
         let orig: WNDPROC = std::mem::transmute(EMBED_ORIG_WNDPROC);

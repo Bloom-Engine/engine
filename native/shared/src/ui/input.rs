@@ -27,113 +27,42 @@ impl Repeat {
     }
 }
 
+use super::scroll::{Motion, Pointer};
+use crate::input_events::{Event, Phase, CAPACITY};
+
 #[derive(Default)]
-pub(super) struct Interaction {
+pub(super) struct Seat {
     pub focus: u32,
-    pub hover: u32,
-    pub capture: u32,
-    pub click: u32,
+    pub scope: u32,
     pub reveal: bool,
-    pub adjust: f64,
-    pub drag: Option<f64>,
-    pub drag_id: u32,
-    pub scroll_id: u32,
-    pub scroll_by: f32,
-    pub confirm: bool,
-    pub back: bool,
-    pub wants_pointer: bool,
-    pub wants_keyboard: bool,
-    pub seat: Option<usize>,
-    consumed: [u16; MAX_GAMEPADS],
-    keys: [bool; 8],
-    pub(super) repeat: Repeat,
+    pub repeat: Repeat,
+    directions: u8,
     stick: Option<usize>,
-    touch: Option<usize>,
-    pointer: [f32; 2],
-    start_y: f32,
-    scroll_capture: u32,
-    scrolling: bool,
+    axes: [f32; 2],
+    right: f32,
+    pub confirm: u8,
+    pub row: Option<(u32, usize)>,
 }
-
-impl Frame {
-    pub(super) fn neighbour(&self, from: u32, d: usize) -> u32 {
-        let n = &self.nodes[self.index(from)];
-        let explicit = n.neighbours[d];
-        if self.eligible(explicit) {
-            return explicit;
-        }
-        let a = if d < 2 { 1 } else { 0 };
-        let b = 1 - a;
-        let center = |r: Rect, k: usize| r.pos[k] + r.size[k] * 0.5;
-        let mut best = None;
-        for c in self.active() {
-            if !c.focusable() || c.id == from || c.rect.empty() {
-                continue;
-            }
-            // A scroll ancestor may reveal an offscreen control. Other
-            // fully clipped nodes are not navigation targets.
-            if c.rect.intersect(c.clip).empty() && self.scroll_parent(c.parent) == 0 {
-                continue;
-            }
-            let along = center(c.rect, a) - center(n.rect, a);
-            if (if d % 2 == 0 { -along } else { along }) <= 0. {
-                continue;
-            }
-            let cross = center(c.rect, b) - center(n.rect, b);
-            let separated = c.rect.pos[b] >= n.rect.end(b) || n.rect.pos[b] >= c.rect.end(b);
-            let score = (separated, along * along + cross * cross, c.id);
-            if best.is_none_or(|old| score < old) {
-                best = Some(score);
-            }
-        }
-        best.map_or(from, |v| v.2)
-    }
-    fn scroll_parent(&self, mut i: usize) -> u32 {
-        while i != 0 {
-            let n = &self.nodes[i];
-            if n.role == SCROLL && n.enabled() {
-                return n.id;
-            }
-            i = n.parent;
-        }
-        0
-    }
-    pub(super) fn hit(&self, p: [f32; 2]) -> (u32, u32) {
-        for n in self.active().iter().rev() {
-            if !n.enabled() || !n.clip.contains(p) || !n.rect.contains(p) {
-                continue;
-            }
-            if n.control() {
-                return (n.id, self.scroll_parent(n.parent));
-            }
-            if n.role == SCROLL {
-                return (0, n.id);
-            }
-        }
-        (0, 0)
-    }
-}
-
-impl Interaction {
-    pub fn consumed(&self, pad: usize, button: usize) -> bool {
-        button < 16
-            && self
-                .consumed
-                .get(pad)
-                .is_some_and(|mask| mask & (1 << button) != 0)
-    }
-    pub fn key(&self, key: usize) -> bool {
-        KEYS.iter()
-            .position(|&k| k == key)
-            .is_some_and(|i| self.keys[i])
-    }
+impl Seat {
     pub fn set_focus(&mut self, id: u32) {
         self.focus = id;
         self.reveal = true;
     }
-    pub(super) fn direction(&mut self, input: &InputState, p: usize) -> Option<usize> {
-        let (x, y) = (input.gamepad_axis_at(p, 0), input.gamepad_axis_at(p, 1));
-        let axes = [-y, y, -x, x];
+    fn direction_held(&self) -> Option<usize> {
+        (0..4)
+            .find(|d| self.directions & (0x11 << d) != 0)
+            .or(self.stick)
+    }
+    fn axis(&mut self, a: usize, v: f32) {
+        if a == 3 {
+            self.right = v;
+        }
+        if a > 1 {
+            return;
+        }
+        self.axes[a] = v;
+        let [x, y] = self.axes;
+        let values = [-y, y, -x, x];
         let strongest = if x.abs() > y.abs() {
             if x > 0. {
                 3
@@ -145,158 +74,450 @@ impl Interaction {
         } else {
             0
         };
-        if axes[strongest] >= 0.55 {
-            self.stick = Some(strongest);
-        } else if self.stick.is_some_and(|d| axes[d] <= 0.35) {
-            self.stick = None;
+        if values[strongest] >= 0.55 {
+            self.stick = Some(strongest)
+        } else if self.stick.is_some_and(|d| values[d] <= 0.35) {
+            self.stick = None
         }
-        (0..4)
-            .find(|&d| input.gamepad_button_down_at(p, BUTTONS[d]))
-            .or(self.stick)
     }
-    pub(super) fn release(&mut self, input: &InputState) {
-        for (i, &key) in KEYS.iter().enumerate() {
-            self.keys[i] &= input.is_key_down(key);
+    #[cfg(test)]
+    pub fn direction(&mut self, input: &InputState, p: usize) -> Option<usize> {
+        for a in 0..2 {
+            self.axis(a, input.gamepad_axis_at(p, a));
         }
-        for (p, mask) in self.consumed.iter_mut().enumerate() {
-            if *mask == 0 {
-                continue;
+        self.direction_held()
+    }
+    pub fn cancel(&mut self) {
+        self.repeat = Repeat::default();
+        self.directions = 0;
+        self.confirm = 0;
+        self.stick = None;
+        self.axes = [0.; 2];
+        self.right = 0.;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Outcome {
+    pub id: u32,
+    pub clicks: u32,
+    pub adjust: f64,
+    pub drag: Option<f64>,
+    pub selection: Option<f64>,
+}
+
+#[derive(Default)]
+pub(super) struct Interaction {
+    pub main: Seat,
+    pub split: [Seat; MAX_GAMEPADS],
+    pub seat: Option<usize>,
+    pub hover: u32,
+    pub back: bool,
+    pub back_scope: u32,
+    pub wants_keyboard: bool,
+    pub wants_pointer: bool,
+    pub pointers: [Pointer; 18],
+    pub wheel: f64,
+    pub motions: Vec<Motion>,
+    pub reduced: bool,
+    pub debug: u8,
+    pub binding: u32,
+    pub dropdown: u32,
+    pub revision: u32,
+    pub overflow: u64,
+    outcomes: Vec<Outcome>,
+    consumed: [u16; MAX_GAMEPADS],
+    released: [u16; MAX_GAMEPADS],
+    keys: [u64; 8],
+    key_up: [u64; 8],
+    frame: u64,
+    prepared: u64,
+    remote_confirm: bool,
+    mouse: Option<[f32; 2]>,
+    pub modal_active: bool,
+}
+
+impl std::ops::Deref for Interaction {
+    type Target = Seat;
+    fn deref(&self) -> &Seat {
+        &self.main
+    }
+}
+impl std::ops::DerefMut for Interaction {
+    fn deref_mut(&mut self) -> &mut Seat {
+        &mut self.main
+    }
+}
+impl Interaction {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            outcomes: Vec::with_capacity(CAPACITY + 8),
+            motions: Vec::with_capacity(capacity),
+            ..Default::default()
+        }
+    }
+    pub fn nav(&mut self, p: usize) -> &mut Seat {
+        if p < 4 && !self.modal_active && self.split[p].scope != 0 {
+            &mut self.split[p]
+        } else {
+            &mut self.main
+        }
+    }
+    pub fn result(&self, id: u32) -> Option<&Outcome> {
+        self.outcomes.iter().find(|r| r.id == id)
+    }
+    pub fn outcome(&mut self, id: u32) -> &mut Outcome {
+        if let Some(i) = self.outcomes.iter().position(|r| r.id == id) {
+            return &mut self.outcomes[i];
+        }
+        self.outcomes.push(Outcome {
+            id,
+            ..Default::default()
+        });
+        self.outcomes.last_mut().unwrap()
+    }
+    pub fn consumed(&self, p: usize, b: usize) -> bool {
+        p < 4 && b < 16 && self.consumed[p] & (1 << b) != 0
+    }
+    pub fn key(&self, k: usize) -> bool {
+        k < 512 && self.keys[k / 64] & (1 << (k % 64)) != 0
+    }
+    fn own_key(&mut self, k: usize, down: bool) {
+        if k >= 512 {
+            return;
+        }
+        let bit = 1 << (k % 64);
+        if down {
+            self.keys[k / 64] |= bit;
+            self.key_up[k / 64] &= !bit;
+        } else {
+            self.key_up[k / 64] |= bit;
+        }
+    }
+    pub fn release(&mut self, input: &InputState) {
+        let frame = input.events.frame();
+        if self.prepared == frame {
+            return;
+        }
+        self.prepared = frame;
+        for i in 0..8 {
+            self.keys[i] &= !self.key_up[i];
+            self.key_up[i] = 0;
+        }
+        for i in 0..4 {
+            self.consumed[i] &= !self.released[i];
+            self.released[i] = 0;
+        }
+        for p in &mut self.pointers {
+            if p.released {
+                *p = Pointer::default();
             }
-            for b in BUTTONS {
-                if !input.gamepad_button_down_at(p, b) {
-                    *mask &= !(1 << b);
+        }
+        // A context can skip declaration for an entire frame. Retire
+        // consumed inputs even then, without replaying stale activations.
+        for r in input.events.records() {
+            match r.event {
+                Event::Key(k, false) | Event::Remote(k, false) => self.own_key(k, false),
+                Event::Button(p, b, false) if p < 4 && b < 16 => self.released[p] |= 1 << b,
+                Event::Pointer(id, Phase::Up | Phase::Cancel, _) if id < 18 => {
+                    self.pointers[id].released = true
                 }
+                _ => {}
             }
-        }
-        if self.seat.is_some_and(|p| input.gamepad_disconnected_at(p)) {
-            self.seat = None;
-            self.stick = None;
-            self.repeat = Repeat::default();
         }
     }
 
-    pub fn poll(&mut self, f: &Frame, dt: f64, input: &mut InputState) {
-        self.click = 0;
-        self.adjust = 0.;
-        self.drag = None;
-        self.scroll_id = 0;
-        self.scroll_by = 0.;
-        let owns = f.eligible(self.focus);
-        self.wants_keyboard = owns;
-        self.back = false;
-        self.confirm = false;
-        self.release(input);
-        for (i, &key) in KEYS.iter().enumerate() {
-            self.keys[i] |= owns && input.is_key_pressed(key);
+    pub fn activate(&mut self, f: &Frame, id: u32) {
+        let n = &f.nodes[f.index(id)];
+        if !n.focusable() {
+            return;
         }
-        if owns && self.seat.is_none() {
-            self.seat = (0..MAX_GAMEPADS).find(|&p| {
-                BUTTONS
-                    .iter()
-                    .any(|&b| input.gamepad_button_pressed_at(p, b))
-                    || (0..2).any(|axis| input.gamepad_axis_at(p, axis).abs() >= 0.55)
-            });
-        }
-        if owns {
-            let mut accept = input.is_key_pressed(265) || input.is_key_pressed(32);
-            self.confirm = input.is_key_down(265) || input.is_key_down(32);
-            self.back = input.is_key_pressed(27);
-            let mut dir = (0..4).find(|&d| input.is_key_down(KEYS[d]));
-            if let Some(p) = self.seat {
-                for b in BUTTONS {
-                    if input.gamepad_button_pressed_at(p, b) {
-                        self.consumed[p] |= 1 << b;
-                    }
-                }
-                accept |= input.gamepad_button_pressed_at(p, BUTTON_SOUTH);
-                self.confirm |= input.gamepad_button_down_at(p, BUTTON_SOUTH);
-                self.back |= input.gamepad_button_pressed_at(p, BUTTON_EAST);
-                dir = dir.or_else(|| self.direction(input, p));
+        self.outcome(id).clicks += 1;
+        match n.role {
+            BINDING => self.binding = id,
+            DROPDOWN => self.dropdown = id,
+            OPTION => {
+                self.outcome(n.min as u32).selection = Some(n.value);
+                self.dropdown = 0;
             }
-            if input.is_key_pressed(9) {
+            _ => {}
+        }
+    }
+
+    fn go_back(&mut self, f: &Frame, scope: u32) {
+        if self.binding != 0 {
+            self.binding = 0;
+            return;
+        }
+        self.back = true;
+        self.back_scope = if f.modal != 0 {
+            f.nodes[f.modal].id
+        } else {
+            scope
+        };
+        if self.dropdown != 0 && f.modal != 0 && f.nodes[f.modal].max as u32 == self.dropdown {
+            self.dropdown = 0;
+        }
+    }
+
+    fn navigate(&mut self, f: &Frame, p: usize, d: usize) {
+        let seat = self.nav(p);
+        let id = seat.focus;
+        if id == 0 {
+            return;
+        }
+        let n = &f.nodes[f.index(id)];
+        if d >= 2 && n.role == SLIDER {
+            self.outcome(id).adjust += if d == 2 { -1. } else { 1. };
+        } else {
+            let next = if seat.scope == 0 {
+                f.neighbour(id, d)
+            } else {
+                f.scoped_neighbour(id, d, seat.scope)
+            };
+            seat.set_focus(next);
+        }
+    }
+    fn transition(&mut self, f: &Frame, p: usize, dir: usize, down: bool) {
+        let seat = self.nav(p);
+        let bit = 1 << (dir + if p < 4 { 4 } else { 0 });
+        if down {
+            seat.directions |= bit;
+        } else {
+            seat.directions &= !bit;
+        }
+        self.stick_changed(f, p);
+    }
+    fn stick_changed(&mut self, f: &Frame, p: usize) {
+        let seat = self.nav(p);
+        if let Some(d) = seat.repeat.tick(seat.direction_held(), 0.) {
+            self.navigate(f, p, d);
+        }
+    }
+    fn key_event(&mut self, f: &Frame, k: usize, down: bool) {
+        if !down {
+            self.own_key(k, false);
+        }
+        if down && self.binding != 0 {
+            self.own_key(k, true);
+            if k != 27 {
+                self.outcome(self.binding).selection = Some(k as f64);
+            }
+            self.binding = 0;
+            return;
+        }
+        let owns = self.focus != 0 || f.modal != 0;
+        if down && (!owns || (f.modal == 0 && !KEYS.contains(&k))) {
+            return;
+        }
+        self.own_key(k, down);
+        match k {
+            256..=259 => self.transition(f, 4, k - 256, down),
+            9 if down => {
                 let start = f.index(self.focus);
-                for k in 1..=f.count {
-                    let n = &f.nodes[(start - 1 + k) % f.count + 1];
-                    if n.focusable() {
-                        self.set_focus(n.id);
+                for k in 0..f.count {
+                    let i = (start + k) % f.count + 1;
+                    if f.nodes[i].focusable() && f.allowed(i, 0) {
+                        self.set_focus(f.nodes[i].id);
                         break;
                     }
                 }
-            } else if let Some(d) = self.repeat.tick(dir, dt) {
-                if d >= 2 && f.nodes[f.index(self.focus)].role == SLIDER {
-                    self.adjust = if d == 2 { -1. } else { 1. };
+            }
+            265 | 32 => {
+                let bit = if k == 265 { 1 } else { 2 };
+                if down {
+                    self.confirm |= bit;
+                    self.activate(f, self.focus);
                 } else {
-                    self.set_focus(f.neighbour(self.focus, d));
+                    self.confirm &= !bit;
                 }
             }
-            if accept {
-                self.click = self.focus;
-            }
-        } else {
-            self.repeat = Repeat::default();
+            27 if down => self.go_back(f, 0),
+            _ => {}
         }
-        self.pointer(f, input);
     }
-    fn pointer(&mut self, f: &Frame, input: &mut InputState) {
-        // Follow one sparse touch slot to release. On phones the same
-        // contact can also appear as a mouse press.
-        let prior = self.touch;
-        let slot =
-            prior.or_else(|| (0..input.max_touch_points()).find(|&i| input.is_touch_active(i)));
-        let (point, down, up) = if let Some(i) = slot {
-            let active = input.is_touch_active(i);
-            self.touch = active.then_some(i);
-            let pos = if active {
-                [input.get_touch_x(i) as f32, input.get_touch_y(i) as f32]
-            } else {
-                self.pointer
-            };
-            (pos, prior.is_none(), !active)
-        } else {
-            (
-                [input.mouse_x as f32, input.mouse_y as f32],
-                input.is_mouse_button_pressed(0),
-                input.is_mouse_button_released(0),
-            )
-        };
-        let (hit, scroll) = f.hit(point);
-        self.hover = if slot.is_some() && up { 0 } else { hit };
+    fn button(&mut self, f: &Frame, p: usize, b: usize, down: bool) {
+        if !down {
+            self.released[p] |= 1 << b;
+        }
+        let capture = self.binding != 0;
+        let scope = self.nav(p).scope;
+        let focus = self.nav(p).focus;
         if down {
-            self.capture = hit;
-            self.scroll_capture = scroll;
-            self.start_y = point[1];
-            self.scrolling = false;
-            if hit != 0 {
-                self.set_focus(hit);
+            if !capture && f.modal == 0 && (focus == 0 || !BUTTONS.contains(&b)) {
+                return;
+            }
+            if scope == 0 && !capture {
+                if self.seat.is_some_and(|s| s != p) && f.modal == 0 {
+                    return;
+                }
+                self.seat.get_or_insert(p);
+            }
+            self.consumed[p] |= 1 << b;
+            self.released[p] &= !(1 << b);
+            if capture {
+                if b != BUTTON_EAST {
+                    self.outcome(self.binding).selection = Some((512 + p * 16 + b) as f64);
+                }
+                self.binding = 0;
+                return;
             }
         }
-        self.wants_pointer =
-            hit != 0 || scroll != 0 || self.capture != 0 || self.scroll_capture != 0;
-        if slot.is_none() && scroll != 0 {
-            self.scroll_id = scroll;
-            self.scroll_by = -input.consume_mouse_wheel() as f32 * 36.;
+        if scope == 0 && self.seat != Some(p) {
+            return;
         }
-        let n = &f.nodes[f.index(self.capture)];
-        if n.role == SLIDER && n.focusable() {
-            let track = n.track();
-            self.drag =
-                Some(((point[0] - track.pos[0]) / track.size[0].max(1.)).clamp(0., 1.) as f64);
-            self.drag_id = n.id;
-        } else if slot.is_some() && self.scroll_capture != 0 && !down {
-            self.scrolling |= (point[1] - self.start_y).abs() > 6.;
-            if self.scrolling {
-                self.capture = 0;
-                self.scroll_id = self.scroll_capture;
-                self.scroll_by = self.pointer[1] - point[1];
+        match b {
+            BUTTON_SOUTH => {
+                if down {
+                    self.nav(p).confirm |= 4;
+                    if !self.remote_confirm {
+                        self.activate(f, focus);
+                    }
+                } else {
+                    self.nav(p).confirm &= !4;
+                }
+            }
+            BUTTON_EAST if down => self.go_back(f, scope),
+            10..=13 => self.transition(f, p, b - 10, down),
+            _ => {}
+        }
+    }
+    fn cancel(&mut self) {
+        self.main.cancel();
+        for s in &mut self.split {
+            s.cancel();
+        }
+        self.pointers = [Pointer::default(); 18];
+        self.hover = 0;
+        self.mouse = None;
+        self.keys = [0; 8];
+        self.consumed = [0; 4];
+        self.binding = 0;
+        self.seat = None;
+        for m in &mut self.motions {
+            m.stop();
+        }
+    }
+    pub fn poll(&mut self, f: &Frame, dt: f64, input: &InputState, geometry_valid: bool) {
+        self.outcomes.clear();
+        self.back = false;
+        self.back_scope = 0;
+        self.wheel = 0.;
+        self.release(input);
+        let q = &input.events;
+        if q.frame() != 0 && q.frame() == self.frame {
+            return;
+        }
+        if q.overflow() != self.overflow || (q.frame() != 0 && self.frame + 1 != q.frame()) {
+            self.cancel();
+        }
+        self.frame = q.frame();
+        self.overflow = q.overflow();
+        self.remote_confirm = false;
+        self.wants_pointer = f.modal != 0;
+        if let Some(point) = self.mouse {
+            let (hover, scroll) = f.hit(point);
+            self.hover = hover;
+            self.wants_pointer |= scroll != 0;
+        }
+        self.advance_scroll(f, dt);
+        for r in q.records() {
+            let before = self.focus;
+            match r.event {
+                Event::Key(k, down) => self.key_event(f, k, down),
+                Event::Remote(k, down) => {
+                    if k == 265 && down {
+                        self.remote_confirm = true;
+                    }
+                    self.key_event(f, k, down);
+                    if k == 265 && self.key(k) {
+                        self.own_key(32, down);
+                    }
+                }
+                Event::Back => {
+                    self.key_event(f, 27, true);
+                    self.own_key(27, false);
+                }
+                Event::Device(p, kind) if p < 4 => {
+                    self.revision = self.revision.wrapping_add(1);
+                    if kind.is_none() {
+                        if self.seat == Some(p) || self.split[p].scope != 0 {
+                            self.nav(p).cancel();
+                        }
+                        if self.seat == Some(p) {
+                            self.seat = None;
+                        }
+                        self.released[p] = u16::MAX;
+                    }
+                }
+                Event::Button(p, b, down) if p < 4 && b < 16 => self.button(f, p, b, down),
+                Event::Axis(p, a, v) if p < 4 => {
+                    if self.modal_active || self.split[p].scope == 0 {
+                        if self.focus != 0 && v.abs() >= 0.55 {
+                            self.seat.get_or_insert(p);
+                        }
+                        if self.seat != Some(p) {
+                            continue;
+                        }
+                    }
+                    self.nav(p).axis(a, v);
+                    self.stick_changed(f, p);
+                }
+                Event::Pointer(id, phase, point) if id < 18 => {
+                    if id == crate::input_events::MOUSE {
+                        self.mouse = Some(point);
+                    }
+                    if geometry_valid || phase != Phase::Down {
+                        self.pointer(f, id, phase, point, r.seconds);
+                    }
+                }
+                Event::Wheel(point, v) => {
+                    let (_, scroll) = f.hit(point);
+                    let rest = self.scroll(f, scroll, -v * 36., true);
+                    if f.modal == 0 {
+                        self.wheel -= rest / 36.;
+                    }
+                }
+                Event::FocusLost => self.cancel(),
+                _ => {}
+            }
+            if self.debug & 4 != 0 {
+                let (target, handled) = match r.event {
+                    Event::Pointer(id, _, point) if id < 18 => {
+                        (f.hit(point).0, self.pointers[id].owned)
+                    }
+                    Event::Key(k, _) | Event::Remote(k, _) => (before, self.key(k)),
+                    Event::Button(p, b, _) if p < 4 => (self.nav(p).focus, self.consumed(p, b)),
+                    Event::Wheel(point, _) => (f.hit(point).1, self.wheel == 0.),
+                    _ => (before, self.back || f.modal != 0),
+                };
+                eprintln!(
+                    "UI frame {} at {:.6} {:?} focus {} -> {} hover {} modal {} target {target} handled {handled}",
+                    r.frame,
+                    r.seconds,
+                    r.event,
+                    before,
+                    self.focus,
+                    self.hover,
+                    f.nodes[f.modal].id
+                );
             }
         }
-        if up {
-            if self.capture != 0 && self.capture == hit {
-                self.click = hit;
+        for p in 0..=4 {
+            if p < 4 && (self.modal_active || self.split[p].scope == 0) {
+                continue;
             }
-            self.capture = 0;
-            self.scroll_capture = 0;
+            let seat = self.nav(p);
+            if let Some(d) = seat.repeat.tick(seat.direction_held(), dt) {
+                self.navigate(f, p, d);
+            }
+            let seat = self.nav(p);
+            if seat.right.abs() > 0.15 && seat.focus != 0 {
+                let scroll = f.scroll_parent(f.index(seat.focus));
+                let delta = seat.right as f64 * dt * 720.;
+                self.scroll(f, scroll, delta, false);
+            }
         }
-        self.pointer = point;
+        self.wants_pointer |= self.hover != 0 || self.pointers.iter().any(|p| p.owned);
     }
 }

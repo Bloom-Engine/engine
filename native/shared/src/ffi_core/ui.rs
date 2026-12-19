@@ -72,6 +72,12 @@ macro_rules! __bloom_ffi_ui {
             })
         }
         #[no_mangle]
+        pub extern "C" fn bloom_ui_command(h: f64, op: f64, id: f64, arg: f64) {
+            $crate::ffi::guard("bloom_ui_command", move || {
+                engine().ui_command(h, op, id, arg)
+            })
+        }
+        #[no_mangle]
         pub extern "C" fn bloom_ui_query(h: f64, field: f64, index: f64, button: f64) -> f64 {
             $crate::ffi::guard("bloom_ui_query", move || {
                 engine().ui_query(h, field, index, button)
