@@ -554,7 +554,88 @@ fn a_cloud_base_is_darker_than_its_top() {
     );
     let ratio = base / top.max(1e-6);
     assert!(
-        (0.3..0.52).contains(&ratio),
-        "the bases are {ratio:.2} of the sunlit tops (0.3 to 0.52 wanted: a base under a tower is in its shade)"
+        (0.2..0.5).contains(&ratio),
+        "the bases are {ratio:.2} of the sunlit tops (0.2 to 0.5 wanted: a base under a tower is in its shade)"
+    );
+}
+
+/// How much the clouds' shading follows the sun. The deck from beside it,
+/// lit by the sun alone (no ambient) from the left and then from the right, at a low fixed
+/// exposure: over the pixels that are cloud in both, the mean of |L - R| / (L + R) (0: lit the same
+/// from either side; 1: each side lit only from its own). It was 0.12 with the many-scattered light
+/// alone, the clouds lit evenly from every side.
+#[test]
+fn cloud_shading_follows_the_sun() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let lit = |sun: [f32; 3]| {
+        let mut eng = engine().expect("a GPU");
+        eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
+        eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+        eng.renderer.set_sun_direction(sun[0], sun[1], sun[2], 1.0);
+        eng.renderer.set_cloud_shadows(0.0, 1500.0, 0.0006, 0.0);
+        eng.renderer
+            .set_volumetric_clouds(true, 1500.0, 2700.0, 0.4, 0.04);
+        eng.renderer.set_volumetric_cloud_light(0.0, 1.0, 30000.0);
+        eng.renderer.set_auto_exposure(false);
+        eng.renderer.set_manual_exposure(0.12);
+        let mut pic = None;
+        for f in 0..160 {
+            eng.begin_frame();
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            r.begin_mode_3d(
+                0.0, 1900.0, 0.0, 0.0, 2000.0, -1000.0, 0.0, 1.0, 0.0, 60.0, 0.0,
+            );
+            r.set_directional_light(
+                sun[0] as f64,
+                sun[1] as f64,
+                sun[2] as f64,
+                255.0,
+                250.0,
+                240.0,
+                3.0,
+            );
+            r.set_ambient_light(0.0, 0.0, 0.0, 0.0);
+            r.screenshot_requested = f == 159;
+            eng.end_frame();
+            if f == 159 {
+                pic = eng.renderer.screenshot_data.take();
+            }
+        }
+        pic.expect("no screenshot").2
+    };
+    let (l, r) = (lit([-0.8, 0.45, -0.2]), lit([0.8, 0.45, -0.2]));
+    keep("clouds_lit_left.png", &l);
+    keep("clouds_lit_right.png", &r);
+    let lin = |v: u8| {
+        let c = v as f64 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lum =
+        |p: &[u8], i: usize| 0.0722 * lin(p[i]) + 0.7152 * lin(p[i + 1]) + 0.2126 * lin(p[i + 2]);
+    let (mut s, mut n) = (0.0f64, 0.0f64);
+    for i in (0..l.len()).step_by(4) {
+        let grey = |p: &[u8]| (p[i] as f64) < p[i + 2] as f64 * 1.2 + 2.0;
+        let (a, b) = (lum(&l, i), lum(&r, i));
+        if a + b > 0.01 && grey(&l) && grey(&r) {
+            s += (a - b).abs() / (a + b);
+            n += 1.0;
+        }
+    }
+    let follows = s / n.max(1.0);
+    eprintln!("cloud shading follows the sun: {follows:.3} over {n:.0} pixels");
+    assert!(
+        n > 10000.0,
+        "too few cloud pixels ({n:.0}) in both pictures"
+    );
+    assert!(
+        follows > 0.18,
+        "the clouds' shading follows the sun by {follows:.3} (above 0.18 wanted: a cloud's sunlit side brighter than its far side)"
     );
 }
