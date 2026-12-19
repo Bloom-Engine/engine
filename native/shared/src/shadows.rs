@@ -1450,16 +1450,33 @@ pub(crate) fn frustum_slice_world_corners(
     far: f32,
 ) -> [[f32; 3]; 8] {
     let inv_view = crate::renderer::mat4_transpose(crate::renderer::mat4_invert(camera_view));
+    // Perspective: half-extents per unit of view depth. Orthographic (w = 1 for every point:
+    // proj[3][3] is 1): the view is a box, its half-extents the same at every depth (issue 544:
+    // taken as per-unit-depth ones, the slice was a sliver near the camera's axis and the sun
+    // cast no shadow anywhere in an orthographic view).
+    let orthographic = camera_proj[3][3].abs() > 0.5;
     let half_w_per_d = 1.0 / camera_proj[0][0];
     let half_h_per_d = 1.0 / camera_proj[1][1];
+    // (an off-centre orthographic box: its centre, in view units)
+    let (ox, oy) = if orthographic {
+        (
+            -camera_proj[3][0] * half_w_per_d,
+            -camera_proj[3][1] * half_h_per_d,
+        )
+    } else {
+        (0.0, 0.0)
+    };
     let mut world_corners = [[0.0f32; 3]; 8];
     let mut ci = 0usize;
     for &d in [near, far].iter() {
-        let hw = d * half_w_per_d;
-        let hh = d * half_h_per_d;
+        let (hw, hh) = if orthographic {
+            (half_w_per_d, half_h_per_d)
+        } else {
+            (d * half_w_per_d, d * half_h_per_d)
+        };
         for &(sx, sy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].iter() {
             // View space looks down -Z, so this slice sits at z = -d.
-            let vp = [sx * hw, sy * hh, -d, 1.0];
+            let vp = [ox + sx * hw, oy + sy * hh, -d, 1.0];
             let wc = crate::renderer::mat4_mul_vec4(&inv_view, &vp);
             world_corners[ci] = [wc[0], wc[1], wc[2]];
             ci += 1;
@@ -1471,6 +1488,37 @@ pub(crate) fn frustum_slice_world_corners(
 #[cfg(test)]
 mod frustum_slice_tests {
     use super::frustum_slice_world_corners;
+
+    /// An orthographic camera's slice is a box: as wide at its far end as at its near one, and as
+    /// wide as the view (issue 544: it was a sliver near the camera's axis).
+    #[test]
+    fn an_orthographic_slice_is_the_view_box() {
+        let eye = [0.0f32, 5.0, 10.0];
+        let view = crate::renderer::mat4_look_at(eye, [0.0, 5.0, 0.0], [0.0, 1.0, 0.0]);
+        // 8 m wide, 4.5 m high, centred
+        let proj = crate::renderer::mat4_ortho(-4.0, 4.0, -2.25, 2.25, 0.1, 100.0);
+        let corners = frustum_slice_world_corners(view, proj, 0.5, 30.0);
+        for (i, c) in corners.iter().enumerate() {
+            assert!(
+                (c[0].abs() - 4.0).abs() < 1e-4,
+                "corner {i}: x {} (half-width 4 wanted)",
+                c[0]
+            );
+            assert!(
+                (c[1] - 5.0).abs() - 2.25 < 1e-4 && (c[1] - 5.0).abs() > 2.25 - 1e-4,
+                "corner {i}: y {}",
+                c[1]
+            );
+        }
+        // and an off-centre box keeps its centre
+        let proj = crate::renderer::mat4_ortho(1.0, 5.0, -1.0, 1.0, 0.1, 100.0);
+        let corners = frustum_slice_world_corners(view, proj, 0.5, 30.0);
+        let mean_x = corners.iter().map(|c| c[0]).sum::<f32>() / 8.0;
+        assert!(
+            (mean_x - 3.0).abs() < 1e-4,
+            "an off-centre box's centre is {mean_x}, 3 wanted"
+        );
+    }
 
     #[test]
     fn slice_corners_follow_the_camera_position_and_heading() {
