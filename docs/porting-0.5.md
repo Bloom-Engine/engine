@@ -39,6 +39,8 @@ Depth of field with TAA off at native resolution now keeps bloom, SSR, SSGI, fog
 
 With SSAO on, sloped open surfaces no longer darken in vertical bands: GTAO reads full-resolution depth for its horizon scan. Such surfaces render brighter than before; creases keep their shading.
 
+Dissolves (`setDrawDissolve`, skin-level fades) now step with the frame count instead of game time, as custom materials already did, so a paused game's fade still resolves under TAA. With TAA off the pattern holds still.
+
 ## Must do
 
 1. **Clear Perry's cache.** The native manifest gained 218 functions. Delete the game's

@@ -812,6 +812,7 @@ fn import_gltf_with_textures(
         &mut meshes,
         skin_vertex_scale,
         cancel,
+        source_label,
     )?;
     let skin_lod = skin_lod::placements(levels, &gltf, &mesh_sources, source_label)?;
     let (mut bbox_min, mut bbox_max) = model_bounds(&meshes, &mesh_transforms, &skin_lod);
@@ -1359,6 +1360,7 @@ fn load_gltf_staged_impl(
         &mut meshes,
         skin_vertex_scale,
         cancel,
+        source_label,
     )?;
     let skin_lod = skin_lod::placements(levels, &gltf, &mesh_sources, source_label)?;
     let (bbox_min, bbox_max) = model_bounds(&meshes, &mesh_transforms, &skin_lod);
@@ -1564,6 +1566,7 @@ pub(super) fn load_gltf(data: &[u8]) -> Option<ModelData> {
         &mut meshes,
         1.0,
         &std::sync::atomic::AtomicBool::new(false),
+        None,
     )?;
     let skin_lod = skin_lod::placements(levels, &gltf, &mesh_sources, None)?;
     let (bbox_min, bbox_max) = model_bounds(&meshes, &mesh_transforms, &skin_lod);

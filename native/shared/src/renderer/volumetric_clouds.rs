@@ -284,7 +284,10 @@ fn sun_depth(pos: vec3<f32>, cov: f32) -> f32 {
     var dt = 8.0;
     for (var i = 0; i < i32(p.tier.z); i = i + 1) {
         let s = pos + p.sun_dir.xyz * (t + dt * 0.5);
-        od += density_at(s, cov, false) * dt;
+        // The first four (8 to 64 m) with the eroded detail, as the eye sees the cloud: without it
+        // the skin the eye sees lay inside the cloud's smoother body, an optical depth of 10 or
+        // more from the sun even on the sunlit side, and no side of a cloud was lit.
+        od += density_at(s, cov, i < 4) * dt;
         t += dt;
         dt *= 2.0;
     }
@@ -303,12 +306,32 @@ fn sun_depth(pos: vec3<f32>, cov: f32) -> f32 {
 //   it makes a thick cloud's sunlit top reflect 0.9 as much as a white surface (0.8) in the same
 //   sun, compared in linear light (tests/volumetric_clouds.rs, the white-surface test; a cumulus
 //   reflects 0.7 to 0.9). Thin wisps, where light leaves after a scatter or two, get less of it.
-fn sun_scatter(od: f32, cos_t: f32, sigma: f32) -> f32 {
-    let phase = mix(hg(cos_t, 0.75), hg(cos_t, -0.25), 0.3);
-    let single = exp(-od) * phase;
+// That alone lit a cloud's far side almost as its near one: lit from the left and then from the
+// right, a pixel changed by 0.12 of its light on average (|L - R| / (L + R)), and the clouds looked
+// evenly lit from every side. Half of it is taken instead by octaves of scattering (each half as
+// strong, its extinction and the phase's lean halved): light that has scattered a few times, still
+// falling off exponentially with depth and still leaning the sun's way. With both the shading
+// follows the sun (0.22) and a sunlit top stays as bright against a white surface.
+// The two-lobe phase at the octaves' four leans (1, 1/2, 1/4, 1/8 of it), for one ray: the angle
+// to the sun is the same all along it, so they are worked out once, not at every step.
+fn octave_phases(cos_t: f32) -> vec4<f32> {
+    return vec4<f32>(
+        mix(hg(cos_t, 0.75), hg(cos_t, -0.25), 0.3),
+        mix(hg(cos_t, 0.375), hg(cos_t, -0.125), 0.3),
+        mix(hg(cos_t, 0.1875), hg(cos_t, -0.0625), 0.3),
+        mix(hg(cos_t, 0.09375), hg(cos_t, -0.03125), 0.3),
+    );
+}
+
+fn sun_scatter(od: f32, ph: vec4<f32>, sigma: f32) -> f32 {
+    let single = exp(-od) * ph.x;
     let thick = 1.0 - exp(-sigma * 120.0);
     let many = (1.0 + 9.0 * thick) * 0.0795775 / (1.0 + 0.1125 * od);
-    return single + many;
+    // (the octaves: a^i, b^i, c^i for weight, extinction and lean, a = b = c = 0.5; their 7 is measured
+    // as the 10 above is)
+    let oct = dot(ph, vec4<f32>(1.0, 0.5, 0.25, 0.125)
+        * exp(-od * vec4<f32>(1.0, 0.5, 0.25, 0.125)));
+    return 0.5 * (single + many) + 0.5 * 7.0 * oct;
 }
 
 // Last frame's clouds at `uv`, Catmull-Rom filtered (nine bilinear taps). A pixel is carried over
@@ -466,6 +489,7 @@ fn march_pixel(px: vec2<u32>) {
         // of a 4x4 block a different few, and the clouds' edges showed the blocks as steps.
         let jitter = fract(ign(vec2<f32>(gid.xy)) + floor(p.misc.x / f32((block_mask() + 1u) * (block_mask() + 1u))) * 0.61803399);
         let cos_t = dot(dir, p.sun_dir.xyz);
+        let ph = octave_phases(cos_t);
         // The sky's light from above and the ground's from below (radiance: irradiance / pi).
         let sky_up = textureSampleLevel(sky_irradiance, lin_samp, vec2<f32>(0.25, 0.02), 0.0).rgb;
         let sky_down = textureSampleLevel(sky_irradiance, lin_samp, vec2<f32>(0.25, 0.98), 0.0).rgb;
@@ -511,7 +535,7 @@ fn march_pixel(px: vec2<u32>) {
             var src = (sky_up * sky_seen * h + sky_down * (1.0 - h)) * p.lin.z / 3.14159265
                 + p.ambient.rgb * mix(0.5, 1.0, h) * sky_seen;
             if (p.sun_dir.w > 0.0) {
-                src += p.sun_color.rgb * sun_scatter(od_sun, cos_t, sigma);
+                src += p.sun_color.rgb * sun_scatter(od_sun, ph, sigma);
             }
             let step_t = exp(-sigma * dt);
             let absorbed = trans * (1.0 - step_t);

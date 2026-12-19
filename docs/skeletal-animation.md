@@ -439,6 +439,12 @@ of the threshold and back to CoR above 110%, holding each change for half a
 second. There is no geometry fade. Level counts and forced levels have no
 effect on this threshold.
 
+To check which figures load with CoR, run with `BLOOM_QUALITY_LOG=1` (or
+`BLOOM_MEM_STATS=1`). Each model with a flagged skin logs one line: how many of
+its skins are flagged, how many primitives received centres, the finest level
+count and the threshold, for example
+`[bloom] centre-of-rotation skinning: figure.glb: 1 of 2 skins, 1 primitives with centres, finest 1 level(s), from 90 px/m`.
+
 Rays keep the finest uploaded geometry but use the figure's current skinning
 method, even during a fade. Coarser replacements outside the CoR levels and
 `_ray_proxy` primitives always use LBS. The cooker and loader skip their

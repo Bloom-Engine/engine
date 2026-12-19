@@ -806,6 +806,21 @@ fn cor_opt_in_preserves_ordinary_bytes_and_skips_fallback() {
 }
 
 #[test]
+fn cor_load_line_names_the_skins_that_have_it() {
+    let data = cor_fixture(
+        r#","extras":{"bloomCenterOfRotation":true,"bloomCenterOfRotationMinPixelsPerMetre":90}"#,
+        &[],
+    );
+    let gltf = gltf::Gltf::from_slice(&data).unwrap();
+    let levels = skin_lod::levels(&gltf, None).unwrap();
+    let line = cor::Skins::new(&gltf, &levels, false).log_line(Some("figure.glb"), 1);
+    assert_eq!(
+        line,
+        "[bloom] centre-of-rotation skinning: figure.glb: 1 of 2 skins, 1 primitives with centres, finest 1 level(s), from 90 px/m"
+    );
+}
+
+#[test]
 fn cor_stored_centers_follow_flat_corners_and_skin_placements() {
     cor::FALLBACKS.set(0);
     let data = cor_fixture(COR_ON, &[[1.; 3], [2.; 3], [3.; 3], [4.; 3]]);

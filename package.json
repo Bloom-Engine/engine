@@ -3785,6 +3785,23 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_gpu_frame_clock",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_gpu_frame_time_us",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_gpu_frame_time_age",
+          "params": [],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_is_low_tier_gpu",
           "params": [],
           "returns": "f64"
