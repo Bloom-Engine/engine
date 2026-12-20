@@ -77,8 +77,9 @@ Each texel holds four lanes, all updated in the same compute pass:
   each frame, up to 1. The memory fades to 2% over `setImpulseMemorySeconds` (default 30).
   Use it to keep grass flattened along paths.
 - **b, a: the bush spring.** A displacement in world x and z. Its target is the push away
-  from every interactor covering the texel: `(1 - distance / radius)` along the direction away
-  from the axis, at most 1 long. The texel follows the target as a damped spring. When a body
+  from every interactor covering the texel, `(1 - distance / radius)` along the direction away
+  from the axis, plus the push down the splat lane's slope (the splat field's strength, fading
+  out below a slope of 0.1 a metre, as `impulse_push`). The target is at most 1 long. The texel follows the target as a damped spring. When a body
   walks off, the bush swings back past rest and settles.
   `setImpulseSpring(hz, damping)` sets the natural frequency (0.05 to 20 Hz, default 1.5) and the
   damping ratio (0 to 1, default 0.5). With the defaults the swing back overshoots by about 16%,
@@ -86,8 +87,10 @@ Each texel holds four lanes, all updated in the same compute pass:
   The step is exact for the frame time, so the motion is the same at 30 and 144 frames a second.
   Frame times are capped at 0.25 seconds, like the decay.
 
-Splats do not move the spring. A material can read any lane, so bushes can use the spring
-while grass uses memory and the live push.
+Splats move the spring too, so a footfall's press point swings away and back smoothly
+instead of following the splat field's decay. The splat lane itself is unchanged, so materials
+that read `impulse_at` and `impulse_push` see what they saw before. A material can read any
+lane, so bushes can use the spring while grass uses memory and the live push.
 
 ## Bending a blade
 
@@ -158,8 +161,8 @@ setModelImpulseBend(bush, 0.4, 1.2); // leans 0.4 m at full push, full bend from
 
 - **Weight.** A vertex's share is `(height above the model's origin / height)²`, at most 1. The
   origin should be at the plant's root. No vertex colours or extra attributes are needed.
-- **Lean.** At full push the top moves `amount` metres along the bush spring plus the splat
-  field's downhill slope.
+- **Lean.** At full push the top moves `amount` metres along the bush spring, which bodies
+  and splats both drive.
 - **Flatten.** The top sinks by `amount` times the stronger of the splat field and the trample
   memory, never more than 70% of its height.
 - **Live push.** Vertices move out of the interactors (`interactor_push`), scaled by the weight.
@@ -168,12 +171,20 @@ The previous frame's bend comes from the previous field, window and interactor l
 vectors (TAA, TSR and motion blur) carry only the bend's change. The previous position uses this
 frame's model matrix, so a moving model that also bends gets a slightly approximate velocity.
 
-The sun's shadow cascades draw the same bend. A bent caster is redrawn every frame, like a
-swaying one, and shares the wind's budget of 24 moving casters. Casters past the budget cast
-unbent. Local light shadows and virtual shadow pages cast the model unbent, as they do the wind.
-Only static draws bend (`drawModel`, `drawModelRotated`, `drawModelTransform` and the cached mesh
-subsets). Skinned draws and scene-graph nodes do not. The mobile and low-tier scene shaders do
-not bend either.
+Every shadow draws the same bend: the sun's cascades, the sun's virtual shadow pages
+(`BLOOM_VSM`), the local lights' virtual pages (`addShadowedPointLight`) and their cubes
+(`setLocalLightShadows`). A bent caster is redrawn every frame only while the field around it
+may still be moving: a body or a splat reached it within the spring's settling time (to 1%),
+the splat decay time or, for a body that tramples, the memory time. The engine keeps a coarse
+2 m grid of that on the CPU. Otherwise the caster sits in the cached static shadows, bent as the
+field is when they are drawn. Up to 128 moving bent casters are redrawn a frame (half the
+dynamic set, apart from the wind's 24). Past that, a caster stays in the static shadows until
+they are redrawn. For culling, a bent caster's box grows by its amount plus a metre.
+
+The bend lives in the scene vertex stage, so the full, mobile (`BLOOM_MOBILE_SHADING`, Android
+by default) and low-tier (`BLOOM_LOW_TIER`) shadings all bend, with the same motion vectors for
+TAA, TSR and the platform upscalers. Only static draws bend (`drawModel`, `drawModelRotated`,
+`drawModelTransform` and the cached mesh subsets). Skinned draws and scene-graph nodes do not.
 
 The bend reads group 1 bindings 20–23 of the model pipelines (vertex stage only). Cost on an
 M1 Max: 100 bushes of 4096 vertices, all bent, with 64 walkers among them, add about 0.9 ms to

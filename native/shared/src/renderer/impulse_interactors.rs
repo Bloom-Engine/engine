@@ -195,6 +195,18 @@ impl Interactors {
     }
 
     /// Slots `0..count` take part from the next frame on.
+    /// Each live body's box seen from above and its trample.
+    pub(super) fn footprints(&self) -> impl Iterator<Item = ([f32; 2], [f32; 2], f32)> + '_ {
+        self.slots[..self.count].iter().map(|body| {
+            let r = body.a[3];
+            (
+                [body.a[0].min(body.b[0]) - r, body.a[2].min(body.b[2]) - r],
+                [body.a[0].max(body.b[0]) + r, body.a[2].max(body.b[2]) + r],
+                body.b[3],
+            )
+        })
+    }
+
     pub fn set_count(&mut self, count: usize) -> bool {
         if count > self.limit {
             return false;

@@ -66,6 +66,8 @@ pub struct ImpulseField {
     memory_seconds: f32,
     spring: Spring,
     pub(super) interactors: Interactors,
+    /// Where the field may still be moving (impulse_activity.rs).
+    pub(super) activity: super::impulse_activity::Activity,
     initialized: bool,
     pub(super) rect: [f32; 4],
     pub(super) prev_rect: [f32; 4],
@@ -270,6 +272,7 @@ impl ImpulseField {
             memory_seconds: DEFAULT_MEMORY_SECONDS,
             spring: Spring::default(),
             interactors: Interactors::default(),
+            activity: Default::default(),
             initialized: false,
             rect,
             prev_rect: rect,
@@ -359,6 +362,25 @@ impl ImpulseField {
         };
         info.splats[..self.splats.len()].copy_from_slice(&self.splats);
         self.info_buf.write(queue, &info);
+        // Where bent shadow casters must keep being redrawn (impulse_activity.rs).
+        self.activity.tick(dt);
+        let settle = super::impulse_activity::settle_seconds(self.spring.hz, self.spring.damping);
+        for (min, max, trample) in self.interactors.footprints() {
+            let memory = if trample > 0.0 {
+                self.memory_seconds
+            } else {
+                0.0
+            };
+            self.activity.stamp(min, max, settle.max(memory));
+        }
+        for splat in &self.splats {
+            let r = splat.radius;
+            self.activity.stamp(
+                [splat.pos[0] - r, splat.pos[1] - r],
+                [splat.pos[0] + r, splat.pos[1] + r],
+                settle.max(self.decay_seconds),
+            );
+        }
         if let Some(uniforms) = self.interactors.frame([self.rect, self.prev_rect]) {
             queue.write_buffer(
                 &self.bindings.interactors,
@@ -442,6 +464,7 @@ impl super::Renderer {
             next.memory_seconds = field.memory_seconds;
             next.spring = field.spring;
             next.interactors = std::mem::take(&mut field.interactors);
+            next.activity = std::mem::take(&mut field.activity);
             next.interactors.reupload();
             next.splats = std::mem::take(&mut field.splats);
             *field = next;
@@ -902,6 +925,42 @@ mod tests {
             trace[150..].iter().all(|x| x.abs() < 1e-3),
             "settled after 2.5 s"
         );
+    }
+
+    #[test]
+    fn a_splat_drives_the_spring_smoothly_and_keeps_its_own_lane() {
+        let Some((device, queue)) = try_create_device() else {
+            return;
+        };
+        let mut field = ImpulseField::with_size(&device, IMPULSE_SIZE, 128.0);
+        // One footfall at (0.25, 0.25), two metres wide; read one metre east of it.
+        field.submit_splat(0.25, 0.25, 2.0, 1.0);
+        let first = run(&device, &queue, &mut field, 1, (1.25, 0.25));
+        // The splat lane is the splat, as before: (1 - 1/2)^2.
+        assert!((first[0] - 0.25).abs() < 1e-6, "{first:?}");
+        let mut trace = vec![first[2]];
+        for _ in 0..360 {
+            trace.push(run(&device, &queue, &mut field, 1, (1.25, 0.25))[2]);
+        }
+        let peak = trace.iter().copied().fold(f32::MIN, f32::max);
+        let step = trace
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        println!(
+            "splat spring: peak {peak}, largest step {step}, last {}",
+            trace[360]
+        );
+        // Pushed east (away from the splat), without a jump, and back at rest.
+        assert!(peak > 0.05, "the spring moves: {peak}");
+        assert!(
+            step < 0.25 * peak,
+            "smoothly: a step of {step} against a peak of {peak}"
+        );
+        assert!(trace[360].abs() < 2e-3, "it settles: {}", trace[360]);
+        // Nothing moves on the far side of the window.
+        let far = run(&device, &queue, &mut field, 0, (20.25, 0.25));
+        assert_eq!(far[2..4], [0.0, 0.0]);
     }
 
     #[test]

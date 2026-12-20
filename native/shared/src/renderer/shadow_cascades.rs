@@ -160,7 +160,7 @@ pub(super) fn record(
                         }
                         shadow_pass.set_bind_group(0, static_bind_group, &[offset]);
                         entry.bind_caster(&mut shadow_pass, draw.joint_pages, &draw.cutout_bgs);
-                        super::ShadowDrawEntry::bind_bend(&mut shadow_pass, sm, kind);
+                        super::ShadowDrawEntry::bind_bend(&mut shadow_pass, sm.bend.as_ref(), kind);
                         shadow_pass.set_vertex_buffer(0, draw.vbs[entry.vb_idx].slice(..));
                         bind_skin_zero(
                             &mut shadow_pass,
@@ -341,7 +341,7 @@ pub(super) fn record(
                     }
                     shadow_pass.set_bind_group(0, &sm.uniform_bind_group, &[offset]);
                     entry.bind_caster(&mut shadow_pass, draw.joint_pages, &draw.cutout_bgs);
-                    super::ShadowDrawEntry::bind_bend(&mut shadow_pass, sm, kind);
+                    super::ShadowDrawEntry::bind_bend(&mut shadow_pass, sm.bend.as_ref(), kind);
                     shadow_pass.set_vertex_buffer(0, draw.vbs[entry.vb_idx].slice(..));
                     bind_skin_zero(
                         &mut shadow_pass,

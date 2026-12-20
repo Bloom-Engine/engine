@@ -24,37 +24,19 @@ struct BendBodies {
 @group(1) @binding(23) var bend_tiles: texture_2d<u32>;
 
 // (No local is called `out`: the GPU-driven scene shader rewrites `return out;`.)
-// The field at `xz`, bilinear, and the splat lane's push: downhill, scaled by its strength,
-// fading out below a slope of 0.1 a metre. Both from the same four texels.
-struct BendSample {
-    field: vec4<f32>,
-    push: vec2<f32>,
-};
-
-fn bend_sample(tex: texture_2d<f32>, rect: vec4<f32>, xz: vec2<f32>) -> BendSample {
-    var sampled = BendSample(vec4<f32>(0.0), vec2<f32>(0.0));
+// The field at `xz`, bilinear. The spring (ba) already carries the splats' downhill push.
+fn bend_sample(tex: texture_2d<f32>, rect: vec4<f32>, xz: vec2<f32>) -> vec4<f32> {
     let uv = (xz - rect.xy) * rect.zw;
-    if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { return sampled; }
+    if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { return vec4<f32>(0.0); }
     let dims = vec2<i32>(textureDimensions(tex, 0));
     let p = uv * vec2<f32>(dims) - 0.5;
     let i = vec2<i32>(floor(p));
     let a = max(i, vec2<i32>(0));
     let b = min(i + vec2<i32>(1), dims - vec2<i32>(1));
     let f = fract(p);
-    let t00 = textureLoad(tex, a, 0);
-    let t10 = textureLoad(tex, vec2<i32>(b.x, a.y), 0);
-    let t01 = textureLoad(tex, vec2<i32>(a.x, b.y), 0);
-    let t11 = textureLoad(tex, b, 0);
-    sampled.field = mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
-    // Change per metre: a texel is 1 / (rect.z * dims) metres.
-    let per_m = rect.z * f32(dims.x);
-    let slope = -per_m * vec2<f32>(mix(t10.r - t00.r, t11.r - t01.r, f.y),
-                                   mix(t01.r - t00.r, t11.r - t10.r, f.x));
-    let len = length(slope);
-    if (len > 1e-6) {
-        sampled.push = slope / len * sampled.field.r * smoothstep(0.0, 0.1, len);
-    }
-    return sampled;
+    let lo = mix(textureLoad(tex, a, 0), textureLoad(tex, vec2<i32>(b.x, a.y), 0), f.x);
+    let hi = mix(textureLoad(tex, vec2<i32>(a.x, b.y), 0), textureLoad(tex, b, 0), f.x);
+    return mix(lo, hi, f.y);
 }
 
 fn bend_push_one(p: vec3<f32>, body: BendBody) -> vec3<f32> {
@@ -98,7 +80,7 @@ fn bend_bodies_push(p: vec3<f32>, previous: bool) -> vec3<f32> {
 
 // The world offset of a vertex at `world`, `root_y` the model's root height:
 //   weight  (height above the root / bend.y)², at most 1, so the root stays put;
-//   lean    bend.x metres at full push, from the bush spring and the splats' slope;
+//   lean    bend.x metres at full push of the bush spring (bodies and splats drive it);
 //   flatten down by bend.x times the stronger of the splat field and the trample memory,
 //           never more than 70% of the vertex's height;
 //   bodies  out of the live interactors, in metres.
@@ -107,14 +89,14 @@ fn impulse_bend_world(world: vec3<f32>, root_y: f32, bend: vec2<f32>, previous: 
     let w = clamp(h / max(bend.y, 1e-3), 0.0, 1.0);
     let weight = w * w;
     if (weight <= 0.0) { return vec3<f32>(0.0); }
-    var at: BendSample;
+    var field: vec4<f32>;
     if (previous) {
-        at = bend_sample(bend_field_prev, bend_bodies.prev_rect, world.xz);
+        field = bend_sample(bend_field_prev, bend_bodies.prev_rect, world.xz);
     } else {
-        at = bend_sample(bend_field, bend_bodies.rect, world.xz);
+        field = bend_sample(bend_field, bend_bodies.rect, world.xz);
     }
-    let lean = bend.x * (at.field.ba + at.push);
-    let down = min(bend.x * max(at.field.r, at.field.g), 0.7 * h);
+    let lean = bend.x * field.ba;
+    let down = min(bend.x * max(field.r, field.g), 0.7 * h);
     return weight * (vec3<f32>(lean.x, -down, lean.y) + bend_bodies_push(world, previous));
 }
 

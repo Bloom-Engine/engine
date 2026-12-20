@@ -15,7 +15,8 @@
 //   g  trample memory = min(previous * memory decay + sum(trample × dt × (1-d/r)²), 1).
 //   ba the bush spring's displacement in x and z. Its target is the push away from every
 //      body covering the texel, (1 - d/r) along the direction away from the body's axis,
-//      at most 1 long. The spring follows the target with the exact damped step.
+//      plus the push down the splat lane's slope, at most 1 long. The spring follows the
+//      target with the exact damped step.
 //
 // Interactors are capsules seen from above: their height is ignored here (materials push
 // in 3D with `interactor_push`).
@@ -87,6 +88,22 @@ fn body_offset(p: vec2<f32>, body: Body) -> vec2<f32> {
   return p - (body.a.xz + t * ab);
 }
 
+// Last frame's splat lane at `p`, held at the window's edge.
+fn splat_at(p: vec2<i32>, dims: vec2<i32>) -> f32 {
+  return textureLoad(src, clamp(p, vec2<i32>(0), dims - vec2<i32>(1)), 0).r;
+}
+
+fn splat_push(old: vec2<i32>, dims: vec2<i32>, strength: f32) -> vec2<f32> {
+  // Change per metre by central differences: a texel is world_size / dims metres.
+  let per_m = 0.5 * vec2<f32>(dims) / info.world_size;
+  let slope = -per_m * vec2<f32>(
+    splat_at(old + vec2<i32>(1, 0), dims) - splat_at(old - vec2<i32>(1, 0), dims),
+    splat_at(old + vec2<i32>(0, 1), dims) - splat_at(old - vec2<i32>(0, 1), dims));
+  let len = length(slope);
+  if (len < 1e-6) { return vec2<f32>(0.0); }
+  return slope / len * strength * smoothstep(0.0, 0.1, len);
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>,
            @builtin(workgroup_id) tile: vec3<u32>,
@@ -139,7 +156,13 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>,
   }
   var value = field.r * info.decay;
   var memory = field.g * info.memory.x;
+  // The splats drive the spring too: downhill on last frame's splat lane, by its strength,
+  // fading out below a slope of 0.1 a metre (as impulse_push). Pressed points then swing
+  // smoothly; the splat lane itself is unchanged.
   var target_push = vec2<f32>(0.0);
+  if (value > 0.0) {
+    target_push = splat_push(old, vec2<i32>(dims), value);
+  }
 
   if (any_work) {
     let world = world_at(gid.xy, dims);
