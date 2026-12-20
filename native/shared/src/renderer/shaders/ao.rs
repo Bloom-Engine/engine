@@ -21,32 +21,34 @@ const HIZ_SKY_Z: f32 = 10000.0;
 @group(0) @binding(2) var depth_samp: sampler;
 @group(0) @binding(3) var hiz_out: texture_storage_2d<r32float, write>;
 
+// Sky = the cleared depth (exactly 1.0; one-ulp slack for driver rounding). The previous 0.9999
+// threshold was calibrated for a reversed-Z mindset: with this forward-Z projection, depth crams
+// toward 1.0 so fast that 0.9999 already fires at ~35 m — every mid/far surface was written as
+// 'sky' (10000).
+// Otherwise view_z = p32 / (d + p22), stored as |view_z|. For this projection (p22 =
+// far/(near-far), p32 = near*far/(near-far), both negative) the numerator and denominator are
+// BOTH negative for geometry, so the quotient is the positive view depth. (A leading minus once
+// flipped every geometry pixel negative, and the max() then clamped the whole pyramid to 0.0001.)
+fn linear_depth(d: f32) -> f32 {
+    if (d >= 0.99999994) { return HIZ_SKY_Z; }
+    return max(u.params.w / (d + u.params.z), 0.0001);
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = gid.xy;
     if (px.x >= u.size.x || px.y >= u.size.y) { return; }
     let uv = (vec2<f32>(px) + vec2<f32>(0.5)) * u.params.xy;
-    let d = textureSampleLevel(depth_tex, depth_samp, uv, 0);
-    var linear_z: f32;
-    // Sky = the cleared depth (exactly 1.0; one-ulp slack for driver
-    // rounding). The previous 0.9999 threshold was calibrated for a
-    // reversed-Z mindset: with this forward-Z projection, depth crams
-    // toward 1.0 so fast that 0.9999 already fires at ~35 m — every
-    // mid/far surface was written as 'sky' (10000).
-    if (d >= 0.99999994) {
-        linear_z = HIZ_SKY_Z;
-    } else {
-        // view_z = p32 / (d + p22); store |view_z|. For this projection
-        // (p22 = far/(near-far), p32 = near*far/(near-far), both negative)
-        // the numerator and denominator are BOTH negative for geometry, so
-        // the quotient is the positive view depth. The previous leading
-        // minus flipped every geometry pixel negative, and the max() then
-        // clamped the whole depth pyramid to 0.0001 — GTAO's horizon scan
-        // and the occlusion grid have been reading a flat 0.0001/10000
-        // two-value field instead of real depth.
-        linear_z = u.params.w / (d + u.params.z);
-        linear_z = max(linear_z, 0.0001);
-    }
+    // The nearest of the four depths around the texel's centre (as the coarser levels take the
+    // nearest of theirs). A gather there takes the same 2x2 in every row and column; a nearest
+    // read at that exact corner took either row by rounding, differently from row to row, so
+    // some rows held depth a pixel's slope off (issue 859: the contact march drew that as lines
+    // along screen rows on a face up close).
+    let quad = textureGather(depth_tex, depth_samp, uv);
+    let linear_z = min(
+        min(linear_depth(quad.x), linear_depth(quad.y)),
+        min(linear_depth(quad.z), linear_depth(quad.w)),
+    );
     textureStore(hiz_out, vec2<i32>(px), vec4<f32>(linear_z, 0.0, 0.0, 0.0));
 }
 ";
@@ -89,7 +91,8 @@ struct SsaoParams {
     proj_row01: vec4<f32>,
     /// x = proj[2][2], y = proj[3][2] (unused here — Hi-Z already
     /// linearized; kept so host-side SsaoParams stays symmetric),
-    /// z = 1/proj[0][0], w = 1/proj[1][1] (contact-shadow NDC->UV).
+    /// z = 1/proj[0][0], w = 1/proj[1][1] (unused: the contact march
+    /// projects with proj_row01, jitter included, issue 859).
     proj_z: vec4<f32>,
     light_dir_vs: vec4<f32>,
     /// x = half_w, y = half_h, z = frame_phase (0..3), w = first_frames
@@ -158,6 +161,19 @@ fn view_pos_from_linear(uv: vec2<f32>, linear_z: f32) -> vec3<f32> {
 fn horizon_uv(uv: vec2<f32>) -> vec2<f32> {
     let size = vec2<f32>(textureDimensions(hiz0));
     return (clamp(floor(uv * size), vec2<f32>(0.0), size - 1.0) + 0.5) / size;
+}
+
+// The contact march's reach (view space) and its longest span on screen, as a share of the
+// picture's height.
+const CS_MAX_DIST: f32 = 0.38;
+const CS_MAX_SPAN: f32 = 0.09;
+
+// A view-space point's UV: the inverse of view_pos_from_linear, jitter included.
+fn view_to_uv(p: vec3<f32>) -> vec2<f32> {
+    let w = max(-p.z, 1e-4);
+    let ndc_x = p.x * u.proj_row01.x / w - u.proj_row01.z;
+    let ndc_y = p.y * u.proj_row01.y / w - u.proj_row01.w;
+    return vec2<f32>(ndc_x * 0.5 + 0.5, 0.5 - ndc_y * 0.5);
 }
 
 fn horizon(uv: vec2<f32>, z: f32, P: vec3<f32>, N: vec3<f32>, inv_radius: f32) -> f32 {
@@ -337,34 +353,62 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // --- Screen-space contact shadows ---
     // Gate on surface/light orientation — a back-facing pixel has no
     // contact shadow to find, skip the 12-step march entirely.
-    // Contact shadow runs at its full 12-step count every frame (no
-    // temporal accumulation) because the directional light can change
-    // between frames and stale history here would trail behind.
+    //
+    // Issue 859: up close, a fixed 0.38 m march in 12 even steps is tens of
+    // depth texels a step, so whether a pixel's march lands on a thin
+    // occluder (a lash, a lid's edge, a lip) depended on its row: rows of
+    // dashes under the eyes, and rows left out of the shadow thrown over a
+    // wall beside an arm 18 cm off it. Now:
+    // - the march reaches 0.38 m, but no further on screen than
+    //   CS_MAX_SPAN of the picture's height; bias and thickness shrink with
+    //   it (thickness to 8 cm at least: an arm a span off a wall no longer
+    //   shades the wall, a ledge still does), so medium and far distances
+    //   march as before;
+    // - its steps start at a per-pixel offset that turns each frame (the
+    //   temporal blend below and TAA/TSR resolve it), not at fixed rows;
+    // - a hit is weighed continuously by its distance along the march and
+    //   by how far in front the surface is (no 12 hard levels);
+    // - depth is read at texel centres and the bias allows the surface's own
+    //   change of depth across one texel;
+    // - the march is projected with the same jitter (p20, p21) the pixel's
+    //   position was reconstructed with.
     let light_vs = normalize(u.light_dir_vs.xyz);
     var contact = 1.0;
     let n_dot_l = dot(N, light_vs);
-    if (u.temporal.z > 0.0 && n_dot_l > 0.18 && abs(z_r-center_z) + abs(z_u-center_z) < 0.18) {
+    let texel_slope = abs(z_r-center_z) + abs(z_u-center_z);
+    if (u.temporal.z > 0.0 && n_dot_l > 0.18 && texel_slope < 0.18) {
         let cs_steps = 12u;
-        let cs_max_dist = 0.38;
-        let cs_step = cs_max_dist / f32(cs_steps);
-        let inv_p00 = u.proj_z.z;
-        let inv_p11 = u.proj_z.w;
-        for (var i = 1u; i <= cs_steps; i = i + 1u) {
-            let march_pos = P + light_vs * cs_step * f32(i);
-            let ndc_x = march_pos.x / ((-march_pos.z) * inv_p00);
-            let ndc_y = march_pos.y / ((-march_pos.z) * inv_p11);
-            let march_uv = vec2<f32>(ndc_x * 0.5 + 0.5, 1.0 - (ndc_y * 0.5 + 0.5));
+        var reach = CS_MAX_DIST;
+        // A light toward the camera: the march stays in front of the camera.
+        if (light_vs.z > 0.0) {
+            reach = min(reach, 0.5 * (-P.z) / light_vs.z);
+        }
+        let hiz_dims = vec2<f32>(textureDimensions(hiz0));
+        let end_uv = view_to_uv(P + light_vs * reach);
+        let span = length((end_uv - center_uv) * hiz_dims) / hiz_dims.y;
+        reach = reach * min(1.0, CS_MAX_SPAN / max(span, 1e-6));
+        let scale = reach / CS_MAX_DIST;
+        // (at least 8 cm: a ledge or a brow over the surface still counts)
+        let thickness = max(0.18 * scale, 0.08);
+        let bias = 0.015 * scale + texel_slope;
+        let jitter = fract(ign + u.temporal.y);
+        var occlusion = 0.0;
+        for (var i = 0u; i < cs_steps; i = i + 1u) {
+            let t = (f32(i) + jitter) / f32(cs_steps);
+            let march_pos = P + light_vs * (reach * t);
+            let march_uv = view_to_uv(march_pos);
             if (march_uv.x < 0.0 || march_uv.x > 1.0 || march_uv.y < 0.0 || march_uv.y > 1.0) {
                 continue;
             }
-            let march_z = hiz_sample(march_uv);
+            let march_z = hiz_sample(horizon_uv(march_uv));
             if (march_z >= HIZ_SKY_Z * 0.5) { continue; }
-            let scene_pos = view_pos_from_linear(march_uv, march_z);
-            if (scene_pos.z > march_pos.z + 0.015 && scene_pos.z < march_pos.z + 0.18) {
-                let t = f32(i) / f32(cs_steps);
-                contact = min(contact, t);
-            }
+            // How far the surface there is in front of the march point.
+            let front = -march_pos.z - march_z;
+            let hit = smoothstep(bias, 2.0 * bias, front)
+                * (1.0 - smoothstep(0.5 * thickness, thickness, front));
+            occlusion = max(occlusion, hit * (1.0 - t));
         }
+        contact = 1.0 - occlusion;
     }
 
     // --- Temporal accumulation ---
@@ -441,7 +485,11 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     var contact_scaled = mix(0.42, 1.0, contact);
     if (u.temporal.z > 0.0 && !force_refresh) {
         let old = textureSampleLevel(history_in, filt_samp, prev_uv, 0.0).g;
-        contact_scaled = mix(clamp(old, contact_scaled-0.18, contact_scaled+0.18), contact_scaled, temporal_alpha);
+        // The march's start turns every frame (issue 859): the history may stand
+        // further from one frame's answer, so a thin occluder hit one frame in a few
+        // settles to its share instead of blinking. A moving pixel still follows at
+        // once (temporal_alpha), and a new surface takes the current value.
+        contact_scaled = mix(clamp(old, contact_scaled-0.45, contact_scaled+0.45), contact_scaled, temporal_alpha);
     }
 
     // Write the blended *pre-contrast* AO to history so next frame's

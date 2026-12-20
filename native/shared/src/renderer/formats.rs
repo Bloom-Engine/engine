@@ -1013,7 +1013,14 @@ pub(super) fn create_linear_depth_hiz_chain(
             sample_count: 1,
             dimension: gpu::TextureDimension::D2,
             format: HIZ_FORMAT,
-            usage: gpu::TextureUsages::STORAGE_BINDING | gpu::TextureUsages::TEXTURE_BINDING,
+            // (tests read level 0 back: hiz_rows_tests.rs)
+            usage: gpu::TextureUsages::STORAGE_BINDING
+                | gpu::TextureUsages::TEXTURE_BINDING
+                | if cfg!(test) {
+                    gpu::TextureUsages::COPY_SRC
+                } else {
+                    gpu::TextureUsages::empty()
+                },
             view_formats: &[],
         });
         let view = tex.create_view(&gpu::TextureViewDescriptor::default());

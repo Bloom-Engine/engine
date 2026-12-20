@@ -9,6 +9,8 @@ use bloom_shared::renderer::{Renderer, Vertex3D};
 use std::path::PathBuf;
 use std::time::Instant;
 
+mod foliage_crowd;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Workload {
     #[default]
@@ -17,6 +19,10 @@ enum Workload {
     VisibilityLayeredOverdraw,
     /// 600 draws of a game material that reads the scene behind it.
     MaterialDraws,
+    /// Grass reading the impulse field, splats, a skinned crowd, shadowed lamps and SSGI.
+    FoliageCrowd,
+    /// The same crowd, lamps and SSGI with no grass and no impulse field at all.
+    Crowd,
 }
 
 impl Workload {
@@ -26,8 +32,10 @@ impl Workload {
             "visibility-low-overdraw" => Ok(Self::VisibilityLowOverdraw),
             "visibility-layered-overdraw" => Ok(Self::VisibilityLayeredOverdraw),
             "material-draws" => Ok(Self::MaterialDraws),
+            "foliage-crowd" => Ok(Self::FoliageCrowd),
+            "crowd" => Ok(Self::Crowd),
             _ => Err(format!(
-                "--workload must be static-ultra, visibility-low-overdraw, visibility-layered-overdraw, or material-draws (got {value})"
+                "--workload must be static-ultra, visibility-low-overdraw, visibility-layered-overdraw, material-draws, foliage-crowd or crowd (got {value})"
             )),
         }
     }
@@ -38,12 +46,14 @@ impl Workload {
             Self::VisibilityLowOverdraw => "visibility-low-overdraw",
             Self::VisibilityLayeredOverdraw => "visibility-layered-overdraw",
             Self::MaterialDraws => "material-draws",
+            Self::FoliageCrowd => "foliage-crowd",
+            Self::Crowd => "crowd",
         }
     }
 
     const fn retained_layers(self) -> u32 {
         match self {
-            Self::StaticUltra | Self::MaterialDraws => 0,
+            Self::StaticUltra | Self::MaterialDraws | Self::FoliageCrowd | Self::Crowd => 0,
             Self::VisibilityLowOverdraw => 1,
             Self::VisibilityLayeredOverdraw => 8,
         }
@@ -62,6 +72,9 @@ struct Config {
     profile_passes: bool,
     /// Ask for the device the Android crate asks for (four bind groups), not the desktop one.
     folded_mobile: bool,
+    /// The crowd workloads' fog: start and ramp in metres (`setFogStart`), and the
+    /// height falloff.
+    fog: foliage_crowd::Fog,
     workload: Workload,
     output: PathBuf,
     /// Gets one more frame after the measured ones, as raw pixels.
@@ -183,6 +196,7 @@ fn config() -> Result<Config, String> {
     let mut reactive_transparency = false;
     let mut profile_passes = false;
     let mut folded_mobile = false;
+    let mut fog = foliage_crowd::Fog::default();
     let mut workload = Workload::StaticUltra;
     let mut output = None;
     let mut capture: Option<PathBuf> = None;
@@ -202,6 +216,21 @@ fn config() -> Result<Config, String> {
             "--reactive-transparency" => reactive_transparency = true,
             "--profile-passes" => profile_passes = true,
             "--folded-mobile" => folded_mobile = true,
+            "--fog-start" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "missing value for --fog-start".to_owned())?;
+                let parts: Vec<f32> = value
+                    .split(',')
+                    .map(|part| part.trim().parse::<f32>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| format!("--fog-start takes D0,RAMP in metres (got {value})"))?;
+                let [d0, ramp] = parts[..] else {
+                    return Err(format!("--fog-start takes D0,RAMP in metres (got {value})"));
+                };
+                fog.start = [d0, ramp];
+            }
+            "--fog-falloff" => fog.falloff = parse_f32(args.next(), "--fog-falloff")?,
             "--workload" => {
                 workload = Workload::parse(
                     &args
@@ -242,6 +271,7 @@ fn config() -> Result<Config, String> {
         reactive_transparency,
         profile_passes,
         folded_mobile,
+        fog,
         workload,
         output: output.ok_or_else(|| "--out is required".to_owned())?,
         capture,
@@ -530,7 +560,14 @@ fn draw_material_draws(engine: &mut EngineState, material: u32) {
     }
 }
 
-fn render_frame(engine: &mut EngineState, workload: Workload, material: u32) -> FrameTiming {
+/// What a workload set up once and draws every frame.
+#[derive(Default)]
+struct Scene {
+    material: u32,
+    foliage_crowd: Option<foliage_crowd::FoliageCrowd>,
+}
+
+fn render_frame(engine: &mut EngineState, workload: Workload, scene: &mut Scene) -> FrameTiming {
     let frame_start = Instant::now();
     let instructions_start = thread_instructions();
     engine.begin_frame();
@@ -539,7 +576,12 @@ fn render_frame(engine: &mut EngineState, workload: Workload, material: u32) -> 
         Workload::VisibilityLowOverdraw | Workload::VisibilityLayeredOverdraw => {
             draw_retained_visibility_scene(engine);
         }
-        Workload::MaterialDraws => draw_material_draws(engine, material),
+        Workload::MaterialDraws => draw_material_draws(engine, scene.material),
+        Workload::FoliageCrowd | Workload::Crowd => {
+            if let Some(foliage) = scene.foliage_crowd.as_mut() {
+                foliage_crowd::draw(engine, foliage);
+            }
+        }
     }
     let instructions_drawn = thread_instructions();
     let prepare_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
@@ -735,12 +777,17 @@ fn run() -> Result<(), String> {
     let config = config()?;
     let (mut engine, adapter_snapshot) = create_engine(&config)?;
     let actual_render_scale = engine.renderer.render_scale();
-    let material = match config.workload {
-        Workload::MaterialDraws => setup_material_draws(&mut engine)?,
-        _ => 0,
-    };
+    let mut scene = Scene::default();
+    match config.workload {
+        Workload::MaterialDraws => scene.material = setup_material_draws(&mut engine)?,
+        Workload::FoliageCrowd | Workload::Crowd => {
+            let grass = config.workload == Workload::FoliageCrowd;
+            scene.foliage_crowd = Some(foliage_crowd::setup(&mut engine, grass, config.fog)?);
+        }
+        _ => {}
+    }
     for _ in 0..config.warmup_frames {
-        let _ = render_frame(&mut engine, config.workload, material);
+        let _ = render_frame(&mut engine, config.workload, &mut scene);
     }
     if config.profile_passes {
         engine.profiler.set_enabled(true);
@@ -751,14 +798,14 @@ fn run() -> Result<(), String> {
     let mut uploads = Vec::with_capacity(config.measured_frames as usize);
     for _ in 0..config.measured_frames {
         let before = gpu::uploaded_bytes();
-        timing_samples.push(render_frame(&mut engine, config.workload, material));
+        timing_samples.push(render_frame(&mut engine, config.workload, &mut scene));
         let after = gpu::uploaded_bytes();
         uploads.push([after[0] - before[0], after[1] - before[1]]);
         memory.sample();
     }
     if let Some(file) = &config.capture {
         engine.renderer.screenshot_requested = true;
-        render_frame(&mut engine, config.workload, material);
+        render_frame(&mut engine, config.workload, &mut scene);
         let (_, _, pixels) = engine
             .renderer
             .screenshot_data
@@ -859,6 +906,8 @@ mod tests {
             ("visibility-low-overdraw", 1),
             ("visibility-layered-overdraw", 8),
             ("material-draws", 0),
+            ("foliage-crowd", 0),
+            ("crowd", 0),
         ] {
             let workload = Workload::parse(name).expect("documented workload parses");
             assert_eq!(workload.label(), name);
