@@ -571,6 +571,7 @@
 #[no_mangle] pub extern "C" fn bloom_set_fabric_detail(_level: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_fabrics_ready() -> f64 { 1.0 }
 #[no_mangle] pub extern "C" fn bloom_set_texture_array_anisotropy(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_texture_array_detail(_p0: f64, _p1: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_fabric_facet_shading(_on: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_shadow_filter_4tap(_p0: f64) -> f64 {
     0.0

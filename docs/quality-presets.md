@@ -102,6 +102,14 @@ How the table is used:
 - **Lens effects.** On the low class these are chromatic aberration, motion blur and film grain.
   They stay off in every preset the game picks later, too.
 - **Skin LOD.** The low class also sets the skin LOD bias to 0.7.
+- **Texture arrays.** A material's texture arrays get the texture cap too, and the low class drops
+  one more top mip level (issue #836): a 4096 array keeps 1024 on a low device under 4.5 GiB,
+  2048 on one above, 2048 on mid. A cooked array (`loadTextureArray`) keeps its cooked chain from
+  the first level kept down, so nothing is cooked twice; a compressed array keeps a larger level
+  rather than one that is not whole blocks. `createTextureArrayFromFiles` halves each layer as it
+  is decoded. Arrays a game builds from its own texels are left alone. Unless the game set it, the
+  cap is the one model textures have, so `setMaxTextureSize` moves both;
+  `setTextureArrayDetail(dropLevels, maxSize)` sets the arrays' own and pins it.
 - **Virtual geometry.** Each class has its own budget for virtual geometry: the error threshold
   is set with the rest, and the page pool and its other allocations when the game calls
   `enableVirtualGeometry()` without a size. See the table below.
@@ -136,7 +144,8 @@ class and the governor.
 
 A game changes nothing to get this. Anything a game sets itself wins, and only that one setting:
 
-- A setter called before the window opens is kept: `setShadowMapSize` and `setMaxTextureSize`.
+- A setter called before the window opens is kept: `setShadowMapSize`, `setMaxTextureSize` and
+  `setTextureArrayDetail`.
 - A setter called after it overrides the class.
 - Either way the setting is pinned. Neither the class nor the run-time governor touches it again.
 
