@@ -1413,18 +1413,21 @@ impl Renderer {
                 profiler.begin("character_shadow_tiles");
                 let mut casters = std::mem::take(&mut self.character_shadows.casters);
                 casters.clear();
-                casters.extend(
-                    shadow_nodes
-                        .iter()
-                        .map(|e| crate::character_shadows::Caster {
-                            wmin: e.wmin,
-                            wmax: e.wmax,
-                            character: (e.skinned && e.wmin[0] <= e.wmax[0])
-                                .then(|| e.joint_offset.to_bits()),
-                            dynamic: e.dynamic,
-                            triangles: e.index_count / 3,
-                        }),
-                );
+                // (with no tile in use the plan is empty: nothing to list)
+                if self.character_shadows.active > 0 {
+                    casters.extend(
+                        shadow_nodes
+                            .iter()
+                            .map(|e| crate::character_shadows::Caster {
+                                wmin: e.wmin,
+                                wmax: e.wmax,
+                                character: (e.skinned && e.wmin[0] <= e.wmax[0])
+                                    .then(|| e.joint_offset.to_bits()),
+                                dynamic: e.dynamic,
+                                triangles: e.index_count / 3,
+                            }),
+                    );
+                }
                 // The cascades' light direction (it may hold still while the sun
                 // turns a little): the tiles' seed reprojects their static depth,
                 // which needs the same direction.
@@ -1434,13 +1437,20 @@ impl Renderer {
                     self.current_proj_matrix_unjittered,
                     self.current_view_matrix,
                 );
+                // the picture's pixels a metre at 1 m (its output height: TAA resolves to it)
+                let output_h = self.render_extent().1 as f32 / self.render_scale.max(0.01);
+                let pixels_per_m = 0.5 * output_h * self.current_proj_matrix_unjittered[1][1].abs();
                 let plans = self.character_shadows.plan(
                     &casters,
                     cascade_dir,
                     self.current_camera_pos,
                     Some(&camera_vp),
                     crate::shadows::cascade_map_size(),
+                    Some(pixels_per_m),
                 );
+                // No character in range: no tile pass below, and the scene pass keeps the
+                // characters on their own pipelines, without the tiles' lookup.
+                self.character_shadows.assigned = plans.len() as u32;
                 let stride = crate::shadows::SHADOW_UNIFORM_STRIDE as usize;
                 let region = stride * crate::character_shadows::TILE_MAX_CASTERS;
                 self.character_shadows.casters = casters;
@@ -1460,7 +1470,7 @@ impl Renderer {
                             }
                             let seed = crate::character_shadows::seed_params(
                                 &plan.params.vp,
-                                tile_size,
+                                plan.res,
                                 &self.shadow_map.light_vps[c],
                                 tile_size,
                             )?;
@@ -1517,6 +1527,9 @@ impl Renderer {
                         )),
                         timestamps: tile_ts,
                     });
+                    // (the tile's corner of the layer: its size follows the character's on screen)
+                    let res = plans[tile].res as f32;
+                    tile_pass.set_viewport(0.0, 0.0, res, res, 0.0, 1.0);
                     if let Some(cascade) = seeds[tile] {
                         tile_pass.set_pipeline(&tiles.seed_pipeline);
                         tile_pass.set_bind_group(
@@ -1563,7 +1576,12 @@ impl Renderer {
                     }
                 }
                 self.character_shadows.uniform_data = uniform_data;
-                let params = crate::character_shadows::params_for(&plans, self.taa_enabled);
+                self.character_shadows.drawn_sizes.clear();
+                self.character_shadows
+                    .drawn_sizes
+                    .extend(plans.iter().map(|plan| plan.res));
+                let params =
+                    crate::character_shadows::params_for(&plans, self.taa_enabled, tile_size);
                 if self.character_shadows.written != Some(params) {
                     self.queue
                         .write_buffer(&tiles.params_buffer, 0, bytemuck::bytes_of(&params));
@@ -1647,6 +1665,8 @@ impl Renderer {
             self.shadow_map.dirty = false;
         } else {
             self.shadow_map.local_lights.skip_frame(&self.queue);
+            // (no sun shadow, no tile)
+            self.character_shadows.assigned = 0;
         }
 
         profiler.end("shadow_pass");

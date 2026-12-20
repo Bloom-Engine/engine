@@ -857,6 +857,13 @@ fn run() -> Result<(), String> {
         std::fs::write(file, pixels).map_err(|error| error.to_string())?;
     }
     let measurement_wall_ms = measurement_start.elapsed().as_secs_f64() * 1000.0;
+    if config.character_tiles.is_some() {
+        println!(
+            "character tiles drawn {}, texels a side {:?}",
+            engine.renderer.character_shadow_tiles_drawn(),
+            engine.renderer.character_shadow_tile_sizes()
+        );
+    }
     let _ = engine.renderer.device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,

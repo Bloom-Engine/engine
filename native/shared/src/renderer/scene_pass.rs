@@ -644,10 +644,12 @@ impl Renderer {
                 // their exact depth. That is what lets the hardware early-Z reject the
                 // occluded leaf cards instead of shading every one of them.
                 // Without prepass draws (wasm, Android): classic Less + write.
+                // (only while the shadow pass drew a tile this frame: with every character out
+                // of range, their draws keep the pipelines without the lookup)
                 let character_tiles = self
                     .character_tile_pipelines
                     .as_ref()
-                    .filter(|_| self.character_shadows.active > 0);
+                    .filter(|_| self.character_shadows.assigned > 0);
                 let skin_scattering = self.skin_scattering.active();
                 // (layered, uv1, vertex format); each picked per draw.
                 let mut current_cached_pipeline = None;
