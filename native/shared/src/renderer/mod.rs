@@ -114,6 +114,8 @@ mod planar_pass;
 mod platform_upscale;
 mod postfx_chain;
 mod pt_dyn_pool;
+mod ray_build_log;
+pub use ray_build_log::BuildWhy as RayBuildWhy;
 mod pt_dyn_still;
 pub use accel_skip::RaySceneBuilds;
 pub use pt_dyn_still::{take_skins_cut, take_skins_kept, RAY_PROXY_MATERIAL};
@@ -1254,6 +1256,8 @@ pub struct Renderer {
     /// What the last ray scene build was made from (`accel_skip.rs`); None: build next frame.
     accel_skip_key: Option<accel_skip::Key>,
     accel_skip_on: bool,
+    /// Why BLASes were built (`ray_build_log.rs`, BLOOM_RAY_BUILD_LOG=1).
+    ray_build_log: ray_build_log::Log,
     accel_builds: accel_skip::RaySceneBuilds,
     /// Opt-in: skinned meshes' megabuffer windows kept across frames (`pt_dyn_pool.rs`).
     pt_dyn_pool: pt_dyn_pool::PtDynPool,
@@ -8243,6 +8247,7 @@ impl Renderer {
             pt_dyn_blas_frame: 0,
             accel_skip_key: None,
             accel_skip_on: true,
+            ray_build_log: Default::default(),
             accel_builds: Default::default(),
             pt_dyn_pool: Default::default(),
             pt_skin_pipeline: None,
@@ -10369,6 +10374,14 @@ impl Renderer {
                 .nodes
                 .get(*h)
                 .expect("validated BLAS build handle disappeared");
+            self.ray_build_log.note(ray_build_log::Built {
+                why: ray_build_log::BuildWhy::Static,
+                handle: h.to_bits(),
+                mesh: 0,
+                material: None,
+                tris: n.gpu_index_count / 3,
+                at: i,
+            });
             let blas = n.blas.as_ref().expect("validated BLAS missing");
             let vb = n
                 .gpu_vb
@@ -10481,6 +10494,7 @@ impl Renderer {
             self.card_light_coherent = false;
         }
         self.tlas_built_version = scene.tlas_version;
+        self.ray_build_log.frame();
     }
 
     /// Toggle depth of field on/off. Off (default) = no DoF pass,

@@ -490,3 +490,90 @@ fn a_garment_with_a_registered_fabric_keeps_the_pool() {
         .is_some_and(|f| f.drawn().is_some()));
     assert_eq!(eng.renderer.pt_dyn_pool.wins.len(), 1);
 }
+
+/// Each BLAS build of a skinned mesh is booked to its reason (`ray_build_log.rs`): a window's first
+/// BLAS (new), one built again after the window was idle past the limit (idle), one for a draw
+/// more than a metre from where its window was last drawn (moved), and the periodic rebuild of a
+/// refitted BLAS after `DYN_BLAS_REBUILD_INTERVAL` refits (rebuild), not before.
+#[test]
+fn the_build_log_names_why_each_blas_was_built() {
+    use crate::renderer::RayBuildWhy as Why;
+    const OTHER: u64 = HANDLE + 1;
+    let Some(mut eng) = engine() else {
+        return;
+    };
+    eng.renderer.set_path_tracing(0);
+    eng.renderer.set_ssgi_enabled(true);
+    eng.renderer.set_ray_scene_skin_pool(true);
+    eng.renderer.set_ray_scene_skin_pool_idle_frames(2);
+    eng.renderer.set_ray_build_log(true);
+    cache_square(&mut eng);
+    cache_square_as(&mut eng, OTHER, None, Default::default(), None);
+    let count = |eng: &EngineState, why: Why| {
+        eng.renderer
+            .ray_build_counts()
+            .iter()
+            .find(|(w, _)| *w == why)
+            .map_or(0, |(_, n)| *n)
+    };
+    let dynamic = |eng: &EngineState| -> u64 {
+        eng.renderer
+            .ray_build_counts()
+            .iter()
+            .filter(|(w, _)| *w != Why::Static)
+            .map(|(_, n)| *n)
+            .sum()
+    };
+    for _ in 0..2 {
+        frame(&mut eng, 0.0);
+    }
+    assert_eq!(
+        count(&eng, Why::New),
+        1,
+        "{:?}",
+        eng.renderer.ray_build_counts()
+    );
+    for _ in 0..4 {
+        frame_of(&mut eng, OTHER, 0.0, 3.0);
+    }
+    assert_eq!(
+        count(&eng, Why::New),
+        2,
+        "{:?}",
+        eng.renderer.ray_build_counts()
+    );
+    frame(&mut eng, 0.0);
+    assert_eq!(
+        count(&eng, Why::Idle),
+        1,
+        "{:?}",
+        eng.renderer.ray_build_counts()
+    );
+    frame_at(&mut eng, 0.0, 3.0);
+    assert_eq!(
+        count(&eng, Why::Moved),
+        1,
+        "{:?}",
+        eng.renderer.ray_build_counts()
+    );
+    // Posed anew every frame where it stands: refitted, and rebuilt once its refits reach the
+    // interval (counted from its build, staggered by window).
+    let before = dynamic(&eng);
+    for f in 0..crate::renderer::pt_dynamic_skin::DYN_BLAS_REBUILD_INTERVAL + 20 {
+        frame_at(&mut eng, 0.01 * (f % 7) as f32 + 0.01, 3.0);
+    }
+    if crate::renderer::pt_dynamic_skin::DYN_BLAS_REFIT {
+        assert_eq!(
+            count(&eng, Why::Rebuild),
+            1,
+            "{:?}",
+            eng.renderer.ray_build_counts()
+        );
+        assert_eq!(
+            dynamic(&eng) - before,
+            1,
+            "{:?}",
+            eng.renderer.ray_build_counts()
+        );
+    }
+}

@@ -139,6 +139,7 @@ fn frame(eng: &mut EngineState, figures: usize, moving: bool, clock: f32) {
 
 struct Row {
     accel_ms: f64,
+    skin_ms: f64,
     gpu_sum_ms: f64,
     wall_ms: f64,
     built: f64,
@@ -174,6 +175,7 @@ fn measure(
     let per = |a: u64| a as f64 / frames as f64;
     Row {
         accel_ms: gpu("accel_rebuild"),
+        skin_ms: gpu("accel_skin"),
         gpu_sum_ms,
         wall_ms,
         built: per(counts.meshes_built),
@@ -188,7 +190,9 @@ fn measure(
 ///         -- --ignored --nocapture
 ///
 /// FIGURE_TRIS (default 60000) sets each figure's triangles, FIGURES (default 4) their number,
-/// TOWN_PIECES (default 300) the small static pieces; BLOOM_PASS_STATS=1 counts the builds.
+/// TOWN_PIECES (default 300) the small static pieces; BLOOM_PASS_STATS=1 counts the builds,
+/// BLOOM_RAY_SKIN_ROW=1 times the pre-skin on a row of its own (accel_skin), BLOOM_RAY_BUILD_LOG=1
+/// prints why each BLAS was built.
 #[test]
 #[ignore = "a measurement: run it alone"]
 fn a_static_town_rebuilds_its_ray_scene() {
@@ -209,6 +213,16 @@ fn a_static_town_rebuilds_its_ray_scene() {
     };
     let (figures, pieces) = (env("FIGURES", 4), env("TOWN_PIECES", 300));
     let n = ((tris / 2) as f64).sqrt().round() as usize;
+    // RAY_POOL=1: the skin pool on, as a game with a crowd runs it.
+    eng.renderer
+        .set_ray_scene_skin_pool(std::env::var("RAY_POOL").is_ok_and(|v| v == "1"));
+    // RAY_CUT=1, RAY_TURNS=1: the skin cut (20 m, 5 m behind) and turns (from 8 m, every 2).
+    if std::env::var("RAY_CUT").is_ok_and(|v| v == "1") {
+        eng.renderer.set_ray_skin_cut(20.0, 5.0);
+    }
+    if std::env::var("RAY_TURNS").is_ok_and(|v| v == "1") {
+        eng.renderer.set_ray_skin_turns(8.0, 2);
+    }
     cache_figure(&mut eng, n);
     build_town(&mut eng, 4, pieces);
     let mut clock = 0.0;
@@ -227,12 +241,17 @@ fn a_static_town_rebuilds_its_ray_scene() {
             measure(&mut eng, figures, moving, 20, &mut clock);
             let r = measure(&mut eng, figures, moving, 90, &mut clock);
             eprintln!(
-                "TOWN serial={serial} {pieces} pieces, {figures} {what} ({tris} tris each): accel_rebuild {:.2} ms, gpu rows \
-                 {:.2} ms, frame {:.2} ms; a frame {:.2} built {:.2} refitted {:.2} scenes",
-                r.accel_ms, r.gpu_sum_ms, r.wall_ms, r.built, r.refitted, r.scenes
+                "TOWN serial={serial} {pieces} pieces, {figures} {what} ({tris} tris each): accel_rebuild {:.2} ms \
+                 (accel_skin {:.2}), gpu rows {:.2} ms, frame {:.2} ms; a frame {:.2} \
+                 built {:.2} refitted {:.2} scenes",
+                r.accel_ms, r.skin_ms, r.gpu_sum_ms, r.wall_ms, r.built, r.refitted, r.scenes
             );
         }
     }
+    eprintln!(
+        "TOWN builds by reason: {:?}",
+        eng.renderer.ray_build_counts()
+    );
 }
 
 /// The ray scene is built only when something in it changed: not while a static town and its
