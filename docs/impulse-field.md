@@ -36,6 +36,9 @@ running for three times the field's slowest fade: the splat decay, the spring's
 settling, and the trample memory if a body trampled. By then everything left is
 under a millionth, so Bloom clears the field to zero and stops the pass until the
 next press.
+A pass that does not run asks the profiler for no timestamps. On Metal, timestamps that
+were given out and never written keep an earlier frame's values, and the profiler then
+showed the first frame's pass as if it ran every frame.
 
 ## Live interactors
 
@@ -197,6 +200,14 @@ The bend reads group 1 bindings 20–23 of the model pipelines (vertex stage onl
 M1 Max: 100 bushes of 4096 vertices, all bent, with 64 walkers among them, add about 0.9 ms to
 the depth prepass and main pass together. That is about 2 ns a vertex. A flagged model pays
 the cost even when nothing is near it.
+
+A game that bends nothing pays nothing for the bend. Until the first `setModelImpulseBend`
+with an amount above 0, the scene pipelines are built without it (`override BLOOM_BEND`), so
+their vertex stages carry none of its code. The first bend switches every scene pipeline to a
+twin with the bend compiled in. Each twin compiles on first use or on the next prewarm, so the
+first bend costs a one-time compile. Without this, the bend's code in the shared vertex stage
+cost a game with many static models about a tenth of its depth prepass and main pass, even
+though nothing bent.
 
 ## Choosing the bindings
 

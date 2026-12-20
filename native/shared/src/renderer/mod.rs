@@ -12796,11 +12796,11 @@ impl Renderer {
         self.record_instance_cull(&mut encoder);
 
         if !self.split.active || self.split.index == 0 {
-            self.impulse_field.advance(
+            self.impulse_field.advance_timed(
                 &self.queue,
                 &mut encoder,
                 self.lighting_uniforms.frame_misc[0],
-                profiler.compute_pass_timestamp_writes("impulse_field"),
+                || profiler.compute_pass_timestamp_writes("impulse_field"),
             );
         }
 

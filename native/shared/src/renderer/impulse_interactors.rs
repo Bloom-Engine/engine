@@ -320,6 +320,8 @@ impl super::Renderer {
     /// the live interactors. A vertex's share is (height above the model's root / `height`)²,
     /// at most 1. Static draws only, in the scene pass and the sun's shadow cascades.
     /// An amount of 0 turns it off; false for a value that is not finite or a height not above 0.
+    /// Until the first model is bent the scene's vertex stages carry no bend code; the first
+    /// bend builds their bent twins, once (lazy_pipeline.rs, `bend_in_use`).
     pub fn set_model_impulse_bend(&mut self, handle_bits: u64, amount: f32, height: f32) -> bool {
         if !amount.is_finite() || amount < 0.0 || !(height.is_finite() && height > 0.0) {
             return false;
@@ -328,6 +330,11 @@ impl super::Renderer {
             self.impulse_bend.remove(&handle_bits);
         } else {
             self.impulse_bend.insert(handle_bits, [amount, height]);
+            // The first bend: from now on the scene pipelines are their bent twins (built on
+            // first use, so prewarm them again). Until then their vertex stages have no bend.
+            if super::lazy_pipeline::use_bend() {
+                self.prewarm_signature = u64::MAX;
+            }
         }
         true
     }

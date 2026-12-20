@@ -84,7 +84,7 @@ pub struct ImpulseField {
     /// seconds since anything last pressed the field (`Still`).
     still: Still,
     /// Passes recorded since the field was made.
-    passes: u64,
+    pub(super) passes: u64,
     pub(super) rect: [f32; 4],
     pub(super) prev_rect: [f32; 4],
     last_rect: [f32; 4],
@@ -355,6 +355,20 @@ impl ImpulseField {
         dt: f32,
         timestamps: Option<gpu::ComputePassTimestampWrites<'_>>,
     ) {
+        self.advance_timed(queue, encoder, dt, || timestamps);
+    }
+
+    /// As `advance`, asking for the pass's timestamps only when the pass runs. A pair of
+    /// timestamps given out and never written is not empty on every backend: Metal's counter
+    /// buffers keep what an earlier frame wrote there, and the profiler then reports a pass that
+    /// did not run.
+    pub(super) fn advance_timed<'t>(
+        &mut self,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        dt: f32,
+        timestamps: impl FnOnce() -> Option<gpu::ComputePassTimestampWrites<'t>>,
+    ) {
         let dt = dt.clamp(0.0, 0.25);
         // Nothing presses the field and it holds only zero (or what is left fades below
         // a millionth first, and is then cleared): the pass would write zero again.
@@ -426,7 +440,7 @@ impl ImpulseField {
         }
         self.splats.clear();
         self.last_rect = self.rect;
-        self.dispatch(encoder, timestamps);
+        self.dispatch(encoder, timestamps());
         self.passes += 1;
         self.parity ^= 1;
     }

@@ -325,6 +325,106 @@ fn the_path_is_the_one_asked_for() {
     }
 }
 
+/// The scene pipelines that draw static models have a twin with the bend in its vertex stage
+/// (`override BLOOM_BEND`), which `get` gives once a model is bent; until then the plain one,
+/// whose vertex stage has none of the bend's code.
+#[test]
+fn the_scene_pipelines_have_a_bent_twin() {
+    let Some(eng) = engine() else {
+        return;
+    };
+    let r = &eng.renderer;
+    for pipelines in [
+        &r.scene_depth_pipeline,
+        &r.scene_depth_opaque_pipeline,
+        &*r.scene_pipeline,
+        &*r.scene_pipeline_prepassed,
+    ] {
+        assert!(pipelines.full.bendable() && pipelines.compact.bendable());
+    }
+}
+
+/// Grass that reads the field, and nothing that presses it: no splat, no interactor, no
+/// field call. The field's pass runs on the first frame only (it clears the textures), and the
+/// profiler, timing the passes, never reports it after that: a pass that does not run asks for
+/// no timestamps (on Metal, a pair given out and not written keeps an older frame's times).
+#[test]
+fn grass_nothing_presses_runs_no_field_pass() {
+    const BLADES: u64 = 0x1B3D_0835;
+    const GRASS: &str = r#"// bloom: reads_impulse
+#include "material_abi.wgsl"
+struct In {
+  @location(0) position: vec3<f32>,
+  @location(7) instance_pos: vec3<f32>,
+};
+@vertex
+fn vs_main(in: In) -> @builtin(position) vec4<f32> {
+  let base = in.instance_pos + 0.2 * in.position;
+  let push = impulse_push(base.xz);
+  let world = base + vec3<f32>(push.x, -impulse_at(base.xz) - impulse_prev_at(base.xz), push.y);
+  return view.view_proj * vec4<f32>(world, 1.0);
+}
+@fragment
+fn fs_main() -> OpaqueOut {
+  return OpaqueOut(vec4<f32>(0.1, 0.6, 0.1, 1.0), vec2<f32>(0.0, 0.85), vec2<f32>(0.0), vec4<f32>(0.1, 0.6, 0.1, 1.0));
+}
+"#;
+    let Some(mut eng) = engine_with(gpu::Features::all()) else {
+        return;
+    };
+    let blade = eng.models.gen_mesh_cube(0.05, 1.0, 0.05);
+    let mesh = (*eng.models.get(blade).expect("a blade").meshes[0]).clone();
+    assert!(eng.renderer.cache_model_if_static(BLADES, &[mesh]));
+    let material = eng
+        .renderer
+        .compile_material_instanced_bucket(GRASS, 1, false)
+        .expect("the grass material");
+    let raw: Vec<f32> = (0..64)
+        .flat_map(|i| {
+            let (x, z) = ((i % 8) as f32 * 0.5 - 2.0, (i / 8) as f32 * 0.5 - 3.0);
+            [x, 0.0, z, 0.0, 1.0, 0.2, 0.6, 0.2, 1.0]
+        })
+        .collect();
+    let instances = eng.renderer.create_instance_buffer(&raw, 64);
+    let draw = |eng: &mut EngineState| {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(20.0, 30.0, 60.0, 255.0);
+        r.begin_mode_3d(0.0, 3.0, 4.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 50.0, 0.0);
+        r.set_directional_light(0.4, 1.0, 0.3, 255.0, 255.0, 255.0, 3.0);
+        r.draw_model_cached(GROUND, [0.0, -0.05, -1.0], 1.0, [0.8, 0.8, 0.8, 1.0]);
+        r.submit_material_draw_instanced(material, BLADES, 0, instances, 64);
+        eng.end_frame();
+    };
+    // Timed from the first frame, as a game profiling from its start: the first frame's
+    // pass writes its timestamps into one frame slot of the profiler's ring.
+    eng.profiler.set_enabled(true);
+    for _ in 0..4 {
+        draw(&mut eng);
+    }
+    assert_eq!(eng.renderer.impulse_field.passes, 1, "the first frame only");
+    // A fresh window, without the first frame (`set_enabled` clears it).
+    eng.profiler.set_enabled(false);
+    eng.profiler.set_enabled(true);
+    for _ in 0..30 {
+        draw(&mut eng);
+    }
+    assert_eq!(eng.renderer.impulse_field.passes, 1, "and none after");
+    let timed = eng.profiler.snapshot();
+    if eng.profiler.has_gpu() {
+        assert!(
+            timed
+                .iter()
+                .any(|(label, _, gpu)| *label == "main_hdr_pass" && gpu.is_some()),
+            "the passes are timed: {timed:?}"
+        );
+    }
+    assert!(
+        !timed.iter().any(|(label, _, _)| *label == "impulse_field"),
+        "no field pass is reported: {timed:?}"
+    );
+}
+
 /// A frame with its picture and its motion vectors from the MRT capture: (x, y) in UV units.
 fn motion(eng: &mut EngineState, label: &str) -> (Vec<u8>, Vec<[f32; 2]>) {
     let dir =

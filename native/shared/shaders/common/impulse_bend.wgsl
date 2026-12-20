@@ -7,6 +7,13 @@
 //   bend_field, bend_field_prev  the field this frame and last (r splats, g memory, ba spring)
 //   bend_bodies                  the live interactors and both windows
 //   bend_tiles                   which bodies reach each 8 x 8 texel tile
+//
+// BLOOM_BEND: the scene's vertex stage bends only in the pipelines built once a game has bent a
+// model (setModelImpulseBend; renderer/lazy_pipeline.rs, `bend_in_use`). Off, the bend's code is
+// not in the vertex stage at all, so a game that bends nothing pays nothing for it. (The shadow
+// shaders, which include this file too, do not read it.)
+override BLOOM_BEND: bool = false;
+
 struct BendBody {
     a: vec4<f32>,  // xyz end + radius
     b: vec4<f32>,  // xyz end + trample
