@@ -72,8 +72,15 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
         source_triangles >= MINIMUM_SOURCE_TRIANGLES,
         "stress archive contains only {source_triangles} source triangles"
     );
+    // `BLOOM_VIRTUAL_STRESS_CLASS`: a device class's budgets (pool, cluster
+    // records, selection, uploads, page reads, error) in place of the gate's.
+    let class = stress_class();
+    let class_configs = class.map(|class| engine.renderer.virtual_geometry_class_configs(class, 0));
+    let pool_bytes = class_configs.map_or(POOL_BYTES, |(pool, _, _)| pool.capacity_bytes);
+    let io_budget_bytes =
+        class_configs.map_or(32 * 1024 * 1024, |(_, _, streaming)| streaming.max_io_bytes);
     assert!(
-        archive.coarse_root_page_bytes() <= POOL_BYTES,
+        archive.coarse_root_page_bytes() <= pool_bytes,
         "coarse roots alone exceed the fixed stress residency budget"
     );
 
@@ -88,28 +95,43 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
         .max()
         .unwrap_or(1)
         .max(1);
-    engine
-        .renderer
-        .enable_virtual_geometry(
-            GpuVirtualGeometryConfig {
-                capacity_bytes: POOL_BYTES,
-                page_stride_bytes: archive.page_budget_bytes,
-                max_meshes: 1,
-                max_page_records,
-                max_cluster_records,
-                max_clusters_per_group,
-                max_hierarchy_levels: 16,
-                max_upload_bytes_per_frame: 8 * 1024 * 1024,
-                max_upload_pages_per_frame: 128.max(root_page_count),
-                max_evictions_per_frame: 128,
-            },
-            GpuVirtualTraversalConfig {
-                max_instances: 128,
-                max_selected_clusters: 262_144,
-                max_page_requests: 32_768,
-            },
-        )
-        .expect("enable fixed-budget virtual stress runtime");
+    if let Some((mut pool, traversal, streaming)) = class_configs {
+        pool.page_stride_bytes = archive.page_budget_bytes;
+        pool.max_meshes = 1;
+        pool.max_page_records = max_page_records;
+        pool.max_clusters_per_group = pool.max_clusters_per_group.max(max_clusters_per_group);
+        assert!(
+            max_cluster_records <= pool.max_cluster_records,
+            "the class's cluster records do not hold the stress archive"
+        );
+        engine
+            .renderer
+            .enable_virtual_geometry_with_streaming(pool, traversal, streaming)
+            .expect("enable the class's virtual stress runtime");
+    } else {
+        engine
+            .renderer
+            .enable_virtual_geometry(
+                GpuVirtualGeometryConfig {
+                    capacity_bytes: POOL_BYTES,
+                    page_stride_bytes: archive.page_budget_bytes,
+                    max_meshes: 1,
+                    max_page_records,
+                    max_cluster_records,
+                    max_clusters_per_group,
+                    max_hierarchy_levels: 16,
+                    max_upload_bytes_per_frame: 8 * 1024 * 1024,
+                    max_upload_pages_per_frame: 128.max(root_page_count),
+                    max_evictions_per_frame: 128,
+                },
+                GpuVirtualTraversalConfig {
+                    max_instances: 128,
+                    max_selected_clusters: 262_144,
+                    max_page_requests: 32_768,
+                },
+            )
+            .expect("enable fixed-budget virtual stress runtime");
+    }
     engine
         .renderer
         .set_virtual_geometry_shadows(stress_shadows() == StressShadows::Virtual);
@@ -156,31 +178,49 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
     };
     assert!(!instances.is_empty());
 
+    let flight = std::env::var_os("BLOOM_VIRTUAL_STRESS_FLIGHT").is_some();
     let warmup_frames = environment_frames("BLOOM_VIRTUAL_STRESS_WARMUP_FRAMES", 180);
     for frame in 0..warmup_frames {
-        render_frame(
-            &mut engine,
-            &instances,
-            warmup_camera(frame, warmup_frames),
-            false,
-        );
+        let (eye, target) = if flight {
+            flight_camera(0, 1)
+        } else {
+            (warmup_camera(frame, warmup_frames), CAMERA_CENTER)
+        };
+        render_frame(&mut engine, &instances, eye, target, false);
     }
 
-    let measured_frames = environment_frames("BLOOM_VIRTUAL_STRESS_MEASURED_FRAMES", 120);
+    let measured_frames = environment_frames(
+        "BLOOM_VIRTUAL_STRESS_MEASURED_FRAMES",
+        if flight { 600 } else { 120 },
+    );
     engine.profiler.set_enabled(true);
     let measurement_start = Instant::now();
     let mut screenshot = None;
+    let mut flight_log = FlightLog::default();
     for frame in 0..measured_frames {
+        let (eye, target) = if flight {
+            flight_camera(frame, measured_frames)
+        } else {
+            (measured_camera(frame, measured_frames), CAMERA_CENTER)
+        };
         screenshot = render_frame(
             &mut engine,
             &instances,
-            measured_camera(frame, measured_frames),
+            eye,
+            target,
             frame + 1 == measured_frames,
         );
+        if flight && frame % 5 == 4 {
+            flight_log.sample(&engine.renderer.renderer_capability_report_json());
+        }
     }
     let measurement_wall_ms = measurement_start.elapsed().as_secs_f64() * 1000.0;
     let screenshot = screenshot.expect("capture final virtual stress frame");
-    assert_rendered_pixels(&screenshot, instances.len());
+    if flight {
+        flight_log.report_and_check(pool_bytes, io_budget_bytes, class);
+    } else {
+        assert_rendered_pixels(&screenshot, instances.len());
+    }
     image::save_buffer(
         diagnostics.join("stress-frame.png"),
         &screenshot,
@@ -199,7 +239,7 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
         .expect("stress resident page telemetry");
     assert_eq!(
         virtual_runtime["pool_capacity_bytes"].as_u64(),
-        Some(POOL_BYTES)
+        Some(pool_bytes)
     );
     let page_stride_bytes = virtual_runtime["pool_page_stride_bytes"]
         .as_u64()
@@ -217,7 +257,7 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
         "current residency exceeded the recorded lifetime peak"
     );
     assert!(
-        peak_resident_slot_bytes <= POOL_BYTES,
+        peak_resident_slot_bytes <= pool_bytes,
         "peak physical-page residency exceeded the fixed pool"
     );
     let metadata_gpu_bytes = virtual_runtime["metadata_gpu_bytes"]
@@ -236,7 +276,7 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
     );
     assert_eq!(
         virtual_runtime["total_gpu_bytes"].as_u64(),
-        Some(POOL_BYTES + metadata_gpu_bytes),
+        Some(pool_bytes + metadata_gpu_bytes),
         "reported GPU allocation did not match pool plus metadata"
     );
     let readback_capacity = virtual_runtime["streaming_readback_capacity"]
@@ -282,13 +322,13 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
             Some(0),
             "file-backed stress run reported page I/O failures"
         );
-        let io_budget_bytes = virtual_runtime["streaming_io_budget_bytes"]
-            .as_u64()
-            .expect("streaming I/O budget telemetry");
         let peak_reserved_io_bytes = virtual_runtime["streaming_io_peak_reserved_bytes"]
             .as_u64()
             .expect("streaming peak I/O reservation telemetry");
-        assert_eq!(io_budget_bytes, 32 * 1024 * 1024);
+        assert_eq!(
+            virtual_runtime["streaming_io_budget_bytes"].as_u64(),
+            Some(io_budget_bytes)
+        );
         assert!(
             peak_reserved_io_bytes <= io_budget_bytes,
             "file-backed stress run exceeded its CPU I/O budget"
@@ -344,6 +384,14 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
     eprintln!(
         "virtual stress timings: wall {wall_frame_mean_ms:.3} ms, gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), selector {selector_gpu_mean_ms:.3} ms, emission {draw_emission_gpu_mean_ms:.3} ms"
     );
+    if flight || class.is_some() {
+        // A budget qualification, not the timing gate.
+        eprintln!(
+            "virtual stress class {:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), wall {wall_frame_mean_ms:.3} ms",
+            class.map(|class| class.label())
+        );
+        return;
+    }
     let shadows = stress_shadows();
     if shadows != StressShadows::Off {
         // A shadow measurement: report the shadow passes; the gate's
@@ -681,29 +729,149 @@ fn stress_target_error_pixels() -> f32 {
     std::env::var("BLOOM_VIRTUAL_STRESS_TARGET_ERROR")
         .ok()
         .and_then(|value| value.parse::<f32>().ok())
-        .unwrap_or(TARGET_ERROR_PIXELS)
+        .unwrap_or_else(|| {
+            stress_class().map_or(TARGET_ERROR_PIXELS, |class| {
+                bloom_shared::device_class::virtual_geometry_budget(class).error_pixels
+            })
+        })
+}
+
+/// `BLOOM_VIRTUAL_STRESS_CLASS`: low, mid, high or desktop.
+fn stress_class() -> Option<bloom_shared::device_class::DeviceClass> {
+    use bloom_shared::device_class::DeviceClass;
+    match std::env::var("BLOOM_VIRTUAL_STRESS_CLASS").ok()?.as_str() {
+        "low" => Some(DeviceClass::MobileLow),
+        "mid" => Some(DeviceClass::MobileMid),
+        "high" => Some(DeviceClass::MobileHigh),
+        "desktop" => Some(DeviceClass::Desktop),
+        other => panic!("unknown BLOOM_VIRTUAL_STRESS_CLASS {other:?}"),
+    }
+}
+
+/// `BLOOM_VIRTUAL_STRESS_FLIGHT`: a flight 12 m over the field, corner to
+/// corner, looking 30 m ahead and down; the camera sees ground close up the
+/// whole way, so detail streams in ahead and is evicted behind.
+fn flight_camera(frame: u32, frames: u32) -> ([f32; 3], [f32; 3]) {
+    let t = frame as f32 / frames.max(1) as f32;
+    let (start, end) = ([4.0, 4.0], [118.0, 118.0]);
+    let x = start[0] + (end[0] - start[0]) * t;
+    let z = start[1] + (end[1] - start[1]) * t;
+    let ahead = std::f32::consts::FRAC_1_SQRT_2 * 30.0;
+    ([x, 12.0, z], [x + ahead, 0.0, z + ahead])
+}
+
+/// What a flight saw, sampled from the runtime report every few frames.
+#[derive(Default)]
+struct FlightLog {
+    samples: u32,
+    peak_resident_slot_bytes: u64,
+    max_resident_pages: u64,
+    min_resident_pages: u64,
+    missing_current_pages: u64,
+    selected_overflow: u64,
+    request_overflow: u64,
+    page_use_overflow: u64,
+    invalid_records: u64,
+    depth_limit_fallbacks: u64,
+    max_fallback_groups: u64,
+    peak_reserved_io_bytes: u64,
+    io_failures: u64,
+    uploaded_pages: u64,
+    total_gpu_bytes: u64,
+}
+
+impl FlightLog {
+    fn sample(&mut self, report: &str) {
+        let runtime: serde_json::Value = serde_json::from_str(report).expect("runtime report");
+        let v = &runtime["runtime_support"]["virtual_geometry"];
+        let get = |field: &str| v[field].as_u64().unwrap_or_else(|| panic!("{field}"));
+        let resident = get("resident_pages");
+        if self.samples == 0 {
+            self.min_resident_pages = resident;
+        }
+        self.samples += 1;
+        self.peak_resident_slot_bytes = self
+            .peak_resident_slot_bytes
+            .max(get("peak_resident_slot_bytes"));
+        self.max_resident_pages = self.max_resident_pages.max(resident);
+        self.min_resident_pages = self.min_resident_pages.min(resident);
+        self.missing_current_pages += get("last_missing_current_pages");
+        self.selected_overflow += get("last_selected_overflow");
+        self.request_overflow += get("last_request_overflow");
+        self.page_use_overflow += get("last_page_use_overflow");
+        self.invalid_records += get("last_invalid_records");
+        self.depth_limit_fallbacks += get("last_depth_limit_fallbacks");
+        self.max_fallback_groups = self.max_fallback_groups.max(get("last_fallback_groups"));
+        self.peak_reserved_io_bytes = self
+            .peak_reserved_io_bytes
+            .max(get("streaming_io_peak_reserved_bytes"));
+        self.io_failures = get("streaming_io_failures");
+        self.uploaded_pages = get("streaming_uploaded_pages");
+        self.total_gpu_bytes = get("total_gpu_bytes");
+    }
+
+    fn report_and_check(
+        &self,
+        pool_bytes: u64,
+        io_budget_bytes: u64,
+        class: Option<bloom_shared::device_class::DeviceClass>,
+    ) {
+        eprintln!(
+            "virtual stress flight ({}, {} samples): pool {} MiB, peak resident {} MiB ({}..{} pages), total GPU {} MiB, peak page reads {} of {} MiB, {} pages uploaded; missing pages {}, overflow selected {} requests {} page uses {}, invalid {}, depth-limit {}, io failures {}, most fallback groups in a frame {}",
+            class.map_or("gate budgets", |class| class.label()),
+            self.samples,
+            pool_bytes / (1024 * 1024),
+            self.peak_resident_slot_bytes / (1024 * 1024),
+            self.min_resident_pages,
+            self.max_resident_pages,
+            self.total_gpu_bytes / (1024 * 1024),
+            self.peak_reserved_io_bytes / (1024 * 1024),
+            io_budget_bytes / (1024 * 1024),
+            self.uploaded_pages,
+            self.missing_current_pages,
+            self.selected_overflow,
+            self.request_overflow,
+            self.page_use_overflow,
+            self.invalid_records,
+            self.depth_limit_fallbacks,
+            self.io_failures,
+            self.max_fallback_groups,
+        );
+        assert!(self.samples > 0);
+        assert!(
+            self.peak_resident_slot_bytes <= pool_bytes,
+            "residency exceeded the pool"
+        );
+        assert!(
+            self.peak_reserved_io_bytes <= io_budget_bytes,
+            "page reads exceeded their budget"
+        );
+        assert_eq!(
+            self.missing_current_pages, 0,
+            "a selected cluster's page was missing (a hole)"
+        );
+        assert_eq!(self.selected_overflow, 0, "selection overflowed");
+        assert_eq!(self.request_overflow, 0, "page requests overflowed");
+        assert_eq!(self.invalid_records, 0, "invalid records");
+        assert_eq!(self.io_failures, 0, "page reads failed");
+        assert!(
+            self.uploaded_pages > 0,
+            "nothing streamed during the flight"
+        );
+    }
 }
 
 fn render_frame(
     engine: &mut EngineState,
     instances: &[bloom_shared::virtual_geometry::GpuVirtualInstance],
     camera: [f32; 3],
+    target: [f32; 3],
     screenshot: bool,
 ) -> Option<Vec<u8>> {
     engine.begin_frame();
     engine.renderer.set_clear_color(6.0, 9.0, 14.0, 255.0);
     engine.renderer.begin_mode_3d(
-        camera[0],
-        camera[1],
-        camera[2],
-        CAMERA_CENTER[0],
-        CAMERA_CENTER[1],
-        CAMERA_CENTER[2],
-        0.0,
-        1.0,
-        0.0,
-        55.0,
-        0.0,
+        camera[0], camera[1], camera[2], target[0], target[1], target[2], 0.0, 1.0, 0.0, 55.0, 0.0,
     );
     engine.renderer.set_ambient_light(210.0, 220.0, 255.0, 0.35);
     engine
