@@ -51,6 +51,9 @@ pub(super) struct PoolWin {
     used: u64,
     at: [f32; 3],
     pub(super) blas: Option<PtDynBlas>,
+    /// Its BLAS was let go for being idle (`blas_idle`): the next one is built for that
+    /// (`ray_build_log.rs`).
+    pub(super) dropped: bool,
 }
 
 pub(super) struct PtDynPool {
@@ -255,6 +258,7 @@ impl Renderer {
         for win in pool.wins.iter_mut() {
             if win.blas.is_some() && blas_idle(win.used, frame, limit) {
                 win.blas = None;
+                win.dropped = true;
             }
         }
         if pending.is_empty() {
@@ -293,6 +297,7 @@ impl Renderer {
                     used: frame,
                     at,
                     blas: None,
+                    dropped: false,
                 });
                 pool.by_key.entry(key).or_default().push(w);
                 pool.v_end += vc;
@@ -354,6 +359,7 @@ impl Renderer {
                 used: frame,
                 at,
                 blas: None,
+                dropped: false,
             });
             v_end += vc;
             i_end += ic;
