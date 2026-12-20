@@ -150,7 +150,40 @@ pub struct TileFit {
     pub radius: f32,
     /// The texel in metres.
     pub texel: f32,
+    /// The texels a side the tile draws with (`tile_resolution`): a square at the layer's corner.
+    pub res: u32,
     light_dir: [f32; 3],
+}
+
+/// Tile texels a side for each picture pixel the fitted part of a character spans: the tile's
+/// filter is soft and the picture is resolved by TAA, so a quarter over one texel a pixel. A
+/// close-up (a face at 0.8 m) still takes the whole layer; a character across the street takes a
+/// corner of it, and the seed and the casters fill that corner only.
+pub const TEXELS_PER_PIXEL: f32 = 1.25;
+/// Tile sizes go in steps of this many texels, never below `MIN_RESOLUTION`.
+const RESOLUTION_STEP: u32 = 256;
+const MIN_RESOLUTION: u32 = 512;
+
+/// The texels a side for a tile whose fitted width spans `pixels` picture pixels, at most `size`
+/// (the layer's), and all of it once the need is within a quarter of it (a close-up keeps the
+/// texels it had). It grows at once, so a character walking up never shows coarse texels; it
+/// shrinks only once the need is a quarter below the size it has (`previous`), so a character
+/// standing at a distance does not flip between two sizes.
+pub fn tile_resolution(pixels: f32, size: u32, previous: Option<u32>) -> u32 {
+    let floor = MIN_RESOLUTION.min(size);
+    let want = pixels.max(0.0) * TEXELS_PER_PIXEL;
+    let stepped =
+        ((want / RESOLUTION_STEP as f32).ceil() as u32 * RESOLUTION_STEP).clamp(floor, size);
+    // (within a quarter of the layer: a close-up, the whole layer as before)
+    let stepped = if want >= 0.75 * size as f32 {
+        size
+    } else {
+        stepped
+    };
+    match previous {
+        Some(had) if stepped < had && want > 0.75 * had as f32 => had.min(size),
+        _ => stepped,
+    }
 }
 
 fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -250,6 +283,7 @@ fn fit_points(
         vp: crate::renderer::mat4_multiply(proj, view),
         radius,
         texel,
+        res: size,
         light_dir,
     }
 }
@@ -506,11 +540,36 @@ pub fn seed_params(
     })
 }
 
+/// A tile's projection as the scene shader samples it: drawn into the `res` texels at the layer's
+/// corner (a viewport), its picture is that corner of the layer's `size`. x and y scale by
+/// `k = res / size` toward the corner at uv (0, 0) (NDC x -1, y +1); depth is as drawn. The
+/// shader's texels a metre (`0.5 |vp row 0| size`) are then the tile's own.
+pub(crate) fn corner_vp(vp: &[[f32; 4]; 4], res: u32, size: u32) -> [[f32; 4]; 4] {
+    let k = res as f32 / size.max(1) as f32;
+    if k >= 1.0 {
+        return *vp;
+    }
+    // ndc x' = k x + (k - 1) w, ndc y' = k y + (1 - k) w (orthographic: w = 1)
+    let mut out = *vp;
+    for column in &mut out {
+        let w = column[3];
+        column[0] = k * column[0] + (k - 1.0) * w;
+        column[1] = k * column[1] + (1.0 - k) * w;
+    }
+    out
+}
+
 /// Renderer-side state.
 #[derive(Default)]
 pub(crate) struct CharacterShadows {
     /// Tiles in use (at most the capacity).
     pub(crate) active: u32,
+    /// Tiles drawn this frame (the shadow pass's plans): the characters' draws take the tiles'
+    /// pipelines only while one is. 0 while no character is within `range`, and then the tiles
+    /// cost no GPU work: no pass, no lookup.
+    pub(crate) assigned: u32,
+    /// The texels a side of each tile drawn this frame (`TileFit::res`).
+    pub(crate) drawn_sizes: Vec<u32>,
     /// Characters farther than this from the camera, in metres, get none.
     pub(crate) range: f32,
     /// Last frame's fits, by character (the joint-buffer offset of its pose).
@@ -540,6 +599,8 @@ pub(crate) struct Caster {
 /// One tile to draw this frame: its parameters and its casters (indices into
 /// the frame's caster list).
 pub(crate) struct TilePlan {
+    /// The texels a side it draws with, at the layer's corner (`TileFit::res`).
+    pub(crate) res: u32,
     pub(crate) params: TileParams,
     pub(crate) casters: Vec<usize>,
 }
@@ -557,6 +618,7 @@ impl CharacterShadows {
         camera_pos: [f32; 3],
         camera_vp: Option<&[[f32; 4]; 4]>,
         size: u32,
+        pixels_per_m_at_1m: Option<f32>,
     ) -> Vec<TilePlan> {
         if self.active == 0 {
             self.fits.clear();
@@ -603,11 +665,22 @@ impl CharacterShadows {
             let seen = camera_vp
                 .map(|vp| visible_corners(lo, hi, vp))
                 .unwrap_or_default();
-            let fit = if seen.is_empty() {
-                fit_tile(light_dir, lo, hi, size, previous)
-            } else {
-                fit_points(light_dir, &seen, size, previous)
+            let fit_at = |res: u32| {
+                if seen.is_empty() {
+                    fit_tile(light_dir, lo, hi, res, previous)
+                } else {
+                    fit_points(light_dir, &seen, res, previous)
+                }
             };
+            let mut fit = fit_at(size);
+            // The tile's texels for the pixels its width spans at the character's nearest point.
+            if let Some(at_1m) = pixels_per_m_at_1m {
+                let pixels = 2.0 * fit.radius * at_1m / distance2(&lo, &hi).sqrt().max(0.1);
+                let res = tile_resolution(pixels, size, previous.map(|p| p.res));
+                if res != size {
+                    fit = fit_at(res);
+                }
+            }
             let planes = crate::scene::extract_frustum_planes(&fit.vp);
             // (static casters near the character, nearest first, within the triangle budget)
             let gap = |c: &Caster| {
@@ -648,6 +721,7 @@ impl CharacterShadows {
             fits.push((key, fit));
             if tile_casters.len() <= TILE_MAX_CASTERS {
                 plans.push(TilePlan {
+                    res: fit.res,
                     params: tile_params(&fit, lo, hi),
                     casters: tile_casters,
                 });
@@ -669,7 +743,7 @@ impl CharacterShadows {
 /// Binding 7's contents for this frame's tiles. `temporal`: the frame is
 /// resolved by temporal AA, so the filter's noise may move on each frame (without
 /// it the noise stays put, and a still picture does not turn to grain).
-pub(crate) fn params_for(plans: &[TilePlan], temporal: bool) -> Params {
+pub(crate) fn params_for(plans: &[TilePlan], temporal: bool, size: u32) -> Params {
     let mut params = Params {
         count: [
             plans.len() as u32,
@@ -681,6 +755,7 @@ pub(crate) fn params_for(plans: &[TilePlan], temporal: bool) -> Params {
     };
     for (slot, plan) in params.tiles.iter_mut().zip(plans) {
         *slot = plan.params;
+        slot.vp = corner_vp(&plan.params.vp, plan.res, size);
     }
     params
 }
@@ -1078,5 +1153,59 @@ mod tests {
             1
         );
         assert!(out.contains("@group(1) @binding(7) var<uniform> character_shadows"));
+    }
+
+    #[test]
+    fn a_tile_takes_the_texels_its_character_spans_on_screen() {
+        // a face filling the picture: the whole layer, and near it too
+        assert_eq!(tile_resolution(1800.0, 2048, None), 2048);
+        assert_eq!(tile_resolution(1300.0, 2048, None), 2048);
+        // a character across a street: a corner
+        assert_eq!(tile_resolution(700.0, 2048, None), 1024);
+        // never below 512, never above the layer
+        assert_eq!(tile_resolution(10.0, 2048, None), 512);
+        assert_eq!(tile_resolution(10.0, 256, None), 256);
+        // grows at once
+        assert_eq!(tile_resolution(900.0, 2048, Some(1024)), 1280);
+        // shrinks only a quarter below
+        assert_eq!(tile_resolution(800.0, 2048, Some(1280)), 1280);
+        assert_eq!(tile_resolution(500.0, 2048, Some(1280)), 768);
+    }
+
+    #[test]
+    fn the_shader_finds_a_corner_tile_where_it_was_drawn() {
+        let fit = fit_tile(
+            [0.3, 0.8, 0.5],
+            [-0.3, 0.0, -0.2],
+            [0.3, 1.8, 0.2],
+            1024,
+            None,
+        );
+        let vp = corner_vp(&fit.vp, 1024, 2048);
+        // a point at the tile's NDC (x, y): drawn in the viewport at pixel ((x+1)/2, (1-y)/2) * 1024
+        let apply = |m: &[[f32; 4]; 4], p: [f32; 3]| -> [f32; 3] {
+            std::array::from_fn(|r| (0..3).map(|c| m[c][r] * p[c]).sum::<f32>() + m[3][r])
+        };
+        for p in [[0.0, 1.0, 0.0], [0.25, 0.2, -0.1], [-0.2, 1.7, 0.15]] {
+            let tile = apply(&fit.vp, p);
+            let layer = apply(&vp, p);
+            let drawn = [
+                (tile[0] + 1.0) * 0.5 * 1024.0,
+                (1.0 - tile[1]) * 0.5 * 1024.0,
+            ];
+            let sampled = [
+                (layer[0] * 0.5 + 0.5) * 2048.0,
+                (0.5 - layer[1] * 0.5) * 2048.0,
+            ];
+            for a in 0..2 {
+                assert!(
+                    (drawn[a] - sampled[a]).abs() < 1e-2,
+                    "{p:?}: {drawn:?} vs {sampled:?}"
+                );
+            }
+            assert!((tile[2] - layer[2]).abs() < 1e-6);
+        }
+        // the full layer is left as it was
+        assert_eq!(corner_vp(&fit.vp, 2048, 2048), fit.vp);
     }
 }

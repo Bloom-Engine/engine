@@ -102,3 +102,11 @@ cargo run --release --manifest-path tools/render-perf/Cargo.toml -- \
   --workload crowd --warmup 120 --frames 300 --profile-passes \
   --out tools/quality/out/render-perf/crowd.json
 ```
+
+`--character-tiles COUNT,RANGE` reserves COUNT character shadow tiles before the renderer exists
+and uses them for the characters within RANGE metres (`setCharacterShadowCapacity`,
+`setCharacterShadows`). The report prints how many tiles the last frame drew and their texels a
+side. In `crowd` the walkers share one pose, so the tiles take them as one character round the
+camera: range 0 has none in range. `--figure-at D` draws one figure alone, D metres ahead of a
+still camera, by the four lamps: tiles on and off at 0.8, 2.2 and 5 m measure what a tile costs
+with its size.

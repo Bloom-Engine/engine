@@ -281,6 +281,15 @@ impl Renderer {
                 "character_tile_material",
             )
         }));
+        // Compiled now, in the background: a character's draws take them only from the frame it
+        // first comes within range (`CharacterShadows::assigned`), which must not wait for them.
+        let warm = self
+            .character_tile_pipelines
+            .iter()
+            .flatten()
+            .flat_map(|pipelines| pipelines.warm_handles())
+            .collect();
+        super::lazy_pipeline::prewarm(&mut self.prewarming, warm);
     }
 }
 
