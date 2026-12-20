@@ -1564,15 +1564,23 @@ fn a_flat_base_of_zero_changes_nothing_and_flattens_only_the_underside() {
 /// The clouds over a camera that pans: a deck at 2.2 to 3.4 km (big soft heaps, 1.8 edge
 /// softness), settled still, then turned at 2 degrees a second (30 frames a second by default). Returns the
 /// picture during the pan and, with `still`, one at the same heading after the camera rested.
-fn pan_pictures(w: u32, h: u32, pan_frames: u32, start: f32) -> Option<(Vec<u8>, Vec<u8>)> {
+/// `scale` is the render scale, `platform` asks for the platform upscaler (`CLOUDPAN_SCALE` and
+/// `CLOUDS_MFX` override them).
+fn pan_pictures(
+    w: u32,
+    h: u32,
+    pan_frames: u32,
+    start: f32,
+    scale: f32,
+    platform: bool,
+) -> Option<(Vec<u8>, Vec<u8>)> {
     let mut eng = engine_at(w, h)?;
-    // TAA reconstructs the output from three quarters of it, the scale most quality levels use.
     let scale: f32 = std::env::var("CLOUDPAN_SCALE")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(0.75);
+        .unwrap_or(scale);
     eng.renderer.set_render_scale(scale);
-    if std::env::var_os("CLOUDS_MFX").is_some() {
+    if platform || std::env::var_os("CLOUDS_MFX").is_some() {
         eprintln!(
             "platform upscaler: {}",
             eng.renderer.set_platform_upscaler(true)
@@ -1749,13 +1757,14 @@ fn pan_check() -> Option<()> {
     };
     let (w, h) = (env("CLOUDPAN_W", 1600), env("CLOUDPAN_H", 1018));
     let frames = env("CLOUDPAN_FRAMES", 60);
-    let (panned, still) = pan_pictures(w, h, frames, 0.0)?;
+    // TAA reconstructs the output from three quarters of it, the scale most quality levels use.
+    let (panned, still) = pan_pictures(w, h, frames, 0.0, 0.75, false)?;
     // The same heading reached without a pan: settled for 90 frames, then 90 more.
     let fps: f32 = std::env::var("CLOUDPAN_FPS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(30.0);
-    let (_, reference) = pan_pictures(w, h, 1, 2.0 / fps * (frames - 1) as f32)?;
+    let (_, reference) = pan_pictures(w, h, 1, 2.0 / fps * (frames - 1) as f32, 0.75, false)?;
     let lum = |pic: &[u8], i: usize| {
         0.0722 * pic[i * 4] as f64 + 0.7152 * pic[i * 4 + 1] as f64 + 0.2126 * pic[i * 4 + 2] as f64
     };
@@ -1820,4 +1829,88 @@ fn pan_check() -> Option<()> {
         "a panning camera shows the march's 8-pixel blocks: {moving:.3} against {rest:.3} at rest"
     );
     Some(())
+}
+
+/// How strongly a band of rows is striped upright: the means of its columns, less their 9-wide
+/// running mean, rms (8-bit luminance).
+fn column_stripes(pic: &[u8], w: u32, rows: std::ops::Range<u32>) -> f64 {
+    let n = (rows.end - rows.start) as f64;
+    let cols: Vec<f64> = (0..w)
+        .map(|x| {
+            rows.clone()
+                .map(|y| {
+                    let i = ((y * w + x) * 4) as usize;
+                    0.0722 * pic[i] as f64 + 0.7152 * pic[i + 1] as f64 + 0.2126 * pic[i + 2] as f64
+                })
+                .sum::<f64>()
+                / n
+        })
+        .collect();
+    let inner = 8..cols.len() - 8;
+    let len = inner.len() as f64;
+    (inner
+        .map(|x| (cols[x] - cols[x - 4..=x + 4].iter().sum::<f64>() / 9.0).powi(2))
+        .sum::<f64>()
+        / len)
+        .sqrt()
+}
+
+/// A turning camera brings the sky in from above along the top of the picture. The march's pixels
+/// there once carried last frame's top row (the history's filter repeats its edge), not the cloud
+/// coming in, and dragged it down the picture as upright streaks in the 4-pixel period of the turn's
+/// columns, through either upscaler at a render scale below 1 and through TAA at 1 as well. Checked
+/// at 0.67 with the platform upscaler where there is one (TAA where not) and at 0.75 with TAA.
+#[test]
+fn panning_clouds_have_no_streaks_along_the_top() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let (w, h, frames) = (1600, 1018, 150);
+    for (scale, platform) in [(0.67, true), (0.75, false)] {
+        let Some((panned, _)) = pan_pictures(w, h, frames, 0.0, scale, platform) else {
+            return;
+        };
+        let Some((_, reference)) =
+            pan_pictures(w, h, 1, 2.0 / 30.0 * (frames - 1) as f32, scale, platform)
+        else {
+            return;
+        };
+        let top = 0..h * 3 / 100;
+        let (moving, still) = (
+            column_stripes(&panned, w, top.clone()),
+            column_stripes(&reference, w, top.clone()),
+        );
+        let lum = |pic: &[u8], i: usize| {
+            0.0722 * pic[i * 4] as f64 + 0.7152 * pic[i * 4 + 1] as f64 + 0.2126 * pic[i * 4 + 2] as f64
+        };
+        let n = (top.end * w) as usize;
+        let rms = ((0..n)
+            .map(|i| (lum(&panned, i) - lum(&reference, i)).powi(2))
+            .sum::<f64>()
+            / n as f64)
+            .sqrt();
+        eprintln!(
+            "CLOUDTOP scale {scale} platform {platform}: stripes panning {moving:.3}, still {still:.3}; rms against still {rms:.2}"
+        );
+        if let Some(dir) = std::env::var_os("BLOOM_KEEP_CLOUDS") {
+            let rgba: Vec<u8> = panned.chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+            image::save_buffer(
+                std::path::Path::new(&dir).join(format!("top_{scale}_{platform}.png")),
+                &rgba,
+                w,
+                h,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        // Before: rms 6.3 (0.67, platform) and 6.0 (0.75, TAA); after 3.6 and 3.1.
+        assert!(
+            rms < 4.5,
+            "the top of the panned picture is {rms:.2} (8-bit rms) from the same heading still, at {scale} (platform upscaler {platform}): streaks"
+        );
+        assert!(
+            moving < still * 1.5 + 0.1,
+            "streaks along the top while panning at {scale} (platform upscaler {platform}): {moving:.3} against {still:.3} still"
+        );
+    }
 }
