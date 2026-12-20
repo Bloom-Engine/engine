@@ -117,6 +117,7 @@ pub use ray_scene_budget::blas_pending;
 pub mod fabric_layer;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod hiz_rows_tests;
+mod material_reactive;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -312,7 +313,8 @@ struct GpuMesh {
     cor: Option<Box<cor_skin::Mesh>>,
     cor_bounds: Vec<bounds::CenterBox>,
     profile_name: Option<std::sync::Arc<str>>,
-    /// The glTF material's name, for debug logs.
+    /// The glTF material's name, for debug logs and name-suffix rules
+    /// (`set_material_reactive_profile`).
     material_name: Option<std::sync::Arc<str>>,
     skin_candidate: Option<std::sync::Arc<str>>,
     skin_mask: Option<gpu::Buffer>,
@@ -1873,6 +1875,8 @@ pub struct Renderer {
     surface_profiles: [surface_profile::Profiles; 2],
     /// Leaf transmission set by a material's name suffix (`set_leaf_material_profile`).
     leaf_profiles: Vec<(String, Option<[f32; 3]>)>,
+    /// Temporal-reactive coverage scale by material name suffix (`material_reactive.rs`).
+    reactive_profiles: material_reactive::ReactiveProfiles,
     skin_profiles: skin_profile::SkinProfiles,
     fabric_layer: fabric_layer::FabricLayer,
     skin_scattering: skin_scattering::SkinScattering,
@@ -8565,6 +8569,7 @@ impl Renderer {
             },
             surface_profiles: Default::default(),
             leaf_profiles: Vec::new(),
+            reactive_profiles: Default::default(),
             skin_profiles: Default::default(),
             fabric_layer: Default::default(),
             skin_scattering,
@@ -14110,6 +14115,12 @@ impl Renderer {
                 } else {
                     None
                 };
+                if let Some(name) = mesh.material_name.as_deref() {
+                    if !self.reactive_profiles.is_empty() {
+                        self.reactive_profiles
+                            .write(&self.queue, &material_uniform, name);
+                    }
+                }
                 if let Some(name) = profile_name.as_deref() {
                     for (row, profile) in self.surface_profiles.iter().enumerate() {
                         profile.write(&self.queue, &material_uniform, name, row, false);

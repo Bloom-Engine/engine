@@ -2894,6 +2894,16 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_material_reactive",
+          "params": ["f64","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_material_reactive_profile",
+          "params": ["string","f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_character_shadow_capacity",
           "params": ["f64"],
           "returns": "f64"
