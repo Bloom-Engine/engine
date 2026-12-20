@@ -38,8 +38,17 @@ const VIEW_MODE_MOVING_ONLY: u32 = 4;
 const VIEW_MODE_CUBE: u32 = 8;
 /// ...that writes no feedback even with a budget (`request_pages == false`).
 const VIEW_MODE_NO_FEEDBACK: u32 = 16;
+/// ...for several pages of one page grid (`VirtualGeometryView::for_shadow_pages`).
+const VIEW_MODE_PAGES: u32 = 32;
 /// Selected-record flag bit of cube face 0 (+X); faces 1-5 follow.
 pub const VIRTUAL_CUBE_FACE_FLAG_SHIFT: u32 = 20;
+/// First selected-record flag bit of a page-grid selection's page range:
+/// the first and last column, then the first and last row, of the pages a
+/// cluster can reach, 5 bits each (bits 4-23; a view is never a cube and a
+/// page grid at once, so the range shares bits with the cube faces).
+pub const VIRTUAL_PAGE_RANGE_FLAG_SHIFT: u32 = 4;
+/// Pages per axis a page-grid selection can address (5 bits).
+pub const VIRTUAL_PAGE_GRID_MAX: u32 = 32;
 /// Parameter slots for shadow views, after the camera's slot 0. Every view of
 /// a frame has its own slot: queue writes all land before the frame's first
 /// command, so views that shared one would all select with the last one's.
@@ -402,6 +411,45 @@ impl VirtualGeometryView {
             view_projection: carried,
             camera_position: position,
             projection_scale: 0.5 * resolution as f32 * face_scale,
+            target_error_pixels: target_error_texels,
+        }
+    }
+}
+
+impl VirtualGeometryView {
+    /// The selection view of several pages of one orthographic map, drawn
+    /// one after another from the same selection. `grid_from_world` maps a
+    /// world point to the map's page grid: x and y in pages (page `(i, j)`
+    /// covers `i..i + 1` and `j..j + 1`, at most [`VIRTUAL_PAGE_GRID_MAX`]
+    /// a side), w the orthographic 1. `planes` cull to the pages' union,
+    /// `page_reach` is how far a page's texels reach past its square, in
+    /// pages (its border), and `page_texels` (texels across a page's
+    /// square, without the border) and `target_error_texels` set the error
+    /// as [`Self::for_shadow_map`] does for one page. Selected
+    /// clusters carry the range of pages they reach (flag bits from
+    /// [`VIRTUAL_PAGE_RANGE_FLAG_SHIFT`]), and each page's raster drops the
+    /// others.
+    pub fn for_shadow_pages(
+        grid_from_world: [[f32; 4]; 4],
+        planes: [[f32; 4]; 6],
+        page_reach: f32,
+        page_texels: u32,
+        target_error_texels: f32,
+    ) -> Self {
+        let row = |r: usize| {
+            (grid_from_world[0][r] * grid_from_world[0][r]
+                + grid_from_world[1][r] * grid_from_world[1][r]
+                + grid_from_world[2][r] * grid_from_world[2][r])
+                .sqrt()
+        };
+        Self {
+            frustum_planes: planes,
+            view_projection: grid_from_world,
+            // (the page mode reads the reach here; an orthographic view has
+            // no eye)
+            camera_position: [page_reach, 0.0, 0.0],
+            // Texels per world unit: texels a page times pages a world unit.
+            projection_scale: page_texels as f32 * row(0).max(row(1)),
             target_error_pixels: target_error_texels,
         }
     }
@@ -825,6 +873,52 @@ impl GpuVirtualHierarchySelector {
             1 + slot,
             VIEW_MODE_SHADOW
                 | VIEW_MODE_CUBE
+                | casters.view_mode()
+                | if request_pages {
+                    0
+                } else {
+                    VIEW_MODE_NO_FEEDBACK
+                },
+            None,
+        )
+    }
+
+    /// [`Self::record_shadow_view`] for several pages of one map (a view
+    /// from [`VirtualGeometryView::for_shadow_pages`]): one selection for
+    /// all of them, each selected cluster tagged with the pages it reaches.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_shadow_pages(
+        &self,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        pool: &GpuVirtualGeometryPool,
+        instances: &[GpuVirtualInstance],
+        view: VirtualGeometryView,
+        slot: u32,
+        casters: VirtualShadowCasters,
+        request_pages: bool,
+        profiler: Option<&mut crate::profiler::Profiler>,
+    ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
+        if slot >= VIRTUAL_SHADOW_VIEW_SLOTS {
+            return Err(VirtualGeometryTraversalError::ShadowViewSlotOutOfRange {
+                slot,
+                capacity: VIRTUAL_SHADOW_VIEW_SLOTS,
+            });
+        }
+        let timestamp_writes = profiler.and_then(|profiler| {
+            profiler.compute_pass_timestamp_writes("virtual_geometry_shadow_selection")
+        });
+        self.record_view(
+            queue,
+            encoder,
+            pool,
+            instances,
+            view,
+            None,
+            timestamp_writes,
+            1 + slot,
+            VIEW_MODE_SHADOW
+                | VIEW_MODE_PAGES
                 | casters.view_mode()
                 | if request_pages {
                     0

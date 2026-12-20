@@ -10,7 +10,7 @@
 use super::{
     draw_emission::BINNED_FALLBACK_DRAW_COUNT, GpuVirtualDrawEmitter, GpuVirtualGeometryPool,
     GpuVirtualHierarchySelector, VirtualGeometrySubmissionMode, VirtualGeometryVisibilityError,
-    VIRTUAL_SHADOW_VIEW_SLOTS,
+    VirtualShadowCasters, VIRTUAL_SHADOW_VIEW_SLOTS,
 };
 use crate::gpu;
 
@@ -20,6 +20,23 @@ const SHADOW_RASTER_BINNED_WGSL: &str =
 const DECODE_WGSL: &str = include_str!("../../shaders/virtual_geometry/decode.wgsl");
 const RENDER_ABI_WGSL: &str = include_str!("../../shaders/virtual_geometry/render_abi.wgsl");
 const VIEW_BYTES: u64 = 80;
+/// `VirtualShadowView::draw_filter.y`: draw one page of a page-grid selection...
+const VIEW_PAGE: u32 = 1;
+/// ...only the instances that hold still...
+const VIEW_STILL_ONLY: u32 = 2;
+/// ...or only those that move.
+const VIEW_MOVING_ONLY: u32 = 4;
+
+/// What a shadow view draws of the selection it shares with other views.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct VirtualShadowRasterFilter {
+    /// The face (0-5, +X -X +Y -Y +Z -Z) of a cube selected as a whole.
+    pub face: Option<u32>,
+    /// The page (column, row) of pages selected together.
+    pub page: Option<[u32; 2]>,
+    /// The instances drawn: all, those that hold still, or the movers.
+    pub casters: VirtualShadowCasters,
+}
 
 /// Depth-only virtual-cluster raster for shadow maps.
 pub struct GpuVirtualShadowRaster {
@@ -209,7 +226,36 @@ impl GpuVirtualShadowRaster {
         view_projection: [[f32; 4]; 4],
         face: Option<u32>,
     ) -> Result<(), VirtualGeometryVisibilityError> {
-        if face.is_some_and(|face| face >= 6) {
+        self.prepare_view_filtered(
+            queue,
+            slot,
+            view_projection,
+            face.map_or(VirtualShadowRasterFilter::default(), |face| {
+                VirtualShadowRasterFilter {
+                    face: Some(face),
+                    ..Default::default()
+                }
+            }),
+        )
+    }
+
+    /// [`Self::prepare_view`] that draws only part of the selection: one
+    /// face of a cube selected as a whole, one page of several selected
+    /// together (`record_shadow_pages`), and only the instances that hold
+    /// still or only those that move.
+    pub fn prepare_view_filtered(
+        &self,
+        queue: &gpu::Queue,
+        slot: u32,
+        view_projection: [[f32; 4]; 4],
+        filter: VirtualShadowRasterFilter,
+    ) -> Result<(), VirtualGeometryVisibilityError> {
+        if filter.face.is_some_and(|face| face >= 6)
+            || filter.page.is_some_and(|page| {
+                page.iter().any(|&p| p >= super::VIRTUAL_PAGE_GRID_MAX)
+            })
+            || (filter.face.is_some() && filter.page.is_some())
+        {
             return Err(VirtualGeometryVisibilityError::InvalidFrame);
         }
         if slot >= VIRTUAL_SHADOW_VIEW_SLOTS
@@ -217,12 +263,19 @@ impl GpuVirtualShadowRaster {
         {
             return Err(VirtualGeometryVisibilityError::InvalidFrame);
         }
-        let face_bit = face.map_or(0, |face| {
+        let face_bit = filter.face.map_or(0, |face| {
             1u32 << (super::VIRTUAL_CUBE_FACE_FLAG_SHIFT + face)
         });
+        let page = filter.page.unwrap_or([0; 2]);
+        let mode = u32::from(filter.page.is_some()) * VIEW_PAGE
+            | match filter.casters {
+                VirtualShadowCasters::All => 0,
+                VirtualShadowCasters::Static => VIEW_STILL_ONLY,
+                VirtualShadowCasters::Moving => VIEW_MOVING_ONLY,
+            };
         let mut bytes = [0u8; VIEW_BYTES as usize];
         bytes[..64].copy_from_slice(bytemuck::bytes_of(&view_projection));
-        bytes[64..68].copy_from_slice(&face_bit.to_le_bytes());
+        bytes[64..80].copy_from_slice(bytemuck::bytes_of(&[face_bit, mode, page[0], page[1]]));
         queue.write_buffer(
             &self.view_buffer,
             u64::from(slot) * self.view_slot_bytes,

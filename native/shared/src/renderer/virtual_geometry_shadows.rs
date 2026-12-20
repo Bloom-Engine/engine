@@ -20,7 +20,9 @@
 use super::RendererVirtualGeometry;
 use crate::gpu;
 use crate::renderer::types::{fnv1a_bytes, FNV_OFFSET};
-use crate::virtual_geometry::{GpuVirtualShadowRaster, VirtualGeometryView, VirtualShadowCasters};
+use crate::virtual_geometry::{
+    GpuVirtualShadowRaster, VirtualGeometryView, VirtualShadowCasters, VirtualShadowRasterFilter,
+};
 use std::collections::HashMap;
 
 /// Shadow-texel error below which a coarser cluster stands in (see
@@ -387,6 +389,75 @@ impl RendererVirtualGeometry {
                     )
                     .map_err(|error| error.to_string())
             });
+        self.shadow_result(result)
+    }
+
+    /// One selection and emission for several pages of one map (a view
+    /// from `VirtualGeometryView::for_shadow_pages`), its parameters in
+    /// shadow-view slot `slot`. Each page then needs only
+    /// [`Self::prepare_shadow_filtered`] and [`Self::draw_shadow_view`]
+    /// while no other view has been selected since.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_shadow_pages(
+        &mut self,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        view: VirtualGeometryView,
+        slot: u32,
+        casters: VirtualShadowCasters,
+        request: bool,
+        profiler: &mut crate::profiler::Profiler,
+    ) -> bool {
+        let Some(submission) = self.submission.as_ref().filter(|_| self.shadows.active) else {
+            return false;
+        };
+        if self.shadows.raster.is_none() {
+            return false;
+        }
+        let result = self
+            .selector
+            .record_shadow_pages(
+                queue,
+                encoder,
+                &self.pool,
+                &submission.instances,
+                view,
+                slot,
+                casters,
+                request,
+                Some(&mut *profiler),
+            )
+            .map_err(|error| error.to_string())
+            .and_then(|_| {
+                self.emitter
+                    .record_labeled(
+                        queue,
+                        encoder,
+                        &self.selector,
+                        profiler,
+                        "virtual_geometry_shadow_emission",
+                    )
+                    .map_err(|error| error.to_string())
+            });
+        self.shadow_result(result)
+    }
+
+    /// Set raster slot `slot` to draw part of the selection last made: a
+    /// face of a cube, a page of a page grid, the instances holding still
+    /// or the movers.
+    pub(crate) fn prepare_shadow_filtered(
+        &mut self,
+        queue: &gpu::Queue,
+        slot: u32,
+        view_projection: [[f32; 4]; 4],
+        filter: VirtualShadowRasterFilter,
+    ) -> bool {
+        let Some(raster) = self.shadows.raster.as_ref() else {
+            return false;
+        };
+        let result = raster
+            .prepare_view_filtered(queue, slot, view_projection, filter)
+            .map_err(|error| error.to_string());
         self.shadow_result(result)
     }
 
