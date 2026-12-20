@@ -76,7 +76,13 @@ pub fn bloom_asset_pack_request(_id: f64) -> f64 {
 }
 #[wasm_bindgen]
 pub fn bloom_asset_pack_status(_id: f64, what: f64) -> f64 {
-    if what < 0.5 { 2.0 } else if what < 1.5 { 1.0 } else { 0.0 }
+    if what < 0.5 {
+        2.0
+    } else if what < 1.5 {
+        1.0
+    } else {
+        0.0
+    }
 }
 #[wasm_bindgen]
 pub fn bloom_asset_pack_simulate(_spec: f64) -> f64 {

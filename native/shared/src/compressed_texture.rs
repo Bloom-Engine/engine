@@ -33,6 +33,13 @@ pub enum BlockFormat {
     Bc7,
     /// BC5: red and green only (4×4 blocks).
     Bc5,
+    /// BC6H with unsigned half floats (4×4 blocks): HDR colour without alpha. Arrays only.
+    Bc6hUfloat,
+    /// ASTC HDR with the given block footprint (`TEXTURE_COMPRESSION_ASTC_HDR`). Arrays only.
+    AstcHdr { width: u8, height: u8 },
+    /// RGBA half floats, not compressed: a "block" of one texel, 8 bytes. HDR for a device that
+    /// samples no HDR block format; every device samples it. Arrays only.
+    Rgba16Float,
 }
 
 /// Vulkan format numbers of the supported ASTC footprints (UNORM; +1 = sRGB).
@@ -53,7 +60,12 @@ const ASTC_VK_FORMATS: [(u32, u8, u8); 14] = [
     (183, 12, 12),
 ];
 const BC5_VK_FORMAT: u32 = 141;
+const BC6H_UFLOAT_VK_FORMAT: u32 = 143;
 const BC7_VK_FORMAT: u32 = 145;
+const RGBA16_SFLOAT_VK_FORMAT: u32 = 97;
+/// `VK_FORMAT_ASTC_4x4_SFLOAT_BLOCK`; the other footprints follow in the order of
+/// `ASTC_VK_FORMATS`, one number each.
+const ASTC_HDR_VK_FORMAT: u32 = 1_000_066_000;
 
 impl BlockFormat {
     /// `(format, container says sRGB)` for a Vulkan format number.
@@ -63,6 +75,16 @@ impl BlockFormat {
         }
         if value == BC5_VK_FORMAT {
             return Some((Self::Bc5, false));
+        }
+        if value == BC6H_UFLOAT_VK_FORMAT {
+            return Some((Self::Bc6hUfloat, false));
+        }
+        if value == RGBA16_SFLOAT_VK_FORMAT {
+            return Some((Self::Rgba16Float, false));
+        }
+        if let Some(index) = value.checked_sub(ASTC_HDR_VK_FORMAT) {
+            let (_, width, height) = *ASTC_VK_FORMATS.get(index as usize)?;
+            return Some((Self::AstcHdr { width, height }, false));
         }
         ASTC_VK_FORMATS
             .iter()
@@ -78,12 +100,23 @@ impl BlockFormat {
             })
     }
 
-    /// The Vulkan format number, in its UNORM or sRGB flavour. BC5 has no sRGB one.
+    /// The Vulkan format number, in its UNORM or sRGB flavour. BC5 and the HDR formats have no
+    /// sRGB one.
     pub fn vk_format(self, srgb: bool) -> Option<u32> {
         let base = match self {
             Self::Bc7 => BC7_VK_FORMAT,
-            Self::Bc5 if !srgb => BC5_VK_FORMAT,
-            Self::Bc5 => return None,
+            Self::Bc5 | Self::Bc6hUfloat | Self::AstcHdr { .. } | Self::Rgba16Float if srgb => {
+                return None
+            }
+            Self::Bc5 => BC5_VK_FORMAT,
+            Self::Bc6hUfloat => BC6H_UFLOAT_VK_FORMAT,
+            Self::Rgba16Float => RGBA16_SFLOAT_VK_FORMAT,
+            Self::AstcHdr { width, height } => {
+                let index = ASTC_VK_FORMATS
+                    .iter()
+                    .position(|(_, w, h)| *w == width && *h == height)?;
+                return Some(ASTC_HDR_VK_FORMAT + index as u32);
+            }
             Self::Astc { width, height } => {
                 ASTC_VK_FORMATS
                     .iter()
@@ -97,53 +130,77 @@ impl BlockFormat {
     /// Block footprint in texels.
     pub fn block_size(self) -> (u32, u32) {
         match self {
-            Self::Astc { width, height } => (u32::from(width), u32::from(height)),
-            Self::Bc7 | Self::Bc5 => (4, 4),
+            Self::Astc { width, height } | Self::AstcHdr { width, height } => {
+                (u32::from(width), u32::from(height))
+            }
+            Self::Bc7 | Self::Bc5 | Self::Bc6hUfloat => (4, 4),
+            Self::Rgba16Float => (1, 1),
         }
     }
 
-    /// Bytes one mip level of `width`×`height` texels occupies (16 per block).
-    pub fn level_bytes(self, width: u32, height: u32) -> usize {
-        let (block_width, block_height) = self.block_size();
-        width.div_ceil(block_width) as usize * height.div_ceil(block_height) as usize * 16
+    /// Bytes one block holds: 16, or 8 for a texel of [`Self::Rgba16Float`].
+    pub fn block_bytes(self) -> usize {
+        match self {
+            Self::Rgba16Float => 8,
+            _ => 16,
+        }
     }
 
-    /// The device feature a direct upload needs.
+    /// Bytes one mip level of `width`×`height` texels occupies.
+    pub fn level_bytes(self, width: u32, height: u32) -> usize {
+        let (block_width, block_height) = self.block_size();
+        width.div_ceil(block_width) as usize
+            * height.div_ceil(block_height) as usize
+            * self.block_bytes()
+    }
+
+    /// Whether the texels are half floats, past 1: BC6H, ASTC HDR, RGBA16F.
+    pub fn is_hdr(self) -> bool {
+        matches!(
+            self,
+            Self::Bc6hUfloat | Self::AstcHdr { .. } | Self::Rgba16Float
+        )
+    }
+
+    /// The device feature a direct upload needs (none for [`Self::Rgba16Float`]).
     pub fn required_feature(self) -> gpu::Features {
         match self {
             Self::Astc { .. } => gpu::Features::TEXTURE_COMPRESSION_ASTC,
-            Self::Bc7 | Self::Bc5 => gpu::Features::TEXTURE_COMPRESSION_BC,
+            Self::AstcHdr { .. } => gpu::Features::TEXTURE_COMPRESSION_ASTC_HDR,
+            Self::Bc7 | Self::Bc5 | Self::Bc6hUfloat => gpu::Features::TEXTURE_COMPRESSION_BC,
+            Self::Rgba16Float => gpu::Features::empty(),
         }
     }
 
     /// The texture format, always UNORM: game textures bind without hardware
     /// sRGB decode because the shaders apply the transfer themselves.
     pub fn texture_format(self) -> Option<gpu::TextureFormat> {
-        let block = match self {
+        let (width, height, channel) = match self {
             Self::Bc7 => return Some(gpu::TextureFormat::Bc7RgbaUnorm),
             Self::Bc5 => return Some(gpu::TextureFormat::Bc5RgUnorm),
-            Self::Astc { width, height } => match (width, height) {
-                (4, 4) => gpu::AstcBlock::B4x4,
-                (5, 4) => gpu::AstcBlock::B5x4,
-                (5, 5) => gpu::AstcBlock::B5x5,
-                (6, 5) => gpu::AstcBlock::B6x5,
-                (6, 6) => gpu::AstcBlock::B6x6,
-                (8, 5) => gpu::AstcBlock::B8x5,
-                (8, 6) => gpu::AstcBlock::B8x6,
-                (8, 8) => gpu::AstcBlock::B8x8,
-                (10, 5) => gpu::AstcBlock::B10x5,
-                (10, 6) => gpu::AstcBlock::B10x6,
-                (10, 8) => gpu::AstcBlock::B10x8,
-                (10, 10) => gpu::AstcBlock::B10x10,
-                (12, 10) => gpu::AstcBlock::B12x10,
-                (12, 12) => gpu::AstcBlock::B12x12,
-                _ => return None,
-            },
+            Self::Bc6hUfloat => return Some(gpu::TextureFormat::Bc6hRgbUfloat),
+            Self::Rgba16Float => return Some(gpu::TextureFormat::Rgba16Float),
+            Self::Astc { width, height } => (width, height, gpu::AstcChannel::Unorm),
+            Self::AstcHdr { width, height } => (width, height, gpu::AstcChannel::Hdr),
         };
-        Some(gpu::TextureFormat::Astc {
-            block,
-            channel: gpu::AstcChannel::Unorm,
-        })
+        let block = match (width, height) {
+            (4, 4) => gpu::AstcBlock::B4x4,
+            (5, 4) => gpu::AstcBlock::B5x4,
+            (5, 5) => gpu::AstcBlock::B5x5,
+            (6, 5) => gpu::AstcBlock::B6x5,
+            (6, 6) => gpu::AstcBlock::B6x6,
+            (8, 5) => gpu::AstcBlock::B8x5,
+            (8, 6) => gpu::AstcBlock::B8x6,
+            (8, 8) => gpu::AstcBlock::B8x8,
+            (10, 5) => gpu::AstcBlock::B10x5,
+            (10, 6) => gpu::AstcBlock::B10x6,
+            (10, 8) => gpu::AstcBlock::B10x8,
+            (10, 10) => gpu::AstcBlock::B10x10,
+            (12, 10) => gpu::AstcBlock::B12x10,
+            (12, 12) => gpu::AstcBlock::B12x12,
+            _ => return None,
+        };
+        Some(gpu::TextureFormat::Astc { block, channel })
     }
 
     /// The format of a material's texture array: the hardware decodes sRGB colour there, as it does
@@ -159,11 +216,14 @@ impl BlockFormat {
         })
     }
 
-    /// How the file of a cooked array of this family ends, after the name the game gives.
+    /// How the file of a cooked array of this family ends, after the name the game gives. BC6H
+    /// shares the BC file: an array is colour or HDR, and the same device samples both.
     pub fn file_suffix(self) -> &'static str {
         match self {
-            Self::Bc7 | Self::Bc5 => ".bc.ktx2",
+            Self::Bc7 | Self::Bc5 | Self::Bc6hUfloat => ".bc.ktx2",
             Self::Astc { .. } => ".astc.ktx2",
+            Self::AstcHdr { .. } => ".astc-hdr.ktx2",
+            Self::Rgba16Float => ".rgba16f.ktx2",
         }
     }
 }
@@ -194,8 +254,8 @@ impl CompressedImage {
     /// the full size: the shape only, with one empty level per level.
     pub fn from_ktx2_from(bytes: &[u8], first_level: u32) -> Option<Self> {
         let file = read_ktx2(bytes)?;
-        // BC5 has two channels: the readers of a 2D texture want four.
-        if file.layers > 1 || file.format == BlockFormat::Bc5 {
+        // BC5 has two channels: the readers of a 2D texture want four. HDR is for arrays.
+        if file.layers > 1 || file.format == BlockFormat::Bc5 || file.format.is_hdr() {
             return None;
         }
         let shape_only = first_level == u32::MAX;
@@ -305,11 +365,30 @@ fn write_ktx2(
     if level_count == 0 {
         return None;
     }
-    // Data format descriptor: one basic block, a sample per coded part: (bit offset, bits, channel).
-    let (model, samples): (u8, &[(u16, u8, u8)]) = match format {
-        BlockFormat::Astc { .. } => (162, &[(0, 128, 0)]),
-        BlockFormat::Bc7 => (134, &[(0, 128, 0)]),
-        BlockFormat::Bc5 => (132, &[(0, 64, 0), (64, 64, 1)]),
+    // Data format descriptor: one basic block, a sample per coded part: (bit offset, bits,
+    // channel with its qualifiers, lower, upper). Floats are qualified FLOAT (0x80), and SIGNED
+    // (0x40) where they may be below 0; their range is that of 0.0 (or -1.0) to 1.0.
+    const UNORM: (u32, u32) = (0, u32::MAX);
+    const FLOAT: u8 = 0x80;
+    const SIGNED: u8 = 0x40;
+    const ONE: u32 = 0x3F80_0000;
+    const MINUS_ONE: u32 = 0xBF80_0000;
+    let (model, samples): (u8, &[(u16, u8, u8, (u32, u32))]) = match format {
+        BlockFormat::Astc { .. } => (162, &[(0, 128, 0, UNORM)]),
+        BlockFormat::AstcHdr { .. } => (162, &[(0, 128, FLOAT | SIGNED, (MINUS_ONE, ONE))]),
+        BlockFormat::Bc7 => (134, &[(0, 128, 0, UNORM)]),
+        BlockFormat::Bc5 => (132, &[(0, 64, 0, UNORM), (64, 64, 1, UNORM)]),
+        BlockFormat::Bc6hUfloat => (131, &[(0, 128, FLOAT, (0, ONE))]),
+        // RGBSDA: red, green, blue and alpha (15), 16 bits each.
+        BlockFormat::Rgba16Float => (
+            1,
+            &[
+                (0, 16, FLOAT | SIGNED, (MINUS_ONE, ONE)),
+                (16, 16, FLOAT | SIGNED | 1, (MINUS_ONE, ONE)),
+                (32, 16, FLOAT | SIGNED | 2, (MINUS_ONE, ONE)),
+                (48, 16, FLOAT | SIGNED | 15, (MINUS_ONE, ONE)),
+            ],
+        ),
     };
     let basic_bytes = 24 + 16 * samples.len() as u16;
     let mut dfd = Vec::with_capacity(60);
@@ -322,14 +401,15 @@ fn write_ktx2(
     dfd.push(if srgb { 2 } else { 1 });
     dfd.push(0); // straight alpha
     dfd.extend_from_slice(&[(block_width - 1) as u8, (block_height - 1) as u8, 0, 0]);
-    dfd.extend_from_slice(&[16, 0, 0, 0, 0, 0, 0, 0]); // bytes per plane
-    for (offset, bits, channel) in samples {
+    let plane = format.block_bytes() as u8;
+    dfd.extend_from_slice(&[plane, 0, 0, 0, 0, 0, 0, 0]); // bytes per plane
+    for (offset, bits, channel, (lower, upper)) in samples {
         dfd.extend_from_slice(&offset.to_le_bytes());
         dfd.push(bits - 1);
         dfd.push(*channel);
         dfd.extend_from_slice(&[0, 0, 0, 0]); // sample position
-        dfd.extend_from_slice(&0u32.to_le_bytes());
-        dfd.extend_from_slice(&u32::MAX.to_le_bytes());
+        dfd.extend_from_slice(&lower.to_le_bytes());
+        dfd.extend_from_slice(&upper.to_le_bytes());
     }
 
     let level_index_offset = 80usize;
@@ -346,7 +426,12 @@ fn write_ktx2(
     out.extend_from_slice(&KTX2_MAGIC);
     for value in [
         vk_format,
-        1, // type size
+        // type size: of a half float, else 1 for blocks
+        if format == BlockFormat::Rgba16Float {
+            2
+        } else {
+            1
+        },
         width,
         height,
         0, // depth
@@ -444,6 +529,33 @@ impl CompressedArray {
         let height = (self.height >> level).max(1);
         decode_blocks(self.format, width, height, self.layer(level, layer)?)
     }
+
+    /// One layer of one level as RGBA half floats (8 bytes a texel), for a device that samples
+    /// no HDR block format: BC6H decoded (alpha 1), RGBA16F as it is. `None` for the LDR formats,
+    /// and for ASTC HDR, which no decoder of the engine reads.
+    #[cfg(any(feature = "image-extras", feature = "models3d"))]
+    pub fn decode_rgba16f(&self, level: usize, layer: u32) -> Option<Vec<u8>> {
+        let blocks = self.layer(level, layer)?;
+        match self.format {
+            BlockFormat::Rgba16Float => Some(blocks.to_vec()),
+            BlockFormat::Bc6hUfloat => {
+                let surface = image_dds::Surface {
+                    width: (self.width >> level).max(1),
+                    height: (self.height >> level).max(1),
+                    depth: 1,
+                    layers: 1,
+                    mipmaps: 1,
+                    image_format: image_dds::ImageFormat::BC6hRgbUfloat,
+                    data: blocks,
+                }
+                .decode_rgbaf32()
+                .ok()?;
+                let half = |value: &f32| half::f16::from_f32(*value).to_le_bytes();
+                Some(surface.data.iter().flat_map(half).collect())
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The blocks of one image as RGBA8, with what a GPU gives for the channels BC5 lacks: no blue,
@@ -486,6 +598,39 @@ fn decode_blocks(format: BlockFormat, width: u32, height: u32, blocks: &[u8]) ->
             .ok()?;
             Some(rgba)
         }
+        BlockFormat::Bc6hUfloat | BlockFormat::AstcHdr { .. } | BlockFormat::Rgba16Float => None,
+    }
+}
+
+/// For tests: a block (a texel for RGBA16F) of one grey `value` of an HDR format, alpha 1.
+#[cfg(test)]
+pub(crate) fn hdr_test_block(format: BlockFormat, value: f32) -> Vec<u8> {
+    let half = half::f16::from_f32(value).to_bits();
+    match format {
+        BlockFormat::Rgba16Float => [half, half, half, 0x3C00]
+            .iter()
+            .flat_map(|c| c.to_le_bytes())
+            .collect(),
+        // Mode 11: one region, two 10-bit endpoints, here the same, and every index 0. An
+        // endpoint e decodes to the half (64e + 32) * 31 / 64: a step of 31 halves, up to 2% of
+        // the value.
+        BlockFormat::Bc6hUfloat => {
+            let e = ((f64::from(half) - 15.5) / 31.0).round().clamp(1.0, 1022.0) as u128;
+            let mut bits: u128 = 0b00011;
+            for at in 0..6 {
+                bits |= e << (5 + 10 * at);
+            }
+            bits.to_le_bytes().to_vec()
+        }
+        // An HDR void extent: one colour of half floats.
+        BlockFormat::AstcHdr { .. } => {
+            let mut out = vec![0xFC, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+            for channel in [half, half, half, 0x3C00] {
+                out.extend_from_slice(&channel.to_le_bytes());
+            }
+            out
+        }
+        other => panic!("{other:?} is no HDR format"),
     }
 }
 
@@ -665,6 +810,100 @@ mod tests {
             Some((BlockFormat::Bc7, true))
         );
         assert_eq!(BlockFormat::from_vk_format(37), None);
+    }
+
+    #[test]
+    fn hdr_arrays_round_trip_and_are_no_2d_texture() {
+        let astc_hdr = BlockFormat::AstcHdr {
+            width: 4,
+            height: 4,
+        };
+        for (format, vk, texture) in [
+            (
+                BlockFormat::Bc6hUfloat,
+                143,
+                gpu::TextureFormat::Bc6hRgbUfloat,
+            ),
+            (
+                astc_hdr,
+                1_000_066_000,
+                gpu::TextureFormat::Astc {
+                    block: gpu::AstcBlock::B4x4,
+                    channel: gpu::AstcChannel::Hdr,
+                },
+            ),
+            (
+                BlockFormat::Rgba16Float,
+                97,
+                gpu::TextureFormat::Rgba16Float,
+            ),
+        ] {
+            assert!(format.is_hdr());
+            assert_eq!(BlockFormat::from_vk_format(vk), Some((format, false)));
+            assert_eq!(
+                (format.vk_format(false), format.vk_format(true)),
+                (Some(vk), None)
+            );
+            assert_eq!(format.texture_format(), Some(texture));
+            assert_eq!(format.array_texture_format(false), Some(texture));
+            let levels: Vec<Vec<u8>> = (0..5u32)
+                .map(|level| {
+                    let size = format.level_bytes((20 >> level).max(1), (12 >> level).max(1));
+                    (0..2u8)
+                        .flat_map(|layer| vec![layer * 16 + level as u8; size])
+                        .collect()
+                })
+                .collect();
+            // 8 bytes a texel for RGBA16F, 16 a block for the others.
+            let texels = 20 * 12 * 2;
+            let blocks = 5 * 3 * 2;
+            let top = if format == BlockFormat::Rgba16Float {
+                texels * 8
+            } else {
+                blocks * 16
+            };
+            assert_eq!(levels[0].len(), top, "{format:?}");
+            let array = CompressedArray {
+                format,
+                width: 20,
+                height: 12,
+                srgb: false,
+                layers: 2,
+                levels,
+            };
+            let bytes = array.to_ktx2().expect("serialises");
+            let parsed = CompressedArray::from_ktx2(&bytes).expect("parses");
+            assert_eq!(
+                (parsed.format, parsed.srgb, parsed.layers),
+                (format, false, 2)
+            );
+            assert_eq!(parsed.levels, array.levels);
+            let mut colour = array.clone();
+            colour.srgb = true;
+            assert!(colour.to_ktx2().is_none(), "HDR has no sRGB format");
+            // A single HDR image is no model texture.
+            let mut single = array.clone();
+            single.layers = 1;
+            single.levels = (0..5usize)
+                .map(|level| {
+                    vec![0; format.level_bytes((20 >> level).max(1), (12 >> level).max(1))]
+                })
+                .collect();
+            assert!(CompressedImage::from_ktx2(&single.to_ktx2().unwrap()).is_none());
+        }
+        // The other footprints follow 4x4 one number each.
+        let (vk, width, height) = ASTC_VK_FORMATS[13];
+        assert_eq!((vk, width, height), (183, 12, 12));
+        assert_eq!(
+            BlockFormat::from_vk_format(1_000_066_013),
+            Some((BlockFormat::AstcHdr { width, height }, false))
+        );
+        assert_eq!(BlockFormat::from_vk_format(1_000_066_014), None);
+        assert_eq!(
+            BlockFormat::Rgba16Float.required_feature(),
+            gpu::Features::empty()
+        );
+        assert!(!BlockFormat::Bc7.is_hdr());
     }
 
     #[test]

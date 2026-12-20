@@ -19,7 +19,7 @@
 //!   bloom-cook texture-benchmark <in> [texture flags] [--iterations N]
 //!   bloom-cook cor <in.glb> <out.glb> [--all-skins]
 //!   bloom-cook glb-compress <in.glb> <out.glb> [--astc WxH] [--normal-astc WxH|keep] [--mask-astc WxH] [--quality Q]
-//!   bloom-cook texture-array <out> <layer>... [--linear|--normal|--normal-xy] [--family bc,astc] [--quality Q]
+//!   bloom-cook texture-array <out> <layer>... [--linear|--normal|--normal-xy|--hdr] [--family bc,astc[,rgba16f]] [--quality Q]
 //!   bloom-cook geometry <in.(glb|gltf)> <out.bgeo> [geometry limits] [--displace EDGE [height flags]]
 //!   bloom-cook geometry-inspect <in.bgeo>
 //!   bloom-cook geometry-store <logical-id> <in.(glb|gltf)> <store> [profile] [limits] [--displace EDGE [height flags]]
@@ -57,6 +57,7 @@ mod scene_cook;
 mod scene_store;
 mod shaders;
 mod texture_array;
+mod texture_array_hdr;
 mod texture_cook;
 mod texture_store;
 mod world_tiles;
@@ -358,10 +359,12 @@ fn main() -> ExitCode {
                  [--alpha-coverage N] [--iterations N]"
             );
             eprintln!(
-                "       bloom-cook texture-array <out> <layer>... [--linear|--normal|--normal-xy] \
-                 [--family bc,astc] [--quality fast|medium|thorough|exhaustive]\n\
+                "       bloom-cook texture-array <out> <layer>... [--linear|--normal|--normal-xy|--hdr] \
+                 [--family bc,astc[,rgba16f]] [--quality fast|medium|thorough|exhaustive]\n\
                  \x20        writes <out>.bc.ktx2 and <out>.astc.ktx2; a web package must ship both, \
-                 since the browser's device decides which is used"
+                 since the browser's device decides which is used\n\
+                 \x20        --hdr (EXR or Radiance HDR layers): BC6H in <out>.bc.ktx2, \
+                 <out>.astc-hdr.ktx2 and <out>.rgba16f.ktx2, which every device samples"
             );
             eprintln!(
                 "       bloom-cook geometry <in.glb|gltf> <out.bgeo> \
