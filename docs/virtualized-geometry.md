@@ -117,8 +117,9 @@ the pool, error and budgets it used.
 
 ### Shadows: the clusters themselves
 
-Every virtual instance of the frame casts into the sun's cascades and the
-local lights' shadow cubes through its own cluster hierarchy
+Every virtual instance of the frame casts into the sun's cascades, the
+character shadow tiles, the virtual shadow pages (`BLOOM_VSM`) and the local
+lights' shadow cubes through its own cluster hierarchy
 (`renderer/virtual_geometry_shadows.rs`, `renderer/shadow_virtual_casters.rs`).
 For each cascade, and each cube face, whose static depth is redrawn, the
 selector walks the hierarchy once more from that view (the cascade's
@@ -132,10 +133,12 @@ error by the distance along the nearest cube axis (what each face's
 projection measures), and every selected cluster tagged with the faces its
 bounds can reach; each face's pass then draws the same emitted commands and
 drops the clusters not tagged for it in the vertex stage. Faces of one light
-drawn one after another share that selection. A frame has 32 shadow-view
-slots: three for the cascades' static casters, three for their movers, then
-the cube selections and the faces' raster views; a face that finds none left
-waits for the next frame, as it does for the face budget.
+drawn one after another share that selection. A frame has 128 shadow-view
+slots: three for the cascades' static casters, three for their movers, two
+for each character tile (16), one for each virtual shadow page a frame
+renders (64), then the cube selections and the faces' raster views (42); a
+face that finds none left waits for the next frame, as it does for the face
+budget.
 
 Shadow views share the frame's page feedback with the camera within a
 budget (see Residency below). Before that budget, they wrote feedback the
@@ -208,18 +211,50 @@ cube (0.7 ms selection, 0.06 ms emission, 0.9 ms for the six face passes).
   frame over the restored cache in the dynamic pass and the live cube layer,
   by a second shadow view that selects movers only. So a moving instance
   redraws no static cache; it joins the cache (one redraw) the first frame it
-  holds still. Shadow-view slots: three static cascade views, three moving
-  cascade views, then cube faces (32 in all).
+  holds still.
 - A scene node with `setCastShadow(false)` leaves its instance out of the
   shadow views (`GpuVirtualInstance::with_shadow_casting`).
 - Instances without a node (`drawModelVirtual`) widen the cascades' depth
   range with their bounds, as stand-ins do for nodes.
 - `Renderer::set_virtual_geometry_shadows(false)` goes back to the stand-in
-  for the cascades and the cubes (Rust only for now; on by default).
+  for every shadow map (Rust only for now; on by default).
 
-With the virtual shadow pages (`BLOOM_VSM=1`) the cascades and cubes keep
-drawing the stand-in mesh: the pages draw from the cascades' caster lists and
-know no clusters yet.
+**Character shadow tiles** (`crate::character_shadows`). A tile is drawn
+every frame: the cascades' static depth seeds it, and ordinary casters are
+drawn over that at the tile's texels when they move or when they hold still
+within `NEAR_STATIC_REACH` (0.6 m) of the character. Virtual instances follow
+the same rules with two views a tile, both with error in the tile's texels
+at the cascades' threshold (about a millimetre a texel at 2048 over two
+metres, so leaves near a character) and the cascades' page requests:
+
+- the instances holding still, culled to the part of the tile near the
+  character: the tile's own sides, and in depth the character's bounds
+  widened by the near reach. So a house beside a character casts its nearby
+  clusters at the tile's texels and the rest of itself through the seed,
+  where the ordinary path takes or leaves a caster whole (with a triangle
+  budget, which the clusters do not need: what they draw is bounded by the
+  volume and the error);
+- the movers, culled to the whole tile, drawn over it in a pass of their own
+  after the still ones (the shared selection holds one view at a time).
+
+**Virtual shadow pages** (`BLOOM_VSM=1`, `renderer/shadow_virtual_pages.rs`).
+Each page a frame renders selects its own clusters: from the page's
+projection, error in the page's 132 texels (the sun's threshold for
+directional pages, the cubes' for a local light's faces), culled against the
+page. The cache rules are the pages' own, with virtual instances in them as
+in the cascades: instances holding still are static content of a page (the
+directional pages' content signature is the cascade's, which folds them in;
+a local face's signature folds them in too). Movers add their bounds to the
+pages' dynamic bounds, so the pages they touch are redrawn every frame (the
+dynamic overlay) and draw them; a local face a mover reaches carries the
+frame in its signature and is redrawn every frame. A page that cannot have
+its clusters this frame (no slot, a selection refused) is not drawn: it stays
+dirty and its receivers keep the cascades, as the pages already do with any
+caster set that does not fit.
+
+The stand-in meshes cast nothing into the tiles or the pages while virtual
+shadows are on (as in the cascades and cubes): a stand-in is in no tile's
+caster list and in no page's.
 
 ### Backends
 
@@ -332,8 +367,9 @@ The ray scene, mesh cards and the distance field consume ordinary triangles, so 
 geometric error, decoded on the CPU when the archive is attached
 (`virtual_geometry/proxy.rs`). A node made by `attachVirtualModelToNode`
 holds that mesh with `gi_only` and the `shadow_proxy` flag: it is in every GI
-input and in the character shadow tiles, and in no camera pass; with
-virtual shadows on it stays out of the cascades and the local lights' cubes.
+input and in no camera pass; with virtual shadows on it stays out of every
+shadow map (the cascades, the character tiles, the virtual shadow pages and
+the local lights' cubes), and with them off it casts into all of them.
 `setVirtualGeometryProxyError(f)` sets the cut's error as a share of the
 model's bounds diagonal (default 0.002, 2 cm on a 10 m house; 0 keeps every
 source triangle). Call it before attaching.

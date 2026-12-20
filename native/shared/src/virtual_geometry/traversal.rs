@@ -43,7 +43,11 @@ pub const VIRTUAL_CUBE_FACE_FLAG_SHIFT: u32 = 20;
 /// Parameter slots for shadow views, after the camera's slot 0. Every view of
 /// a frame has its own slot: queue writes all land before the frame's first
 /// command, so views that shared one would all select with the last one's.
-pub const VIRTUAL_SHADOW_VIEW_SLOTS: u32 = 32;
+/// The renderer's shadow passes divide them (`shadow_virtual_casters.rs`):
+/// the sun's cascades, the character shadow tiles, the virtual shadow pages,
+/// then the local lights' cubes. A slot costs 256 bytes of parameters here
+/// and 256 in the shadow raster.
+pub const VIRTUAL_SHADOW_VIEW_SLOTS: u32 = 128;
 
 /// Which instances a shadow view selects. A shadow map caches its static
 /// casters and draws the moving ones over that cache each frame; the two
