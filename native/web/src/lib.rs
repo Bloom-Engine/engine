@@ -171,6 +171,8 @@ pub fn bloom_init_window(width: f64, height: f64, _title: f64, fullscreen: f64) 
             l.max_texture_array_layers = a.max_texture_array_layers.max(l.max_texture_array_layers);
             // Virtual geometry's visibility shading reads nine storage buffers in its fragment
             // stage (visibility_buffer.rs, SHADE_FRAGMENT_STORAGE_BUFFERS); the default is 8.
+            // Never more than the adapter has, and bloom_glue.js names this limit, so the page's
+            // device has it too. With 8, the shading and virtual geometry stay off (logged).
             l.max_storage_buffers_per_shader_stage = a
                 .max_storage_buffers_per_shader_stage
                 .max(l.max_storage_buffers_per_shader_stage);

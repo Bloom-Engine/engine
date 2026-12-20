@@ -84,9 +84,14 @@ export async function bootBloomGame() {
     const { requestBloomGpu } = await import('./pkg/bloom_gpu.js');
     const gpu = await requestBloomGpu(document.getElementById('bloom-canvas'), {
       // The features the engine uses where the adapter has them: the engine takes the device as it is
-      // made here. The limits must be those native/web/src/lib.rs asks for.
+      // made here. The limits must be those native/web/src/lib.rs asks for, each at the adapter's
+      // value. An adapter with WebGPU's default of 8 storage buffers per stage gives 8, and the
+      // engine then leaves virtual geometry's shading off (it needs 9).
       features: ['texture-compression-bc', 'texture-compression-astc', 'timestamp-query'],
-      limits: ['maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxTextureArrayLayers'],
+      limits: [
+        'maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxTextureArrayLayers',
+        'maxStorageBuffersPerShaderStage',
+      ],
     });
     if (!gpu) notSupported('WebGPU gave no device');
     globalThis.__bloomGpu = gpu;

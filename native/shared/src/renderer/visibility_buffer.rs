@@ -373,6 +373,21 @@ impl VisibilityBufferRuntime {
                 runtime.disabled_reason = "none";
                 return runtime;
             }
+            if mode.shades()
+                && (global_material_layout.is_some() || bucket_materials_fit)
+                && !shading_storage_supported(device)
+            {
+                // The device has fewer storage buffers per stage than the shading binds
+                // (WebGPU's default is 8): virtual geometry stays off, and the forward path
+                // draws everything as before.
+                log::info!(
+                    "bloom: visibility-buffer shading off: the device has {} storage buffers per shader stage, the shading needs {}",
+                    device.limits().max_storage_buffers_per_shader_stage,
+                    SHADE_FRAGMENT_STORAGE_BUFFERS,
+                );
+                runtime.disabled_reason = "storage-buffer-limit";
+                return runtime;
+            }
             runtime.disabled_reason = "primitive-index-unavailable";
             return runtime;
         }
@@ -397,6 +412,11 @@ impl VisibilityBufferRuntime {
         // Adapters with WebGPU's default of 8 per stage (paravirtual and
         // simulator GPUs among them) stay on the forward path.
         if mode.shades() && !shading_storage_supported(device) {
+            log::info!(
+                "bloom: visibility-buffer shading off: the device has {} storage buffers per shader stage, the shading needs {}",
+                device.limits().max_storage_buffers_per_shader_stage,
+                SHADE_FRAGMENT_STORAGE_BUFFERS,
+            );
             runtime.disabled_reason = "storage-buffer-limit";
             return runtime;
         }
