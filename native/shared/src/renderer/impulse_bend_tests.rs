@@ -8,8 +8,10 @@ const SIZE: u32 = 192;
 const COLUMN: u64 = 0x1B3D_0832;
 const GROUND: u64 = 0x1B3D_0833;
 
+/// With every feature the adapter has, as a game asks for (the high tier, and so virtual
+/// shadow pages where requested, needs the binding arrays).
 fn engine() -> Option<EngineState> {
-    engine_with(gpu::Features::empty())
+    engine_with(gpu::Features::all())
 }
 
 fn engine_with(features: gpu::Features) -> Option<EngineState> {
@@ -65,19 +67,45 @@ fn body(eng: &mut EngineState, x: f32) {
     assert!(r.set_foliage_interactor_count(1));
 }
 
-/// One frame from the front and above, the sun to the east so the column's shadow falls
-/// west along the ground. Returns the picture as RGBA when `shot`.
+/// What lights the scene: the sun from the east, or a shadowed lamp east of the column
+/// (a cube of `set_local_light_shadows`, or a virtual-shadow page when those are on) with the
+/// sun off. Either way the column's shadow falls west.
+#[derive(Clone, Copy, PartialEq)]
+enum Light {
+    Sun,
+    Lamp,
+}
+
 fn frame(eng: &mut EngineState, shot: bool) -> Option<Vec<u8>> {
+    frame_with(eng, shot, Light::Sun, true)
+}
+
+/// One frame from the front and above; the picture as RGBA when `shot`.
+fn frame_with(eng: &mut EngineState, shot: bool, light: Light, column: bool) -> Option<Vec<u8>> {
     eng.begin_frame();
     let r = &mut eng.renderer;
     r.screenshot_requested = shot;
     r.set_clear_color(20.0, 30.0, 60.0, 255.0);
     r.begin_mode_3d(0.0, 6.0, 5.0, 0.0, 0.5, -1.2, 0.0, 1.0, 0.0, 50.0, 0.0);
-    // Towards the sun: up and east.
-    r.set_directional_light(1.0, 1.0, 0.0, 255.0, 255.0, 255.0, 3.0);
     r.set_ambient_light(255.0, 255.0, 255.0, 0.15);
+    match light {
+        // Towards the sun: up and east.
+        Light::Sun => r.set_directional_light(1.0, 1.0, 0.0, 255.0, 255.0, 255.0, 3.0),
+        Light::Lamp => {
+            r.set_directional_light(1.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+            let lamp = [1.2, 3.5, 0.0];
+            let shadowed = if crate::virtual_shadows::virtual_shadows_requested() {
+                r.add_shadowed_point_light(lamp[0], lamp[1], lamp[2], 12.0, 1.0, 1.0, 1.0, 40.0)
+            } else {
+                r.add_point_light_with_shadow(lamp[0], lamp[1], lamp[2], 12.0, 1.0, 1.0, 1.0, 40.0)
+            };
+            assert!(shadowed, "a shadowed lamp");
+        }
+    }
     r.draw_model_cached(GROUND, [0.0, -0.05, -1.0], 1.0, [0.8, 0.8, 0.8, 1.0]);
-    r.draw_model_cached(COLUMN, [0.0, 1.0, 0.0], 1.0, [0.1, 0.9, 0.1, 1.0]);
+    if column {
+        r.draw_model_cached(COLUMN, [0.0, 1.0, 0.0], 1.0, [0.1, 0.9, 0.1, 1.0]);
+    }
     eng.end_frame();
     let (_, _, mut data) = eng.renderer.screenshot_data.take()?;
     if matches!(
@@ -114,21 +142,21 @@ fn green(p: [u8; 4]) -> bool {
     p[1] > 60 && p[1] as u32 > 2 * p[0] as u32 && p[1] as u32 > 2 * p[2] as u32
 }
 
-/// A shadow on the grey ground: dark, and grey rather than green or the sky.
-fn shadow(p: [u8; 4]) -> bool {
-    // The lit ground is about 200, its shadow about 140.
-    let grey = p[0].abs_diff(p[1]) < 16 && p[1].abs_diff(p[2]) < 16;
-    grey && (p[0] as u32 + p[1] as u32 + p[2] as u32) < 3 * 170
+/// Shadow: a grey ground pixel much darker than in `empty`, the same view without the column.
+fn shadow_mask(rgba: &[u8], empty: &[u8]) -> Vec<bool> {
+    let sum = |p: &[u8]| p[0] as u32 + p[1] as u32 + p[2] as u32;
+    rgba.chunks_exact(4)
+        .zip(empty.chunks_exact(4))
+        .map(|(p, e)| {
+            let grey = p[0].abs_diff(p[1]) < 16 && p[1].abs_diff(p[2]) < 16;
+            grey && sum(e) > 60 && 10 * sum(p) < 8 * sum(e)
+        })
+        .collect()
 }
 
 /// The westmost picture column holding at least two shadow pixels, and the shadow's size.
-fn shadow_tip(rgba: &[u8]) -> (u32, usize) {
-    let at = |x: u32, y: u32| -> [u8; 4] {
-        rgba[((y * SIZE + x) * 4) as usize..][..4]
-            .try_into()
-            .unwrap()
-    };
-    let count = |x: u32| (0..SIZE).filter(|&y| shadow(at(x, y))).count();
+fn shadow_tip(mask: &[bool]) -> (u32, usize) {
+    let count = |x: u32| (0..SIZE).filter(|&y| mask[(y * SIZE + x) as usize]).count();
     let tip = (0..SIZE).find(|&x| count(x) >= 2).expect("no shadow");
     (tip, (0..SIZE).map(count).sum())
 }
@@ -149,25 +177,39 @@ fn top_rows(rgba: &[u8], select: impl Fn([u8; 4]) -> bool, count: u32) -> std::o
     first..(first + count).min(SIZE)
 }
 
-#[test]
-fn a_bent_model_and_its_shadow_lean_away_from_the_body() {
+/// The column leans east of the body, its foot stays, and the tip of its shadow under
+/// `light` moves east with its top.
+fn lean_and_shadow(light: Light) {
     let Some(mut eng) = engine() else {
         return;
     };
+    if light == Light::Lamp
+        && !crate::virtual_shadows::virtual_shadows_requested()
+        && !eng.renderer.set_local_light_shadows(2, 512)
+    {
+        eprintln!("skip: no shadows from local lights on this device");
+        return;
+    }
+    let vsm = std::env::var("BLOOM_VSM").is_ok_and(|v| v == "1");
+    assert_eq!(
+        eng.renderer.shadow_map.virtual_map.requested(),
+        vsm,
+        "the sun's path"
+    );
     body(&mut eng, -1.0);
-    let settle = |eng: &mut EngineState| {
+    let settle = |eng: &mut EngineState, column: bool| {
         for _ in 0..40 {
-            frame(eng, false);
+            frame_with(eng, false, light, column);
         }
-        frame(eng, true).expect("a picture")
+        frame_with(eng, true, light, column).expect("a picture")
     };
-    let upright = settle(&mut eng);
+    let empty = settle(&mut eng, false);
+    let upright = settle(&mut eng, true);
     assert!(eng.renderer.set_model_impulse_bend(COLUMN, 0.6, 1.0));
-    let bent = settle(&mut eng);
+    let bent = settle(&mut eng, true);
 
     // The column's top: the upper rows of green.
-    let rows = top_rows(&upright, green, 12);
-    let (before, n0) = centroid(&upright, rows.clone(), green);
+    let (before, n0) = centroid(&upright, top_rows(&upright, green, 12), green);
     let (after, n1) = centroid(&bent, top_rows(&bent, green, 12), green);
     println!("column top x: {before:.1} ({n0} px) upright, {after:.1} ({n1} px) bent");
     assert!(n0 > 20 && n1 > 20, "the column is in the picture");
@@ -186,8 +228,8 @@ fn a_bent_model_and_its_shadow_lean_away_from_the_body() {
     );
 
     // The shadow falls west; its tip, cast by the top, moves east with the top.
-    let (shadow_before, s0) = shadow_tip(&upright);
-    let (shadow_after, s1) = shadow_tip(&bent);
+    let (shadow_before, s0) = shadow_tip(&shadow_mask(&upright, &empty));
+    let (shadow_after, s1) = shadow_tip(&shadow_mask(&bent, &empty));
     println!(
         "shadow tip x: {shadow_before} ({s0} px of shadow) upright, {shadow_after} ({s1} px) bent"
     );
@@ -196,6 +238,91 @@ fn a_bent_model_and_its_shadow_lean_away_from_the_body() {
         shadow_after >= shadow_before + 3,
         "the shadow leans with the column: {shadow_before} -> {shadow_after}"
     );
+
+    // The body leaves. Once the field is still the caster goes back to the cached static
+    // shadows (impulse_activity.rs), drawn with the field as it is now: upright again.
+    assert!(eng.renderer.set_foliage_interactor_count(0));
+    let released = settle(&mut eng, true);
+    let (shadow_released, _) = shadow_tip(&shadow_mask(&released, &empty));
+    let (top_released, _) = centroid(&released, top_rows(&released, green, 12), green);
+    println!("released: column top x {top_released:.1}, shadow tip x {shadow_released}");
+    assert!(
+        (top_released - before).abs() < 1.0,
+        "the column stands again"
+    );
+    assert!(
+        shadow_released.abs_diff(shadow_before) <= 1,
+        "the still shadow is the upright one: {shadow_before} -> {shadow_released}"
+    );
+}
+
+#[test]
+fn a_bent_model_and_its_shadow_lean_away_from_the_body() {
+    lean_and_shadow(Light::Sun);
+}
+
+#[test]
+fn a_bent_model_and_its_lamp_shadow_lean_away_from_the_body() {
+    lean_and_shadow(Light::Lamp);
+}
+
+/// The same tests in a process of their own per path the game ships on: the sun through
+/// virtual shadow pages (and lamps through their local pages), the mobile shading and the
+/// low-tier shading (Apple TV and phones). Those are chosen once a process, from the
+/// environment.
+#[test]
+fn bent_models_on_every_path() {
+    if std::env::var_os("BLOOM_BEND_CHILD").is_some() {
+        return;
+    }
+    let exe = std::env::current_exe().expect("the test binary");
+    for (variable, path) in [
+        ("BLOOM_VSM", "virtual shadow pages"),
+        ("BLOOM_MOBILE_SHADING", "mobile shading"),
+        ("BLOOM_LOW_TIER", "low-tier shading"),
+    ] {
+        for test in [
+            "a_bent_model_and_its_shadow_lean_away_from_the_body",
+            "a_bent_model_and_its_lamp_shadow_lean_away_from_the_body",
+            "the_bend_reaches_the_motion_vectors_as_its_change_only",
+            "the_path_is_the_one_asked_for",
+        ] {
+            let name = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
+            let output = std::process::Command::new(&exe)
+                .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+                .env("BLOOM_BEND_CHILD", "1")
+                .env(variable, "1")
+                .output()
+                .expect("run the test binary");
+            let log = String::from_utf8_lossy(&output.stdout).into_owned()
+                + &String::from_utf8_lossy(&output.stderr);
+            println!("--- {path}: {test}\n{log}");
+            assert!(output.status.success(), "{path}: {test} failed");
+            assert!(log.contains("1 passed"), "{path}: {test} did not run");
+        }
+    }
+}
+
+/// In a child of `bent_models_on_every_path`: the environment chose the path.
+#[test]
+fn the_path_is_the_one_asked_for() {
+    if std::env::var_os("BLOOM_BEND_CHILD").is_none() {
+        return;
+    }
+    let on = |v: &str| std::env::var(v).is_ok_and(|v| v == "1");
+    let Some(eng) = engine() else {
+        return;
+    };
+    if on("BLOOM_VSM") {
+        assert!(crate::virtual_shadows::virtual_shadows_requested());
+        assert!(eng.renderer.shadow_map.virtual_map.requested());
+    }
+    if on("BLOOM_MOBILE_SHADING") {
+        assert!(super::super::mobile_shading::mobile_shading_enabled());
+    }
+    if on("BLOOM_LOW_TIER") {
+        assert!(super::super::low_tier::low_tier());
+    }
 }
 
 /// A frame with its picture and its motion vectors from the MRT capture: (x, y) in UV units.

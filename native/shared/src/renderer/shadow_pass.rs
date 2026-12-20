@@ -129,7 +129,12 @@ impl ShadowDrawEntry {
     /// As [`Self::kind`], with 6 (opaque) and 7 (cutout) for a bent caster: the sun
     /// cascades' bent pipelines (`shadow_bend.rs`) where the shadow map has them.
     pub(super) fn sun_kind(&self, sm: &crate::shadows::ShadowMap) -> u8 {
-        if self.bend[0] > 0.0 && !self.skinned && sm.bend.is_some() {
+        self.bent_kind(sm.bend.as_ref())
+    }
+
+    /// As [`Self::kind`], 6 or 7 for a bent caster where `bend` has its pipelines.
+    pub(super) fn bent_kind(&self, bend: Option<&crate::shadow_bend::ShadowBend>) -> u8 {
+        if self.bend[0] > 0.0 && !self.skinned && bend.is_some() {
             6 + u8::from(self.cutout_idx >= 0)
         } else {
             self.kind()
@@ -139,10 +144,10 @@ impl ShadowDrawEntry {
     /// Bind the field for a bent caster of `kind` (after [`Self::bind_caster`]).
     pub(super) fn bind_bend<'a>(
         pass: &mut gpu::RenderPass<'a>,
-        sm: &'a crate::shadows::ShadowMap,
+        bend: Option<&'a crate::shadow_bend::ShadowBend>,
         kind: u8,
     ) {
-        if let (6 | 7, Some(bend)) = (kind, sm.bend.as_ref()) {
+        if let (6 | 7, Some(bend)) = (kind, bend) {
             pass.set_bind_group(u32::from(kind == 7) + 1, &bend.group, &[]);
         }
     }
@@ -802,6 +807,9 @@ impl Renderer {
             // player actually looks at — always keep their slots.
             const MAX_FOLIAGE_DYNAMIC: u32 = 24;
             let mut foliage_dynamic: u32 = 0;
+            // Bent casters in a moving field: their own budget, half the dynamic set.
+            const MAX_BEND_DYNAMIC: u32 = crate::shadows::SHADOW_MAX_DYNAMIC / 2;
+            let mut bent_dynamic: u32 = 0;
 
             // Cached models (drawModel: trees, characters, etc.) — each is a
             // GpuMesh plus its object→world matrix. World AABB from the
@@ -864,17 +872,32 @@ impl Renderer {
                             } else {
                                 0.0
                             };
-                            // The bend shares the wind's budget of moving casters.
-                            let bend = match self.impulse_bend.get(&cmd.cache_handle) {
-                                Some(&bend) if foliage_dynamic < MAX_FOLIAGE_DYNAMIC => {
-                                    foliage_dynamic += u32::from(fol == 0.0);
-                                    bend
-                                }
-                                _ => [0.0; 2],
-                            };
-                            let moving = fol > 0.0 || bend[0] > 0.0;
-                            let (wmin, wmax) =
+                            // A bent caster leans up to its amount and gives way to bodies:
+                            // its box grows by that (and a metre for the bodies) for culling.
+                            let bend = self
+                                .impulse_bend
+                                .get(&cmd.cache_handle)
+                                .copied()
+                                .unwrap_or([0.0; 2]);
+                            let (mut wmin, mut wmax) =
                                 transform_aabb(&cmd.model, mesh.local_min, mesh.local_max);
+                            if bend[0] > 0.0 {
+                                for i in [0, 2] {
+                                    wmin[i] -= bend[0] + 1.0;
+                                    wmax[i] += bend[0] + 1.0;
+                                }
+                            }
+                            // It moves only while the field around it does
+                            // (impulse_activity.rs); otherwise its bent shadow stays in the
+                            // cached static depth like any still caster.
+                            let bending = bend[0] > 0.0
+                                && bent_dynamic < MAX_BEND_DYNAMIC
+                                && self
+                                    .impulse_field
+                                    .activity
+                                    .active([wmin[0], wmin[2]], [wmax[0], wmax[2]]);
+                            bent_dynamic += u32::from(bending);
+                            let moving = fol > 0.0 || bending;
                             shadow_nodes.push(ShadowDrawEntry {
                                 vb_idx,
                                 layout: draw.layout,
@@ -903,6 +926,7 @@ impl Renderer {
                                 foliage: fol,
                                 bend,
                                 gpu_opaque_shared: !moving
+                                    && bend[0] == 0.0
                                     && cutout_idx < 0
                                     && matches!(
                                         &mesh.geometry,
@@ -1547,6 +1571,7 @@ impl Renderer {
                 cutout_bgs: &cutout_bgs,
                 pipeline: &self.shadow_map.pipeline,
                 pipeline_cutout: &self.shadow_map.pipeline_cutout,
+                bend: self.shadow_map.bend.as_ref(),
                 pipeline_skinned: &self.shadow_map.pipeline_skinned,
                 pipeline_skinned_cutout: &self.shadow_map.pipeline_skinned_cutout,
                 skin_zero: self.gpu_driven.skin_zero(),

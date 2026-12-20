@@ -652,6 +652,8 @@ pub(crate) struct PassInputs<'a> {
     /// Opaque and cutout casters per vertex format (vertex_formats.rs).
     pub pipeline: &'a super::vertex_formats::MeshPipelines,
     pub pipeline_cutout: &'a super::vertex_formats::MeshPipelines,
+    /// The bent variants and the field they read (`shadow_bend.rs`).
+    pub bend: Option<&'a crate::shadow_bend::ShadowBend>,
     pub pipeline_skinned: &'a super::lazy_pipeline::LazyRenderPipeline,
     pub pipeline_skinned_cutout: &'a super::lazy_pipeline::LazyRenderPipeline,
     /// The zero joints/weights stream of static casters.
@@ -711,6 +713,7 @@ fn with_proxies<'a>(
         cutout_bgs: inputs.cutout_bgs,
         pipeline: inputs.pipeline,
         pipeline_cutout: inputs.pipeline_cutout,
+        bend: inputs.bend,
         pipeline_skinned: inputs.pipeline_skinned,
         pipeline_skinned_cutout: inputs.pipeline_skinned_cutout,
         skin_zero: inputs.skin_zero,
@@ -1160,9 +1163,9 @@ impl LocalLightShadows {
                     model: entry.transform,
                     misc: [
                         joint_pages::joint_offset_in_page(entry.joint_offset),
-                        0.0,
+                        entry.bend[0],
                         entry.foliage,
-                        0.0,
+                        entry.bend[1],
                     ],
                     wind: inputs.wind,
                 };
@@ -1194,18 +1197,23 @@ impl LocalLightShadows {
             let mut current_kind = None;
             for (slot, &entry_index) in entries.iter().enumerate() {
                 let entry = &inputs.nodes[entry_index];
-                let kind = entry.kind();
+                let kind = entry.bent_kind(inputs.bend);
                 if current_kind != Some((kind, entry.layout)) {
-                    pass.set_pipeline(match kind {
-                        1 => inputs.pipeline_cutout.get(entry.layout),
-                        4 | 5 => inputs.pipeline_skinned_cutout.for_skin(kind == 5),
-                        2 | 3 => inputs.pipeline_skinned.for_skin(kind == 3),
-                        _ => inputs.pipeline.get(entry.layout),
+                    pass.set_pipeline(match (kind, inputs.bend) {
+                        (6, Some(bend)) => bend.opaque.get(entry.layout),
+                        (7, Some(bend)) => bend.cutout.get(entry.layout),
+                        _ => match kind {
+                            1 => inputs.pipeline_cutout.get(entry.layout),
+                            4 | 5 => inputs.pipeline_skinned_cutout.for_skin(kind == 5),
+                            2 | 3 => inputs.pipeline_skinned.for_skin(kind == 3),
+                            _ => inputs.pipeline.get(entry.layout),
+                        },
                     });
                     current_kind = Some((kind, entry.layout));
                 }
                 pass.set_bind_group(0, &gpu.draw_bind_group, &[(base + slot * stride) as u32]);
                 entry.bind_caster(&mut pass, inputs.joint_pages, inputs.cutout_bgs);
+                ShadowDrawEntry::bind_bend(&mut pass, inputs.bend, kind);
                 pass.set_vertex_buffer(0, inputs.vbs[entry.vb_idx].slice(..));
                 super::vertex_formats::bind_skin_zero(&mut pass, entry.layout, 1, inputs.skin_zero);
                 pass.set_index_buffer(

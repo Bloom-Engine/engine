@@ -200,6 +200,7 @@ pub mod shader_library;
 // APIs, so it compiles on Android too despite the historical `_wasm` name.
 pub mod graph;
 pub mod hot_reload;
+mod impulse_activity;
 pub mod impulse_field;
 mod impulse_interactors;
 #[cfg(fold_scene_inputs)]

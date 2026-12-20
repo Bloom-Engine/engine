@@ -162,7 +162,7 @@ pub(super) fn record(
                     let entry = &draw.nodes[entry_index];
                     if entry.skinned {
                         0u8
-                    } else if entry.foliage > 0.0 {
+                    } else if entry.foliage > 0.0 || entry.bend[0] > 0.0 {
                         2u8
                     } else {
                         1u8
@@ -229,9 +229,9 @@ pub(super) fn record(
                     model: entry.transform,
                     misc: [
                         joint_pages::joint_offset_in_page(entry.joint_offset),
-                        0.0,
+                        entry.bend[0],
                         entry.foliage,
-                        0.0,
+                        entry.bend[1],
                     ],
                     wind: draw.wind,
                 };
@@ -284,7 +284,7 @@ pub(super) fn record(
                 for (slot, &entry_index) in page_entries.iter().enumerate() {
                     let entry = &draw.nodes[entry_index];
                     let offset = (page_base + slot * stride) as u32;
-                    let kind = entry.kind();
+                    let kind = entry.sun_kind(sm);
                     page_cutout_draws += usize::from(entry.cutout_idx >= 0);
                     page_skinned_draws += usize::from(kind >= 2);
                     if current_kind != Some((kind, entry.layout)) {
@@ -293,6 +293,7 @@ pub(super) fn record(
                     }
                     page_pass.set_bind_group(0, vsm_uniforms, &[offset]);
                     entry.bind_caster(&mut page_pass, draw.joint_pages, &draw.cutout_bgs);
+                    super::ShadowDrawEntry::bind_bend(&mut page_pass, sm.bend.as_ref(), kind);
                     page_pass.set_vertex_buffer(0, draw.vbs[entry.vb_idx].slice(..));
                     bind_skin_zero(&mut page_pass, entry.layout, 1, draw.gpu_driven.skin_zero());
                     page_pass.set_index_buffer(
