@@ -686,6 +686,11 @@ pub(crate) fn params_for(plans: &[TilePlan], temporal: bool) -> Params {
 }
 
 impl CharacterShadowGpu {
+    /// The bytes of the tiles' buffers (`BLOOM_MEM_STATS`); their layers are the cascade array's.
+    pub(crate) fn buffer_bytes(&self) -> u64 {
+        self.params_buffer.size() + self.caster_uniforms.size() + self.seed_uniforms.size()
+    }
+
     pub(crate) fn new(
         device: &gpu::Device,
         depth_texture: &gpu::Texture,

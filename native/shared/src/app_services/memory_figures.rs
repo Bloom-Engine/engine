@@ -1,9 +1,21 @@
 //! What memory goes to, for a game's readout and the `BLOOM_MEM_STATS` log: the highest each kind of
 //! GPU memory has been, and the model geometry held on the CPU.
 //!
-//! With `BLOOM_MEM_STATS` the game thread also notes, once a second, the shares the GPU counters don't
-//! split: the figures' vertices and their finest level, the CPU copies of geometry, the streamed
-//! textures; and the log says how many pipelines were compiled (`note_shares`, `shares_line`).
+//! With `BLOOM_MEM_STATS` set, a line starting `bloom mem:` goes to stderr (logcat on Android, the
+//! console in a browser) about once a second ([`note_frame`]), from the game thread at the end of a
+//! frame. While no frame ends (a load before the first frame, a long stall) a thread of its own
+//! prints it instead, every second and a half ([`start`]; not in a browser). The line says:
+//! - on Apple's systems, the process as the kernel counts it: footprint, graphics, cpu,
+//!   compressed, external;
+//! - where the backend counts its GPU memory (Bloom's Metal), what the device has allocated, and
+//!   each kind now and at its highest, as `getGpuMemoryMb` and `getGpuMemoryHighestMb` give them;
+//! - the GPU memory of the renderer's features one by one, on every backend
+//!   (`Renderer::gpu_bytes_by_feature`): the sun's cascades, the character shadow tiles, the lamps'
+//!   shadow cubes, the virtual shadow pages, the virtual geometry pool, the impulse field and the
+//!   clouds;
+//! - the shares the GPU counters don't split: the figures' vertices and their finest level, the CPU
+//!   copies of geometry, the streamed textures; and how many pipelines were compiled
+//!   (`note_shares`, `shares_line`).
 //!
 //! The highest values are looked at once a frame, and before each mesh and picture an import uploads,
 //! which is where a loading game peaks before it has drawn anything.
@@ -51,8 +63,9 @@ pub(super) fn highest(what: u32) -> f64 {
     }
 }
 
-/// The GPU's kinds for the log, now and at their highest, in MB. Empty where nothing is counted.
-pub fn log_line() -> String {
+/// The GPU's kinds for the log, now and at their highest, in MB, after what the device has
+/// allocated in all. Empty where nothing is counted.
+fn kinds_part() -> String {
     if !memory::counted() {
         return String::new();
     }
@@ -65,18 +78,222 @@ pub fn log_line() -> String {
             highest >> 20
         )
     };
+    let allocated = memory::device_allocated()
+        .map(|bytes| format!(", gpu allocated {}", bytes >> 20))
+        .unwrap_or_default();
     [
+        allocated,
         kind("textures", Kind::Texture),
         kind("targets", Kind::RenderTarget),
         kind("vertices", Kind::VertexBuffer),
         kind("indices", Kind::IndexBuffer),
+        kind("uniforms", Kind::UniformBuffer),
+        kind("other buffers", Kind::OtherBuffer),
         kind("staging", Kind::Staging),
         // the ray scene, kept while SSGI is off once it was built (renderer/ray_scene_switch.rs)
         kind("blas", Kind::Blas),
         kind("tlas", Kind::Tlas),
     ]
     .concat()
-        + &shares_line()
+}
+
+/// The renderer's features whose GPU memory the line names, in the order
+/// `Renderer::gpu_bytes_by_feature` gives them.
+pub const FEATURES: [&str; 7] = [
+    "shadow cascades",
+    "character tiles",
+    "lamp shadows",
+    "virtual shadow pages",
+    "virtual geometry",
+    "impulse field",
+    "clouds",
+];
+
+/// What `note_frame` last found each feature holds, in bytes.
+static FEATURE_BYTES: [AtomicU64; FEATURES.len()] = [const { AtomicU64::new(0) }; FEATURES.len()];
+
+/// `; by feature (MB): shadow cascades 48.0, ...`, from the last `note_frame`.
+fn features_line() -> String {
+    let parts: Vec<String> = FEATURES
+        .iter()
+        .zip(&FEATURE_BYTES)
+        .map(|(name, bytes)| format!("{name} {:.1}", bytes.load(Relaxed) as f64 / MIB))
+        .collect();
+    format!("; by feature (MB): {}", parts.join(", "))
+}
+
+/// Whether `BLOOM_MEM_STATS` is set (read once).
+pub fn enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("BLOOM_MEM_STATS").is_some())
+}
+
+/// Milliseconds since the first look, +1 (0 is "never").
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<crate::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(crate::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// When the line was last printed (`now_ms`), by either the game thread or the log's own.
+static PRINTED_AT: AtomicU64 = AtomicU64::new(0);
+/// Lines printed, and the last of them (`printed`).
+static PRINTED: AtomicU64 = AtomicU64::new(0);
+static LAST_LINE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Claims the next line when at least `gap_ms` have gone by since the last one. Only one caller
+/// wins for each line.
+fn due(gap_ms: u64) -> bool {
+    let now = now_ms();
+    let last = PRINTED_AT.load(Relaxed);
+    (last == 0 || now.saturating_sub(last) >= gap_ms)
+        && PRINTED_AT
+            .compare_exchange(last, now, Relaxed, Relaxed)
+            .is_ok()
+}
+
+/// The whole line, as printed.
+pub fn line() -> String {
+    format!(
+        "bloom mem: {}{}{}{}",
+        process_part(),
+        kinds_part(),
+        features_line(),
+        shares_line()
+    )
+}
+
+fn print() {
+    let line = line();
+    crate::ffi::log_error(&line);
+    *LAST_LINE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = line;
+    PRINTED.fetch_add(1, Relaxed);
+}
+
+/// How many `bloom mem:` lines were printed since launch, and the last one; for a test or a
+/// readout. (0, "") without `BLOOM_MEM_STATS`.
+pub fn printed() -> (u64, String) {
+    (
+        PRINTED.load(Relaxed),
+        LAST_LINE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone(),
+    )
+}
+
+/// The game thread prints at least this long after the last line.
+const FRAME_GAP_MS: u64 = 1000;
+/// The log's own thread prints only when no line came for this long: no frame ended.
+const THREAD_GAP_MS: u64 = 1500;
+
+/// `BLOOM_MEM_STATS`: at the end of each frame (engine.rs `end_frame`), on the game thread. About
+/// once a second it notes what the renderer's features hold and prints the line. Without the
+/// variable it does nothing.
+pub fn note_frame(renderer: &crate::renderer::Renderer) {
+    if !enabled() || !due(FRAME_GAP_MS) {
+        return;
+    }
+    for (at, bytes) in FEATURE_BYTES.iter().zip(renderer.gpu_bytes_by_feature()) {
+        at.store(bytes, Relaxed);
+    }
+    print();
+}
+
+/// `BLOOM_MEM_STATS`: starts the thread that prints the line while no frame ends (engine.rs, when
+/// the engine is made). Once a process; nothing without the variable, and nothing in a browser,
+/// which has no threads.
+pub fn start() {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        if !enabled() {
+            return;
+        }
+        STARTED.call_once(|| {
+            let _ = std::thread::Builder::new()
+                .name("bloom-mem-stats".into())
+                .spawn(|| loop {
+                    if due(THREAD_GAP_MS) {
+                        print();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                });
+        });
+    }
+}
+
+/// The process as the kernel counts it (Apple's systems): the footprint, to watch for growth; then
+/// where it is: graphics (the GPU's own; 0 where the GPU shares the memory), cpu (the process's
+/// anonymous memory: its heap, decoded pictures and sound, the engine's and the game's own data),
+/// compressed (anonymous memory the system compressed) and external (file pages and memory others
+/// mapped in). Elsewhere the footprint, where the platform says (`getMemoryFootprintMb`).
+#[cfg(target_vendor = "apple")]
+fn process_part() -> String {
+    #[repr(C)]
+    struct TaskVmInfo {
+        virtual_size: u64,
+        region_count: i32,
+        page_size: i32,
+        resident_size: u64,
+        resident_size_peak: u64,
+        device: u64,
+        device_peak: u64,
+        internal: u64,
+        internal_peak: u64,
+        external: u64,
+        external_peak: u64,
+        reusable: u64,
+        reusable_peak: u64,
+        purgeable_volatile_pmap: u64,
+        purgeable_volatile_resident: u64,
+        purgeable_volatile_virtual: u64,
+        compressed: u64,
+        compressed_peak: u64,
+        compressed_lifetime: u64,
+        phys_footprint: u64,
+        rest: [u64; 16],
+    }
+    extern "C" {
+        static mach_task_self_: u32;
+        // As task_info is declared in C (and in device_info.rs): flavor a natural_t, info an
+        // integer_t array.
+        fn task_info(task: u32, flavor: u32, info: *mut i32, count: *mut u32) -> i32;
+    }
+    // SAFETY: a zeroed plain-data struct, and its size in integer_t units, as task_info takes them.
+    let mut info: TaskVmInfo = unsafe { std::mem::zeroed() };
+    let mut count = (std::mem::size_of::<TaskVmInfo>() / 4) as u32;
+    // TASK_VM_INFO = 22
+    let ok = unsafe {
+        task_info(
+            mach_task_self_,
+            22,
+            &mut info as *mut TaskVmInfo as *mut i32,
+            &mut count,
+        )
+    } == 0;
+    if !ok {
+        return "footprint unknown".to_owned();
+    }
+    format!(
+        "footprint {} MB, graphics (device) {} MB, cpu {} MB, compressed {} MB, external {} MB",
+        info.phys_footprint >> 20,
+        info.device >> 20,
+        info.internal >> 20,
+        info.compressed >> 20,
+        info.external >> 20,
+    )
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn process_part() -> String {
+    let footprint = super::device_info::device_metric(4);
+    if footprint >= 0.0 {
+        format!("footprint {footprint:.0} MB")
+    } else {
+        "footprint unknown".to_owned()
+    }
 }
 
 /// What the game thread last found the memory goes to (`note_shares`), in bytes; read by the log's
@@ -96,8 +313,7 @@ pub fn note_shares(
     models: &ModelManager,
     scene: &SceneGraph,
 ) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("BLOOM_MEM_STATS").is_some()) {
+    if !enabled() {
         return;
     }
     static LAST: std::sync::Mutex<Option<crate::Instant>> = std::sync::Mutex::new(None);
@@ -138,6 +354,24 @@ fn shares_line() -> String {
         mb(STREAMED),
         mb(STREAMED_FLOOR),
     )
+}
+
+/// A texture's bytes as made: every level of every layer, in its format's blocks. (A 3D texture
+/// with levels counts each level at the full depth: the clouds' noise has one.)
+pub fn texture_bytes(texture: &crate::gpu::Texture) -> u64 {
+    let size = texture.size();
+    let format = texture.format();
+    let (block_w, block_h) = format.block_dimensions();
+    let block = format
+        .block_copy_size(None)
+        .or_else(|| format.target_pixel_byte_cost())
+        .unwrap_or(4);
+    let level = |at: u32| {
+        let (w, h) = ((size.width >> at).max(1), (size.height >> at).max(1));
+        u64::from(w.div_ceil(block_w)) * u64::from(h.div_ceil(block_h)) * u64::from(block)
+    };
+    (0..texture.mip_level_count()).map(level).sum::<u64>()
+        * u64::from(size.depth_or_array_layers.max(1))
 }
 
 /// Bytes of model and node geometry held on the CPU. A mesh that several models and nodes share counts

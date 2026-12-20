@@ -92,6 +92,20 @@ pub struct ImpulseField {
 }
 
 impl ImpulseField {
+    /// GPU bytes of the field's four textures (`BLOOM_MEM_STATS`).
+    pub(crate) fn gpu_bytes(&self) -> u64 {
+        use crate::app_services::memory_figures::texture_bytes;
+        [
+            &self.current,
+            &self.previous,
+            &self.velocity[0],
+            &self.velocity[1],
+        ]
+        .into_iter()
+        .map(texture_bytes)
+        .sum()
+    }
+
     /// The device class's field: 256 texels over 128 m, 128 on the low class.
     pub fn new(device: &gpu::Device) -> Self {
         let budget = crate::device_class::impulse_budget(crate::device_class::device_class());

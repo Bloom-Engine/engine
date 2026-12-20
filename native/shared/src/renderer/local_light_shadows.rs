@@ -792,6 +792,17 @@ pub(crate) struct LocalLightShadows {
 }
 
 impl LocalLightShadows {
+    /// GPU bytes of the cubes, their static caches and their buffers (`BLOOM_MEM_STATS`).
+    pub(crate) fn gpu_bytes(&self) -> u64 {
+        use crate::app_services::memory_figures::texture_bytes;
+        self.gpu.as_ref().map_or(0, |gpu| {
+            texture_bytes(&gpu.maps.live)
+                + texture_bytes(&gpu.maps.cache)
+                + gpu.params_buffer.size()
+                + gpu.draw_buffer.size()
+        })
+    }
+
     /// `uniform_layout` is the shadow pass's per-draw uniform layout
     /// (`ShadowMap::uniform_layout`); the depth pipelines are bound against it.
     pub(crate) fn new(device: &gpu::Device, uniform_layout: &gpu::BindGroupLayout) -> Self {

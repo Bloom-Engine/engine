@@ -567,6 +567,19 @@ pub struct DirectionalVirtualShadowMap {
 }
 
 impl DirectionalVirtualShadowMap {
+    /// GPU bytes of the physical pages, the page table and their buffers (`BLOOM_MEM_STATS`); 0
+    /// before they exist.
+    pub(crate) fn gpu_bytes(&self) -> u64 {
+        use crate::app_services::memory_figures::texture_bytes;
+        self.gpu.as_ref().map_or(0, |gpu| {
+            texture_bytes(&gpu._physical_texture)
+                + texture_bytes(&gpu.page_table_texture)
+                + gpu.render_uniform_buffer.size()
+                + gpu.sampling_params_buffer.size()
+                + gpu.receiver_demand.memory_bytes()
+        })
+    }
+
     pub fn new(device: &gpu::Device, shadow_uniform_layout: &gpu::BindGroupLayout) -> Self {
         let selection = virtual_shadow_selection();
         let requested_capacity = if selection.enabled {
