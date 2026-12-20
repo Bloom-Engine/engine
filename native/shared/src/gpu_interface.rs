@@ -417,6 +417,9 @@ mod render_pass {
     ) {
         pass.draw_indexed(indices, base, instances)
     }
+    fn draw_indirect(pass: &mut RenderPass<'_>, arguments: &Buffer, at: u64) {
+        pass.draw_indirect(arguments, at)
+    }
     fn multi_draw_indirect(pass: &mut RenderPass<'_>, arguments: &Buffer, at: u64, count: u32) {
         pass.multi_draw_indirect(arguments, at, count)
     }

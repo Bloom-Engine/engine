@@ -45,6 +45,7 @@ pub use residency::{
     VirtualGeometryResidency,
 };
 pub use shading::GpuVirtualVisibilityShading;
+pub(crate) use shading::VirtualShadingMaterials;
 pub use shadow_raster::GpuVirtualShadowRaster;
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::{

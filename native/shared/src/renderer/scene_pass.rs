@@ -401,6 +401,13 @@ impl Renderer {
             self.note_depth_prepass(scene, prepass_model_draws);
         }
         profiler.end("depth_prepass");
+        // Material buckets (no texture binding arrays): list each bucket's
+        // tiles before the main pass shades them.
+        #[cfg(feature = "models3d")]
+        if virtual_visibility_recorded {
+            virtual_visibility_recorded =
+                self.record_registered_virtual_material_buckets(encoder, profiler);
+        }
 
         // #27 qualification path. This is inert unless explicitly requested
         // with BLOOM_VISIBILITY_BUFFER and the negotiated device retained the
