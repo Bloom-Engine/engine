@@ -221,6 +221,9 @@ fn build_device_request_plans_with_override(
         gpu::Features::TIMESTAMP_QUERY,
         gpu::Features::TEXTURE_COMPRESSION_BC,
         gpu::Features::TEXTURE_COMPRESSION_ASTC,
+        // HDR texture arrays (`bloom-cook texture-array --hdr`): Apple6 and later, and Vulkan
+        // devices with the extension.
+        gpu::Features::TEXTURE_COMPRESSION_ASTC_HDR,
     ] {
         if supported.contains(optional) {
             preferred_features |= optional;

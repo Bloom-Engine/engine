@@ -199,16 +199,27 @@ function notSupported(found) {
 
 /**
  * `files` without the texture arrays this device will not read. `bloom-cook texture-array` writes
- * each array once per block family; where both are shipped, only the one the engine asks for first
- * is worth fetching (the order of `FAMILIES`, texture_arrays/compressed.rs). The other stays in the
- * manifest, so it can still be loaded.
+ * each array once per family; of those shipped, only the one the engine asks for first is worth
+ * fetching (the order of `FAMILIES`, texture_arrays/compressed.rs: the families the device samples
+ * first, RGBA16F always among them; no browser samples ASTC HDR). The others stay in the manifest,
+ * so they can still be loaded.
  */
 function wantedAssets(files, features) {
-  const bc = '.bc.ktx2', astc = '.astc.ktx2';
-  const wantsAstc = features.has('texture-compression-astc') && !features.has('texture-compression-bc');
-  const [wanted, other] = wantsAstc ? [astc, bc] : [bc, astc];
+  const families = [
+    ['.bc.ktx2', features.has('texture-compression-bc')],
+    ['.astc.ktx2', features.has('texture-compression-astc')],
+    ['.astc-hdr.ktx2', false],
+    ['.rgba16f.ktx2', true],
+  ];
+  const order = [...families.filter(([, sampled]) => sampled), ...families.filter(([, sampled]) => !sampled)]
+    .map(([suffix]) => suffix);
   const all = new Set(files);
-  return files.filter((file) => !(file.endsWith(other) && all.has(file.slice(0, -other.length) + wanted)));
+  return files.filter((file) => {
+    const suffix = order.find((s) => file.endsWith(s));
+    if (!suffix) return true;
+    const base = file.slice(0, -suffix.length);
+    return order.find((s) => all.has(base + s)) === suffix;
+  });
 }
 
 /** Fetch assets_manifest.json and warm the cache, 8 files at a time. */
