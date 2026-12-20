@@ -265,7 +265,15 @@ impl Frame {
                 &n.ax.hint,
             )
                 .hash(h);
-            (n.ax.flags, self.ax_state(i), n.actions(), self.container(i)).hash(h);
+            // The raw parent: a changed exposed container shows up as a
+            // node of its own appearing, changing or going.
+            (
+                n.ax.flags,
+                self.ax_state(i),
+                n.actions(),
+                self.nodes[n.parent].id,
+            )
+                .hash(h);
             for v in [n.value, n.min, n.max, n.step] {
                 v.to_bits().hash(h);
             }
@@ -485,7 +493,7 @@ impl AxPublisher {
             .find(|(_, u)| u.front.modal != 0)
             .map(|(h, _)| h);
         let shown = || live().filter(|(h, _)| top.is_none_or(|t| t == *h));
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = Fx::default();
         for (_, u) in shown() {
             u.front.ax_hash(&u.input.ax, &mut hasher);
         }
@@ -534,5 +542,44 @@ impl AxPublisher {
         self.last = Some(snapshot.clone());
         mailbox.publish(snapshot);
         true
+    }
+}
+
+/// Change detection for the unchanged-frame test, not a map: each step is a
+/// bijection of the state, so any one changed word changes the result.
+#[derive(Default)]
+struct Fx(u64);
+impl Fx {
+    fn add(&mut self, w: u64) {
+        self.0 = (self.0.rotate_left(5) ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+impl Hasher for Fx {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            self.add(u64::from_le_bytes(c.try_into().unwrap()));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut w = [0; 8];
+            w[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(w) ^ ((rest.len() as u64) << 56));
+        }
+    }
+    fn write_u8(&mut self, v: u8) {
+        self.add(v.into())
+    }
+    fn write_u32(&mut self, v: u32) {
+        self.add(v.into())
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.add(v)
+    }
+    fn write_usize(&mut self, v: usize) {
+        self.add(v as u64)
     }
 }
