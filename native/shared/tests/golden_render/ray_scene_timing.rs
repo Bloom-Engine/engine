@@ -10,6 +10,9 @@
 #[allow(unused_imports)]
 use super::*;
 
+#[path = "static_town_rays.rs"]
+mod static_town_rays;
+
 const GRID: u64 = 0x7A11_0001;
 
 fn cache_grid(eng: &mut EngineState) {

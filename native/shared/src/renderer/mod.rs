@@ -68,6 +68,7 @@ mod debug_view;
 pub use debug_view::{
     DebugViewMode, DEBUG_VIEW_LOCAL_SHADOWS, DEBUG_VIEW_LOCAL_SHADOW_FACES, DEBUG_VIEW_OFF,
 };
+mod accel_skip;
 mod device_class_apply;
 mod draw2d;
 mod env_prefilter;
@@ -114,6 +115,7 @@ mod platform_upscale;
 mod postfx_chain;
 mod pt_dyn_pool;
 mod pt_dyn_still;
+pub use accel_skip::RaySceneBuilds;
 pub use pt_dyn_still::{take_skins_cut, take_skins_kept, RAY_PROXY_MATERIAL};
 mod ray_scene_budget;
 mod ray_scene_switch;
@@ -1249,6 +1251,10 @@ pub struct Renderer {
     /// Counts dynamic-skin frames; staggers the periodic full rebuilds of
     /// refitted dynamic BLASes.
     pt_dyn_blas_frame: u32,
+    /// What the last ray scene build was made from (`accel_skip.rs`); None: build next frame.
+    accel_skip_key: Option<accel_skip::Key>,
+    accel_skip_on: bool,
+    accel_builds: accel_skip::RaySceneBuilds,
     /// Opt-in: skinned meshes' megabuffer windows kept across frames (`pt_dyn_pool.rs`).
     pt_dyn_pool: pt_dyn_pool::PtDynPool,
     /// Writes posed world-space vertices before dynamic BLAS builds.
@@ -8235,6 +8241,9 @@ impl Renderer {
             pt_dyn_windows: Vec::new(),
             pt_dyn_blas: Vec::new(),
             pt_dyn_blas_frame: 0,
+            accel_skip_key: None,
+            accel_skip_on: true,
+            accel_builds: Default::default(),
             pt_dyn_pool: Default::default(),
             pt_skin_pipeline: None,
             pt_skin_layout: None,
@@ -10078,7 +10087,12 @@ impl Renderer {
         let version_changed = scene.tlas_version != self.tlas_built_version;
         // PT-6 — dynamic skinned instances re-pose every frame, so any
         // frame that drew one rebuilds regardless of scene versioning.
-        let has_dyn = !self.pt_dynamic_draws.is_empty();
+        // (and the frame after the last one drew: its instances leave the TLAS)
+        let has_dyn = !self.pt_dynamic_draws.is_empty()
+            || self
+                .accel_skip_key
+                .as_ref()
+                .is_some_and(|key| !key.dynamic.is_empty());
         if !pending_blas && !version_changed && !has_dyn {
             return;
         }
@@ -10258,6 +10272,7 @@ impl Renderer {
                 update_mode: gpu::AccelerationStructureUpdateMode::Build,
             }));
             self.tlas_created_cap = cap;
+            self.accel_skip_key = None; // a new TLAS: nothing built in it yet
             self.probe_trace_hw_bg_cache = [None, None];
             // V14 — same reason as the resize path above.
             self.wsrc_bake_hw_bg_cache = None;
@@ -10424,12 +10439,39 @@ impl Renderer {
             }
         }
 
-        let tlas_ref = self.tlas.as_ref().unwrap();
-        encoder.build_acceleration_structures_timed(
-            build_entries,
-            tlas_ref,
-            profiler.and_then(|p| p.compute_pass_timestamp_writes("accel_rebuild")),
-        );
+        // Nothing to build or refit and the TLAS made from the same as last time: the build would
+        // give the scene that is there (accel_skip.rs).
+        let key = accel_skip::Key {
+            tlas_version: scene.tlas_version,
+            nodes: node_count,
+            masks: transparent_transport_enabled,
+            dynamic: (0..dyn_count)
+                .map(|i| {
+                    let id = pt_dynamic_skin::dyn_blas_id(
+                        &self.pt_dyn_windows,
+                        &self.pt_dyn_pool,
+                        &self.pt_dyn_blas,
+                        i,
+                    );
+                    (id, self.pt_dyn_still.transform(i))
+                })
+                .collect(),
+        };
+        let nothing_to_build = build_entries.is_empty() && !pending;
+        if self.accel_skip_on
+            && accel_skip::skip(self.accel_skip_key.as_ref(), &key, nothing_to_build)
+        {
+            self.accel_builds.skipped += 1;
+        } else {
+            let tlas_ref = self.tlas.as_ref().unwrap();
+            encoder.build_acceleration_structures_timed(
+                build_entries,
+                tlas_ref,
+                profiler.and_then(|p| p.compute_pass_timestamp_writes("accel_rebuild")),
+            );
+            self.accel_builds.built += 1;
+        }
+        self.accel_skip_key = Some(key);
 
         if !batch_keys.is_empty() {
             scene.mark_blas_ready(&batch_keys);

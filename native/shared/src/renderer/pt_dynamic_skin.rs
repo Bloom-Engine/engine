@@ -19,6 +19,8 @@ pub(super) struct PtSkinBindGroup {
 /// was sized (and, with refit, first built) for.
 pub(super) struct PtDynBlas {
     pub(super) blas: gpu::Blas,
+    /// Unique to this BLAS (`next_dyn_blas_id`): the ray scene's skip key tells BLASes apart by it.
+    pub(super) id: u64,
     v_count: u32,
     i_count: u32,
     cache_handle: u64,
@@ -34,6 +36,27 @@ const DYN_BLAS_REFIT: bool = cfg!(target_vendor = "apple");
 
 /// Frames between full rebuilds of a refitted dynamic BLAS.
 const DYN_BLAS_REBUILD_INTERVAL: u32 = 240;
+
+/// A new dynamic BLAS's id: never given twice in a process.
+fn next_dyn_blas_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Slot `i`'s BLAS id (`PtDynBlas::id`): its pool window's or the slot's own.
+pub(super) fn dyn_blas_id(
+    windows: &[super::PtDynWindow],
+    pool: &super::pt_dyn_pool::PtDynPool,
+    slots: &[PtDynBlas],
+    i: usize,
+) -> u64 {
+    let p = windows[i].pool;
+    if p != super::pt_dyn_pool::NO_POOL {
+        pool.wins[p].blas.as_ref().map_or(0, |b| b.id)
+    } else {
+        slots.get(i).map_or(0, |b| b.id)
+    }
+}
 
 /// Slot `i`'s BLAS: its pool window's (`pt_dyn_pool.rs`) or the slot's own.
 pub(super) fn dyn_blas<'a>(
@@ -311,6 +334,7 @@ impl Renderer {
                 );
                 let slot = PtDynBlas {
                     blas,
+                    id: next_dyn_blas_id(),
                     v_count: w.v_count,
                     i_count: w.i_count,
                     cache_handle: w.cache_handle,
@@ -413,6 +437,9 @@ impl Renderer {
             dispatches.push((i, w.v_count));
         }
 
+        if dispatches.is_empty() {
+            return; // every window kept as it was: nothing to skin
+        }
         let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("pt_skin"),
             timestamp_writes: profiler
