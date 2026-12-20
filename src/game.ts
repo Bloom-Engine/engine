@@ -59,6 +59,10 @@ export {
 } from './models/index';
 
 export { setTextureArrayDetail } from './models/texture_array_detail';
+export {
+  setMaterialReactive, setMaterialReactiveProfile,
+  MATERIAL_REACTIVE_OFF, MATERIAL_REACTIVE_DEFAULT,
+} from './models/material_reactive';
 export type { DrawCubeOpts, ProceduralSkyOptions } from './models/index';
 export type { LineBreak } from './text/index';
 

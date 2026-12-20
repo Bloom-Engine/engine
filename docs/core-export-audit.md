@@ -82,6 +82,7 @@ stay root-only. No working root export was removed.
 | `compileMaterialInstanced`, `createInstanceBuffer`, `createInstanceBufferLod`, `drawMeshWithMaterialInstanced`, `destroyInstanceBuffer` | Batch repeated objects and manage instance data. |
 | `createPlanarReflection`, `setMaterialReflectionProbe`, `setMaterialProbeVisible` | Configure reflected surfaces and probe visibility. |
 | `setMaterialCastsShadow` | Choose shadow casting per material. |
+| `setMaterialReactive`, `setMaterialReactiveProfile`, `MATERIAL_REACTIVE_OFF`, `MATERIAL_REACTIVE_DEFAULT` | Keep TAA history under thin overlays that move with the surface below. |
 | `loadModelAnimation`, `instantiateAnimation`, `updateModelAnimation` | Load clips and animate individual characters. |
 | `setAmbientLight`, `setDirectionalLight`, `setProceduralSky`, `setSunDirection` | Light a level and update daylight. |
 | `loadModelAsync`, `isModelReady`, `modelLoadProgress`, `setModelUploadBudget` | Stream models, display progress and limit work per frame. |

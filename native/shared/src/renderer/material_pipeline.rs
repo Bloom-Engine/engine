@@ -484,7 +484,6 @@ struct TranslucentReactiveRecipe {
     depth_format: gpu::TextureFormat,
     bucket: Bucket,
     label: String,
-    writes_reactive: bool,
 }
 
 enum TranslucentReactiveSource {
@@ -521,6 +520,10 @@ pub struct MaterialPipeline {
     /// The authored source exposes `fs_reactive`, so submitted translucent
     /// draws can activate and write the lazy temporal-reactive attachment.
     pub(crate) writes_reactive: bool,
+    /// The game turned the authored coverage off (`set_material_reactive`):
+    /// the sibling draws `fs_main` with an empty mask write, as for a shader
+    /// without `fs_reactive`.
+    pub(crate) reactive_muted: bool,
     /// Label carried through for debug output.
     pub label: String,
     /// EN-011 V2 — sibling pipeline with front-face culling for use in
@@ -554,11 +557,12 @@ impl MaterialPipeline {
         let Some(recipe) = self.reactive_recipe.take() else {
             return false;
         };
-        let source = match recipe.source {
-            TranslucentReactiveSource::Expanded(source) => source,
+        let writes_reactive = self.writes_coverage();
+        let source = match &recipe.source {
+            TranslucentReactiveSource::Expanded(source) => source.clone(),
             TranslucentReactiveSource::User(source) => expand_material_source(
                 "__user_material.wgsl",
-                &[("__user_material.wgsl", &source)],
+                &[("__user_material.wgsl", source)],
                 false,
                 self.reads_scene,
             )
@@ -596,7 +600,7 @@ impl MaterialPipeline {
         } else {
             gpu::BlendState::ALPHA_BLENDING
         };
-        let reactive_target = if recipe.writes_reactive {
+        let reactive_target = if writes_reactive {
             gpu::ColorTargetState {
                 format: gpu::TextureFormat::R8Unorm,
                 blend: Some(super::temporal_reactive::reactive_union_blend()),
@@ -632,7 +636,7 @@ impl MaterialPipeline {
                 },
                 fragment: Some(gpu::FragmentState {
                     module: &shader,
-                    entry_point: Some(if recipe.writes_reactive {
+                    entry_point: Some(if writes_reactive {
                         "fs_reactive"
                     } else {
                         "fs_main"
@@ -658,7 +662,31 @@ impl MaterialPipeline {
                 cache: None,
             },
         ));
+        // A shader with its own coverage keeps the recipe: the game may turn the
+        // coverage off or on again, and the sibling is then made once more.
+        if self.writes_reactive {
+            self.reactive_recipe = Some(recipe);
+        }
         true
+    }
+
+    /// The draws write the authored `fs_reactive` coverage: declared by the
+    /// shader and not turned off by the game.
+    pub(crate) fn writes_coverage(&self) -> bool {
+        self.writes_reactive && !self.reactive_muted
+    }
+
+    /// Turn the authored coverage off or back on (`Renderer::set_material_reactive`).
+    /// A sibling already made for the other setting is dropped and made again on
+    /// the next reactive frame.
+    pub(crate) fn set_reactive_muted(&mut self, muted: bool) {
+        if self.reactive_muted == muted {
+            return;
+        }
+        self.reactive_muted = muted;
+        if self.writes_reactive {
+            self.reactive_pipeline = None;
+        }
     }
 }
 
@@ -1255,7 +1283,6 @@ fn compile_with_limits(
                 depth_format: desc.depth_format,
                 bucket: desc.bucket,
                 label: desc.label.to_string(),
-                writes_reactive,
             };
             (Some(recipe), None)
         }
@@ -1285,6 +1312,7 @@ fn compile_with_limits(
         reads_impulse: desc.reads_impulse,
         wants_instancing: desc.wants_instancing,
         writes_reactive,
+        reactive_muted: false,
         label: desc.label.to_string(),
         reflection_pipeline,
         shadow_recipe,

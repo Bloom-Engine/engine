@@ -348,6 +348,23 @@ pub fn bloom_set_eye_material_profile(name: String, value: f64) -> f64 {
         .renderer
         .set_eye_material_profile(&name, value as f32) as u8 as f64
 }
+/// Temporal-reactive coverage of a custom material: 0 off, 1 the default.
+#[wasm_bindgen]
+pub fn bloom_set_material_reactive(material: f64, mode: f64) -> f64 {
+    let applied = mode >= 0.0
+        && mode.fract() == 0.0
+        && engine()
+            .renderer
+            .set_material_reactive(material as u32, mode as u32);
+    f64::from(u8::from(applied))
+}
+/// Temporal-reactive coverage scale of imported materials by name suffix.
+#[wasm_bindgen]
+pub fn bloom_set_material_reactive_profile(name: String, scale: f64) -> f64 {
+    engine()
+        .renderer
+        .set_material_reactive_profile(&name, scale as f32) as u8 as f64
+}
 #[wasm_bindgen]
 pub fn bloom_set_portrait_shadow_range(value: f64) -> f64 {
     engine().renderer.set_portrait_shadow_range(value as f32);

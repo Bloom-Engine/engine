@@ -569,6 +569,8 @@
 #[no_mangle] pub extern "C" fn bloom_set_model_leaf_transmission(_handle: f64, _r: f64, _g: f64, _b: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_cutout_reconstruction(_value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_eye_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_material_reactive(_p0: f64, _p1: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_material_reactive_profile(_name: *const u8, _scale: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_portrait_shadow_range(_value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_character_shadow_capacity(_tiles: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_character_shadows(_count: f64, _range: f64) -> f64 { 0.0 }

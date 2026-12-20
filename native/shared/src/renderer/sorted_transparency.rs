@@ -63,7 +63,7 @@ impl material_system::MaterialSystem {
                 .checked_sub(1)
                 .and_then(|index| self.pipelines.get(index as usize))
                 .and_then(|pipeline| pipeline.as_ref())
-                .is_some_and(|pipeline| pipeline.writes_reactive)
+                .is_some_and(|pipeline| pipeline.writes_coverage())
         })
     }
 

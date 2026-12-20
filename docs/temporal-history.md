@@ -314,6 +314,9 @@ can additionally author `fs_reactive -> ReactiveTranslucentOut`. That entry
 must return the same HDR value plus explicit 0..1 coverage; the engine unions
 the coverage into TAA's R8 reactive target. Coverage should follow the
 effect's visible contribution, normally its final opacity.
+A game can turn the authored coverage off and on per material with
+`setMaterialReactive`, and scale imported glTF coverage by material name with
+`setMaterialReactiveProfile` ([per-material opt-out](temporal-reactive-coverage.md#per-material-opt-out)).
 
 The engine detects the named fragment entry after include expansion. A
 submitted opt-in draw activates the reactive frame topology and lazily creates
