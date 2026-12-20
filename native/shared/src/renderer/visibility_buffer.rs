@@ -121,6 +121,17 @@ fn shading_storage_supported(device: &gpu::Device) -> bool {
     device.limits().max_storage_buffers_per_shader_stage >= SHADE_FRAGMENT_STORAGE_BUFFERS
 }
 
+/// Says why the shading (and with it virtual geometry) stays off on this device.
+#[cold]
+#[inline(never)]
+fn log_storage_buffer_limit(device: &gpu::Device) {
+    log::info!(
+        "bloom: visibility-buffer shading off: the device has {} storage buffers per shader stage, the shading needs {}",
+        device.limits().max_storage_buffers_per_shader_stage,
+        SHADE_FRAGMENT_STORAGE_BUFFERS,
+    );
+}
+
 pub(crate) const RECONSTRUCTION_WGSL: &str =
     include_str!("../../shaders/visibility_buffer/reconstruct.wgsl");
 pub(crate) const GEOMETRY_WGSL: &str =
@@ -380,11 +391,7 @@ impl VisibilityBufferRuntime {
                 // The device has fewer storage buffers per stage than the shading binds
                 // (WebGPU's default is 8): virtual geometry stays off, and the forward path
                 // draws everything as before.
-                log::info!(
-                    "bloom: visibility-buffer shading off: the device has {} storage buffers per shader stage, the shading needs {}",
-                    device.limits().max_storage_buffers_per_shader_stage,
-                    SHADE_FRAGMENT_STORAGE_BUFFERS,
-                );
+                log_storage_buffer_limit(device);
                 runtime.disabled_reason = "storage-buffer-limit";
                 return runtime;
             }
@@ -412,11 +419,7 @@ impl VisibilityBufferRuntime {
         // Adapters with WebGPU's default of 8 per stage (paravirtual and
         // simulator GPUs among them) stay on the forward path.
         if mode.shades() && !shading_storage_supported(device) {
-            log::info!(
-                "bloom: visibility-buffer shading off: the device has {} storage buffers per shader stage, the shading needs {}",
-                device.limits().max_storage_buffers_per_shader_stage,
-                SHADE_FRAGMENT_STORAGE_BUFFERS,
-            );
+            log_storage_buffer_limit(device);
             runtime.disabled_reason = "storage-buffer-limit";
             return runtime;
         }
