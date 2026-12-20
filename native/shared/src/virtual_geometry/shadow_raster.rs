@@ -251,9 +251,9 @@ impl GpuVirtualShadowRaster {
         filter: VirtualShadowRasterFilter,
     ) -> Result<(), VirtualGeometryVisibilityError> {
         if filter.face.is_some_and(|face| face >= 6)
-            || filter.page.is_some_and(|page| {
-                page.iter().any(|&p| p >= super::VIRTUAL_PAGE_GRID_MAX)
-            })
+            || filter
+                .page
+                .is_some_and(|page| page.iter().any(|&p| p >= super::VIRTUAL_PAGE_GRID_MAX))
             || (filter.face.is_some() && filter.page.is_some())
         {
             return Err(VirtualGeometryVisibilityError::InvalidFrame);

@@ -367,6 +367,32 @@ pub(crate) fn record_page_group(
     false
 }
 
+/// How the virtual shadow pages select their clusters this frame.
+#[cfg(feature = "models3d")]
+pub(crate) fn page_selection(casters: &VirtualCasters<'_>) -> PageSelection {
+    casters
+        .as_deref()
+        .map_or(PageSelection::Shared, |state| state.page_selection())
+}
+
+#[cfg(not(feature = "models3d"))]
+pub(crate) fn page_selection(_: &VirtualCasters<'_>) -> PageSelection {
+    PageSelection::Shared
+}
+
+#[cfg(feature = "models3d")]
+pub(crate) use crate::renderer::virtual_geometry_integration::PageSelection;
+
+/// How the virtual shadow pages select their clusters.
+#[cfg(not(feature = "models3d"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PageSelection {
+    #[default]
+    Shared,
+    PerPage,
+    Off,
+}
+
 /// Which part of its group's selection a page draws: a face of the cube,
 /// or a page (column, row) of the grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

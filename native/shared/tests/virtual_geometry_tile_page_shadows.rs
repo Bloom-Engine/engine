@@ -476,7 +476,7 @@ mod pages {
         Lamp,
     }
 
-    pub fn ground(engine: &mut EngineState) {
+    pub fn ground(engine: &mut EngineState) -> f64 {
         let ground = engine.scene.create_node();
         engine.scene.update_geometry(
             ground,
@@ -487,6 +487,17 @@ mod pages {
             vec![0, 2, 1, 0, 3, 2],
         );
         engine.scene.set_material_color(ground, 0.8, 0.8, 0.8, 1.0);
+        ground
+    }
+
+    /// The square made the ground: 12 m a side, centred under the camera.
+    pub fn floor() -> [[f32; 4]; 4] {
+        [
+            [12.0 / SIDE, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 12.0 / SIDE, 0.0],
+            [-6.0, 0.0, -6.0, 1.0],
+        ]
     }
 
     /// The ground where the shadow falls, from straight above; the last of
@@ -558,7 +569,7 @@ fn pages_child() {
             .get("virtual_shadows")
             .map_or("?".into(), |v| v.to_string())
     );
-    ground(&mut engine);
+    let ground_node = ground(&mut engine);
     let (virtual_mesh, vertices) = square::register(&mut engine.renderer);
     let ordinary = ordinary_node(&mut engine, vertices, caster(0.0));
     let still = [instance(virtual_mesh, caster(0.0), caster(0.0))];
@@ -653,6 +664,57 @@ fn pages_child() {
         "pages: the moving square against the square standing there",
         moving_parity,
     );
+
+    // Virtual instances are receivers: with the ordinary ground hidden, the
+    // pages follow the camera's centre (no receiver); with a virtual ground
+    // in its place, they are marked from its bounds, as from the ordinary
+    // ground's.
+    engine.scene.set_visible(ground_node, false);
+    engine.scene.set_visible(ordinary, false);
+    let marking = |engine: &EngineState| {
+        let report: serde_json::Value =
+            serde_json::from_str(&engine.renderer.renderer_capability_report_json())
+                .expect("capability report");
+        let pages = &report["runtime_support"]["virtual_shadows"];
+        let backend = find(pages, "receiver_marking_backend")
+            .and_then(|v| v.as_str())
+            .unwrap_or("?")
+            .to_string();
+        let receivers = find(pages, "receiver_bounds_count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        (backend, receivers)
+    };
+    render(&mut engine, Light::Sun, 4, None, &none);
+    let (backend_none, receivers_none) = marking(&engine);
+    let floor = [instance(virtual_mesh, floor(), floor())];
+    let floor_picture = render(&mut engine, Light::Sun, 4, None, &|_| floor.to_vec());
+    keep("pages-virtual-ground", SIZE, SIZE, &floor_picture);
+    let (backend_floor, receivers_floor) = marking(&engine);
+    eprintln!(
+        "pages, receivers: none {backend_none} ({receivers_none}); virtual ground \
+         {backend_floor} ({receivers_floor})"
+    );
+    assert_eq!(
+        (backend_none.as_str(), receivers_none),
+        ("center-fallback", 0),
+        "with no receiver the pages follow the camera"
+    );
+    assert!(
+        receivers_floor >= 1 && backend_floor != "center-fallback",
+        "the virtual ground marks no page: {backend_floor} ({receivers_floor} receivers)"
+    );
+}
+
+/// The first value named `key` anywhere in `value`.
+fn find<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    match value {
+        serde_json::Value::Object(map) => map
+            .get(key)
+            .or_else(|| map.values().find_map(|v| find(v, key))),
+        serde_json::Value::Array(items) => items.iter().find_map(|v| find(v, key)),
+        _ => None,
+    }
 }
 
 /// In a child process: the path named by `BLOOM_VG_TILE_PAGE_CHILD`.

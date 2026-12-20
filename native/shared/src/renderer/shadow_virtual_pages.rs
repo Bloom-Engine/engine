@@ -35,6 +35,10 @@ enum PageShare {
     Alone,
 }
 
+/// The most pages the rectangle round a level's pages that share a selection
+/// may span: a quarter of a 2048-texel cascade's texels.
+const MAX_SHARED_AREA: u32 = 64;
+
 /// The page grid of a clipmap level: x and y in pages (page `(i, j)` spans
 /// `i..i + 1` and `j..j + 1`) from the level's projection.
 fn grid_from_world(level_vp: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
@@ -56,6 +60,7 @@ fn page_reach() -> f32 {
     (physical / interior - 1.0) * 0.5
 }
 
+#[cfg(feature = "models3d")]
 const _: () = assert!(
     crate::virtual_shadows::VSM_VIRTUAL_PAGES_PER_AXIS as u32
         <= crate::virtual_geometry::VIRTUAL_PAGE_GRID_MAX
@@ -146,7 +151,10 @@ pub(super) fn record(
             dynamic_overlay: bool,
             signature: u64,
             virtual_view: Option<PageVirtualView>,
-            /// Pages with the same key share a selection (see `PageShare`).
+            /// The level, or the local light after the levels: pages of one
+            /// can share a selection (see `PageShare`)...
+            share_base: u32,
+            /// ...and those with the same key do.
             share_key: u32,
             share: PageShare,
         }
@@ -155,6 +163,15 @@ pub(super) fn record(
         let mut gpu_casters = Vec::new();
         let mut max_gpu_page_candidates = 0usize;
         let mut page_work = Vec::with_capacity(pending_vsm_pages.len());
+        let page_selection = virtual_casters::page_selection(&virtual_geometry);
+        // (measurement switches: a selection a page, or no clusters at all)
+        let shares = |share: PageShare| match page_selection {
+            virtual_casters::PageSelection::Shared => share,
+            _ => PageShare::Alone,
+        };
+        let page_view = |view: Option<PageVirtualView>| {
+            view.filter(|_| page_selection != virtual_casters::PageSelection::Off)
+        };
 
         for request in pending_vsm_pages.iter() {
             if let Some(local_light_index) = request.page.local_light_index() {
@@ -198,16 +215,17 @@ pub(super) fn record(
                     signature: local.face_signatures[face],
                     // (a face a mover reaches is redrawn every frame: its
                     // signature carries the frame)
-                    virtual_view: virtual_view_of(
+                    virtual_view: page_view(virtual_view_of(
                         &virtual_geometry,
                         page_planes,
                         local.request.position,
                         virtual_casters::ViewKind::Local,
                         true,
-                    ),
-                    share_key: u32::from(crate::virtual_shadows::VSM_CLIP_LEVELS)
+                    )),
+                    share_base: u32::from(crate::virtual_shadows::VSM_CLIP_LEVELS)
                         + u32::from(local_light_index),
-                    share: match local.request.projection {
+                    share_key: 0,
+                    share: shares(match local.request.projection {
                         crate::virtual_shadows::LocalShadowProjection::PointCube => {
                             PageShare::Cube(virtual_casters::CubeView {
                                 position: local.request.position,
@@ -222,7 +240,7 @@ pub(super) fn record(
                         crate::virtual_shadows::LocalShadowProjection::Spot { .. } => {
                             PageShare::Alone
                         }
-                    },
+                    }),
                 });
                 continue;
             }
@@ -346,20 +364,47 @@ pub(super) fn record(
                 gpu_range,
                 dynamic_overlay,
                 signature: plan.cascade_sigs[level],
-                virtual_view: virtual_view_of(
+                virtual_view: page_view(virtual_view_of(
                     &virtual_geometry,
                     page_planes,
                     [0.0; 3],
                     virtual_casters::ViewKind::Sun,
                     dynamic_overlay,
-                ),
-                share_key: level as u32,
-                share: PageShare::Grid(plan.vsm_level_vps[level]),
+                )),
+                share_base: level as u32,
+                share_key: 0,
+                share: shares(PageShare::Grid(plan.vsm_level_vps[level])),
             });
         }
         // The pages that share a selection are drawn one after another, with
-        // no other selection between them.
-        page_work.sort_by_key(|work| work.share_key);
+        // no other selection between them. A level's pages share in runs, by
+        // row then column, while the rectangle round a run's pages (which its
+        // selection covers) stays within `MAX_SHARED_AREA` pages: scattered
+        // pages do not select the whole level between them.
+        page_work.sort_by_key(|work| (work.share_base, work.request.page.y, work.request.page.x));
+        let mut run: Option<(u32, [u16; 2], [u16; 2])> = None;
+        let mut key = 0;
+        for work in &mut page_work {
+            let page = [work.request.page.x, work.request.page.y];
+            let joined = match run {
+                Some((base, lo, hi)) if base == work.share_base => {
+                    if work.virtual_view.is_none() || !matches!(work.share, PageShare::Grid(_)) {
+                        Some((base, lo, hi))
+                    } else {
+                        let lo = [lo[0].min(page[0]), lo[1].min(page[1])];
+                        let hi = [hi[0].max(page[0]), hi[1].max(page[1])];
+                        let area = u32::from(hi[0] - lo[0] + 1) * u32::from(hi[1] - lo[1] + 1);
+                        (area <= MAX_SHARED_AREA).then_some((base, lo, hi))
+                    }
+                }
+                _ => None,
+            };
+            run = Some(joined.unwrap_or_else(|| {
+                key += 1;
+                (work.share_base, page, page)
+            }));
+            work.share_key = key;
+        }
         // The selection last made, for the pages of this key; `None` when it
         // could not be made (its pages are not drawn this frame).
         let mut shared: Option<(u32, Option<Which>)> = None;
@@ -478,10 +523,7 @@ pub(super) fn record(
                     };
                     let part = match share {
                         PageShare::Cube(_) => PagePart::Face(u32::from(request.page.level)),
-                        _ => PagePart::Grid([
-                            u32::from(request.page.x),
-                            u32::from(request.page.y),
-                        ]),
+                        _ => PagePart::Grid([u32::from(request.page.x), u32::from(request.page.y)]),
                     };
                     if !virtual_casters::prepare_page(
                         &mut virtual_geometry,

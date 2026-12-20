@@ -239,11 +239,29 @@ cascades' page requests:
   after the still ones (the shared selection holds one view at a time).
 
 **Virtual shadow pages** (`BLOOM_VSM=1`, `renderer/shadow_virtual_pages.rs`).
-Each page a frame renders selects its own clusters: from the page's
-projection, error in the page's 132 texels (the sun's threshold for
-directional pages, the cubes' for a local light's faces), culled against the
-page. The cache rules are the pages' own, with virtual instances in them as
-in the cascades: instances holding still are static content of a page (the
+A page's clusters have error in the page's texels (the sun's threshold for
+directional pages, the cubes' for a local light's faces). The pages a frame
+renders share selections, as a cube's faces do:
+
+- **Directional pages** of one clipmap level share one selection
+  (`VirtualGeometryView::for_shadow_pages`). It is culled to the union of
+  those pages (each with its border), and measures error as each page does
+  (the pages of a level have the same texels per metre). Every selected
+  cluster carries the range of the level's pages its bounds reach (the first
+  and last column and row, 5 bits each, in flag bits 4-23). Each page then
+  draws the shared emission through its own projection, and its raster drops
+  the clusters whose range misses it before any vertex is decoded
+  (`VirtualShadowRasterFilter`). A frame renders up to three such
+  selections, one a level, however many pages it renders.
+- **A point light's faces** share the light's cube selection
+  (`for_shadow_cube`, the faces tagged as for the cubes). A spot light's
+  single face has its own selection.
+- **Still and moving.** A group's selection takes the instances any of its
+  pages draws. A page that draws only the instances holding still (or only
+  the movers) drops the others in its raster.
+
+The cache rules are the pages' own, with virtual instances in them as in the
+cascades: instances holding still are static content of a page (the
 directional pages' content signature is the cascade's, which folds them in;
 a local face's signature folds them in too). Movers add their bounds to the
 pages' dynamic bounds, so the pages they touch are redrawn every frame (the
@@ -252,6 +270,14 @@ frame in its signature and is redrawn every frame. A page that cannot have
 its clusters this frame (no slot, a selection refused) is not drawn: it stays
 dirty and its receivers keep the cascades, as the pages already do with any
 caster set that does not fit.
+
+**Virtual instances are receivers.** The pages a frame wants come from the
+bounds of the receivers the camera sees. Every virtual instance of the frame
+is one, by its world bounds, as an ordinary node is (a virtual model's
+stand-in node is not; its instance is, and a casting instance that moves is
+left out, as a moving ordinary caster is). Before, a field of virtual
+geometry with no ordinary receiver under it marked no page, and the pages
+fell back to following the camera's centre.
 
 The stand-in meshes cast nothing into the tiles or the pages while virtual
 shadows are on (as in the cascades and cubes): a stand-in is in no tile's
@@ -265,15 +291,28 @@ moving, so the cascades are redrawn every frame; GPU frame mean):
 | Case | virtual | empty | Cost |
 |---|---|---|---|
 | Cascades only | 5.51, 5.45 ms | 4.18, 4.18 ms | about 1.3 ms |
-| With the shadow pages (`BLOOM_VSM=1`, `..._GROUND=1`), 4 page views a frame | 7.84, 7.98 (and 8.32, 7.60, 8.09, 8.12) ms | 4.53, 4.33 (and 4.89, 4.86, 4.44, 4.57) ms | about 3.5 ms, 2.2 over the cascades |
+| With the shadow pages (`BLOOM_VSM=1`, `..._GROUND=1`), 4 page views a frame, a selection a page (as first measured) | 7.84, 7.98 (and 8.32, 7.60, 8.09, 8.12) ms | 4.53, 4.33 (and 4.89, 4.86, 4.44, 4.57) ms | about 3.5 ms, 2.2 over the cascades |
 | With a character tile (`..._CHARACTER=1`), 1 tile view a frame | 5.88, 5.84, 5.92, 6.18 ms | 4.83, 4.85, 4.80, 4.87 ms | about 1.1 ms: the cascades' share; the tile's own not measurable |
 
 The tile's pass goes from 0.05 to 0.14 ms with its clusters drawn (a tile of
-the size the figure has on screen, 30 m away); the pages' pass from 0.03 to
-0.4 ms, and their four selections add about 0.3 ms to the shadow views'
-selection. The pages are the larger cost: a selection per page is what a
-shared selection for the pages of a level rendered in the same frame would
-save, and is the next thing to look at.
+the size the figure has on screen, 30 m away). The pages had a selection
+each then (about 0.5 ms a page view); they now share them (above).
+
+The pages' share is measured within one run, as the machine is too busy for
+frame totals of separate runs to compare: the frames take turns between no
+clusters in the pages, the shared selections and a selection a page
+(`Renderer::set_virtual_shadow_page_selection`, a measurement switch;
+`BLOOM_VIRTUAL_STRESS_PAGE_MODES=2,0,1`, 600 frames, 200 each; GPU busy time
+a frame; `..._LOW=1`, sun only):
+
+| Case | no clusters | shared | a selection a page | Pages' cost, shared | Pages' cost, a page each |
+|---|---|---|---|---|---|
+| With `..._GROUND=1`, 4 page views a frame (two runs) | 5.65, 5.77 ms | 6.38, 6.18 ms | 8.17, 7.85 ms | 0.73, 0.41 ms | 2.51, 2.08 ms |
+| Without the ground: the field's instances are the receivers, 8 page views a frame | 5.02 ms | 7.02 ms | 8.90 ms | 2.0 ms | 3.9 ms |
+
+Without the ground, before the instances were receivers, the pages followed
+the camera's centre (`bounded-center-fallback`, 8 page views a frame); now
+they are marked from the 58 instances the camera sees (`receiver-bounds`).
 
 ### Backends
 

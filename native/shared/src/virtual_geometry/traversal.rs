@@ -906,7 +906,7 @@ impl GpuVirtualHierarchySelector {
             });
         }
         let timestamp_writes = profiler.and_then(|profiler| {
-            profiler.compute_pass_timestamp_writes("virtual_geometry_shadow_selection")
+            profiler.compute_pass_timestamp_writes("virtual_geometry_shadow_page_selection")
         });
         self.record_view(
             queue,

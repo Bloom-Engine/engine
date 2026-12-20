@@ -366,7 +366,10 @@ fn pages_selected_together_each_draw_only_the_clusters_that_reach_them() {
         eprintln!("page {page:?} {casters:?}: {texels} texels");
         if expect_drawn {
             // The triangle, an eighth of the page, at its depth.
-            assert!((400..=620).contains(&texels), "page {page:?} {casters:?}: {texels}");
+            assert!(
+                (400..=620).contains(&texels),
+                "page {page:?} {casters:?}: {texels}"
+            );
             assert!(low > 0.49 && high < 0.52, "depth {low}..{high}");
         } else {
             assert_eq!(texels, 0, "page {page:?} {casters:?}");
