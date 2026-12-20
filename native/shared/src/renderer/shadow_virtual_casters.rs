@@ -129,7 +129,7 @@ pub(crate) fn record_cube(
     moving: bool,
 ) -> bool {
     casters.as_deref_mut().is_some_and(|state| {
-        let error = state.shadow_error_texels();
+        let error = state.cube_shadow_error_texels();
         state.record_shadow_cube(
             queue,
             encoder,

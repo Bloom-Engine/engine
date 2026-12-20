@@ -87,6 +87,14 @@ Why these values:
   desktop's cluster records and a quarter of its selection.
 - **High and desktop: unchanged.** 8 GB and larger phones carry the desktop
   budget at the desktop's 1 px.
+- **Shadows.** The sun's cascades request the pages they want (refining
+  past the camera's residency) on desktop and high only: on mid and low the
+  pool is smaller and the frame tighter, and the cascades use what the camera
+  loaded. A local light's cube takes coarser clusters on every class, at 2
+  texels (the cascades stay at 1): a lamp redrawing its whole cube every
+  frame costs about 2.5 ms on the desktop stress scene at 2 texels, 4.4 at 1.
+  A game's own `set_virtual_geometry_shadow_requests` or shadow-error call
+  wins over the class (pinned, like the other knobs).
 - **Selection, instances, uploads, page reads.** The stress gate selected
   10,220 clusters in its last frame; the low class's 131,072 leave more than
   ten times that. Uploads of 4 MiB (64 pages) a frame and 8 MiB of page reads
@@ -146,8 +154,11 @@ cube (0.7 ms selection, 0.06 ms emission, 0.9 ms for the six face passes).
   texels of its map (`VirtualGeometryView::for_shadow_map`): a cascade that
   spreads 2048 texels over 100 m takes far coarser clusters than the camera
   does close up, and a smaller map coarser still.
-  `Renderer::set_virtual_geometry_shadow_error(texels)` sets the threshold
-  (default 1; Rust only for now).
+  The thresholds are 1 texel for the sun's cascades and 2 for the local
+  lights' cubes on every device class;
+  `Renderer::set_virtual_geometry_shadow_errors(cascades, cubes)` (or
+  `set_virtual_geometry_shadow_error(texels)` for both) sets them, and pins
+  them against the class (Rust only for now).
 - **Culled per cascade.** Groups are culled against the cascade's frustum;
   normal cones reject nothing (both faces cast, as with ordinary casters) and
   the camera's occlusion history is not used.
@@ -169,15 +180,19 @@ cube (0.7 ms selection, 0.06 ms emission, 0.9 ms for the six face passes).
   claimed past the budget, so the camera's records stay contiguous. Until
   pages arrive a view refines as far as residency allows; the coarse roots
   are always resident, so a view never draws a hole.
-  `Renderer::set_virtual_geometry_shadow_requests(cascades, cubes)`: the
-  sun's cascades request by default, the local lights' cubes do not. On the
+  `Renderer::set_virtual_geometry_shadow_requests(cascades, cubes)`
+  sets which views request, and pins it against the device class, which
+  otherwise decides (`VirtualGeometryBudget::shadow_cascade_requests`): the
+  sun's cascades request on desktop and high, not on mid and low; the local
+  lights' cubes on no class. On the
   10M stress scene, a lamp moving every frame whose cube requested filled
   the 64 MiB pool and cost about 18 ms a frame at a 1-texel error (6 ms at
   4, 2 ms at 8); with only the cascades requesting, the pool also fills
   (1,024 pages against 401 with the camera alone) and the moving lamp's cube,
   which can refine into those pages, costs about 4.4 ms instead of 1.6
-  (2.5 ms with a 2-texel shadow error; a lamp that holds still costs
-  nothing measurable once its cube is built).
+  at a 1-texel cube error, and about 2.5 ms at the 2-texel cube error the
+  device classes now set (a lamp that holds still costs nothing measurable
+  once its cube is built).
 - **Cache.** Virtual instances are static casters of the cascade cache: the
   cascade's signature covers every casting instance that reaches it, with its
   transform, and the pool's upload count. A cascade is redrawn when one of

@@ -333,6 +333,15 @@ pub struct VirtualGeometryBudget {
     pub max_upload_bytes_per_frame: u64,
     /// CPU bytes held by page reads in flight or waiting for upload.
     pub max_io_bytes: u64,
+    /// The sun's cascades request the pages they want, so they can refine
+    /// past what the camera has loaded (desktop and high; off below, where
+    /// the page pool is smaller and a frame's time tighter).
+    pub shadow_cascade_requests: bool,
+    /// The projected error, in cube-map texels, at which a local light's
+    /// shadow cube takes coarser clusters (the sun's cascades stay at 1): 2
+    /// on every class, which keeps a lamp redrawing its whole cube every
+    /// frame near 2.5 ms on the 10M stress scene on desktop.
+    pub shadow_cube_error_texels: f32,
 }
 
 const MIB: u64 = 1024 * 1024;
@@ -349,6 +358,8 @@ pub const fn virtual_geometry_budget(class: DeviceClass) -> VirtualGeometryBudge
             max_instances: 65_535,
             max_upload_bytes_per_frame: 16 * MIB,
             max_io_bytes: 32 * MIB,
+            shadow_cascade_requests: true,
+            shadow_cube_error_texels: 2.0,
         },
         DeviceClass::MobileMid => VirtualGeometryBudget {
             pool_megabytes: 96,
@@ -358,6 +369,8 @@ pub const fn virtual_geometry_budget(class: DeviceClass) -> VirtualGeometryBudge
             max_instances: 32_768,
             max_upload_bytes_per_frame: 8 * MIB,
             max_io_bytes: 16 * MIB,
+            shadow_cascade_requests: false,
+            shadow_cube_error_texels: 2.0,
         },
         DeviceClass::MobileLow => VirtualGeometryBudget {
             pool_megabytes: 64,
@@ -367,6 +380,8 @@ pub const fn virtual_geometry_budget(class: DeviceClass) -> VirtualGeometryBudge
             max_instances: 16_384,
             max_upload_bytes_per_frame: 4 * MIB,
             max_io_bytes: 8 * MIB,
+            shadow_cascade_requests: false,
+            shadow_cube_error_texels: 2.0,
         },
     }
 }

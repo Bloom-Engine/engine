@@ -41,6 +41,7 @@ pub(crate) struct RendererVirtualGeometry {
 
 #[path = "virtual_geometry_shadows.rs"]
 mod shadows;
+pub(crate) use shadows::ShadowChoices;
 
 impl RendererVirtualGeometry {
     fn new(
@@ -470,6 +471,7 @@ impl Renderer {
             traversal_config,
             streaming_config,
         )?);
+        self.apply_virtual_shadow_settings();
         Ok(())
     }
 

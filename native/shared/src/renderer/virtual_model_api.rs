@@ -81,6 +81,9 @@ pub(crate) struct VirtualModelState {
     submitted_last_frame: bool,
     submitted_instances: usize,
     warned_submit: bool,
+    /// The game's own virtual-geometry shadow settings (see
+    /// `set_virtual_geometry_shadow_requests`).
+    pub(crate) shadow_choices: super::virtual_geometry_integration::ShadowChoices,
 }
 
 impl Default for VirtualModelState {
@@ -97,6 +100,7 @@ impl Default for VirtualModelState {
             submitted_last_frame: false,
             submitted_instances: 0,
             warned_submit: false,
+            shadow_choices: Default::default(),
         }
     }
 }
