@@ -14,8 +14,8 @@
 //!    The ray stops at the scene's farthest depth in its 2x2 block, so clouds behind a hill are not
 //!    marched. Each frame one of these pixels in sixteen is marched, in turn (Bayer order over
 //!    4x4 blocks); a marched pixel is blended with last frame's value looked up where its cloud
-//!    was then (0.75 history), the others carry that value over, and those new on screen are
-//!    marched at once. That hides the per-frame offset and cuts the cost sixteenfold.
+//!    was then (0.75 history), the others carry that value over, and those new on screen (or
+//!    whose cloud was within half a pixel of the edge) are marched at once. That hides the per-frame offset and cuts the cost sixteenfold.
 //! 2. **apply** (fullscreen, blended into the composed HDR image): where the scene lies beyond the
 //!    cloud's distance, `colour = colour * transmittance + in-scatter`.
 //!
@@ -496,17 +496,31 @@ fn cs_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (prev_clip0.w > 0.0) {
             let ndc0 = prev_clip0.xy / prev_clip0.w;
             let prev_uv0 = vec2<f32>(ndc0.x * 0.5 + 0.5, 0.5 - ndc0.y * 0.5);
-            if (all(prev_uv0 >= vec2<f32>(0.0)) && all(prev_uv0 <= vec2<f32>(1.0))) {
-                let at0 = min(vec2<i32>(prev_uv0 * p.misc.zw), vec2<i32>(p.misc.zw) - vec2<i32>(1));
+            // Carried only from inside the history's outer half pixel. Nearer its edge the filter
+            // repeats the edge pixel, which holds nothing of the cloud coming on screen from beyond
+            // it: an edge pixel carried that way kept its own value while the cloud slid in under
+            // it, and dragged it across the picture as streaks (along the top, where a turning camera
+            // brings the sky in from above, in the 4-pixel period of the turn's columns). The
+            // tolerance keeps a still camera's edge pixels carried.
+            let prev_px0 = prev_uv0 * p.misc.zw;
+            let inside = vec2<f32>(0.5 - EDGE_SLACK);
+            if (all(prev_px0 >= inside) && all(prev_px0 <= p.misc.zw - inside)) {
+                let at0 = min(vec2<i32>(prev_px0), vec2<i32>(p.misc.zw) - vec2<i32>(1));
                 textureStore(out_color, vec2<i32>(gid.xy), history_at(prev_uv0));
                 textureStore(out_depth, vec2<i32>(gid.xy), textureLoad(history_depth, at0, 0));
                 return;
             }
         }
     }
-    // Nothing to carry over (off screen last frame): marched now.
-    march_pixel(gid.xy);
+    // Nothing to carry over (off screen last frame, or at the edge of what was on screen): marched
+    // now, every frame while it lasts, with a new offset each frame (`march_pixel`'s history then
+    // averages them, as the turn's pixels average theirs over their turns).
+    march_pixel(gid.xy, p.misc.x);
 }
+
+// How far into the history's outer half pixel (march pixels) a carried pixel may still look: a
+// still camera's edge pixels land on their own centres, give or take rounding.
+const EDGE_SLACK: f32 = 0.05;
 
 // Light scattered toward `cam` along `dir` by the clouds before `scene_t` metres, and what is left
 // of what lies behind them: rgb in-scatter, a transmittance; `dist` their mean distance (1e9: none).
@@ -618,13 +632,14 @@ fn march_ray(cam: vec3<f32>, dir: vec3<f32>, scene_t: f32, jitter: f32, step_sha
     return Marched(vec4<f32>(light, trans), dist);
 }
 
-fn march_pixel(px: vec2<u32>) {
+// `turns`: how many times this pixel has been marched (the frame's turn, or the frame for a pixel
+// marched every frame), for its offsets.
+fn march_pixel(px: vec2<u32>, turns: f32) {
     let gid = vec3<u32>(px, 0u);
     // A different place inside the pixel each time it is marched (an R2 sequence over its turns):
     // the history then holds the cloud's cover of the whole pixel, not of its centre, so an edge
     // comes out antialiased and the upsample has no steps to blow up. Marched at the centre every
     // time, a sharp edge followed the march grid in steps of a pixel of it.
-    let turns = floor(p.misc.x / f32((block_mask() + 1u) * (block_mask() + 1u)));
     let sub = fract(vec2<f32>(0.5) + turns * vec2<f32>(0.7548777, 0.5698403));
     let r = ray_at(gid.xy, sub);
     let dir = r.dir;
@@ -676,7 +691,7 @@ fn cs_march(@builtin(global_invocation_id) id: vec3<u32>) {
     if (px.x >= size.x || px.y >= size.y) {
         return;
     }
-    march_pixel(px);
+    march_pixel(px, floor(p.misc.x / f32((block_mask() + 1u) * (block_mask() + 1u))));
 }
 ";
 
