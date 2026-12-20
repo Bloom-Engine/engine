@@ -30,7 +30,9 @@ fn fs_weighted_transparent_scene(
     // overflow rgba16float on dense particle/glass layers. With one layer
     // the resolve is algebraically identical to conventional alpha blend.
     let depth = clamp(in.clip_position.z, 0.0, 1.0);
-    let depth_weight = 0.1 + 0.9 * pow(1.0 - depth, 3.0);
+    // 1 - depth is about near / distance with the 0..1 projection; twice it is the weight the
+    // -1..1 matrix gave before, so the layers keep their old balance.
+    let depth_weight = 0.1 + 0.9 * pow(min(2.0 * (1.0 - depth), 1.0), 3.0);
     let weighted_alpha = alpha * depth_weight;
     let finite_color = select(vec3<f32>(0.0), shaded.rgb, shaded.rgb == shaded.rgb);
     return WeightedTransparencyOut(

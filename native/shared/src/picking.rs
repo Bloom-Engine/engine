@@ -44,8 +44,8 @@ pub fn screen_to_ray(
     let ndc_x = (screen_x / width) * 2.0 - 1.0;
     let ndc_y = 1.0 - (screen_y / height) * 2.0; // flip Y
 
-    // Unproject near point (z = -1 in NDC)
-    let near_ndc = [ndc_x, ndc_y, -1.0, 1.0];
+    // Unproject near point (z = 0 in NDC: the projections are 0..1 depth)
+    let near_ndc = [ndc_x, ndc_y, 0.0, 1.0];
     let near_world = mat4_mul_vec4(inv_vp, &near_ndc);
 
     // Unproject far point (z = 1 in NDC)

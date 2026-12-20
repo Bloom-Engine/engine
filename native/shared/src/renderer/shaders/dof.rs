@@ -4,10 +4,9 @@
 //! disc gather. Three things here are deliberate, because each was a bug:
 //!
 //! - **Depth is linearised from the projection's two constants**, not by
-//!   unprojecting through an inverse matrix. The engine's perspective is the
-//!   GL-style one drawn into a 0..1 depth buffer, so the stored value is that
-//!   matrix's NDC z as it stands: `dist = B / (d + A)` with `A = proj[2][2]`,
-//!   `B = proj[3][2]`.
+//!   unprojecting through an inverse matrix. The engine's perspective maps
+//!   to 0..1 depth, so the stored value is that matrix's NDC z as it stands:
+//!   `dist = B / (d + A)` with `A = proj[2][2]`, `B = proj[3][2]`.
 //! - **There is a band that stays sharp.** A thin-lens circle is zero at one
 //!   distance only; with it, whatever the game focuses on is soft a metre to
 //!   either side, which is the whole target in a shooter. `range.xy` are the
