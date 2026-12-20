@@ -167,6 +167,10 @@ fn horizon_uv(uv: vec2<f32>) -> vec2<f32> {
 // picture's height.
 const CS_MAX_DIST: f32 = 0.38;
 const CS_MAX_SPAN: f32 = 0.09;
+// Up close (view depth in metres): the span and thickness for lids and lashes.
+const CS_CLOSE_SPAN: f32 = 0.022;
+const CS_CLOSE_NEAR: f32 = 1.0;
+const CS_CLOSE_FAR: f32 = 2.5;
 
 // A view-space point's UV: the inverse of view_pos_from_linear, jitter included.
 fn view_to_uv(p: vec3<f32>) -> vec2<f32> {
@@ -386,25 +390,55 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let hiz_dims = vec2<f32>(textureDimensions(hiz0));
         let end_uv = view_to_uv(P + light_vs * reach);
         let span = length((end_uv - center_uv) * hiz_dims) / hiz_dims.y;
-        reach = reach * min(1.0, CS_MAX_SPAN / max(span, 1e-6));
+        // Up close only lids, lashes and creases count: a nose a few centimetres off a cheek
+        // throws a shadow the shadow map and the character tiles already draw (issue 859). The
+        // longest span on screen narrows from CS_MAX_SPAN past CS_CLOSE_FAR to CS_CLOSE_SPAN
+        // inside CS_CLOSE_NEAR (about 1.6 cm at 0.78 m under a 50 degree field), and the
+        // thickness with it; from CS_CLOSE_FAR on, all as before.
+        let far_share = smoothstep(CS_CLOSE_NEAR, CS_CLOSE_FAR, -P.z);
+        let max_span = mix(CS_CLOSE_SPAN, CS_MAX_SPAN, far_share);
+        reach = reach * min(1.0, max_span / max(span, 1e-6));
         let scale = reach / CS_MAX_DIST;
-        // (at least 8 cm: a ledge or a brow over the surface still counts)
-        let thickness = max(0.18 * scale, 0.08);
+        // (far, at least 8 cm: a ledge or a brow over the surface still counts; up close 2.5 cm)
+        let thickness = max(0.18 * scale, mix(0.025, 0.08, far_share));
         let bias = 0.015 * scale + texel_slope;
         let jitter = fract(ign + u.temporal.y);
+        // Self-hits (issue 859): on skin curving away from the camera the march read the same
+        // surface a step on, a texel's slope nearer than it is (the nearest of 2x2, a texel
+        // off), and counted it. The march leaves from a texel's width off the surface along its
+        // normal, and a hit must stand in front by the bias plus what the receiver's own
+        // surface, continued as its tangent plane, changes in depth across one texel where the
+        // step reads.
+        let texel_uv = 1.0 / hiz_dims;
+        let footprint = -P.z * 2.0 / (abs(u.proj_row01.y) * hiz_dims.y);
+        let start = P + N * footprint;
+        let plane_d = dot(P, N);
         var occlusion = 0.0;
         for (var i = 0u; i < cs_steps; i = i + 1u) {
             let t = (f32(i) + jitter) / f32(cs_steps);
-            let march_pos = P + light_vs * (reach * t);
+            let march_pos = start + light_vs * (reach * t);
             let march_uv = view_to_uv(march_pos);
             if (march_uv.x < 0.0 || march_uv.x > 1.0 || march_uv.y < 0.0 || march_uv.y > 1.0) {
                 continue;
             }
-            let march_z = hiz_sample(horizon_uv(march_uv));
+            let read_uv = horizon_uv(march_uv);
+            let march_z = hiz_sample(read_uv);
             if (march_z >= HIZ_SKY_Z * 0.5) { continue; }
             // How far the surface there is in front of the march point.
             let front = -march_pos.z - march_z;
-            let hit = smoothstep(bias, 2.0 * bias, front)
+            // The tangent plane's depth along the read texel's ray and its neighbours' (view
+            // rays at depth 1 have z = -1, so a ray's depth on the plane is plane_d / dot(ray, N)).
+            let ray = view_pos_from_linear(read_uv, 1.0);
+            let ray_x = view_pos_from_linear(read_uv + vec2<f32>(texel_uv.x, 0.0), 1.0);
+            let ray_y = view_pos_from_linear(read_uv + vec2<f32>(0.0, texel_uv.y), 1.0);
+            let facing = vec3<f32>(dot(ray, N), dot(ray_x, N), dot(ray_y, N));
+            var plane_slope = thickness;
+            if (all(facing < vec3<f32>(-1e-3))) {
+                let depths = plane_d / facing;
+                plane_slope = min(abs(depths.y - depths.x) + abs(depths.z - depths.x), thickness);
+            }
+            let step_bias = bias + plane_slope;
+            let hit = smoothstep(step_bias, 2.0 * step_bias, front)
                 * (1.0 - smoothstep(0.5 * thickness, thickness, front));
             occlusion = max(occlusion, hit * (1.0 - t));
         }
