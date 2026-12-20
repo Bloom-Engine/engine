@@ -596,6 +596,18 @@ pub(crate) struct Caster {
     pub(crate) triangles: u32,
 }
 
+impl Caster {
+    /// A caster no tile draws: a virtual model's stand-in mesh where its
+    /// clusters cast instead (they come to the tiles through their own views).
+    pub(crate) const NONE: Self = Self {
+        wmin: [1.0; 3],
+        wmax: [-1.0; 3],
+        character: None,
+        dynamic: false,
+        triangles: 0,
+    };
+}
+
 /// One tile to draw this frame: its parameters and its casters (indices into
 /// the frame's caster list).
 pub(crate) struct TilePlan {

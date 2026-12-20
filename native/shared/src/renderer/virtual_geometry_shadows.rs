@@ -11,9 +11,11 @@
 //! selection, so the camera's selection, which later passes read, is the last
 //! one in the buffers.
 //!
-//! Shadow views do not request pages: the camera's feedback decides
-//! residency, and a shadow view refines as far as the resident pages allow
-//! (the coarse roots are always resident, so it never draws a hole).
+//! The same views draw into the character shadow tiles and the virtual
+//! shadow pages (`BLOOM_VSM`); see `shadow_virtual_casters.rs`. Shadow views
+//! request pages within a budget (docs/virtualized-geometry.md), and refine
+//! as far as the resident pages allow (the coarse roots are always
+//! resident, so a view never draws a hole).
 
 use super::RendererVirtualGeometry;
 use crate::gpu;
@@ -79,6 +81,9 @@ pub(crate) struct VirtualShadowState {
     /// draw (`Renderer::set_virtual_geometry_shadow_requests`).
     request_cascades: bool,
     request_cubes: bool,
+    /// Views drawn into the character shadow tiles and the virtual shadow
+    /// pages since the renderer started (`Renderer::virtual_geometry_shadow_views`).
+    views_drawn: [u64; 2],
 }
 
 impl Default for VirtualShadowState {
@@ -95,6 +100,7 @@ impl Default for VirtualShadowState {
             last_failure: None,
             request_cascades: true,
             request_cubes: false,
+            views_drawn: [0; 2],
         }
     }
 }
@@ -121,14 +127,10 @@ impl RendererVirtualGeometry {
         &mut self,
         device: &gpu::Device,
         depth_format: gpu::TextureFormat,
-        allowed: bool,
     ) -> bool {
         let shadows = &mut self.shadows;
         shadows.active = false;
         shadows.world_bounds.clear();
-        if !allowed {
-            return false;
-        }
         let Some(submission) = self.submission.as_mut() else {
             return false;
         };
@@ -276,18 +278,37 @@ impl RendererVirtualGeometry {
         casters: VirtualShadowCasters,
         profiler: &mut crate::profiler::Profiler,
     ) -> bool {
-        let (Some(submission), Some(raster)) = (
-            self.submission.as_ref().filter(|_| self.shadows.active),
-            self.shadows.raster.as_ref(),
-        ) else {
-            return false;
-        };
         let view = VirtualGeometryView::for_shadow_map(
             view_projection,
             eye,
             resolution,
             self.shadows.error_texels,
         );
+        let request = self.shadows.request_cascades;
+        self.record_shadow_selection(queue, encoder, view, slot, casters, request, profiler)
+    }
+
+    /// [`Self::record_shadow_view`] for any view: its own culling planes,
+    /// error and page requests (`request`). The view's projection is what
+    /// the raster draws with.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_shadow_selection(
+        &mut self,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        view: VirtualGeometryView,
+        slot: u32,
+        casters: VirtualShadowCasters,
+        request: bool,
+        profiler: &mut crate::profiler::Profiler,
+    ) -> bool {
+        let (Some(submission), Some(raster)) = (
+            self.submission.as_ref().filter(|_| self.shadows.active),
+            self.shadows.raster.as_ref(),
+        ) else {
+            return false;
+        };
+        let view_projection = view.view_projection;
         let result = self
             .selector
             .record_shadow_view(
@@ -298,7 +319,7 @@ impl RendererVirtualGeometry {
                 view,
                 slot,
                 casters,
-                self.shadows.request_cascades,
+                request,
                 Some(&mut *profiler),
             )
             .map_err(|error| error.to_string())
@@ -318,16 +339,7 @@ impl RendererVirtualGeometry {
                     .prepare_view(queue, slot, view_projection)
                     .map_err(|error| error.to_string())
             });
-        match result {
-            Ok(()) => true,
-            Err(message) => {
-                if self.shadows.last_failure.as_deref() != Some(message.as_str()) {
-                    log::error!("bloom: virtual-geometry shadow view suppressed: {message}");
-                    self.shadows.last_failure = Some(message);
-                }
-                false
-            }
-        }
+        self.shadow_result(result)
     }
 
     /// One selection and emission for a light's whole cube, its parameters
@@ -440,12 +452,53 @@ impl RendererVirtualGeometry {
         self.shadows.cube_error_texels
     }
 
+    /// The sun's cascades' error in texels (the character tiles and the
+    /// directional shadow pages take it too).
+    pub(crate) fn shadow_error_texels(&self) -> f32 {
+        self.shadows.error_texels
+    }
+
+    /// Whether (sun views, local lights' views) request pages.
+    pub(crate) fn shadow_requests(&self) -> (bool, bool) {
+        (self.shadows.request_cascades, self.shadows.request_cubes)
+    }
+
+    /// World bounds of this frame's casting instances that move: the
+    /// virtual shadow pages redraw the pages they touch every frame, as
+    /// those of other moving casters.
+    pub(crate) fn shadow_moving_bounds(&self) -> Vec<Bounds> {
+        let Some(submission) = self.submission.as_ref().filter(|_| self.shadows.active) else {
+            return Vec::new();
+        };
+        submission
+            .instances
+            .iter()
+            .zip(&self.shadows.world_bounds)
+            .filter(|(instance, _)| instance.shadow_moving())
+            .filter_map(|(_, bounds)| *bounds)
+            .collect()
+    }
+
+    /// Count a view drawn into a character tile (`page` false) or a virtual
+    /// shadow page.
+    pub(crate) fn count_extra_view(&mut self, page: bool) {
+        self.shadows.views_drawn[usize::from(page)] += 1;
+    }
+
     pub(crate) fn shadows_active(&self) -> bool {
         self.shadows.active
     }
 }
 
 impl super::Renderer {
+    /// Virtual-geometry shadow views drawn so far into the character shadow
+    /// tiles and into the virtual shadow pages (`BLOOM_VSM`), in that order.
+    pub fn virtual_geometry_shadow_views(&self) -> [u64; 2] {
+        self.virtual_geometry
+            .as_ref()
+            .map_or([0; 2], |state| state.shadows.views_drawn)
+    }
+
     /// Whether virtual geometry casts its own shadows (default on). Off, the
     /// stand-in mesh of each scene node casts into the sun's cascades as
     /// before. Returns false while virtual geometry is not enabled.

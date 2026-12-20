@@ -1,8 +1,51 @@
 //! The virtual shadow map's dirty pages, a bounded number a frame (split from shadow_pass.rs).
+//!
+//! Virtual geometry draws its own clusters into each page, as into the
+//! cascades: a selection per page from the page's view (error in the page's
+//! texels, the sun's or the local lights' threshold, culled against the
+//! page), its instances holding still as static content of the page (in its
+//! signature), and the movers only into the pages redrawn every frame (the
+//! dynamic overlay, and a local face a mover reaches). The stand-in meshes
+//! cast nothing into the pages meanwhile.
 
 use super::super::*;
+use super::virtual_casters::{self, VirtualCasters, Which};
 use super::{caster_pipeline, CasterDraw, Plan};
 use crate::gpu;
+
+/// A page's virtual-geometry view: its culling planes, the light's position
+/// (a local face's) and kind, and which instances it draws.
+struct PageVirtualView {
+    planes: [[f32; 4]; 6],
+    eye: [f32; 3],
+    kind: virtual_casters::ViewKind,
+    which: Which,
+}
+
+/// The page's view, if any virtual instance reaches it: the still ones, and
+/// with `movers` those that move.
+fn virtual_view_of(
+    casters: &VirtualCasters<'_>,
+    planes: [[f32; 4]; 6],
+    eye: [f32; 3],
+    kind: virtual_casters::ViewKind,
+    movers: bool,
+) -> Option<PageVirtualView> {
+    let still = virtual_casters::signature(casters, &planes).is_some();
+    let moving = movers && virtual_casters::moving(casters, &planes);
+    let which = match (still, moving) {
+        (false, false) => return None,
+        (true, false) => Which::Still,
+        (false, true) => Which::Moving,
+        (true, true) => Which::Both,
+    };
+    Some(PageVirtualView {
+        planes,
+        eye,
+        kind,
+        which,
+    })
+}
 
 pub(super) fn record(
     sm: &mut crate::shadows::ShadowMap,
@@ -11,6 +54,7 @@ pub(super) fn record(
     plan: &Plan<'_>,
     encoder: &mut gpu::CommandEncoder,
     profiler: &mut crate::profiler::Profiler,
+    mut virtual_geometry: VirtualCasters<'_>,
 ) {
     vsm_gpu_casters.reset_stats();
     let pending_vsm_pages = sm.virtual_map.pending().to_vec();
@@ -35,6 +79,7 @@ pub(super) fn record(
             gpu_range: std::ops::Range<u32>,
             dynamic_overlay: bool,
             signature: u64,
+            virtual_view: Option<PageVirtualView>,
         }
         let gpu_casters_enabled = vsm_gpu_casters.enabled();
         let mut gpu_page_count = 0usize;
@@ -59,12 +104,13 @@ pub(super) fn record(
                     .iter()
                     .enumerate()
                     .filter_map(|(entry_index, entry)| {
-                        (entry.wmin[0] > entry.wmax[0]
-                            || !crate::scene::aabb_outside_frustum(
-                                &page_planes,
-                                entry.wmin,
-                                entry.wmax,
-                            ))
+                        (plan.stand_ins.binary_search(&entry_index).is_err()
+                            && (entry.wmin[0] > entry.wmax[0]
+                                || !crate::scene::aabb_outside_frustum(
+                                    &page_planes,
+                                    entry.wmin,
+                                    entry.wmax,
+                                )))
                         .then_some(entry_index)
                     })
                     .collect();
@@ -81,6 +127,15 @@ pub(super) fn record(
                     gpu_range: 0..0,
                     dynamic_overlay: false,
                     signature: local.face_signatures[face],
+                    // (a face a mover reaches is redrawn every frame: its
+                    // signature carries the frame)
+                    virtual_view: virtual_view_of(
+                        &virtual_geometry,
+                        page_planes,
+                        local.request.position,
+                        virtual_casters::ViewKind::Local,
+                        true,
+                    ),
                 });
                 continue;
             }
@@ -204,6 +259,13 @@ pub(super) fn record(
                 gpu_range,
                 dynamic_overlay,
                 signature: plan.cascade_sigs[level],
+                virtual_view: virtual_view_of(
+                    &virtual_geometry,
+                    page_planes,
+                    [0.0; 3],
+                    virtual_casters::ViewKind::Sun,
+                    dynamic_overlay,
+                ),
             });
         }
         if gpu_page_count == 0 {
@@ -251,6 +313,32 @@ pub(super) fn record(
                 );
             }
 
+            // The page's clusters, selected ahead of its pass. A page that
+            // cannot have them this frame is not drawn: it stays dirty, and
+            // its receivers keep the cascades meanwhile.
+            let virtual_slot = virtual_casters::FIRST_PAGE_SLOT + page_slot as u32;
+            let virtual_drawn = match &work.virtual_view {
+                None => false,
+                Some(_) if page_slot as u32 >= virtual_casters::PAGE_SLOTS => continue,
+                Some(view) => {
+                    if !virtual_casters::record_view(
+                        &mut virtual_geometry,
+                        draw.queue,
+                        encoder,
+                        profiler,
+                        virtual_slot,
+                        page_vp,
+                        &view.planes,
+                        view.eye,
+                        u32::from(crate::virtual_shadows::VSM_PHYSICAL_PAGE_SIZE),
+                        view.kind,
+                        view.which,
+                    ) {
+                        continue;
+                    }
+                    true
+                }
+            };
             {
                 let page_view = sm
                     .virtual_map
@@ -305,6 +393,9 @@ pub(super) fn record(
                         entry.base_vertex,
                         0..1,
                     );
+                }
+                if virtual_drawn {
+                    virtual_casters::draw(&virtual_geometry, &mut page_pass, virtual_slot);
                 }
             }
             rendered_vsm_pages.push((request.page, work.signature));

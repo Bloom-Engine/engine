@@ -53,12 +53,18 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
         std::env::remove_var("BLOOM_GPU_DRIVEN");
         std::env::set_var("BLOOM_SKIP_SKY", "1");
     }
+    if stress_character() {
+        assert!(bloom_shared::character_shadows::store_capacity(1));
+    }
     let (requested_backend, requested_backend_name) = requested_backend();
     let mut engine = bloom_shared::attach::attach_headless_engine(requested_backend, WIDTH, HEIGHT)
         .unwrap_or_else(|error| {
             panic!("virtual stress {requested_backend_name} device setup failed: {error}")
         });
     configure(&mut engine.renderer);
+    if stress_character() {
+        cache_character(&mut engine.renderer);
+    }
     let model_handle = load_model(&mut engine, &scene_path);
     let (asset, load_metrics) = load_stress_asset(&archive_path);
     let archive = asset.archive();
@@ -216,6 +222,7 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
         if flight { 600 } else { 120 },
     );
     engine.profiler.set_enabled(true);
+    let views_before = engine.renderer.virtual_geometry_shadow_views();
     let measurement_start = Instant::now();
     let mut screenshot = None;
     let mut flight_log = FlightLog::default();
@@ -252,6 +259,9 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
     )
     .expect("write virtual stress frame");
 
+    let views = engine.renderer.virtual_geometry_shadow_views();
+    let views_per_frame =
+        |i: usize| (views[i] - views_before[i]) as f64 / f64::from(measured_frames);
     let runtime_report = engine.renderer.renderer_capability_report_json();
     let runtime: serde_json::Value =
         serde_json::from_str(&runtime_report).expect("parse stress runtime report");
@@ -444,13 +454,25 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
                 .unwrap_or(0.0)
         };
         eprintln!(
-            "virtual stress shadows {shadows:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), cascades {:.3} ms, lamp cube {:.3} ms, shadow selection {:.3} ms, shadow emission {:.3} ms, resident pages {}",
+            "virtual stress shadows {shadows:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), cascades {:.3} ms, lamp cube {:.3} ms, character tile {:.3} ms ({:.2} views a frame), shadow pages {:.3} ms ({:.2} views a frame), shadow selection {:.3} ms, shadow emission {:.3} ms, resident pages {}",
             optional_mean("shadow_pass"),
             optional_mean("local_light_shadows"),
+            optional_mean("character_shadow_tiles"),
+            views_per_frame(0),
+            optional_mean("virtual_shadow_pages"),
+            views_per_frame(1),
             optional_mean("virtual_geometry_shadow_selection"),
             optional_mean("virtual_geometry_shadow_emission"),
             resident_pages,
         );
+        // With the virtual shadow pages (`BLOOM_VSM=1`): their state.
+        let pages = &runtime["runtime_support"]["virtual_shadows"];
+        if !pages.is_null() {
+            eprintln!(
+                "virtual stress shadow pages: {pages}; cache redraws {:?}",
+                engine.renderer.shadow_cache_redraws(),
+            );
+        }
         // Every timed pass, for finding where shadow time goes.
         if std::env::var_os("BLOOM_VIRTUAL_STRESS_PASSES").is_some() {
             if let Some(passes) = profile["passes"].as_array() {
@@ -713,6 +735,90 @@ const STRESS_LAMP: [f32; 3] = [CAMERA_CENTER[0], 12.0, CAMERA_CENTER[2]];
 const STRESS_LAMP_RANGE: f32 = 40.0;
 static STRESS_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// `BLOOM_VIRTUAL_STRESS_CHARACTER=1`: a skinned figure stands in the middle
+/// of the field with a character shadow tile (`character_shadows`), drawn
+/// every frame: with virtual shadows, the field's clusters near it are
+/// selected and drawn into the tile each frame.
+fn stress_character() -> bool {
+    std::env::var("BLOOM_VIRTUAL_STRESS_CHARACTER").is_ok_and(|value| value == "1")
+}
+
+const STRESS_CHARACTER: u64 = 0x5EED_C4A2;
+const STRESS_CHARACTER_POSE: u64 = 0x5EED_0001;
+
+/// The figure: a skinned box 0.5 x 1.8 x 0.3 m standing on its base, and its
+/// tile in use for figures up to 1 km from the camera.
+fn cache_character(renderer: &mut Renderer) {
+    use bloom_shared::models::{MaterialAlphaMode, MeshData};
+    use bloom_shared::renderer::Vertex3D;
+    let (lo, hi) = ([-0.25f32, 0.0, -0.15], [0.25f32, 1.8, 0.15]);
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    for (axis, sign) in [
+        (0, -1.0f32),
+        (0, 1.0),
+        (1, -1.0),
+        (1, 1.0),
+        (2, -1.0),
+        (2, 1.0),
+    ] {
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        let base = vertices.len() as u32;
+        let mut normal = [0.0f32; 3];
+        normal[axis] = sign;
+        for (a, b) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+            let mut p = [0.0f32; 3];
+            p[axis] = if sign > 0.0 { hi[axis] } else { lo[axis] };
+            p[u] = if a == 0 { lo[u] } else { hi[u] };
+            p[v] = if b == 0 { lo[v] } else { hi[v] };
+            vertices.push(Vertex3D {
+                position: p,
+                normal,
+                color: [1.0; 4],
+                weights: [1.0, 0.0, 0.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+                ..Default::default()
+            });
+        }
+        let quad = if sign > 0.0 {
+            [0, 1, 2, 0, 2, 3]
+        } else {
+            [0, 2, 1, 0, 3, 2]
+        };
+        indices.extend(quad.iter().map(|i| base + i));
+    }
+    assert!(renderer.cache_model_if_static(
+        STRESS_CHARACTER,
+        &[MeshData {
+            material_name: None,
+            vertices: vertices.into(),
+            secondary_tex_coords: None,
+            fabric: None,
+            indices,
+            texture_idx: None,
+            normal_texture_idx: None,
+            metallic_roughness_texture_idx: None,
+            specular_glossiness_factor: None,
+            emissive_texture_idx: None,
+            occlusion_texture_idx: None,
+            metallic_factor: 0.0,
+            roughness_factor: 1.0,
+            emissive_factor: [0.0; 3],
+            alpha_mode: MaterialAlphaMode::Opaque,
+            alpha_cutoff: 0.0,
+            alpha_coverage_mips: false,
+            double_sided: false,
+            transmission: Default::default(),
+            layered_pbr: Default::default(),
+            texture_params: Default::default(),
+            morph: None,
+        }]
+    ));
+    assert!(
+        renderer.set_character_shadows(1, 1000.0),
+        "the stress device has character shadow tiles"
+    );
+}
+
 /// `BLOOM_VIRTUAL_STRESS_LAMP=still`: the lamp holds still, so its cube is
 /// drawn once and then kept (the cost after that is the cache's).
 fn stress_lamp_still() -> bool {
@@ -743,22 +849,33 @@ fn stress_shadows() -> StressShadows {
     }
 }
 
-fn warmup_camera(frame: u32, frames: u32) -> [f32; 3] {
+/// `BLOOM_VIRTUAL_STRESS_LOW=1`: the camera 12 m over the field, 30 m from
+/// its middle, instead of 95 m up and 92 m back (the shadow pages' finest
+/// levels and a character's tile then fall on the field).
+fn stress_low_camera() -> bool {
+    std::env::var("BLOOM_VIRTUAL_STRESS_LOW").is_ok_and(|value| value == "1")
+}
+
+fn orbit_camera(frame: u32, frames: u32, radius: f32) -> [f32; 3] {
     let phase = frame as f32 / frames.max(1) as f32 * std::f32::consts::TAU;
+    let (height, back) = if stress_low_camera() {
+        (12.0, 30.0)
+    } else {
+        (95.0, 92.0)
+    };
     [
-        CAMERA_CENTER[0] + phase.sin() * 18.0,
-        95.0,
-        CAMERA_CENTER[2] + 92.0 + phase.cos() * 18.0,
+        CAMERA_CENTER[0] + phase.sin() * radius,
+        height,
+        CAMERA_CENTER[2] + back + phase.cos() * radius,
     ]
 }
 
+fn warmup_camera(frame: u32, frames: u32) -> [f32; 3] {
+    orbit_camera(frame, frames, 18.0)
+}
+
 fn measured_camera(frame: u32, frames: u32) -> [f32; 3] {
-    let phase = frame as f32 / frames.max(1) as f32 * std::f32::consts::TAU;
-    [
-        CAMERA_CENTER[0] + phase.sin() * 3.0,
-        95.0,
-        CAMERA_CENTER[2] + 92.0 + phase.cos() * 3.0,
-    ]
+    orbit_camera(frame, frames, 3.0)
 }
 
 /// One pixel, the renderer's default. `BLOOM_VIRTUAL_STRESS_TARGET_ERROR`
@@ -948,6 +1065,39 @@ fn render_frame(
             0.9,
             0.7,
             200.0,
+        );
+    }
+    // `BLOOM_VIRTUAL_STRESS_GROUND=1`: an ordinary plane under the whole
+    // field. The virtual shadow pages render where receivers ask for them,
+    // and the field's virtual instances are not receivers of the pages'
+    // demand: without it the pages follow the camera, away from the field.
+    if std::env::var("BLOOM_VIRTUAL_STRESS_GROUND").is_ok_and(|value| value == "1") {
+        engine.renderer.draw_plane(
+            f64::from(CAMERA_CENTER[0]),
+            -1.0,
+            f64::from(CAMERA_CENTER[2]),
+            130.0,
+            130.0,
+            0.4,
+            0.4,
+            0.4,
+            1.0,
+        );
+    }
+    if stress_character() {
+        engine.renderer.set_joint_matrices_scaled(
+            STRESS_CHARACTER_POSE,
+            &[IDENTITY_MAT4],
+            1.0,
+            CAMERA_CENTER,
+            0.0,
+            1.0,
+        );
+        engine.renderer.draw_model_cached_skinned(
+            STRESS_CHARACTER,
+            CAMERA_CENTER,
+            1.0,
+            [0.8, 0.7, 0.6, 1.0],
         );
     }
     engine
