@@ -1442,6 +1442,8 @@ pub(super) struct CompositeParams {
     /// y = the blue shift's strength.
     pub(super) night: [f32; 4],
     pub(super) white_balance: [[f32; 4]; 3],
+    /// x = proj[2][2], y = proj[3][2]: linear depth for the AO upsample (0 = none).
+    pub(super) depth: [f32; 4],
 }
 #[cfg(test)]
 mod physical_uv_tests {
