@@ -1478,3 +1478,85 @@ fn point_light_cost_at_1080p() {
     }
     eprintln!("cloud apply at 1080p, (no light, four lights) ms: {out:.3?}");
 }
+
+/// The deck seen from `eye_y` looking toward `look_y` (600 m ahead), sun high and to the side, at
+/// a low fixed exposure, settled (120 frames), with `set_volumetric_cloud_base(flatness, softness)`
+/// when given.
+fn base_view(eye_y: f32, look_y: f32, base: Option<(f32, f32)>) -> Option<Vec<u8>> {
+    let mut eng = engine()?;
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(0.3, 0.87, 0.4, 1.0);
+    eng.renderer.set_cloud_shadows(0.0, 1500.0, 0.0006, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 1500.0, 2700.0, 0.5, 0.04);
+    if let Some((flatness, softness)) = base {
+        eng.renderer.set_volumetric_cloud_base(flatness, softness);
+    }
+    eng.renderer.set_auto_exposure(false);
+    eng.renderer.set_manual_exposure(0.12);
+    let mut pic = None;
+    for f in 0..120 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(
+            0.0, eye_y, 0.0, 0.0, look_y, -600.0, 0.0, 1.0, 0.0, 60.0, 0.0,
+        );
+        r.set_directional_light(0.3, 0.87, 0.4, 255.0, 250.0, 240.0, 3.0);
+        r.set_ambient_light(150.0, 180.0, 230.0, 0.3);
+        r.screenshot_requested = f == 119;
+        eng.end_frame();
+        if f == 119 {
+            pic = eng.renderer.screenshot_data.take();
+        }
+    }
+    Some(pic.expect("no screenshot").2)
+}
+
+/// `set_volumetric_cloud_base`: a flatness of 0 (and no base softness) draws the clouds exactly as
+/// before the knob; a flatness of 0.8 changes the undersides (seen from below and from the side)
+/// and leaves the tops (seen from above) alone.
+#[test]
+fn a_flat_base_of_zero_changes_nothing_and_flattens_only_the_underside() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let views = [
+        ("below", 2.0, 400.0),
+        ("side", 1500.0, 1500.0),
+        ("above", 3300.0, 3000.0),
+    ];
+    let mut changed = Vec::new();
+    for (name, eye, look) in views {
+        let Some(before) = base_view(eye, look, None) else {
+            return;
+        };
+        let zero = base_view(eye, look, Some((0.0, -1.0))).unwrap();
+        let half = base_view(eye, look, Some((0.5, -1.0))).unwrap();
+        let flat = base_view(eye, look, Some((0.8, -1.0))).unwrap();
+        keep(&format!("clouds_base_{name}_0.png"), &zero);
+        keep(&format!("clouds_base_{name}_05.png"), &half);
+        keep(&format!("clouds_base_{name}_08.png"), &flat);
+        assert!(
+            before == zero,
+            "{name}: a flatness of 0 changed the picture"
+        );
+        let d = differs(&before, &flat, 0..H);
+        eprintln!(
+            "flat base 0.8 against 0, {name}: {:.1} % of the picture differs",
+            d * 100.0
+        );
+        changed.push(d);
+    }
+    assert!(
+        changed[0] > 0.01 || changed[1] > 0.01,
+        "a flatness of 0.8 left the undersides as they were"
+    );
+    // From above, the clouds' tops are what is seen; the flat bases show only through gaps.
+    assert!(
+        changed[2] < changed[0],
+        "a flatness of 0.8 changed the tops ({:.1} %) as much as the undersides ({:.1} %)",
+        changed[2] * 100.0,
+        changed[0] * 100.0
+    );
+}

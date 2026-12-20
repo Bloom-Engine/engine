@@ -375,6 +375,16 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_volumetric_cloud_base: flat undersides 0..1, the base's edge softness (<= 0: as the shape's).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_volumetric_cloud_base(flatness: f64, softness: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_volumetric_cloud_base", move || {
+                engine()
+                    .renderer
+                    .set_volumetric_cloud_base(flatness as f32, softness as f32);
+            })
+        }
+
         // bloom_set_volumetric_cloud_reflections: the clouds in the environment (reflections,
         // probes, the sky's light); pinned, so the device class leaves the game's choice.
         #[no_mangle]

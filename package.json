@@ -2731,6 +2731,14 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_volumetric_cloud_base",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_volumetric_cloud_reflections",
           "params": [
             "f64"
