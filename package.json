@@ -2932,6 +2932,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_texture_array_detail",
+          "params": ["f64", "f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_fabric_facet_shading",
           "params": ["f64"],
           "returns": "f64"

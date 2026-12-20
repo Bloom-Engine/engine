@@ -4,12 +4,16 @@
 //! A device that samples none of the shipped families gets the blocks decoded on the CPU, from the
 //! second level down: RGBA8 is four times the size of a block format, so half the resolution takes
 //! the same memory.
+//!
+//! Either way the device's [`ArrayDetail`] (issue #836) leaves out the top levels its class or the
+//! game asks for, from the cooked chain: whole levels, so the blocks upload as they are.
 
 use super::super::{MaterialSystem, TextureArray, MAX_TEXTURE_ARRAY_LAYERS};
 use crate::compressed_texture::{BlockFormat, CompressedArray};
 use crate::gpu;
 use crate::renderer::material_indirection::{ResidentTexture, TextureColorSpace, TextureSemantic};
 use crate::renderer::texture_store::block_format_supported;
+use crate::texture_array_detail::{levels_to_drop, ArrayDetail};
 use std::borrow::Cow;
 
 /// The families an array is cooked in. The order is the preference of a device that samples both;
@@ -59,10 +63,13 @@ struct Texels<'a> {
     levels: Vec<Cow<'a, [u8]>>,
 }
 
-/// `array` as RGBA8 without its largest level, if it has another.
+/// `array` as RGBA8 without its largest level, if it has another, and without the levels `detail`
+/// leaves out.
 #[cfg(feature = "image-extras")]
-fn decoded(array: &CompressedArray) -> Result<Texels<'static>, String> {
-    let first = usize::from(array.levels.len() > 1);
+fn decoded(array: &CompressedArray, detail: ArrayDetail) -> Result<Texels<'static>, String> {
+    let count = array.levels.len() as u32;
+    let dropped = levels_to_drop(array.width, array.height, count, (1, 1), detail);
+    let first = (dropped as usize + 1).min(array.levels.len() - 1);
     let mut levels = Vec::with_capacity(array.levels.len() - first);
     for level in first..array.levels.len() {
         let mut texels = Vec::new();
@@ -87,20 +94,21 @@ fn decoded(array: &CompressedArray) -> Result<Texels<'static>, String> {
 }
 
 #[cfg(not(feature = "image-extras"))]
-fn decoded(_array: &CompressedArray) -> Result<Texels<'static>, String> {
+fn decoded(_array: &CompressedArray, _detail: ArrayDetail) -> Result<Texels<'static>, String> {
     Err(
         "the device does not sample its format, and decoding needs the cargo feature image-extras"
             .to_string(),
     )
 }
 
-/// What a device with `features` is given for `array`, and whether it was decoded.
+/// What a device with `features` is given for `array` under `detail`, and whether it was decoded.
 fn texels_for(
     features: gpu::Features,
     array: &CompressedArray,
+    detail: ArrayDetail,
 ) -> Result<(Texels<'_>, bool), String> {
     if !block_format_supported(features, array.format) {
-        return Ok((decoded(array)?, true));
+        return Ok((decoded(array, detail)?, true));
     }
     let format = array
         .format
@@ -113,14 +121,17 @@ fn texels_for(
             array.width, array.height
         ));
     }
-    let levels = array.levels.iter();
-    let whole = Texels {
+    let count = array.levels.len() as u32;
+    let block = (block_width, block_height);
+    let first = levels_to_drop(array.width, array.height, count, block, detail);
+    let levels = array.levels[first as usize..].iter();
+    let kept = Texels {
         format,
-        width: array.width,
-        height: array.height,
+        width: (array.width >> first).max(1),
+        height: (array.height >> first).max(1),
         levels: levels.map(|level| Cow::Borrowed(&level[..])).collect(),
     };
-    Ok((whole, false))
+    Ok((kept, false))
 }
 
 impl MaterialSystem {
@@ -130,7 +141,8 @@ impl MaterialSystem {
         files(device.features(), name)
     }
 
-    /// Create the texture array a cooked file holds. `name` is for messages. Returns a 1-based
+    /// Create the texture array a cooked file holds, with the levels this device keeps
+    /// ([`crate::texture_array_detail::current`]). `name` is for messages. Returns a 1-based
     /// handle and, when the blocks had to be decoded, a note that says why.
     pub fn load_texture_array(
         &mut self,
@@ -138,6 +150,19 @@ impl MaterialSystem {
         queue: &gpu::Queue,
         name: &str,
         file: &[u8],
+    ) -> Result<(u32, Option<String>), String> {
+        let detail = crate::texture_array_detail::current();
+        self.load_texture_array_with(device, queue, name, file, detail)
+    }
+
+    /// [`Self::load_texture_array`] under a given `detail`.
+    pub fn load_texture_array_with(
+        &mut self,
+        device: &gpu::Device,
+        queue: &gpu::Queue,
+        name: &str,
+        file: &[u8],
+        detail: ArrayDetail,
     ) -> Result<(u32, Option<String>), String> {
         let failed = |why: &str| format!("[texture_array] {name}: {why}");
         let array = CompressedArray::from_ktx2(file)
@@ -149,7 +174,7 @@ impl MaterialSystem {
             )));
         }
         let (texels, was_decoded) =
-            texels_for(device.features(), &array).map_err(|why| failed(&why))?;
+            texels_for(device.features(), &array, detail).map_err(|why| failed(&why))?;
         let (width, height) = (texels.width, texels.height);
         let limit = device.limits().max_texture_dimension_2d;
         if width.max(height) > limit {
@@ -247,6 +272,14 @@ mod tests {
 
     const BC: gpu::Features = gpu::Features::TEXTURE_COMPRESSION_BC;
     const ASTC: gpu::Features = gpu::Features::TEXTURE_COMPRESSION_ASTC;
+    const ALL: ArrayDetail = ArrayDetail {
+        drop_levels: 0,
+        max_size: 0,
+    };
+    const DROP_ONE: ArrayDetail = ArrayDetail {
+        drop_levels: 1,
+        max_size: 0,
+    };
 
     /// 16x8 with every level and two layers, each level and layer of one colour.
     fn array(format: BlockFormat) -> CompressedArray {
@@ -322,7 +355,7 @@ mod tests {
     fn a_device_without_the_format_gets_half_the_resolution() {
         for format in FAMILIES {
             let array = self::array(format);
-            let (texels, was_decoded) = texels_for(gpu::Features::empty(), &array).unwrap();
+            let (texels, was_decoded) = texels_for(gpu::Features::empty(), &array, ALL).unwrap();
             assert!(was_decoded);
             assert_eq!(texels.format, gpu::TextureFormat::Rgba8UnormSrgb);
             assert_eq!((texels.width, texels.height), (8, 4));
@@ -347,13 +380,101 @@ mod tests {
     fn a_device_with_the_format_gets_the_blocks_as_they_are() {
         for (format, features) in FAMILIES.into_iter().zip([BC, ASTC]) {
             let mut array = self::array(format);
-            let (texels, was_decoded) = texels_for(features, &array).unwrap();
+            let (texels, was_decoded) = texels_for(features, &array, ALL).unwrap();
             assert!(!was_decoded && texels.format.is_srgb());
             assert_eq!(texels.levels, array.levels);
             array.srgb = false;
-            assert!(!texels_for(features, &array).unwrap().0.format.is_srgb());
+            assert!(!texels_for(features, &array, ALL)
+                .unwrap()
+                .0
+                .format
+                .is_srgb());
             array.width = 18;
-            assert!(texels_for(features, &array).is_err());
+            assert!(texels_for(features, &array, ALL).is_err());
+        }
+    }
+
+    /// Each layer's grey at one level a device keeps, decoded. Panics if a layer is not one grey.
+    #[cfg(feature = "image-extras")]
+    fn greys(format: BlockFormat, texels: &Texels<'_>, level: usize) -> Vec<u8> {
+        let (width, height) = (
+            (texels.width >> level).max(1),
+            (texels.height >> level).max(1),
+        );
+        let array = CompressedArray {
+            format,
+            width,
+            height,
+            srgb: true,
+            layers: 2,
+            levels: vec![texels.levels[level].to_vec()],
+        };
+        (0..2)
+            .map(|layer| {
+                let decoded = array.decode_rgba8(0, layer).expect("decodes");
+                let grey = decoded[0];
+                assert!(decoded.chunks_exact(4).all(|t| t[0] == grey), "{format:?}");
+                grey
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "image-extras")]
+    #[test]
+    fn a_dropped_level_is_whole_blocks_of_every_layer() {
+        for (format, features) in FAMILIES.into_iter().zip([BC, ASTC]) {
+            let array = self::array(format);
+            let (texels, was_decoded) = texels_for(features, &array, DROP_ONE).unwrap();
+            assert!(!was_decoded);
+            // 16x8 without its top level: 8x4, the levels below it as cooked.
+            assert_eq!((texels.width, texels.height), (8, 4));
+            assert_eq!(texels.levels, array.levels[1..]);
+            for level in 0..texels.levels.len() {
+                let off: Vec<u8> = greys(format, &texels, level)
+                    .iter()
+                    .zip([value(level + 1, 0), value(level + 1, 1)])
+                    .map(|(got, want)| got.abs_diff(want))
+                    .collect();
+                assert!(
+                    off.iter().all(|off| *off <= 1),
+                    "{format:?} {level}: {off:?}"
+                );
+            }
+            // 4x2 would be no whole block: a drop of three, or a cap of 2, keeps 8x4.
+            for detail in [
+                ArrayDetail {
+                    drop_levels: 3,
+                    max_size: 0,
+                },
+                ArrayDetail {
+                    drop_levels: 0,
+                    max_size: 2,
+                },
+            ] {
+                let (texels, _) = texels_for(features, &array, detail).unwrap();
+                assert_eq!(
+                    (texels.width, texels.height, texels.levels.len()),
+                    (8, 4, 4)
+                );
+            }
+            // A cap the array is within keeps it whole.
+            let cap = ArrayDetail {
+                drop_levels: 0,
+                max_size: 16,
+            };
+            assert_eq!(texels_for(features, &array, cap).unwrap().0.levels.len(), 5);
+            // Decoded, it loses that level and the one RGBA8 costs.
+            let (texels, was_decoded) =
+                texels_for(gpu::Features::empty(), &array, DROP_ONE).unwrap();
+            assert!(was_decoded);
+            assert_eq!(
+                (texels.width, texels.height, texels.levels.len()),
+                (4, 2, 3)
+            );
+            let layer_bytes = 4 * 2 * 4;
+            for (layer, texels) in texels.levels[0].chunks_exact(layer_bytes).enumerate() {
+                assert!(texels[0].abs_diff(value(2, layer as u8)) <= 1, "{format:?}");
+            }
         }
     }
 
@@ -387,24 +508,26 @@ mod tests {
                 mapped_at_creation: false,
             });
             let mut system = MaterialSystem::new(&device, &queue, &joints);
-            for format in FAMILIES {
+            for (format, detail) in FAMILIES.into_iter().flat_map(|f| [(f, ALL), (f, DROP_ONE)]) {
                 let sampled = block_format_supported(features, format);
                 let file = array(format).to_ktx2().expect("serialises");
                 let (handle, note) = system
-                    .load_texture_array(&device, &queue, "test", &file)
+                    .load_texture_array_with(&device, &queue, "test", &file, detail)
                     .expect("loads");
                 assert_eq!(note.is_none(), sampled, "{note:?}");
                 let made = system.texture_arrays[handle as usize - 1]
                     .as_ref()
                     .expect("an array");
                 assert_eq!(made.layer_count, 2);
-                assert_eq!(made.texture.width(), if sampled { 16 } else { 8 });
-                assert_eq!(made.texture.mip_level_count(), if sampled { 5 } else { 4 });
+                // Decoding drops a level; the detail drops its own.
+                let first = u32::from(!sampled) + detail.drop_levels;
+                assert_eq!(made.texture.width(), 16 >> first);
+                assert_eq!(made.texture.mip_level_count(), 5 - first);
                 assert!(made.texture.format().is_srgb());
-                println!("compressed array, {format:?}: sampled as it is: {sampled}");
+                println!("compressed array, {format:?}, {detail:?}: sampled as it is: {sampled}");
             }
             queue.submit(std::iter::empty());
-            let wrong = system.load_texture_array(&device, &queue, "test", b"no file");
+            let wrong = system.load_texture_array_with(&device, &queue, "test", b"no file", ALL);
             assert!(wrong.unwrap_err().contains("test"));
         }
     }

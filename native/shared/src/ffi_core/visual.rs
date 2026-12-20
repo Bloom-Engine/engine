@@ -915,6 +915,20 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_texture_array_detail: top levels every texture array loaded from now on
+        // drops, and the largest edge it keeps (0: none); the device class leaves them (#836)
+        #[no_mangle]
+        pub extern "C" fn bloom_set_texture_array_detail(drop_levels: f64, max_size: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_texture_array_detail", move || {
+                $crate::texture_array_detail::set_game_detail(
+                    $crate::texture_array_detail::ArrayDetail {
+                        drop_levels: drop_levels.clamp(0.0, 16.0) as u32,
+                        max_size: max_size.max(0.0) as u32,
+                    },
+                );
+            })
+        }
+
         // bloom_set_texture_streaming
         #[no_mangle]
         pub extern "C" fn bloom_set_texture_streaming(budget_mb: f64) -> f64 {

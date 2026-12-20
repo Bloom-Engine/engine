@@ -352,6 +352,9 @@ macro_rules! __bloom_ffi_game_loop {
                 if decoded.is_empty() {
                     return 0.0;
                 }
+                // The device's detail (issue #836): every layer halved alike.
+                let detail = $crate::texture_array_detail::current();
+                $crate::texture_array_detail::shrink_layers(&mut decoded, detail);
                 let (w, h) = (decoded[0].1, decoded[0].2);
                 let mut layers: Vec<(&[u8], u32, u32)> = Vec::with_capacity(decoded.len());
                 for (bytes, lw, lh) in decoded.iter() {
