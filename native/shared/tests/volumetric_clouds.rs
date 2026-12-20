@@ -1532,8 +1532,10 @@ fn a_flat_base_of_zero_changes_nothing_and_flattens_only_the_underside() {
             return;
         };
         let zero = base_view(eye, look, Some((0.0, -1.0))).unwrap();
+        let half = base_view(eye, look, Some((0.5, -1.0))).unwrap();
         let flat = base_view(eye, look, Some((0.8, -1.0))).unwrap();
         keep(&format!("clouds_base_{name}_0.png"), &zero);
+        keep(&format!("clouds_base_{name}_05.png"), &half);
         keep(&format!("clouds_base_{name}_08.png"), &flat);
         assert!(
             before == zero,

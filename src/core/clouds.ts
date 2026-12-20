@@ -52,9 +52,11 @@ export function setVolumetricCloudQuality(quality: number): boolean {
  * A size of 0 follows the layer's thickness: 4 and 0.25 times it. Defaults: 0, 0, 0.7, 1.4.
  *
  * `baseFlatness` (0 to 1, default 0) flattens the clouds' undersides: fair-weather cumulus share
- * one condensation level, so their bases are flat and shaded under heaped tops. Over the lowest
- * quarter of the layer the body noise is sampled at one height (so it no longer rounds the
- * bottom), the detail fades out and the edge ramp sharpens; the tops are unchanged. At 0 the
+ * one condensation level, so their bases are flat and shaded under heaped tops. The layer's bottom
+ * ramp closes to a near step, the body noise is stretched upright over the lowest fifth of the
+ * layer (so each cloud's lower part is a column under its own body, cut flat at the base) and the
+ * detail erosion bites less deep there (it still frays the rim and textures the underside); the
+ * tops are unchanged and everything stays smooth in height. At 0 the
  * clouds are drawn exactly as without it. `baseSoftness` (0.02 to 3) is the edge softness at the
  * base, while the top keeps its smaller share of `softness`; left out (or 0 or less) it equals
  * `softness`, which is the clouds as before.

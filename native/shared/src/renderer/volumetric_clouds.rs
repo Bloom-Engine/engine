@@ -72,9 +72,9 @@ pub(super) struct Settings {
     /// Over how much of the shaped noise a cloud's density rises from its skin: 0.06 a cutout's
     /// hard edge, 1.4 (the default) the soft one of a cumulus in a photograph.
     pub edge_softness: f32,
-    /// How flat the clouds' undersides are, 0 (as the noise carves them, the default) to 1: over
-    /// the lowest quarter of the layer the body noise is sampled at one fixed height, so the
-    /// noise no longer rounds the bottom, and the detail and the soft ramp fade out there.
+    /// How flat the clouds' undersides are, 0 (as the noise carves them, the default) to 1: the
+    /// bottom ramp of the layer's profile closes to a near step, the body noise is stretched
+    /// upright over the lowest fifth of the layer, and the detail erosion bites less deep there.
     pub base_flatness: f32,
     /// The edge softness at a cloud's base (the top keeps its share of `edge_softness`); negative:
     /// the same as `edge_softness`.
@@ -289,25 +289,28 @@ fn density_at(pos: vec3<f32>, cov: f32, fine: bool) -> f32 {
     }
     // A flat base and tops that rise with the cover: thin cloud stays low, a dense one towers.
     let top = mix(0.3, 1.0, cov);
-    // `flat_k` (baseFlatness over the lowest tenth of the layer, gone by a quarter) opens the
-    // profile faster, fades the detail and sharpens the ramp.
-    let flat_k = p.base.x * (1.0 - smoothstep(0.10, 0.25, h));
-    let open = mix(0.07, 0.02, flat_k);
-    let profile = smoothstep(0.0, open, h) * (1.0 - smoothstep(top * 0.55, top, h));
+    // `base.x`, the base's flatness: the profile's bottom ramp closes to a near step (84 m of a
+    // 1200 m layer at 0, 24 m at 0.8), so every cloud begins at the one condensation level.
+    // `low` weighs the lowest eighth of the layer, smoothly (no zone edge to band at).
+    let flat = p.base.x;
+    let low = flat * (1.0 - smoothstep(0.0, 0.12, h));
+    let profile = smoothstep(0.0, 0.07 * (1.0 - 0.9 * flat), h)
+        * (1.0 - smoothstep(top * 0.55, top, h));
     let c = cov * profile;
     if (c <= 0.0) {
         return 0.0;
     }
     // The noise rides with the deck's drift, so the clouds keep their shape as they travel.
     let drift = cloud_drift(p.wind.xy, p.wind.w, p.deck.w);
-    var q = pos - vec3<f32>(drift.x, 0.0, drift.y);
-    // Fair-weather cumulus share one condensation level: the same noise slice at every height
-    // of the base makes a column footprint with a flat bottom.
-    // (Held below a quarter of the layer, unchanged above: the noise is continuous across it.)
-    if (p.base.x > 0.0) {
-        q.y = mix(q.y, max(q.y, p.slab.x + 0.25 * (p.slab.y - p.slab.x)), p.base.x);
-    }
-    let n = textureSampleLevel(noise_tex, noise_samp, q * p.shape.y, 0.0).r;
+    let q = pos - vec3<f32>(drift.x, 0.0, drift.y);
+    // Under a flat base the body noise is stretched upright over the lowest fifth of the layer
+    // (up to 1 / (1 - flatness) times at the base, easing back to none at a fifth, smoothly): a
+    // cloud's lower part becomes a column under its body, so the step at the base cuts the body
+    // flat instead of leaving thin pancakes of noise that has no cloud above it.
+    var qb = q;
+    let rise = max(0.2 - h, 0.0);
+    qb.y = q.y + flat * rise * rise * 2.5 * (p.slab.y - p.slab.x);
+    let n = textureSampleLevel(noise_tex, noise_samp, qb * p.shape.y, 0.0).r;
     // The cover decides where there is cloud, not how thin it is: inside, a cumulus is as dense
     // as any (it was scaled by the cover, so at 0.4 every cloud was a mist the sun lit through:
     // no shadow side, no dark base, soft edges).
@@ -317,7 +320,10 @@ fn density_at(pos: vec3<f32>, cov: f32, fine: bool) -> f32 {
         let detail = d4.g * 0.625 + d4.b * 0.25 + d4.a * 0.125;
         // Wisps at the base, billows higher up.
         let erode = mix(detail, 1.0 - detail, clamp(h * 4.0, 0.0, 1.0));
-        s = remap(s, erode * p.shape.w * (1.0 - flat_k), 1.0);
+        // Near a flat base the erosion bites less deep (to a third at the base, smoothly): it
+        // frays the rim and textures the underside but no longer carves up into the cloud, and
+        // the density inside still follows the noise, so the base keeps its texture.
+        s = remap(s, erode * p.shape.w * (1.0 - 0.65 * low), 1.0);
     }
     // Density rises from a cloud's skin over `lin.w` of the remapped noise (the edge softness),
     // as a power 0.7 of a smoothstep: soft at the fringe, most of the density soon inside. At
@@ -325,10 +331,8 @@ fn density_at(pos: vec3<f32>, cov: f32, fine: bool) -> f32 {
     // a photograph's is tens. Over a cloud's upper part the softness falls to `fringe.z` of
     // itself: the tops stay a cumulus' heaped, sunlit skin (soft throughout, a top seen from
     // above was a fifth darker than a white surface in the same sun, its base as bright as it).
-    // `base.y`: the softness at the base as a multiple of the same (1 unless baseSoftness is set);
-    // a flat base also gets a crisper ramp.
-    let soft = p.lin.w * mix(p.base.y, p.fringe.z, smoothstep(0.35, 0.8, h / top))
-        * (1.0 - 0.6 * flat_k);
+    // `base.y`: the softness at the base as a multiple of the same (1 unless baseSoftness is set).
+    let soft = p.lin.w * mix(p.base.y, p.fringe.z, smoothstep(0.35, 0.8, h / top));
     return pow(smoothstep(0.0, soft, s), 0.7) * p.slab.z;
 }
 
