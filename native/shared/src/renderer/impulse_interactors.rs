@@ -331,10 +331,8 @@ impl super::Renderer {
         } else {
             self.impulse_bend.insert(handle_bits, [amount, height]);
             // The first bend: from now on the scene pipelines are their bent twins (built on
-            // first use, so prewarm them again). Until then their vertex stages have no bend.
-            if super::lazy_pipeline::use_bend() {
-                self.prewarm_signature = u64::MAX;
-            }
+            // first use or by the next prewarm). Until then their vertex stages have no bend.
+            super::lazy_pipeline::use_bend();
         }
         true
     }

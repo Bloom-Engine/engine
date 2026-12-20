@@ -69,9 +69,10 @@ pub(crate) fn bend_in_use() -> bool {
     BEND_IN_USE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// From now on, the scene pipelines bend. Returns whether this call turned it on.
-pub(crate) fn use_bend() -> bool {
-    !BEND_IN_USE.swap(true, std::sync::atomic::Ordering::Relaxed)
+/// From now on, the scene pipelines bend: the prewarm and the fabrics' warm-up see the change
+/// and compile the twins.
+pub(crate) fn use_bend() {
+    BEND_IN_USE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The vertex entry point of the scene shader: the pipelines that have a bent twin.
@@ -784,6 +785,8 @@ impl super::Renderer {
             self.motion_blur_enabled,
             self.sss_enabled,
             self.pt_kernel_wanted(),
+            // the first bend: the scene pipelines become their bent twins
+            bend_in_use(),
         ];
         let signature = flags
             .iter()
