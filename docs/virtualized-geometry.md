@@ -129,11 +129,11 @@ slots: three for the cascades' static casters, three for their movers, then
 the cube selections and the faces' raster views; a face that finds none left
 waits for the next frame, as it does for the face budget.
 
-Shadow views write no page requests and no page-use feedback: the camera's
-selection runs after them and only its feedback is read back. (Writing them
-was most of a shadow view's cost: requests for every group a light's face
+Shadow views share the frame's page feedback with the camera within a
+budget (see Residency below). Before that budget, they wrote feedback the
+camera's selection then overwrote: requests for every group a light's face
 wanted finer than the camera had made resident, each with a scan for
-duplicate pages.)
+duplicate pages, which was most of a shadow view's cost.
 
 Measured on the 10M stress scene (M1 Max, a lamp 12 m over the field with a
 40 m reach and a 512 cube, moving every frame so all six faces are redrawn
@@ -156,9 +156,28 @@ cube (0.7 ms selection, 0.06 ms emission, 0.9 ms for the six face passes).
   cleared in command order and each view has its own parameter slot
   (`VIRTUAL_SHADOW_VIEW_SLOTS`), and the shadow pass is recorded before the
   camera's selection, so no extra selection buffers exist.
-- **Residency.** Shadow views request no pages. They refine as far as the
-  camera's feedback has made resident; the coarse roots are always resident,
-  so a cascade never draws a hole, only a coarser cut further away.
+- **Residency.** Shadow views request the pages they want and protect the
+  pages they draw, so a cascade can refine beyond what the camera has
+  loaded. The feedback counters (requests, page uses) are cleared once a
+  frame, not per view: the shadow views write into the head of the tables
+  the camera's selection appends to and the streamer reads back, up to a
+  budget of a quarter of the readback (1,024 of 4,096 records by default;
+  `GpuVirtualHierarchySelector::set_shadow_feedback_budget`). A shadow view
+  asks for one page per missing group (the streamer loads the whole group),
+  stops looking once the budget is spent, never counts as overflow, and
+  writes an empty record (mesh 0, ignored) into a slot a racing invocation
+  claimed past the budget, so the camera's records stay contiguous. Until
+  pages arrive a view refines as far as residency allows; the coarse roots
+  are always resident, so a view never draws a hole.
+  `Renderer::set_virtual_geometry_shadow_requests(cascades, cubes)`: the
+  sun's cascades request by default, the local lights' cubes do not. On the
+  10M stress scene, a lamp moving every frame whose cube requested filled
+  the 64 MiB pool and cost about 18 ms a frame at a 1-texel error (6 ms at
+  4, 2 ms at 8); with only the cascades requesting, the pool also fills
+  (1,024 pages against 401 with the camera alone) and the moving lamp's cube,
+  which can refine into those pages, costs about 4.4 ms instead of 1.6
+  (2.5 ms with a 2-texel shadow error; a lamp that holds still costs
+  nothing measurable once its cube is built).
 - **Cache.** Virtual instances are static casters of the cascade cache: the
   cascade's signature covers every casting instance that reaches it, with its
   transform, and the pool's upload count. A cascade is redrawn when one of

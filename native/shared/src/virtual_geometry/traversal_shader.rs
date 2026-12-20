@@ -481,12 +481,8 @@ fn emit_missing_requests(
     count: u32,
     priority_bits: u32,
 ) {
-    // A shadow view's requests are not read back (the camera's selection
-    // runs after it and its feedback is the one copied), so a shadow view
-    // writes none. It wants finer clusters than the camera has made
-    // resident around a light, and this loop's duplicate scan over every
-    // missing group was most of its cost: 2 ms of a cube face's 2.4.
     if (shadow_view()) {
+        emit_shadow_request(mesh, first, count, priority_bits);
         return;
     }
     for (var offset = 0u; offset < count; offset++) {
@@ -529,6 +525,51 @@ fn emit_missing_requests(
     }
 }
 
+// The head of the request table a frame's shadow views share: up to
+// params.dispatch.w records, ahead of the camera's, which follow (feedback
+// counters are cleared once a frame, not per view). A shadow view asks for
+// one page per missing group (the streamer loads whole groups from any of
+// their pages), skips the work once the budget is spent, and never counts as
+// overflow; a slot claimed past the budget by a racing invocation is written
+// empty (mesh 0, which the streamer ignores), so the camera's records that
+// follow stay contiguous.
+fn shadow_feedback_slot(index: u32) -> bool {
+    return index < params.dispatch.w;
+}
+
+fn emit_shadow_request(
+    mesh: GpuVirtualMeshEntry,
+    first: u32,
+    count: u32,
+    priority_bits: u32,
+) {
+    if (atomicLoad(&counters.page_request_count) >= params.dispatch.w) {
+        return;
+    }
+    for (var offset = 0u; offset < count; offset++) {
+        let local_cluster = first + offset;
+        if (!valid_cluster(mesh, local_cluster)) {
+            continue;
+        }
+        let page_index = clusters.records[mesh.cluster_table_base + local_cluster].page_lod_counts.x;
+        if (!valid_page(mesh, page_index)) {
+            continue;
+        }
+        let page = pages.records[mesh.page_table_base + page_index];
+        if (page.slot_plus_one != 0u && page.mesh_id == mesh.mesh_id && (page.flags & 1u) != 0u) {
+            continue;
+        }
+        let output_index = atomicAdd(&counters.page_request_count, 1u);
+        if (shadow_feedback_slot(output_index)) {
+            requests.records[output_index] =
+                GpuVirtualPageRequest(mesh.mesh_id, page_index, priority_bits, first);
+        } else if (output_index < arrayLength(&requests.records)) {
+            requests.records[output_index] = GpuVirtualPageRequest(0u, 0u, 0u, 0u);
+        }
+        return;
+    }
+}
+
 fn select_group(
     mesh: GpuVirtualMeshEntry,
     instance_index: u32,
@@ -552,6 +593,15 @@ fn select_group(
             );
         } else {
             atomicAdd(&counters.page_use_overflow, 1u);
+        }
+    } else if (atomicLoad(&counters.page_use_count) < params.dispatch.w) {
+        // A shadow view protects what it draws from eviction too, within the
+        // same budget (see emit_shadow_request).
+        let page_use_index = atomicAdd(&counters.page_use_count, 1u);
+        if (shadow_feedback_slot(page_use_index)) {
+            page_uses.records[page_use_index] = GpuVirtualPageUse(mesh.mesh_id, first, priority_bits);
+        } else if (page_use_index < arrayLength(&page_uses.records)) {
+            page_uses.records[page_use_index] = GpuVirtualPageUse(0u, 0u, 0u);
         }
     }
     for (var offset = 0u; offset < count; offset++) {

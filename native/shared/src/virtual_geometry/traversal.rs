@@ -36,6 +36,8 @@ const VIEW_MODE_STATIC_ONLY: u32 = 2;
 const VIEW_MODE_MOVING_ONLY: u32 = 4;
 /// ...for a light's whole shadow cube (`VirtualGeometryView::for_shadow_cube`).
 const VIEW_MODE_CUBE: u32 = 8;
+/// ...that writes no feedback even with a budget (`request_pages == false`).
+const VIEW_MODE_NO_FEEDBACK: u32 = 16;
 /// Selected-record flag bit of cube face 0 (+X); faces 1-5 follow.
 pub const VIRTUAL_CUBE_FACE_FLAG_SHIFT: u32 = 20;
 /// Parameter slots for shadow views, after the camera's slot 0. Every view of
@@ -81,6 +83,15 @@ const TRAVERSAL_QUEUE_LEVELS: u32 = 12;
 const TRAVERSAL_QUEUE_GROUPS_PER_LEVEL: u32 = 65_536;
 const TRAVERSAL_QUEUE_HEADER_BYTES: u64 = TRAVERSAL_QUEUE_LEVELS as u64 * 4;
 const TRAVERSAL_QUEUE_ITEM_BYTES: u64 = 16;
+/// Byte ranges of the counters (and the queue's level counts after them)
+/// other than the feedback ones: `page_request_count` (word 1),
+/// `request_overflow` (9), `page_use_count` (14), `page_use_overflow` (15).
+const COUNTERS_BESIDES_FEEDBACK: [(u64, u64); 4] = [
+    (0, 4),
+    (8, 28),
+    (40, 16),
+    (64, TRAVERSAL_QUEUE_HEADER_BYTES),
+];
 /// A queued group packs its cluster count under its depth.
 const TRAVERSAL_QUEUE_MAX_GROUP_CLUSTERS: u32 = 0xf_ffff;
 static NEXT_SELECTOR_ID: AtomicU64 = AtomicU64::new(1);
@@ -517,6 +528,13 @@ pub struct GpuVirtualHierarchySelector {
     queue_groups_per_level: u32,
     max_workgroups_per_dimension: u32,
     params_slot_bytes: u64,
+    /// Page requests (and page uses) a frame's shadow views may write, ahead
+    /// of the camera's; 0, none.
+    shadow_feedback_budget: u32,
+    /// Shadow views have written feedback the camera's selection must keep
+    /// (cleared by the camera, which closes the frame's feedback, and by
+    /// `begin_feedback_frame`).
+    feedback_open: std::cell::Cell<bool>,
 }
 
 impl GpuVirtualHierarchySelector {
@@ -659,6 +677,8 @@ impl GpuVirtualHierarchySelector {
             queue_groups_per_level,
             max_workgroups_per_dimension: device.limits().max_compute_workgroups_per_dimension,
             params_slot_bytes,
+            shadow_feedback_budget: 0,
+            feedback_open: std::cell::Cell::new(false),
         })
     }
 
@@ -671,6 +691,24 @@ impl GpuVirtualHierarchySelector {
         view: VirtualGeometryView,
     ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
         self.record_internal(queue, encoder, pool, instances, view, None, None)
+    }
+
+    /// Let shadow views request pages and protect the pages they draw: up to
+    /// `budget` records a frame, ahead of the camera's in the tables the
+    /// streamer reads back (so keep it well under its readback capacity).
+    /// Their requests never count as overflow. 0 (the default) turns it off.
+    pub fn set_shadow_feedback_budget(&mut self, budget: u32) {
+        self.shadow_feedback_budget = budget;
+    }
+
+    pub const fn shadow_feedback_budget(&self) -> u32 {
+        self.shadow_feedback_budget
+    }
+
+    /// Start a frame's feedback: the next selection clears it whatever came
+    /// before (a frame whose camera selected nothing leaves it open).
+    pub fn begin_feedback_frame(&self) {
+        self.feedback_open.set(false);
     }
 
     /// Select clusters for shadow view `slot` (below
@@ -693,6 +731,7 @@ impl GpuVirtualHierarchySelector {
         view: VirtualGeometryView,
         slot: u32,
         casters: VirtualShadowCasters,
+        request_pages: bool,
         profiler: Option<&mut crate::profiler::Profiler>,
     ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
         if slot >= VIRTUAL_SHADOW_VIEW_SLOTS {
@@ -717,7 +756,13 @@ impl GpuVirtualHierarchySelector {
             None,
             timestamp_writes,
             1 + slot,
-            VIEW_MODE_SHADOW | casters.view_mode(),
+            VIEW_MODE_SHADOW
+                | casters.view_mode()
+                | if request_pages {
+                    0
+                } else {
+                    VIEW_MODE_NO_FEEDBACK
+                },
         );
         result
     }
@@ -736,6 +781,7 @@ impl GpuVirtualHierarchySelector {
         view: VirtualGeometryView,
         slot: u32,
         casters: VirtualShadowCasters,
+        request_pages: bool,
         profiler: Option<&mut crate::profiler::Profiler>,
     ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
         if slot >= VIRTUAL_SHADOW_VIEW_SLOTS {
@@ -756,7 +802,14 @@ impl GpuVirtualHierarchySelector {
             None,
             timestamp_writes,
             1 + slot,
-            VIEW_MODE_SHADOW | VIEW_MODE_CUBE | casters.view_mode(),
+            VIEW_MODE_SHADOW
+                | VIEW_MODE_CUBE
+                | casters.view_mode()
+                | if request_pages {
+                    0
+                } else {
+                    VIEW_MODE_NO_FEEDBACK
+                },
         )
     }
 
@@ -875,14 +928,30 @@ impl GpuVirtualHierarchySelector {
 
         // Cleared in command order, not by a queue write: a frame can select
         // for several views (shadows, then the camera) one after another.
-        encoder.clear_buffer(
-            &self.counter_buffer,
-            0,
-            Some(
-                std::mem::size_of::<GpuVirtualTraversalCounters>() as u64
-                    + TRAVERSAL_QUEUE_HEADER_BYTES,
-            ),
-        );
+        // The feedback counters (requests, page uses) are cleared once a
+        // frame: shadow views that write feedback append to the same tables
+        // as the camera, which reads them back after its own selection.
+        let shadow_feedback =
+            shadow && view_mode & VIEW_MODE_NO_FEEDBACK == 0 && self.shadow_feedback_budget != 0;
+        if self.feedback_open.get() {
+            for (offset, bytes) in COUNTERS_BESIDES_FEEDBACK {
+                encoder.clear_buffer(&self.counter_buffer, offset, Some(bytes));
+            }
+        } else {
+            encoder.clear_buffer(
+                &self.counter_buffer,
+                0,
+                Some(
+                    std::mem::size_of::<GpuVirtualTraversalCounters>() as u64
+                        + TRAVERSAL_QUEUE_HEADER_BYTES,
+                ),
+            );
+        }
+        if shadow_feedback {
+            self.feedback_open.set(true);
+        } else if !shadow {
+            self.feedback_open.set(false);
+        }
         let params = TraversalParams {
             planes: view.frustum_planes,
             view_projection: view.view_projection,
@@ -902,7 +971,14 @@ impl GpuVirtualHierarchySelector {
                 instances.len() as u32,
                 maximum_root_clusters,
                 self.config.max_selected_clusters,
-                self.config.max_page_requests,
+                if shadow_feedback {
+                    self.shadow_feedback_budget
+                        .min(self.config.max_page_requests)
+                } else if shadow {
+                    0
+                } else {
+                    self.config.max_page_requests
+                },
             ],
             limits: [
                 pool.config().max_hierarchy_levels,

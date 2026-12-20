@@ -50,8 +50,11 @@ impl RendererVirtualGeometry {
         streaming_config: GpuVirtualStreamingConfig,
     ) -> Result<Self, RendererVirtualGeometryError> {
         let pool = GpuVirtualGeometryPool::new(device, pool_config)?;
-        let selector = GpuVirtualHierarchySelector::new(device, &pool, traversal_config)?;
+        let mut selector = GpuVirtualHierarchySelector::new(device, &pool, traversal_config)?;
         let streamer = GpuVirtualPageStreamer::new(device, &selector, streaming_config)?;
+        // Shadow views may ask for pages too: a quarter of what one frame's
+        // feedback readback copies, so the camera keeps the rest.
+        selector.set_shadow_feedback_budget(streamer.telemetry().readback_capacity / 4);
         let emitter = GpuVirtualDrawEmitter::new(device, &selector)?;
         let raster = GpuVirtualVisibilityRaster::new(device, &pool, &selector, &emitter)?;
         Ok(Self {
@@ -81,6 +84,7 @@ impl RendererVirtualGeometry {
 
     pub(crate) fn begin_frame(&mut self, device: &gpu::Device) {
         self.streamer.poll(device);
+        self.selector.begin_feedback_frame();
         self.renderer_frame = self.renderer_frame.wrapping_add(1);
         self.submission = None;
         self.prepared = false;

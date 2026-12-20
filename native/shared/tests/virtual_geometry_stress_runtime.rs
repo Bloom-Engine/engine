@@ -113,6 +113,12 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
     engine
         .renderer
         .set_virtual_geometry_shadows(stress_shadows() == StressShadows::Virtual);
+    // `BLOOM_VIRTUAL_STRESS_CUBE_REQUESTS=1`: the lamp's cube asks for pages too.
+    if std::env::var_os("BLOOM_VIRTUAL_STRESS_CUBE_REQUESTS").is_some() {
+        engine
+            .renderer
+            .set_virtual_geometry_shadow_requests(true, true);
+    }
     // `BLOOM_VIRTUAL_STRESS_SHADOW_ERROR`: the shadow views' error in texels.
     if let Some(texels) = std::env::var("BLOOM_VIRTUAL_STRESS_SHADOW_ERROR")
         .ok()
@@ -350,11 +356,12 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
                 .unwrap_or(0.0)
         };
         eprintln!(
-            "virtual stress shadows {shadows:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), cascades {:.3} ms, lamp cube {:.3} ms, shadow selection {:.3} ms, shadow emission {:.3} ms",
+            "virtual stress shadows {shadows:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), cascades {:.3} ms, lamp cube {:.3} ms, shadow selection {:.3} ms, shadow emission {:.3} ms, resident pages {}",
             optional_mean("shadow_pass"),
             optional_mean("local_light_shadows"),
             optional_mean("virtual_geometry_shadow_selection"),
             optional_mean("virtual_geometry_shadow_emission"),
+            resident_pages,
         );
         // Every timed pass, for finding where shadow time goes.
         if std::env::var_os("BLOOM_VIRTUAL_STRESS_PASSES").is_some() {

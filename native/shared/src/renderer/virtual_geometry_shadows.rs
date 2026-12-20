@@ -38,6 +38,10 @@ pub(crate) struct VirtualShadowState {
     world_bounds: Vec<Option<Bounds>>,
     active: bool,
     last_failure: Option<String>,
+    /// Shadow views that request the pages they want and protect those they
+    /// draw (`Renderer::set_virtual_geometry_shadow_requests`).
+    request_cascades: bool,
+    request_cubes: bool,
 }
 
 impl Default for VirtualShadowState {
@@ -51,6 +55,8 @@ impl Default for VirtualShadowState {
             world_bounds: Vec::new(),
             active: false,
             last_failure: None,
+            request_cascades: true,
+            request_cubes: false,
         }
     }
 }
@@ -254,6 +260,7 @@ impl RendererVirtualGeometry {
                 view,
                 slot,
                 casters,
+                self.shadows.request_cascades,
                 Some(&mut *profiler),
             )
             .map_err(|error| error.to_string())
@@ -315,6 +322,7 @@ impl RendererVirtualGeometry {
                 view,
                 slot,
                 casters,
+                self.shadows.request_cubes,
                 Some(&mut *profiler),
             )
             .map_err(|error| error.to_string())
@@ -401,6 +409,23 @@ impl super::Renderer {
         };
         state.set_shadows(enabled);
         self.shadow_map.dirty = true;
+        true
+    }
+
+    /// Whether shadow views ask for the pages they want (and protect the
+    /// pages they draw from eviction), so they can refine past what the
+    /// camera has loaded: the sun's cascades (default on) and the local
+    /// lights' cubes (default off: on the 10M stress scene a lamp moving
+    /// every frame with requests on filled the page pool and cost 18 ms a
+    /// frame at a 1-texel error, 6 ms at 4, 2 ms at 8). Their requests come
+    /// out of a fixed share of each frame's feedback, ahead of the camera's.
+    /// Returns false while virtual geometry is not enabled.
+    pub fn set_virtual_geometry_shadow_requests(&mut self, cascades: bool, cubes: bool) -> bool {
+        let Some(state) = self.virtual_geometry.as_mut() else {
+            return false;
+        };
+        state.shadows.request_cascades = cascades;
+        state.shadows.request_cubes = cubes;
         true
     }
 
