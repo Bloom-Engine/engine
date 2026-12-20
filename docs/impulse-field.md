@@ -30,6 +30,13 @@ The field caps the sum at 1. Submit up to 48 splats per frame. Bloom drops extra
 and logs once. Before adding splats, Bloom decays existing values to 2% over
 the configured time (default 2 seconds), counting at most 0.25 seconds per frame.
 
+The field's pass runs only while something presses it. A game that never splats and
+sets no interactor runs none. Once the last splat or body is gone, the pass keeps
+running for three times the field's slowest fade: the splat decay, the spring's
+settling, and the trample memory if a body trampled. By then everything left is
+under a millionth, so Bloom clears the field to zero and stops the pass until the
+next press.
+
 ## Live interactors
 
 For bodies that move through plants every frame (people, animals, a cart), set up to

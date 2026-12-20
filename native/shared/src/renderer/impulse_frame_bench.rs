@@ -209,8 +209,9 @@ pub(super) fn time_grass_frames(device: &gpu::Device, queue: &gpu::Queue) {
         (0, 0, [0, 1]),
         (MAX_SPLATS_PER_FRAME, super::MAX_INTERACTORS, [1, 2]),
     ] {
-        // Fresh history for the empty-field control. Both A and B run the field
-        // every frame, as in Renderer, changing only the grass material.
+        // Fresh history for the empty-field control. A and B advance the field
+        // every frame, as in Renderer, changing only the grass material (with no
+        // splat and no body, as in the control, that runs no pass after the first).
         let mut field = ImpulseField::with_size(device, 512, 128.);
         field.follow = true;
         sys.set_impulse_views(device, &field);

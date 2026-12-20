@@ -545,16 +545,34 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let dist = length(ray);
         let ray_dir = ray / max(dist, 0.001);
 
+        let fog_d0 = max(u.fog_start.x, 0.0);
+        let fog_ramp = max(u.fog_start.y, 0.0);
+        if (fog_d0 == 0.0 && fog_ramp == 0.0) {
+        // Fog from the camera (no setFogStart): the plain march, with its fixed
+        // steps, which the compiler unrolls. The march below gives the same result,
+        // but its start and ramp cost a full-screen pass about as much again.
+        let n_steps = 16u;
+        let step_size = dist / f32(n_steps);
+        var transmittance = 1.0;
+        var in_scatter = vec3<f32>(0.0);
+        for (var i = 0u; i < n_steps; i = i + 1u) {
+            let t = (f32(i) + 0.5) * step_size;
+            let p = cam_pos + ray_dir * t;
+            let height_fade = exp(-height_falloff * max(p.y - height_ref, 0.0));
+            let local_density = fog_density * height_fade;
+            let step_extinction = exp(-local_density * step_size);
+            in_scatter += u.fog_color_density.rgb * local_density * step_size * transmittance;
+            transmittance *= step_extinction;
+        }
+        color = color * transmittance + in_scatter;
+        } else if (dist > fog_d0) {
         // The march covers only the part of the ray past the fog's start, d0; nothing
         // nearer than d0 is fogged at all. Each step's optical depth is the height
         // density at its middle times the exact integral of the start ramp's weight
         // over the step, so a ramp shorter than a step is still integrated exactly
         // (for fog without height falloff, the whole ray's is exact). Past the ramp
         // that integral is the step itself, taken as is: d0 = 0 and ramp = 0 give
-        // the march as it was, bit for bit.
-        let fog_d0 = max(u.fog_start.x, 0.0);
-        let fog_ramp = max(u.fog_start.y, 0.0);
-        if (dist > fog_d0) {
+        // the march above, bit for bit.
         let n_steps = 16u;
         let step_size = (dist - fog_d0) / f32(n_steps);
         var transmittance = 1.0;
