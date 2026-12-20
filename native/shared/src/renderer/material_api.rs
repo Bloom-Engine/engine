@@ -10,6 +10,9 @@ use crate::gpu;
 #[cfg(test)]
 #[path = "array_anisotropy_tests.rs"]
 mod array_anisotropy_tests;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+#[path = "hdr_array_tests.rs"]
+mod hdr_array_tests;
 #[cfg(test)]
 #[path = "mip_bias_tests.rs"]
 mod mip_bias_tests;

@@ -10,7 +10,9 @@ bloom-shared = { path = "../../native/shared", default-features = false, feature
 # encode feature pulls intel_tex_2 for BC7 — the cook tool is the one
 # place that pays that build cost; the engine runtime only decodes.
 image_dds = { version = "0.7", default-features = false, features = ["ddsfile", "image", "encode"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga"] }
+# exr and hdr: the sources of HDR texture arrays (`texture-array --hdr`). The exr crate is pure Rust,
+# and only the cooker reads EXR; the engine never does.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "exr", "hdr"] }
 gltf = { version = "1.4", default-features = false, features = [
     "import",
     "utils",
