@@ -2664,6 +2664,14 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_debug_view",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_fog_start",
           "params": [
             "f64",

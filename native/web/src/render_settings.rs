@@ -1106,3 +1106,12 @@ pub fn bloom_add_point_light_with_shadow(
         intensity as f32,
     ))
 }
+/// Debug views (renderer/debug_view.rs): the local-light ones need local-light
+/// shadows, which web does not carry, so this answers 0 for them.
+#[wasm_bindgen]
+pub fn bloom_set_debug_view(mode: f64, index: f64) -> f64 {
+    let mode = if mode >= 0.0 { mode as u32 } else { u32::MAX };
+    f64::from(u8::from(
+        engine().renderer.set_debug_view(mode, index as i32),
+    ))
+}
