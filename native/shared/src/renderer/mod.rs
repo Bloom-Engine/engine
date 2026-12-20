@@ -115,6 +115,8 @@ mod ray_scene_budget;
 mod ray_scene_switch;
 pub use ray_scene_budget::blas_pending;
 pub mod fabric_layer;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod hiz_rows_tests;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
