@@ -83,6 +83,22 @@ const TRAVERSAL_QUEUE_LEVELS: u32 = 12;
 const TRAVERSAL_QUEUE_GROUPS_PER_LEVEL: u32 = 65_536;
 const TRAVERSAL_QUEUE_HEADER_BYTES: u64 = TRAVERSAL_QUEUE_LEVELS as u64 * 4;
 const TRAVERSAL_QUEUE_ITEM_BYTES: u64 = 16;
+/// Pass labels of the selection's dispatches when timed one by one.
+const LEVEL_LABELS: [&str; 13] = [
+    "vg_select_roots",
+    "vg_select_level_0",
+    "vg_select_level_1",
+    "vg_select_level_2",
+    "vg_select_level_3",
+    "vg_select_level_4",
+    "vg_select_level_5",
+    "vg_select_level_6",
+    "vg_select_level_7",
+    "vg_select_level_8",
+    "vg_select_level_9",
+    "vg_select_level_10",
+    "vg_select_level_11",
+];
 /// Byte ranges of the counters (and the queue's level counts after them)
 /// other than the feedback ones: `page_request_count` (word 1),
 /// `request_overflow` (9), `page_use_count` (14), `page_use_overflow` (15).
@@ -763,6 +779,7 @@ impl GpuVirtualHierarchySelector {
                 } else {
                     VIEW_MODE_NO_FEEDBACK
                 },
+            None,
         );
         result
     }
@@ -810,6 +827,7 @@ impl GpuVirtualHierarchySelector {
                 } else {
                     VIEW_MODE_NO_FEEDBACK
                 },
+            None,
         )
     }
 
@@ -837,6 +855,20 @@ impl GpuVirtualHierarchySelector {
         profiler: &mut crate::profiler::Profiler,
     ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
         const LABEL: &str = "virtual_geometry_hierarchy_selection";
+        if std::env::var_os("BLOOM_VG_LEVEL_TIMING").is_some() {
+            return self.record_view(
+                queue,
+                encoder,
+                pool,
+                instances,
+                view,
+                Some(hiz_frame),
+                None,
+                0,
+                0,
+                Some(profiler),
+            );
+        }
         profiler.begin(LABEL);
         let timestamp_writes = profiler.compute_pass_timestamp_writes(LABEL);
         let result = self.record_internal(
@@ -873,6 +905,7 @@ impl GpuVirtualHierarchySelector {
             timestamp_writes,
             0,
             0,
+            None,
         )
     }
 
@@ -889,6 +922,7 @@ impl GpuVirtualHierarchySelector {
         timestamp_writes: Option<gpu::ComputePassTimestampWrites<'_>>,
         slot: u32,
         view_mode: u32,
+        levels: Option<&mut crate::profiler::Profiler>,
     ) -> Result<VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError> {
         let shadow = slot != 0;
         if pool.id() != self.pool_id {
@@ -1018,7 +1052,30 @@ impl GpuVirtualHierarchySelector {
                 bytemuck::cast_slice(&prepared_instances),
             );
         }
-        if workgroups_x != 0 && !instances.is_empty() {
+        if let (Some(profiler), true) = (levels, workgroups_x != 0 && !instances.is_empty()) {
+            // Each dispatch in a pass of its own, timed (measurement only:
+            // `BLOOM_VG_LEVEL_TIMING`).
+            let queue_workgroups = self.queue_groups_per_level.div_ceil(WORKGROUP_SIZE);
+            for (level, pipeline) in std::iter::once(&self.pipeline)
+                .chain(&self.queue_pipelines)
+                .enumerate()
+            {
+                let label = LEVEL_LABELS[level.min(LEVEL_LABELS.len() - 1)];
+                let timestamp_writes = profiler.compute_pass_timestamp_writes(label);
+                let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
+                    label: Some(label),
+                    timestamp_writes,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &self.bind_group, &[params_offset as u32]);
+                pass.set_bind_group(1, self.hiz.sample_bind_group(), &[]);
+                if level == 0 {
+                    pass.dispatch_workgroups(workgroups_x, instances.len() as u32, 1);
+                } else {
+                    pass.dispatch_workgroups(queue_workgroups, 1, 1);
+                }
+            }
+        } else if workgroups_x != 0 && !instances.is_empty() {
             let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("virtual_geometry_hierarchy_selection"),
                 timestamp_writes,

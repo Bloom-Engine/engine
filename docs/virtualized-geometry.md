@@ -264,6 +264,23 @@ without it; one run each, a busy machine). The flight's selection is still
 the largest cost of its frame, and the next thing to look at for the low
 class.
 
+Where that selection time goes (`BLOOM_VG_LEVEL_TIMING=1` times each of the
+selection's dispatches in a pass of its own; the stress test's flight prints
+the hierarchy's group sizes and the selection's counts). On the low-class
+flight, an M1 Max: about 7 ms in all, of which 1.9 to 2.5 ms in the 5th
+queued level and 2.9 to 3.4 ms in the 6th; the empty levels cost 0.03 to
+0.05 ms each. A frame selects about 4,500 clusters from only about 200
+visible groups. The stress archive's groups at its finest three levels hold
+63, 224 and 333 clusters each (100 to 1,700 groups a level), and one
+invocation judges, refines and emits a whole group cluster by cluster:
+those levels run a few hundred invocations, each looping over hundreds of
+clusters, so the GPU is mostly idle waiting on them. Deferring the residency
+check of child groups to the groups that want refinement changed nothing
+measurable, so it is not the cost. The remedy is to spread a large group over
+a workgroup (one queued group a workgroup, its clusters strided over the
+invocations, the group's decision from workgroup reductions), or to cook
+smaller groups; either is its own change.
+
 ### GI: the stand-in mesh
 
 The ray scene, mesh cards and the distance field consume ordinary triangles, so a virtual model also keeps a

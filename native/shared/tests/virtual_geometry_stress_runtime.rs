@@ -179,6 +179,28 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
     assert!(!instances.is_empty());
 
     let flight = std::env::var_os("BLOOM_VIRTUAL_STRESS_FLIGHT").is_some();
+    if flight {
+        // The hierarchy's groups by level: how many, how large.
+        let mut groups: std::collections::BTreeMap<u32, (u64, u64, u32)> = Default::default();
+        let mut seen = std::collections::BTreeSet::new();
+        for cluster in &archive.clusters {
+            if cluster.child_count == 0 || !seen.insert((cluster.first_child, cluster.child_count))
+            {
+                continue;
+            }
+            let level = archive.clusters[cluster.first_child as usize].lod_level;
+            let entry = groups.entry(level).or_default();
+            entry.0 += 1;
+            entry.1 += u64::from(cluster.child_count);
+            entry.2 = entry.2.max(cluster.child_count);
+        }
+        for (level, (count, clusters, largest)) in groups {
+            eprintln!(
+                "virtual stress hierarchy: level {level}: {count} groups, {:.1} clusters each, largest {largest}",
+                clusters as f64 / count.max(1) as f64
+            );
+        }
+    }
     let warmup_frames = environment_frames("BLOOM_VIRTUAL_STRESS_WARMUP_FRAMES", 180);
     for frame in 0..warmup_frames {
         let (eye, target) = if flight {
@@ -372,7 +394,12 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
             .filter(|value| *value > 0.0)
             .unwrap_or_else(|| panic!("{label} has no positive GPU timing"))
     };
-    let selector_gpu_mean_ms = pass_gpu_mean("virtual_geometry_hierarchy_selection");
+    // (with BLOOM_VG_LEVEL_TIMING the selection is timed dispatch by dispatch instead)
+    let selector_gpu_mean_ms = if std::env::var_os("BLOOM_VG_LEVEL_TIMING").is_some() {
+        0.0
+    } else {
+        pass_gpu_mean("virtual_geometry_hierarchy_selection")
+    };
     let draw_emission_gpu_mean_ms = pass_gpu_mean("virtual_geometry_draw_emission");
     let gpu_frame_mean_ms = profile["gpu_frame_mean_ms"]
         .as_f64()
@@ -390,6 +417,19 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
             "virtual stress class {:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), wall {wall_frame_mean_ms:.3} ms",
             class.map(|class| class.label())
         );
+        if std::env::var_os("BLOOM_VIRTUAL_STRESS_PASSES").is_some() {
+            if let Some(passes) = profile["passes"].as_array() {
+                for pass in passes {
+                    let gpu = pass["gpu_mean_ms"].as_f64().unwrap_or(0.0);
+                    if gpu > 0.0 {
+                        eprintln!(
+                            "  pass {:<48} gpu {gpu:.3} ms",
+                            pass["label"].as_str().unwrap_or("?")
+                        );
+                    }
+                }
+            }
+        }
         return;
     }
     let shadows = stress_shadows();
@@ -778,6 +818,10 @@ struct FlightLog {
     io_failures: u64,
     uploaded_pages: u64,
     total_gpu_bytes: u64,
+    selected: u64,
+    visible_groups: u64,
+    refined_groups: u64,
+    culled_groups: u64,
 }
 
 impl FlightLog {
@@ -808,6 +852,10 @@ impl FlightLog {
         self.io_failures = get("streaming_io_failures");
         self.uploaded_pages = get("streaming_uploaded_pages");
         self.total_gpu_bytes = get("total_gpu_bytes");
+        self.selected += get("last_selected_count");
+        self.visible_groups += get("last_visible_groups");
+        self.refined_groups += get("last_refined_groups");
+        self.culled_groups += get("last_frustum_culled_groups");
     }
 
     fn report_and_check(
@@ -836,6 +884,13 @@ impl FlightLog {
             self.depth_limit_fallbacks,
             self.io_failures,
             self.max_fallback_groups,
+        );
+        eprintln!(
+            "virtual stress flight selection, a frame on average: {} clusters selected, {} groups visible, {} refined, {} culled",
+            self.selected / u64::from(self.samples.max(1)),
+            self.visible_groups / u64::from(self.samples.max(1)),
+            self.refined_groups / u64::from(self.samples.max(1)),
+            self.culled_groups / u64::from(self.samples.max(1)),
         );
         assert!(self.samples > 0);
         assert!(
