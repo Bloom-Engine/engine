@@ -221,6 +221,49 @@ With the virtual shadow pages (`BLOOM_VSM=1`) the cascades and cubes keep
 drawing the stand-in mesh: the pages draw from the cascades' caster lists and
 know no clusters yet.
 
+### Backends
+
+What virtual geometry needs, and what runs where (#821, step 2):
+
+| Backend | Visibility shading (needs a primitive index) | Draws counted by the GPU | Virtual geometry |
+|---|---|---|---|
+| Metal | yes | no: the binned fallback (22 draws, under 2x the vertices) | runs; qualified on an M1 Max (camera, shadows, the 10M gate) |
+| Direct3D 12 | yes | yes | compiles (`cargo check` for `x86_64-pc-windows-msvc` with `d3d12-backend`, library and tests); not run here, no Windows machine |
+| Vulkan, desktop GPUs and lavapipe | yes | yes where the driver has `drawIndirectCount` | the library's virtual-geometry tests run on lavapipe in CI (`vulkan-lavapipe`, a device required); full frames need a GPU: the visibility shading pass crashes lavapipe's JIT (`tests/visibility_lavapipe_crashes.txt`) |
+| Vulkan through MoltenVK | no: MoltenVK has no geometry shaders, so no `PrimitiveId` in a fragment shader | no: the binned fallback | the renderer starts without visibility shading, so `enableVirtualGeometry` returns false and models draw as ordinary geometry; selection, emission, the cube selection and the shadow raster run and match Metal (the library's tests, 66 passed) |
+| WebGPU (browser) | no: the web renderer does not start visibility shading, and Bloom's WebGPU backend names no primitive-index feature | no: the binned fallback, its 22 draws one `drawIndirect` each | not available: `enableVirtualGeometry` returns false |
+
+The shadow raster needs no primitive index (`shadow_raster_tests.rs` draws a
+selection into a depth target on every backend that runs the library's GPU
+tests: the same 496 texels at depth 0.5 on Metal and on MoltenVK). What keeps
+virtual geometry off MoltenVK and the web is the camera's visibility raster:
+the visibility buffer as a whole requires the primitive index. A virtual-only
+visibility raster could take its triangle from the vertex index (draws are
+non-indexed, three corners a triangle) and route ordinary geometry to the
+forward path; that is the way to the web, not done yet.
+
+### Bounded memory at the low class
+
+`BLOOM_VIRTUAL_STRESS_CLASS=low BLOOM_VIRTUAL_STRESS_FLIGHT=1` runs the 10M
+stress scene with the low class's budgets (`virtual_geometry_budget`: 64 MiB
+pool, 2 px, 262,144 cluster records, 131,072 selected, 4 MiB uploads a frame,
+8 MiB of page reads) from the store (pages read from the cooked chunk on a
+worker), on a 600-frame flight 12 m over the field from corner to corner,
+looking 30 m ahead, and checks the runtime report every 5 frames. On an M1
+Max (Metal): residency peaked at the 64 MiB pool (789 to 1,024 pages) and
+never passed it, 96 MiB of GPU memory in all, page reads at most 7 of their
+8 MiB, about 14,000 pages streamed in, with no missing page (a hole), no
+selection, request or page-use overflow, no invalid record, no failed read;
+at most 68 groups a frame stood in with a resident ancestor while their
+detail streamed.
+
+The camera now asks for one page per missing group (the streamer loads groups
+whole from any of their pages): its scan of every missing page of a group for
+repeats was most of its selection time on that flight (12.6 ms, 7.1 ms
+without it; one run each, a busy machine). The flight's selection is still
+the largest cost of its frame, and the next thing to look at for the low
+class.
+
 ### GI: the stand-in mesh
 
 The ray scene, mesh cards and the distance field consume ordinary triangles, so a virtual model also keeps a

@@ -21,6 +21,9 @@ mod gpu_pool_budget_tests;
 mod hiz_tests;
 #[path = "proxy_tests.rs"]
 mod proxy_tests;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "shadow_raster_tests.rs"]
+mod shadow_raster_tests;
 #[path = "shadow_tests.rs"]
 mod shadow_tests;
 #[path = "source_routing_tests.rs"]

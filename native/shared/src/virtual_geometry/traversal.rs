@@ -1660,13 +1660,10 @@ fn cpu_emit_missing_requests(
     priority_bits: u32,
     result: &mut CpuTraversalResult,
 ) -> Result<(), VirtualGeometryTraversalError> {
+    // One request per missing group: its first missing page (the streamer
+    // loads groups whole), as the shader does.
     let archive = pool.asset(mesh_id)?.archive();
-    let mut seen = Vec::new();
     for cluster in &archive.clusters[first as usize..(first + count) as usize] {
-        if seen.contains(&cluster.page_index) {
-            continue;
-        }
-        seen.push(cluster.page_index);
         let page = pool.page_entry(super::VirtualPageId {
             mesh: mesh_id,
             page_index: cluster.page_index,
@@ -1689,6 +1686,7 @@ fn cpu_emit_missing_requests(
         } else {
             result.counters.request_overflow += 1;
         }
+        return Ok(());
     }
     Ok(())
 }
