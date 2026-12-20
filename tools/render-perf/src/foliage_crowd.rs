@@ -76,6 +76,23 @@ fn fs_main(in: VsOut) -> OpaqueOut {
 }
 "#;
 
+/// The height fog: `start` is d0 and the ramp in metres (`setFogStart`; 0, 0 is fog from
+/// the camera), `falloff` the density's fall per metre of height.
+#[derive(Clone, Copy, Debug)]
+pub struct Fog {
+    pub start: [f32; 2],
+    pub falloff: f32,
+}
+
+impl Default for Fog {
+    fn default() -> Self {
+        Self {
+            start: [0.0; 2],
+            falloff: 0.05,
+        }
+    }
+}
+
 pub struct FoliageCrowd {
     materials: Vec<u32>,
     buffers: Vec<(u32, u32)>,
@@ -189,7 +206,7 @@ fn mesh(vertices: Vec<Vertex3D>, indices: Vec<u32>) -> MeshData {
 }
 
 /// With `grass` false: no grass, no splats and no impulse field call, only the crowd.
-pub fn setup(engine: &mut EngineState, grass: bool) -> Result<FoliageCrowd, String> {
+pub fn setup(engine: &mut EngineState, grass: bool, fog: Fog) -> Result<FoliageCrowd, String> {
     engine.set_quality_fixed_timestep(Some(1.0 / 60.0));
     let renderer = &mut engine.renderer;
     renderer.set_shadows_enabled(true);
@@ -200,7 +217,8 @@ pub fn setup(engine: &mut EngineState, grass: bool) -> Result<FoliageCrowd, Stri
     // Height fog from the eye, as a street by day has.
     renderer.set_fog_color(0.75, 0.8, 0.9);
     renderer.set_fog_density(0.004);
-    renderer.set_fog_height_falloff(0.0, 0.05);
+    renderer.set_fog_height_falloff(0.0, fog.falloff);
+    renderer.set_fog_start(fog.start[0], fog.start[1]);
     if !renderer.cache_model_if_static(HOUSE_MESH, &[house()]) {
         return Err("the house was not cached".to_owned());
     }

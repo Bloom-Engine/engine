@@ -90,7 +90,10 @@ scene with the sun's cascades and four shadowed lamps, and SSGI is on.
 - `crowd` has no grass, no splats and no impulse-field call. It measures what a
   game that does not use the field pays for it.
 
-Neither sets a foliage interactor or a bent model. Run them with
+Neither sets a foliage interactor or a bent model. The fog is height fog with
+a falloff of 0.05 a metre, from the camera. `--fog-start D0,RAMP` starts it D0
+metres out, rising over RAMP metres (`setFogStart`). `--fog-falloff F` sets the
+falloff, and 0 is uniform fog. Run them with
 `--profile-passes` and alternate the revisions in a matched, rotated order.
 On a busy machine, compare the per-pass GPU means pair by pair.
 
