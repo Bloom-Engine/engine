@@ -109,13 +109,14 @@ pub(crate) fn create_virtual_pipeline(
     device: &gpu::Device,
     layout: &gpu::PipelineLayout,
     shader: &gpu::ShaderModule,
+    vertex_entry: &'static str,
 ) -> gpu::RenderPipeline {
     create_pipeline_for_entry(
         device,
         layout,
         shader,
         "virtual_geometry_visibility_pbr_pipeline",
-        "vs_virtual_visibility_shade",
+        vertex_entry,
         "fs_virtual_visibility_shade",
     )
 }
@@ -283,7 +284,7 @@ fn replace_once(source: &mut String, needle: &str, replacement: &str) {
     *source = source.replacen(needle, replacement, 1);
 }
 
-const VISIBILITY_GRADIENT_WGSL: &str = r#"
+pub(crate) const VISIBILITY_GRADIENT_WGSL: &str = r#"
 struct BloomVisibilityGradients {
     world_dx: vec3<f32>,
     world_dy: vec3<f32>,

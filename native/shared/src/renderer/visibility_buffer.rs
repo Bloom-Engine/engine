@@ -343,22 +343,30 @@ impl VisibilityBufferRuntime {
         global_material_layout: Option<&gpu::BindGroupLayout>,
         joint_layout: &gpu::BindGroupLayout,
         gpu_scene_source: Option<&str>,
+        bucket_materials_fit: bool,
     ) -> Self {
         let mode = requested_mode();
         let mut runtime = Self::disabled(mode, "not-requested");
         if !mode.requested() {
             return runtime;
         }
-        if !primitive_index_available(device) {
+        // Without tier-A materials (no texture binding arrays: WebGPU,
+        // low-end Android) ordinary geometry cannot be shaded from the
+        // target, but virtual geometry can, in material buckets
+        // (virtual_material_buckets.rs), so shade mode runs virtual-only.
+        let tier_a = global_material_layout.is_some() && gpu_driven_enabled;
+        if !primitive_index_available(device) || (!tier_a && bucket_materials_fit) {
             // Virtual geometry needs no primitive index (its raster takes the
-            // triangle from the vertex index), only the target and the
-            // tier-A materials its shading reads.
+            // triangle from the vertex index), only the target and a material
+            // path for its shading: tier A's table, or material buckets.
             if mode.shades()
-                && global_material_layout.is_some()
+                && (global_material_layout.is_some() || bucket_materials_fit)
                 && shading_storage_supported(device)
             {
                 log::info!(
-                    "bloom: visibility-buffer runtime enabled mode=shade composition=virtual-only+forward (no primitive index)"
+                    "bloom: visibility-buffer runtime enabled mode=shade composition=virtual-only+forward (primitive index: {}, materials: {})",
+                    primitive_index_available(device),
+                    if global_material_layout.is_some() { "tier-a" } else { "buckets" },
                 );
                 runtime.enabled = true;
                 runtime.virtual_only = true;

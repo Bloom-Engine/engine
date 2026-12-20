@@ -171,6 +171,8 @@ mod transparent_gi;
 #[cfg(feature = "models3d")]
 mod virtual_geometry_integration;
 #[cfg(feature = "models3d")]
+pub(crate) mod virtual_material_buckets;
+#[cfg(feature = "models3d")]
 mod virtual_model_api;
 #[cfg(feature = "models3d")]
 pub use virtual_model_api::VirtualNodeRole;
@@ -7798,6 +7800,12 @@ impl Renderer {
             &joint_layout,
             material_system.indirection.global_layout.as_ref(),
             &gpu_scene_shader_source,
+            cfg!(feature = "models3d")
+                && lighting::bucket_shading_fits_or_off(
+                    &device,
+                    froxel.is_some(),
+                    crate::virtual_shadows::virtual_shadows_requested(),
+                ),
         );
         #[cfg(not(target_arch = "wasm32"))]
         let scene_depth_visibility_pipeline = gpu_driven.visibility_routing_enabled().then(|| {

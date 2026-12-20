@@ -231,7 +231,8 @@ What virtual geometry needs, and what runs where (#821, step 2):
 | Direct3D 12 | yes | yes | compiles (`cargo check` for `x86_64-pc-windows-msvc` with `d3d12-backend`, library and tests); not run here, no Windows machine |
 | Vulkan with geometry shaders (desktop GPUs, Adreno, lavapipe) | yes | yes where the driver has `drawIndirectCount` | the library's tests run on lavapipe in CI (`vulkan-lavapipe`); full frames need a GPU (the visibility shading pass crashes lavapipe's JIT, `tests/visibility_lavapipe_crashes.txt`) |
 | Vulkan without geometry shaders (MoltenVK, Mali) | no | no on MoltenVK: the binned fallback | runs virtual-only (below); qualified on MoltenVK: the library's and the picture tests |
-| WebGPU (browser) | no | no: the binned fallback, its 22 draws one `drawIndirect` each | virtual-only once tier-A materials exist there (below); not yet |
+| WebGPU (browser) | no | no: the binned fallback, its 22 draws one `drawIndirect` each | virtual-only with material buckets (below); built and checked for wasm, not run in a browser |
+| Any device without texture binding arrays (WebGPU, low-end Android such as a Pixel 4a) | either | either | virtual-only, shaded in material buckets (below) |
 
 **Without a primitive index ("virtual-only").** Bloom's Vulkan names the
 primitive index only where the device has geometry shaders; MoltenVK and Mali
@@ -259,13 +260,62 @@ whose clock state doubled some runs in both paths): the frame's GPU time over
 the camera's selection, which neither path changes, is 3.19 with the
 primitive index and 3.16 without; no difference to measure.
 
-**The browser** gets the same path (shade mode when `requestVirtualGeometry`
+**Without texture binding arrays: material buckets.** Virtual geometry's
+shading pass is one fullscreen draw that finds each pixel's material in the
+tier-A table and indexes one global binding array of textures. WebGPU and
+low-end Android GPUs have no binding arrays, so there the shading takes its
+textures from material buckets instead (`renderer/virtual_material_buckets.rs`):
+
+- **Plan** (on the CPU, when virtual geometry's materials, their textures or
+  the render size change): the materials are packed first-fit into buckets
+  by the texture and sampler pairs they sample (base colour, normal,
+  metallic-roughness, emissive, occlusion). A bucket binds at most five
+  pairs besides the fallback pair, and up to eight materials; materials that
+  share textures share a bucket.
+- **Classify** (one compute pass a frame, after the visibility raster): a
+  workgroup looks at a 16x16 tile of the visibility target and lists the tile
+  under every bucket one of its virtual pixels needs, counting six vertices
+  for that bucket's indirect draw.
+- **Shade** (in the main pass, where the fullscreen draw was): one indirect
+  draw a bucket over its tiles, the bucket's textures bound in group 2. A
+  pixel whose material the bucket does not hold is discarded before any
+  shading. The shading code is the binding-array pass's own; only the
+  material header (`shaders/virtual_geometry/material_buckets.wgsl`) and the
+  gradient samplers change, and they resolve the same slots to the same
+  textures and samplers, with the same explicit gradients.
+- The bucket group carries the virtual tables too, so the pass binds four
+  groups, WebGPU's default limit (the binding-array pass binds five).
+- The device needs, in its fragment stage, the lighting group's textures and
+  samplers plus a bucket's six of each and the visibility IDs
+  (`lighting::bucket_shading_fits`), and nine storage buffers, which the web
+  device now asks the adapter for.
+
+Shade mode then runs virtual-only (ordinary draws forward) wherever the
+device lacks tier-A materials, with or without a primitive index.
+`BLOOM_VIRTUAL_MATERIAL_BUCKETS=1` takes the bucket path on a device that has
+binding arrays, to compare. `Renderer::virtual_geometry_material_buckets()`
+says how many buckets the shading draws with (None with the binding array).
+
+Proof on Metal (`tests/virtual_geometry_material_buckets.rs`): eight squares,
+each its own material, with base colour, normal, metallic-roughness, emissive
+and occlusion textures in different combinations (two sharing textures, one
+untextured, one with all five), under an oblique camera. The binding array,
+the buckets (3 of them) and the buckets without the primitive index (the
+browser's and low-end phones' combination) give identical pictures: 0 of
+64,000 pixels differ.
+
+Cost on Metal, the 10M scene at the high class's budgets (M1 Max, a busy
+machine, paired and alternated runs, 8): frame GPU means 3.57, 3.58, 3.39,
+3.51 ms with the binding array, 3.48, 2.08, 3.12, 3.43 ms with buckets; no
+cost to measure. That scene has one material, so one bucket: the
+classification pass and the tile draws are the whole difference. Many
+buckets cost one more indirect draw each, which is not measured here.
+
+**The browser** gets the bucket path: shade mode when `requestVirtualGeometry`
 is called, the web's FFI for virtual geometry, the archive fetched by the
-glue), but virtual geometry's shading reads the tier-A material table, whose
-texture binding arrays WebGPU does not have, so `enableVirtualGeometry` still
-returns false there. Android devices without binding arrays (a Pixel 4a)
-stop at the same point. A material path for virtual shading without binding
-arrays is what is left.
+glue, and virtual-only shading in buckets. It is built for wasm and its
+shaders validate, but it has not run in a browser: headless Chrome on the
+machine these were made on gives no WebGPU frame (#863).
 
 ### Bounded memory at the low class
 

@@ -1,4 +1,5 @@
 use super::material_indirection::MaterialId;
+use super::virtual_material_buckets::{buckets_forced, VirtualMaterialBuckets};
 use super::{gpu_driven, specialized_scene_shader_source, Renderer};
 use crate::gpu;
 use crate::virtual_geometry::{
@@ -8,7 +9,7 @@ use crate::virtual_geometry::{
     GpuVirtualVisibilityFrame, GpuVirtualVisibilityRaster, GpuVirtualVisibilityShading,
     VirtualGeometryDrawEmissionError, VirtualGeometryGpuError, VirtualGeometryHiZFrame,
     VirtualGeometryTraversalError, VirtualGeometryView, VirtualGeometryVisibilityError,
-    VirtualMaterialBinding, VirtualMeshId,
+    VirtualMaterialBinding, VirtualMeshId, VirtualShadingMaterials,
 };
 use bloom_geometry_format::FLAG_ALPHA_MASKED;
 use std::collections::BTreeMap;
@@ -30,6 +31,9 @@ pub(crate) struct RendererVirtualGeometry {
     emitter: GpuVirtualDrawEmitter,
     raster: GpuVirtualVisibilityRaster,
     shading: Option<GpuVirtualVisibilityShading>,
+    /// Material buckets, when the shading takes its textures from them
+    /// instead of tier A's binding array.
+    buckets: Option<VirtualMaterialBuckets>,
     submission: Option<VirtualGeometryFrameSubmission>,
     prepared: bool,
     frame: u64,
@@ -65,6 +69,7 @@ impl RendererVirtualGeometry {
             emitter,
             raster,
             shading: None,
+            buckets: None,
             submission: None,
             prepared: false,
             frame: 0,
@@ -844,6 +849,7 @@ impl Renderer {
         if visibility_target_recreated {
             if let Some(state) = self.virtual_geometry.as_mut() {
                 state.shading = None;
+                state.buckets = None;
             }
         }
         let render_extent = self.render_extent();
@@ -874,20 +880,27 @@ impl Renderer {
                 let Some(visibility) = self.gpu_driven.visibility_texture() else {
                     return false;
                 };
-                self.create_virtual_visibility_shading(
+                let buckets = (self.material_system.indirection.global_layout.is_none()
+                    || buckets_forced())
+                .then(|| VirtualMaterialBuckets::new(&self.device));
+                self.create_virtual_visibility_shading_with(
                     &state.pool,
                     &state.selector,
                     &state.raster,
                     visibility,
+                    buckets.as_ref(),
                 )
+                .map(|shading| (shading, buckets))
                 .map_err(RendererVirtualGeometryError::from)
             };
             match result {
-                Ok(shading) => {
-                    self.virtual_geometry
+                Ok((shading, buckets)) => {
+                    let state = self
+                        .virtual_geometry
                         .as_mut()
-                        .expect("prepared virtual state exists")
-                        .shading = Some(shading);
+                        .expect("prepared virtual state exists");
+                    state.shading = Some(shading);
+                    state.buckets = buckets;
                 }
                 Err(error) => {
                     self.virtual_geometry
@@ -901,6 +914,58 @@ impl Renderer {
         self.virtual_geometry
             .as_ref()
             .is_some_and(RendererVirtualGeometry::prepared)
+    }
+
+    /// Material buckets: bring the plan up to date and record the
+    /// classification pass. Call after the visibility raster, before the
+    /// main pass. Without buckets nothing is recorded. False when the
+    /// buckets cannot shade this frame (the shading is then skipped).
+    pub(crate) fn record_registered_virtual_material_buckets(
+        &mut self,
+        encoder: &mut gpu::CommandEncoder,
+        profiler: &mut crate::profiler::Profiler,
+    ) -> bool {
+        let Some(state) = self.virtual_geometry.as_mut() else {
+            return true;
+        };
+        let Some(buckets) = state.buckets.as_mut() else {
+            return true;
+        };
+        let Some(visibility) = self.gpu_driven.visibility_texture() else {
+            return false;
+        };
+        let materials: Vec<MaterialId> =
+            state.owned_materials.values().flatten().copied().collect();
+        if !buckets.prepare(
+            &self.device,
+            &self.queue,
+            &self.material_system.indirection,
+            materials,
+            visibility,
+            super::virtual_material_buckets::VirtualTables {
+                pool: &state.pool,
+                selector: &state.selector,
+                raster: &state.raster,
+            },
+        ) {
+            return false;
+        }
+        profiler.begin("virtual_material_buckets");
+        buckets.record_classify(
+            encoder,
+            profiler.compute_pass_timestamp_writes("virtual_material_buckets"),
+        );
+        profiler.end("virtual_material_buckets");
+        true
+    }
+
+    /// How many material buckets virtual geometry's shading drew with last,
+    /// or None when it reads tier A's binding array (or is not running).
+    pub fn virtual_geometry_material_buckets(&self) -> Option<usize> {
+        self.virtual_geometry
+            .as_ref()
+            .and_then(|state| state.buckets.as_ref())
+            .map(VirtualMaterialBuckets::bucket_count)
     }
 
     pub(crate) fn record_registered_virtual_hiz_capture(
@@ -966,7 +1031,19 @@ impl Renderer {
         let Some(shading) = state.shading.as_ref() else {
             return;
         };
-        if let Err(error) = self.draw_virtual_visibility_shading(shading, pass, &state.selector) {
+        let result = match state.buckets.as_ref() {
+            Some(buckets) => shading
+                .bind(
+                    pass,
+                    &state.selector,
+                    self.gpu_driven.draw_bind_group(),
+                    &self.lighting_bind_group,
+                    &self.joint_bind_group,
+                )
+                .map(|()| buckets.draw(pass)),
+            None => self.draw_virtual_visibility_shading(shading, pass, &state.selector),
+        };
+        if let Err(error) = result {
             log::error!("bloom: virtual-geometry shading suppressed: {error}");
         }
     }
@@ -981,8 +1058,29 @@ impl Renderer {
         raster: &GpuVirtualVisibilityRaster,
         visibility: &gpu::Texture,
     ) -> Result<GpuVirtualVisibilityShading, VirtualGeometryVisibilityError> {
-        let Some(global_materials) = self.material_system.indirection.global_layout.as_ref() else {
-            return Err(VirtualGeometryVisibilityError::PbrDeviceUnsupported);
+        self.create_virtual_visibility_shading_with(pool, selector, raster, visibility, None)
+    }
+
+    /// As [`Self::create_virtual_visibility_shading`]; with `buckets`, the
+    /// shading takes its material textures from them.
+    fn create_virtual_visibility_shading_with(
+        &self,
+        pool: &GpuVirtualGeometryPool,
+        selector: &GpuVirtualHierarchySelector,
+        raster: &GpuVirtualVisibilityRaster,
+        visibility: &gpu::Texture,
+        buckets: Option<&VirtualMaterialBuckets>,
+    ) -> Result<GpuVirtualVisibilityShading, VirtualGeometryVisibilityError> {
+        let (global_materials, materials) = match buckets {
+            Some(buckets) => (buckets.layout(), VirtualShadingMaterials::Buckets),
+            None => (
+                self.material_system
+                    .indirection
+                    .global_layout
+                    .as_ref()
+                    .ok_or(VirtualGeometryVisibilityError::PbrDeviceUnsupported)?,
+                VirtualShadingMaterials::BindingArray,
+            ),
         };
         let specialized = specialized_scene_shader_source(
             self.froxel.is_some(),
@@ -1002,6 +1100,7 @@ impl Renderer {
                 joints: &self.joint_layout,
             },
             &gpu_source,
+            materials,
         )
     }
 
