@@ -11,6 +11,9 @@ struct Hill {
 }
 impl Hill {
     fn new(r: &mut Renderer) -> Self {
+        Self::with(r, include_str!("hill.wgsl"))
+    }
+    fn with(r: &mut Renderer, shader: &str) -> Self {
         let src = source(false);
         let mesh = tree_mesh(&src);
         for id in [4, 5] {
@@ -24,7 +27,7 @@ impl Hill {
         buildings.vertices = verts.into();
         assert!(r.cache_model_if_static(6, &[buildings]));
         let material = r
-            .compile_material_instanced_bucket(include_str!("hill.wgsl"), 1, false)
+            .compile_material_instanced_bucket(shader, 1, false)
             .unwrap();
         let tex = &src.textures[0];
         let array = r.create_texture_array(&[(&tex.data, tex.width, tex.height)]);
@@ -635,4 +638,87 @@ fn split_views_and_fallback() {
     r.queue.submit([enc.finish()]);
     assert!(r.material_system.instance_cull.split(0).is_none());
     assert!(r.instance_cull_counts()[0].1 > 0);
+}
+
+// The split pipeline must keep the material's own alpha cut-out: a clear part of a card
+// shows what is behind it, as with the culler off.
+#[test]
+#[ignore]
+fn split_keeps_cutout() {
+    let (w, h) = (480, 270);
+    let Some(mut e) = headless(false, w, h) else {
+        return;
+    };
+    let r = &mut e.renderer;
+    r.set_shadows_enabled(true);
+    r.set_clear_color(255., 0., 255., 255.);
+    for building in [false, true] {
+        let mut src = source(building);
+        let raw = cook::bake(&src, building, 13, 128).unwrap();
+        let id = r.load_imposter(bc7(&raw, building));
+        if !building {
+            let t = &src.textures[0];
+            let tex = r.register_texture_kind_with_alpha_coverage(
+                t.width,
+                t.height,
+                &t.data,
+                false,
+                Some(0.5),
+            );
+            Arc::make_mut(&mut src.model.meshes[1]).texture_idx = Some(tex);
+        }
+        assert!(r.cache_model_data(id as u64, &src.model));
+    }
+    assert!(r.cache_model_if_static(3, &[ground()]));
+    let hill = Hill::with(r, include_str!("cutout.wgsl"));
+    let mut pictures = vec![];
+    for on in [true, false] {
+        e.renderer.set_instance_cull_enabled(on);
+        for _ in 0..3 {
+            e.begin_frame();
+            let r = &mut e.renderer;
+            // close to a few rows of trees: every instance is a mesh, none fades
+            r.begin_mode_3d(0., 9., -30., 0., 4., -70., 0., 1., 0., 60., 0.);
+            r.set_ambient_light(192., 216., 255., 0.27);
+            let [x, y, z] = unit([1., 0.65, 0.3]);
+            r.set_sun_direction(x, y, z, 1.);
+            r.set_directional_light(x as f64, y as f64, z as f64, 255., 235., 200., 3.2);
+            r.submit_material_draw_instanced_at(
+                hill.material,
+                4,
+                0,
+                (hill.trees, COUNT),
+                ORIGIN,
+                0.,
+            );
+            e.renderer.screenshot_requested = true;
+            e.end_frame();
+        }
+        pictures.push(e.renderer.screenshot_data.take().unwrap().2);
+    }
+    // The lower part of the picture is near: only meshes, none of them fading to an impostor.
+    let near = (w * h / 2) as usize * 4;
+    let differ = pictures[0][near..]
+        .chunks_exact(4)
+        .zip(pictures[1][near..].chunks_exact(4))
+        .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 48))
+        .count();
+    if let Ok(dir) = std::env::var("BLOOM_TEST_PICTURES") {
+        for (i, p) in pictures.iter().enumerate() {
+            let rgb: Vec<u8> = p.chunks_exact(4).flat_map(|b| [b[2], b[1], b[0]]).collect();
+            image::save_buffer(
+                format!("{dir}/cutout_{i}.png"),
+                &rgb,
+                w,
+                h,
+                image::ColorType::Rgb8,
+            )
+            .unwrap();
+        }
+    }
+    eprintln!("{differ} pixels differ with the split on and off");
+    assert!(
+        differ * 100 < (w * h / 2) as usize,
+        "{differ} pixels differ"
+    );
 }

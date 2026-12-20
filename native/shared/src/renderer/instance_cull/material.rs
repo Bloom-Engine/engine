@@ -81,7 +81,7 @@ pub(super) fn prepare(mat: &MaterialPipeline, device: &gpu::Device) -> bool {
                     },
                     fragment: Some(gpu::FragmentState {
                         module: &shader,
-                        entry_point: Some("fs_main"),
+                        entry_point: Some("bloom_split_fs"),
                         targets: &targets,
                         compilation_options: Default::default(),
                     }),
@@ -144,67 +144,112 @@ fn variant(src: &str) -> Option<String> {
     let find = |pat: &[&str]| ts.windows(pat.len()).position(|w| w == pat);
     let offset = |i: usize| ts[i].as_ptr() as usize - src.as_ptr() as usize;
     let v = find(&["@", "vertex", "fn", "vs_main"])?;
-    let f = find(&["fn", "fs_main", "("])?;
+    let f = find(&["@", "fragment", "fn", "fs_main", "("])?;
     let body = f + ts[f..].iter().position(|&t| t == "{")?;
-    let mut edits = vec![(offset(v), offset(v + 2), String::new())];
-    let (fields, values, position) = match &module.types[result.ty].inner {
-        TypeInner::Struct { members, .. } => {
+    let arrow = f + ts[f..body].iter().position(|&t| t == "->")?;
+    fs.result.as_ref()?;
+    // The material's own fs_main stays as authored, minus its stage: the split
+    // test runs after it, in a wrapper, so it is not ahead of the material's
+    // own discards (a Metal compiler loses those when one comes first).
+    let ret = src[offset(arrow + 1)..offset(body)].trim();
+    let mut edits = vec![
+        (offset(v), offset(v + 2), String::new()),
+        (offset(f), offset(f + 2), String::new()),
+    ];
+    // How the wrapper takes and passes on the fragment inputs.
+    let mut params = String::new();
+    let mut args = Vec::new();
+    let mut has_struct = false;
+    let mut coord = None;
+    for (i, a) in fs.arguments.iter().enumerate() {
+        if a.ty == result.ty && a.binding.is_none() {
+            if has_struct {
+                return None;
+            }
+            has_struct = true;
+            args.push(None);
+            continue;
+        }
+        let (builtin, ty) = match a.binding {
+            Some(Binding::BuiltIn(BuiltIn::FrontFacing)) => ("front_facing", "bool"),
+            Some(Binding::BuiltIn(BuiltIn::SampleIndex)) => ("sample_index", "u32"),
+            Some(Binding::BuiltIn(BuiltIn::SampleMask)) => ("sample_mask", "u32"),
+            Some(Binding::BuiltIn(BuiltIn::PrimitiveIndex)) => ("primitive_index", "u32"),
+            Some(Binding::BuiltIn(BuiltIn::Position { .. })) => ("position", "vec4<f32>"),
+            _ => return None,
+        };
+        if builtin == "position" {
+            coord = Some(format!("bloom_arg{i}"));
+        }
+        params.push_str(&format!(",@builtin({builtin}) bloom_arg{i}:{ty}"));
+        args.push(Some(format!("bloom_arg{i}")));
+    }
+    let (fields, values, position, whole) = match &module.types[result.ty].inner {
+        TypeInner::Struct { members, .. } if has_struct => {
+            if coord.is_some() {
+                return None;
+            }
             let name = module.types[result.ty].name.as_ref()?;
             let start = find(&["struct", name, "{"])? + 3;
             let end = start + ts[start..].iter().position(|&t| t == "}")?;
             let fields = &src[offset(start)..offset(end)];
             let mut values = String::new();
             let mut position = None;
+            let mut rebuilt = String::new();
             for m in members {
                 let field = m.name.as_ref()?;
                 values.push_str(&format!("v.{field},"));
+                rebuilt.push_str(&format!("bloom_in.{field},"));
                 match m.binding {
                     Some(Binding::BuiltIn(BuiltIn::Position { .. })) => position = Some(field),
                     Some(Binding::Location { location, .. }) if location < 12 => {}
                     _ => return None,
                 }
             }
-            let arg = fs.arguments.first()?;
-            if arg.ty != result.ty {
-                return None;
-            }
             (
                 format!("{fields}{}", if ts[end - 1] == "," { "" } else { "," }),
                 values,
-                format!("{}.{}", arg.name.as_ref()?, position?),
+                format!("bloom_in.{}", position?),
+                Some(format!("{name}({rebuilt})")),
             )
         }
-        _ if matches!(
-            result.binding,
-            Some(Binding::BuiltIn(BuiltIn::Position { .. }))
-        ) && fs.arguments.is_empty() =>
+        _ if !has_struct
+            && matches!(
+                result.binding,
+                Some(Binding::BuiltIn(BuiltIn::Position { .. }))
+            ) =>
         {
-            let arrow = v + ts[v..].iter().position(|&t| t == "->")?;
-            let end = arrow + ts[arrow..].iter().position(|&t| t == "{")?;
-            edits.push((offset(arrow + 1), offset(end), "vec4<f32>".into()));
+            let vs_arrow = v + ts[v..].iter().position(|&t| t == "->")?;
+            let end = vs_arrow + ts[vs_arrow..].iter().position(|&t| t == "{")?;
+            edits.push((offset(vs_arrow + 1), offset(end), "vec4<f32>".into()));
+            if coord.is_none() {
+                params.push_str(",@builtin(position) bloom_coord:vec4<f32>");
+                coord = Some("bloom_coord".into());
+            }
             (
                 "@builtin(position) clip:vec4<f32>,".into(),
                 "v,".into(),
-                "bloom_coord".into(),
+                coord?,
+                None,
             )
         }
         _ => return None,
     };
-    let coord = if fs.arguments.is_empty() {
-        "@builtin(position) bloom_coord:vec4<f32>"
+    let call: Vec<String> = args
+        .into_iter()
+        .map(|a| a.or_else(|| whole.clone()))
+        .collect::<Option<_>>()?;
+    let call = call.join(",");
+    let wrapper_in = if has_struct {
+        "bloom_in:BloomSplitOut"
     } else {
-        ""
+        "@location(12) @interpolate(flat) bloom_cut:u32"
     };
-    edits.push((
-        offset(f + 3),
-        offset(f + 3),
-        format!("@location(12) @interpolate(flat) bloom_cut:u32,{coord}"),
-    ));
-    edits.push((
-        offset(body) + 1,
-        offset(body) + 1,
-        format!("if !bloom_keep_mesh({position}.xy,bloom_cut) {{discard;}}"),
-    ));
+    let cut = if has_struct {
+        "bloom_in.cut"
+    } else {
+        "bloom_cut"
+    };
     edits.sort_by_key(|e| e.0);
     let mut out = src.to_owned();
     for (a, b, text) in edits.into_iter().rev() {
@@ -220,6 +265,11 @@ struct BloomSplitOut {{
 @vertex fn bloom_split_vs(input:{input}, @location(12) cut:f32)->BloomSplitOut {{
     let v=vs_main(input);
     return BloomSplitOut({values}u32(cut));
+}}
+@fragment fn bloom_split_fs({wrapper_in}{params})->{ret} {{
+    let bloom_out=fs_main({call});
+    if !bloom_keep_mesh({position}.xy,{cut}) {{discard;}}
+    return bloom_out;
 }}"#
     ));
     let module = naga::front::wgsl::parse_str(&out).ok()?;
