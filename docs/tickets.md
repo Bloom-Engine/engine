@@ -2533,6 +2533,13 @@ it (draws, triangles, moving), and the character tile whose receiver bounds hold
 half-width, casters, seed cascade; tiles are drawn every frame) or why there is none (none
 reserved or in use, no skinned draw, a character under 0.7 m across, out of range, not among the
 nearest). The same 10,000-line cap; following a point, the sun line is not printed.
+`BLOOM_DEBUG_VIEW=local_shadows[:index]` (or `setDebugView(DEBUG_VIEW_LOCAL_SHADOWS, index)`)
+replaces the picture with the lamps' shadow term in grey, 255 lit and 0 shadowed: all lamps
+multiplied, or the `index`-th lamp asked for a shadow that frame (from 0) alone, apart from AO,
+the contact term, the sun and the light's falloff. `local_shadow_faces[:index]`
+(`DEBUG_VIEW_LOCAL_SHADOW_FACES`) colours each pixel by the face of that lamp's cube it falls in,
+with a legend. Screenshots and quality captures hold it; off, it costs nothing. See
+[debug-views.md](debug-views.md) (issue #874).
 
 **Receiver bias.** The receiver is moved along its normal and toward the light by about one
 map texel of world size at its distance before the lookup (more at grazing angles), and the

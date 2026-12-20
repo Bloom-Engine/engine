@@ -166,3 +166,7 @@ export {
 export { setModelImpulseBend } from './models/impulse_bend';
 // Where the height fog begins (core/fog_start.ts).
 export { setFogStart } from './core/fog_start';
+// Debug views over the finished picture (core/debug_view.ts).
+export {
+  setDebugView, DEBUG_VIEW_OFF, DEBUG_VIEW_LOCAL_SHADOWS, DEBUG_VIEW_LOCAL_SHADOW_FACES,
+} from './core/debug_view';

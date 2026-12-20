@@ -42,6 +42,7 @@ use super::shadow_pass::{CasterOrigin, ShadowDrawEntry};
 use super::*;
 use crate::gpu;
 
+pub(crate) mod debug_view;
 pub(crate) mod face_log;
 
 /// Lights that can hold a shadow cube at once.

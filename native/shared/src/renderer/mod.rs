@@ -64,6 +64,10 @@ mod cor_skin;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 mod cor_tests;
 mod cull_frame_stats;
+mod debug_view;
+pub use debug_view::{
+    DebugViewMode, DEBUG_VIEW_LOCAL_SHADOWS, DEBUG_VIEW_LOCAL_SHADOW_FACES, DEBUG_VIEW_OFF,
+};
 mod device_class_apply;
 mod draw2d;
 mod env_prefilter;
@@ -1645,6 +1649,8 @@ pub struct Renderer {
     current_inv_proj_matrix: [[f32; 4]; 4],
     current_inv_vp_matrix: [[f32; 4]; 4],
     current_camera_pos: [f32; 3],
+    /// The debug view over the finished picture (debug_view.rs, BLOOM_DEBUG_VIEW).
+    debug_view: debug_view::DebugView,
     /// Cloud deck: [shadow strength, deck height (m), feature scale, drift speed].
     /// Strength 0 (the default) means the world ignores the clouds entirely, so
     /// every existing game keeps the look it shipped with; the sky still draws
@@ -8429,6 +8435,7 @@ impl Renderer {
             current_inv_proj_matrix: IDENTITY_MAT4,
             current_inv_vp_matrix: IDENTITY_MAT4,
             current_camera_pos: [0.0, 0.0, 0.0],
+            debug_view: debug_view::DebugView::from_env(),
             // Deck at 420 m, ~285 m puffs, 8 m/s. Shadow strength OFF by
             // default — opting a world's ground into the clouds is a look
             // decision, and silently darkening every existing game's terrain
