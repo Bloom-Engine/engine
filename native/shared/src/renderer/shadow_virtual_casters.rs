@@ -277,12 +277,196 @@ pub(crate) fn record_view(
     false
 }
 
+/// The pages of one map a frame renders, selected together: those of a
+/// level of the sun's clipmap through the level's page grid, culled to their
+/// union (`grid_from_world` maps to the grid in pages, see
+/// `VirtualGeometryView::for_shadow_pages`); or the faces of a point light's
+/// cube.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PageGroup {
+    Grid {
+        grid_from_world: [[f32; 4]; 4],
+        planes: [[f32; 4]; 6],
+        page_reach: f32,
+        page_texels: u32,
+    },
+    Cube(CubeView),
+}
+
+/// Select and emit the clusters of a group of pages once, into slot `slot`
+/// (the slot of its first page): `which` the instances any of them draws.
+/// Each page then draws its part with [`prepare_page`] and [`draw`], while
+/// no other view has been selected since. False when there is nothing to
+/// draw.
+#[cfg(feature = "models3d")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_page_group(
+    casters: &mut VirtualCasters<'_>,
+    queue: &gpu::Queue,
+    encoder: &mut gpu::CommandEncoder,
+    profiler: &mut crate::profiler::Profiler,
+    slot: u32,
+    group: PageGroup,
+    which: Which,
+) -> bool {
+    match group {
+        PageGroup::Cube(cube) => {
+            let Some(state) = casters.as_deref_mut() else {
+                return false;
+            };
+            let error = state.cube_shadow_error_texels();
+            state.record_shadow_cube(
+                queue,
+                encoder,
+                crate::virtual_geometry::VirtualGeometryView::for_shadow_cube(
+                    cube.position,
+                    cube.range,
+                    cube.near,
+                    cube.face_scale,
+                    cube.resolution,
+                    error,
+                ),
+                slot,
+                which.into(),
+                profiler,
+            )
+        }
+        PageGroup::Grid {
+            grid_from_world,
+            planes,
+            page_reach,
+            page_texels,
+        } => {
+            let Some(state) = casters.as_deref_mut() else {
+                return false;
+            };
+            let view = crate::virtual_geometry::VirtualGeometryView::for_shadow_pages(
+                grid_from_world,
+                planes,
+                page_reach,
+                page_texels,
+                state.shadow_error_texels(),
+            );
+            let request = state.shadow_requests().0;
+            state.record_shadow_pages(queue, encoder, view, slot, which.into(), request, profiler)
+        }
+    }
+}
+
+#[cfg(not(feature = "models3d"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_page_group(
+    _: &mut VirtualCasters<'_>,
+    _: &gpu::Queue,
+    _: &mut gpu::CommandEncoder,
+    _: &mut crate::profiler::Profiler,
+    _: u32,
+    _: PageGroup,
+    _: Which,
+) -> bool {
+    false
+}
+
+/// How the virtual shadow pages select their clusters this frame.
+#[cfg(feature = "models3d")]
+pub(crate) fn page_selection(casters: &VirtualCasters<'_>) -> PageSelection {
+    casters
+        .as_deref()
+        .map_or(PageSelection::Shared, |state| state.page_selection())
+}
+
+#[cfg(not(feature = "models3d"))]
+pub(crate) fn page_selection(_: &VirtualCasters<'_>) -> PageSelection {
+    PageSelection::Shared
+}
+
+#[cfg(feature = "models3d")]
+pub(crate) use crate::renderer::virtual_geometry_integration::PageSelection;
+
+/// How the virtual shadow pages select their clusters.
+#[cfg(not(feature = "models3d"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PageSelection {
+    #[default]
+    Shared,
+    PerPage,
+    Off,
+}
+
+/// Which part of its group's selection a page draws: a face of the cube,
+/// or a page (column, row) of the grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PagePart {
+    Face(u32),
+    Grid([u32; 2]),
+}
+
+/// Raster slot `slot` draws page `part` through `view_projection` from the
+/// selection [`record_page_group`] last made, the instances `which` (of
+/// those the group selected, `group_which`).
+#[cfg(feature = "models3d")]
+pub(crate) fn prepare_page(
+    casters: &mut VirtualCasters<'_>,
+    queue: &gpu::Queue,
+    slot: u32,
+    view_projection: [[f32; 4]; 4],
+    part: PagePart,
+    which: Which,
+    group_which: Which,
+) -> bool {
+    let Some(state) = casters.as_deref_mut() else {
+        return false;
+    };
+    let (face, page) = match part {
+        PagePart::Face(face) => (Some(face), None),
+        PagePart::Grid(page) => (None, Some(page)),
+    };
+    let filter = crate::virtual_geometry::VirtualShadowRasterFilter {
+        face,
+        page,
+        casters: if which == group_which {
+            crate::virtual_geometry::VirtualShadowCasters::All
+        } else {
+            which.into()
+        },
+    };
+    let prepared = state.prepare_shadow_filtered(queue, slot, view_projection, filter);
+    if prepared {
+        state.count_extra_view(true);
+    }
+    prepared
+}
+
+#[cfg(not(feature = "models3d"))]
+pub(crate) fn prepare_page(
+    _: &mut VirtualCasters<'_>,
+    _: &gpu::Queue,
+    _: u32,
+    _: [[f32; 4]; 4],
+    _: PagePart,
+    _: Which,
+    _: Which,
+) -> bool {
+    false
+}
+
 /// Which casters a view draws: those holding still, the movers, or both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Which {
     Still,
     Moving,
     Both,
+}
+
+impl Which {
+    /// What a selection shared by views drawing `self` and `other` takes.
+    pub(crate) fn union(self, other: Self) -> Self {
+        if self == other {
+            self
+        } else {
+            Self::Both
+        }
+    }
 }
 
 #[cfg(feature = "models3d")]

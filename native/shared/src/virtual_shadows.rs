@@ -23,7 +23,8 @@ mod report;
 mod selection;
 
 pub(crate) use local_lights::{
-    LocalShadowAdmissionStats, LocalShadowProjection, LocalShadowRequest,
+    near_distance as local_shadow_near, LocalShadowAdmissionStats, LocalShadowProjection,
+    LocalShadowRequest,
 };
 use selection::selection as virtual_shadow_selection;
 pub(crate) use selection::{

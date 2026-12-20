@@ -1054,6 +1054,15 @@ impl Renderer {
                         transform_aabb(&node.world_transform(), node.bounds_min, node.bounds_max);
                     push_vsm_receiver(receivers, camera_planes, wmin, wmax);
                 }
+                // Virtual instances receive too: their pixels are shaded with
+                // the pages like any other (a virtual model's stand-in node,
+                // `gi_only` above, is no receiver; its instance is).
+                #[cfg(feature = "models3d")]
+                if let Some(state) = self.virtual_geometry.as_mut() {
+                    for (wmin, wmax) in state.shadow_receiver_bounds() {
+                        push_vsm_receiver(receivers, camera_planes, wmin, wmax);
+                    }
+                }
                 // Immediate geometry has world-space bounds already.
                 for call in self.draw_calls_3d.iter() {
                     if call.has_skinned {

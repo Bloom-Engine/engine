@@ -226,12 +226,35 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
     let measurement_start = Instant::now();
     let mut screenshot = None;
     let mut flight_log = FlightLog::default();
+    // `BLOOM_VIRTUAL_STRESS_PAGE_MODES=0,1,2`: the virtual shadow pages'
+    // selection modes (`Renderer::set_virtual_shadow_page_selection`) in
+    // turn, a frame each, and each frame's GPU time to its mode: the modes
+    // compared within one run, on a busy machine.
+    let page_modes: Vec<u8> = std::env::var("BLOOM_VIRTUAL_STRESS_PAGE_MODES")
+        .ok()
+        .map(|modes| {
+            modes
+                .split(',')
+                .map(|mode| mode.trim().parse().expect("a page selection mode"))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut page_mode_times: Vec<Vec<f64>> = vec![Vec::new(); page_modes.len()];
+    if !page_modes.is_empty() {
+        engine.profiler.set_gpu_frame_clock(true);
+    }
     for frame in 0..measured_frames {
         let (eye, target) = if flight {
             flight_camera(frame, measured_frames)
         } else {
             (measured_camera(frame, measured_frames), CAMERA_CENTER)
         };
+        let mode = (!page_modes.is_empty()).then(|| frame as usize % page_modes.len());
+        if let Some(mode) = mode {
+            assert!(engine
+                .renderer
+                .set_virtual_shadow_page_selection(page_modes[mode]));
+        }
         screenshot = render_frame(
             &mut engine,
             &instances,
@@ -239,11 +262,23 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
             target,
             frame + 1 == measured_frames,
         );
+        if let (Some(mode), Some((ms, 0))) = (mode, engine.profiler.gpu_frame_time()) {
+            page_mode_times[mode].push(ms);
+        }
         if flight && frame % 5 == 4 {
             flight_log.sample(&engine.renderer.renderer_capability_report_json());
         }
     }
     let measurement_wall_ms = measurement_start.elapsed().as_secs_f64() * 1000.0;
+    for (mode, times) in page_modes.iter().zip(&mut page_mode_times) {
+        times.sort_by(f64::total_cmp);
+        let mean = times.iter().sum::<f64>() / times.len().max(1) as f64;
+        let median = times.get(times.len() / 2).copied().unwrap_or(0.0);
+        eprintln!(
+            "virtual stress page mode {mode}: gpu mean {mean:.3} ms, median {median:.3} ms, {} frames",
+            times.len()
+        );
+    }
     let screenshot = screenshot.expect("capture final virtual stress frame");
     if flight {
         flight_log.report_and_check(pool_bytes, io_budget_bytes, class);
@@ -454,7 +489,7 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
                 .unwrap_or(0.0)
         };
         eprintln!(
-            "virtual stress shadows {shadows:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), cascades {:.3} ms, lamp cube {:.3} ms, character tile {:.3} ms ({:.2} views a frame), shadow pages {:.3} ms ({:.2} views a frame), shadow selection {:.3} ms, shadow emission {:.3} ms, resident pages {}",
+            "virtual stress shadows {shadows:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), cascades {:.3} ms, lamp cube {:.3} ms, character tile {:.3} ms ({:.2} views a frame), shadow pages {:.3} ms ({:.2} views a frame), shadow selection {:.3} ms, shadow emission {:.3} ms, page selection {:.3} ms, page emission {:.3} ms, resident pages {}",
             optional_mean("shadow_pass"),
             optional_mean("local_light_shadows"),
             optional_mean("character_shadow_tiles"),
@@ -463,6 +498,9 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
             views_per_frame(1),
             optional_mean("virtual_geometry_shadow_selection"),
             optional_mean("virtual_geometry_shadow_emission"),
+            // (the pages' shared selections: a level's pages, a cube's faces)
+            optional_mean("virtual_geometry_shadow_page_selection"),
+            optional_mean("virtual_geometry_shadow_page_emission"),
             resident_pages,
         );
         // With the virtual shadow pages (`BLOOM_VSM=1`): their state.
@@ -1068,9 +1106,10 @@ fn render_frame(
         );
     }
     // `BLOOM_VIRTUAL_STRESS_GROUND=1`: an ordinary plane under the whole
-    // field. The virtual shadow pages render where receivers ask for them,
-    // and the field's virtual instances are not receivers of the pages'
-    // demand: without it the pages follow the camera, away from the field.
+    // field. The virtual shadow pages render where receivers ask for them;
+    // the field's virtual instances are receivers too, so without the plane
+    // they follow the field (before they were not, and the pages followed
+    // the camera, away from it).
     if std::env::var("BLOOM_VIRTUAL_STRESS_GROUND").is_ok_and(|value| value == "1") {
         engine.renderer.draw_plane(
             f64::from(CAMERA_CENTER[0]),

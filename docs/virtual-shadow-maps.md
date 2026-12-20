@@ -26,7 +26,10 @@ report exposes the same state under `runtime_support.virtual_shadows`.
 - One deterministic 256-page pool. Its depth storage is 17,842,176 bytes;
   current page-table, parameter, and bounded render-uniform overhead is
   2,109,648 bytes.
-- Receiver-driven demand capped at 144, 64, and 16 pages by level.
+- Receiver-driven demand capped at 144, 64, and 16 pages by level. The
+  receivers are the camera-visible bounds of scene nodes, immediate and
+  cached draws, material commands and virtual-geometry instances (a virtual
+  model's stand-in node is not one; its instance is).
 - Receiver coverage uses one fixed 1,024-entry R32 counter domain per level
   plus a sparse touched-address list. Ranking performs no hash-table work and
   retains byte-for-byte compatibility with the prior deterministic oracle.

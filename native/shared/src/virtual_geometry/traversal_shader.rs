@@ -33,6 +33,15 @@ const VIEW_MODE_MOVING_ONLY: u32 = 4u;
 // view_projection[0].x and [1].y, unused by this mode otherwise.
 const VIEW_MODE_CUBE: u32 = 8u;
 const CUBE_FACE_SHIFT: u32 = 20u;
+// Several pages of one orthographic map in one view: view_projection maps
+// to the page grid (x and y in pages), the planes cull to the pages' union,
+// and every selected cluster carries the range of pages it reaches (selected
+// flags bits 4-23: first and last column, first and last row, 5 bits each).
+// How far a page reaches past its square (its border, in pages) rides in
+// camera_projection.x, unused by this mode otherwise.
+const VIEW_MODE_PAGES: u32 = 32u;
+const PAGE_RANGE_SHIFT: u32 = 4u;
+const PAGE_GRID_LAST: f32 = 31.0;
 
 struct GpuVirtualMeshEntry {
     mesh_id: u32,
@@ -404,6 +413,33 @@ fn cube_view() -> bool {
     return (params.limits.w & VIEW_MODE_CUBE) != 0u;
 }
 
+fn pages_view() -> bool {
+    return (params.limits.w & VIEW_MODE_PAGES) != 0u;
+}
+
+// The pages of the grid a world sphere can reach: page i spans
+// i - reach .. i + 1 + reach, so the sphere reaches columns
+// ceil(x - r - 1) ..= floor(x + r), with r widened by the reach.
+fn page_range(sphere: WorldSphere) -> u32 {
+    let grid = params.view_projection * vec4<f32>(sphere.center, 1.0);
+    let reach = params.camera_projection.x + 1.0e-3;
+    let rx = sphere.radius * length(vec3<f32>(
+        params.view_projection[0].x,
+        params.view_projection[1].x,
+        params.view_projection[2].x
+    )) + reach;
+    let ry = sphere.radius * length(vec3<f32>(
+        params.view_projection[0].y,
+        params.view_projection[1].y,
+        params.view_projection[2].y
+    )) + reach;
+    let x0 = u32(clamp(ceil(grid.x - rx - 1.0), 0.0, PAGE_GRID_LAST));
+    let x1 = u32(clamp(floor(grid.x + rx), 0.0, PAGE_GRID_LAST));
+    let y0 = u32(clamp(ceil(grid.y - ry - 1.0), 0.0, PAGE_GRID_LAST));
+    let y1 = u32(clamp(floor(grid.y + ry), 0.0, PAGE_GRID_LAST));
+    return x0 | (x1 << 5u) | (y0 << 10u) | (y1 << 15u);
+}
+
 // The cube faces a world sphere can reach: per face, inside all four side
 // planes of its pyramid (x * slope >= |y| and >= |z| for +X), widened by the
 // radius.
@@ -648,6 +684,8 @@ fn select_cluster(
     var face_bits = 0u;
     if (cube_view()) {
         face_bits = cube_face_mask(sphere) << CUBE_FACE_SHIFT;
+    } else if (pages_view()) {
+        face_bits = page_range(sphere) << PAGE_RANGE_SHIFT;
     }
     let output_index = atomicAdd(&counters.selected_count, 1u);
     if (output_index < params.dispatch.z) {

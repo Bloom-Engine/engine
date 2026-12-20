@@ -245,3 +245,147 @@ fn the_shadow_raster_draws_selected_clusters_at_their_depth_on_every_submission_
         assert_eq!(texels > 0, expect_drawn, "face {face}: {texels} texels");
     }
 }
+
+/// Orthographic over x and y in [-32, 32], depth as `tight_view_projection`:
+/// a grid of 32 pages a side puts 2 units in a page, and the test archive's
+/// triangle (its clusters' spheres of radius 1 around (0.5, 0.5, 0.5)) in
+/// the 2 x 2 pages from (15, 15).
+fn level_view_projection() -> [[f32; 4]; 4] {
+    [
+        [1.0 / 32.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0 / 32.0, 0.0, 0.0],
+        [0.0, 0.0, -0.05, 0.0],
+        [0.0, 0.0, 0.5, 1.0],
+    ]
+}
+
+/// Page `(column, row)` of the 32-page grid over `level_view_projection`,
+/// with no border: the projection that draws it, as the virtual shadow pages
+/// crop their level.
+fn page_view_projection(column: u32, row: u32) -> [[f32; 4]; 4] {
+    // (a page is 2 / 32 of normalized device x and y wide)
+    let scale = 32.0;
+    let center_x = (column as f32 + 0.5) / 16.0 - 1.0;
+    let center_y = 1.0 - (row as f32 + 0.5) / 16.0;
+    let crop = [
+        [scale, 0.0, 0.0, 0.0],
+        [0.0, scale, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [-center_x * scale, -center_y * scale, 0.0, 1.0],
+    ];
+    crate::renderer::mat4_multiply(crop, level_view_projection())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pages_selected_together_each_draw_only_the_clusters_that_reach_them() {
+    let Some((device, queue)) = try_traversal_device() else {
+        eprintln!("no eight-storage-buffer GPU adapter — skipping the shadow raster");
+        return;
+    };
+    if !device
+        .features()
+        .contains(gpu::Features::INDIRECT_FIRST_INSTANCE)
+    {
+        eprintln!("skip: no first-instance indirect draws — the shadow raster proved nothing");
+        return;
+    }
+    let mut pool = GpuVirtualGeometryPool::new(&device, gpu_config(5)).unwrap();
+    let mesh = pool
+        .register_mesh(&queue, hierarchy_asset(hierarchy_archive()))
+        .unwrap();
+    make_hierarchy_fully_resident(&mut pool, &queue, mesh);
+    let selector = GpuVirtualHierarchySelector::new(&device, &pool, traversal_config()).unwrap();
+    let instances = [GpuVirtualInstance::identity(mesh, 2)];
+    let emitter = GpuVirtualDrawEmitter::new_binned_for_test(&device, &selector).unwrap();
+    let raster = GpuVirtualShadowRaster::new(
+        &device,
+        &pool,
+        &selector,
+        &emitter,
+        gpu::TextureFormat::Depth32Float,
+    )
+    .unwrap();
+    // The grid: 32 pages a side over the level, in pages.
+    let grid = crate::renderer::mat4_multiply(
+        [
+            [16.0, 0.0, 0.0, 0.0],
+            [0.0, -16.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [16.0, 16.0, 0.0, 1.0],
+        ],
+        level_view_projection(),
+    );
+    let pages = VirtualGeometryView::for_shadow_pages(
+        grid,
+        crate::scene::extract_frustum_planes(&level_view_projection()),
+        0.0,
+        SIZE,
+        1.0e6,
+    );
+    // Page (16, 15) holds the triangle (x and y in 0..2), pages (17, 15)
+    // and (2, 2) are out of the clusters' reach: through (16, 15)'s
+    // projection, only its own tag draws, and only the instances the filter
+    // keeps (this one holds still).
+    for (page, casters, expect_drawn) in [
+        ([16, 15], VirtualShadowCasters::All, true),
+        ([16, 15], VirtualShadowCasters::Static, true),
+        ([16, 15], VirtualShadowCasters::Moving, false),
+        ([17, 15], VirtualShadowCasters::All, false),
+        ([2, 2], VirtualShadowCasters::All, false),
+    ] {
+        raster
+            .prepare_view_filtered(
+                &queue,
+                5,
+                page_view_projection(16, 15),
+                VirtualShadowRasterFilter {
+                    face: None,
+                    page: Some(page),
+                    casters,
+                },
+            )
+            .unwrap();
+        let depths = draw_view(&device, &queue, &raster, &emitter, 5, |encoder| {
+            selector
+                .record_shadow_pages(
+                    &queue,
+                    encoder,
+                    &pool,
+                    &instances,
+                    pages,
+                    5,
+                    VirtualShadowCasters::All,
+                    false,
+                    None,
+                )
+                .unwrap();
+            emitter.record(&queue, encoder, &selector).unwrap();
+        });
+        let (texels, low, high) = covered(&depths);
+        eprintln!("page {page:?} {casters:?}: {texels} texels");
+        if expect_drawn {
+            // The triangle, an eighth of the page, at its depth.
+            assert!(
+                (400..=620).contains(&texels),
+                "page {page:?} {casters:?}: {texels}"
+            );
+            assert!(low > 0.49 && high < 0.52, "depth {low}..{high}");
+        } else {
+            assert_eq!(texels, 0, "page {page:?} {casters:?}");
+        }
+    }
+    // A face and a page at once is refused.
+    assert!(raster
+        .prepare_view_filtered(
+            &queue,
+            5,
+            tight_view_projection(),
+            VirtualShadowRasterFilter {
+                face: Some(0),
+                page: Some([0, 0]),
+                casters: VirtualShadowCasters::All,
+            },
+        )
+        .is_err());
+}

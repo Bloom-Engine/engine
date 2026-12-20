@@ -45,7 +45,7 @@ pub(crate) struct RendererVirtualGeometry {
 
 #[path = "virtual_geometry_shadows.rs"]
 mod shadows;
-pub(crate) use shadows::ShadowChoices;
+pub(crate) use shadows::{PageSelection, ShadowChoices};
 
 impl RendererVirtualGeometry {
     fn new(
