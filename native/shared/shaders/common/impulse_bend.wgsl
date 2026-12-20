@@ -23,6 +23,7 @@ struct BendBodies {
 @group(1) @binding(22) var<uniform> bend_bodies: BendBodies;
 @group(1) @binding(23) var bend_tiles: texture_2d<u32>;
 
+// (No local is called `out`: the GPU-driven scene shader rewrites `return out;`.)
 // The field at `xz`, bilinear, and the splat lane's push: downhill, scaled by its strength,
 // fading out below a slope of 0.1 a metre. Both from the same four texels.
 struct BendSample {
@@ -31,9 +32,9 @@ struct BendSample {
 };
 
 fn bend_sample(tex: texture_2d<f32>, rect: vec4<f32>, xz: vec2<f32>) -> BendSample {
-    var out = BendSample(vec4<f32>(0.0), vec2<f32>(0.0));
+    var sampled = BendSample(vec4<f32>(0.0), vec2<f32>(0.0));
     let uv = (xz - rect.xy) * rect.zw;
-    if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { return out; }
+    if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { return sampled; }
     let dims = vec2<i32>(textureDimensions(tex, 0));
     let p = uv * vec2<f32>(dims) - 0.5;
     let i = vec2<i32>(floor(p));
@@ -44,16 +45,16 @@ fn bend_sample(tex: texture_2d<f32>, rect: vec4<f32>, xz: vec2<f32>) -> BendSamp
     let t10 = textureLoad(tex, vec2<i32>(b.x, a.y), 0);
     let t01 = textureLoad(tex, vec2<i32>(a.x, b.y), 0);
     let t11 = textureLoad(tex, b, 0);
-    out.field = mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
+    sampled.field = mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
     // Change per metre: a texel is 1 / (rect.z * dims) metres.
     let per_m = rect.z * f32(dims.x);
     let slope = -per_m * vec2<f32>(mix(t10.r - t00.r, t11.r - t01.r, f.y),
                                    mix(t01.r - t00.r, t11.r - t10.r, f.x));
     let len = length(slope);
     if (len > 1e-6) {
-        out.push = slope / len * out.field.r * smoothstep(0.0, 0.1, len);
+        sampled.push = slope / len * sampled.field.r * smoothstep(0.0, 0.1, len);
     }
-    return out;
+    return sampled;
 }
 
 fn bend_push_one(p: vec3<f32>, body: BendBody) -> vec3<f32> {

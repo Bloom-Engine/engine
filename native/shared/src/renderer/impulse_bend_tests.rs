@@ -155,7 +155,7 @@ fn a_bent_model_and_its_shadow_lean_away_from_the_body() {
         return;
     };
     body(&mut eng, -1.0);
-    let mut settle = |eng: &mut EngineState| {
+    let settle = |eng: &mut EngineState| {
         for _ in 0..40 {
             frame(eng, false);
         }
