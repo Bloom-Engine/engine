@@ -3,6 +3,7 @@
 declare function bloom_set_volumetric_clouds(enabled: number, base: number, top: number, coverage: number, density: number): number;
 declare function bloom_set_volumetric_cloud_light(ambient: number, sun: number, range: number): number;
 declare function bloom_set_volumetric_cloud_quality(quality: number): number;
+declare function bloom_set_volumetric_cloud_shape(size: number, detailSize: number, detailStrength: number, softness: number): number;
 
 /**
  * Volumetric clouds: a layer of cumulus from `base` to `top` metres, marched at a quarter of the
@@ -36,4 +37,17 @@ export function setVolumetricCloudLight(ambient: number = 1, sun: number = 1, ra
  */
 export function setVolumetricCloudQuality(quality: number): boolean {
   return bloom_set_volumetric_cloud_quality(quality) !== 0;
+}
+
+/**
+ * The volumetric clouds' shape. `size` is the metres across one tile of the noise that builds each
+ * cloud's body, its heaps and towers (where the clouds are and how far apart is the cloud deck's
+ * field: `setCloudShadows`' featureScale). `detailSize` is the metres across one tile of the detail
+ * noise that frays their edges and heaps their tops, and `detailStrength` how deep that detail eats
+ * in, 0 (smooth) to 1 (ragged). `softness` is how gradually a cloud thickens from its edge: 0.06
+ * cuts it out hard, 1.4 (the default) gives the soft edge of a cumulus in a photograph; 0.02 to 3.
+ * A size of 0 follows the layer's thickness: 4 and 0.25 times it. Defaults: 0, 0, 0.7, 1.4.
+ */
+export function setVolumetricCloudShape(size: number = 0, detailSize: number = 0, detailStrength: number = 0.7, softness: number = 1.4): boolean {
+  return bloom_set_volumetric_cloud_shape(size, detailSize, detailStrength, softness) !== 0;
 }
