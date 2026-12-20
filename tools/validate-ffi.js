@@ -66,6 +66,7 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_set_procedural_sky',
   'bloom_set_sun_direction',
   'bloom_set_fog',
+  'bloom_set_fog_start',
   'bloom_set_chromatic_aberration',
   'bloom_set_vignette',
   'bloom_set_film_grain',

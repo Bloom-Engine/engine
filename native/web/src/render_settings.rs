@@ -28,6 +28,11 @@ pub fn bloom_set_fog(
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_fog_start(d0: f64, ramp: f64) -> f64 {
+    engine().renderer.set_fog_start(d0 as f32, ramp as f32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_volumetric_fog(
     enabled: f64,
     density: f64,

@@ -389,9 +389,29 @@ struct SceneComposeParams {
     sun_shaft_uv_strength: vec4<f32>,
     /// Sun shaft tint (rgb, w padding).
     sun_shaft_color: vec4<f32>,
+    /// Fog start: x = distance d0 before which the fog has no density, y = the
+    /// ramp in metres over which it rises to full density; zw padding.
+    fog_start: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: SceneComposeParams;
+
+// Fog start (renderer/fog_start.rs mirrors this): the density along a view ray is
+// k(p) * w(t), w = 0 before d0, smoothstep((t - d0) / ramp) over the ramp, 1 after.
+// This is the integral of w from the camera to t, in closed form:
+//   0 before d0; ramp * (s^3 - s^4 / 2), s = (t - d0) / ramp, in the ramp;
+//   t - d0 - ramp / 2 after it. With d0 = 0 and ramp = 0 it is t.
+fn fog_start_integral(t: f32, d0: f32, ramp: f32) -> f32 {
+    let x = t - d0;
+    if (x <= 0.0) {
+        return 0.0;
+    }
+    if (x >= ramp) {
+        return x - 0.5 * ramp;
+    }
+    let s = x / ramp;
+    return ramp * s * s * s * (1.0 - 0.5 * s);
+}
 @group(0) @binding(1) var hdr_tex: texture_2d<f32>;
 @group(0) @binding(2) var hdr_samp: sampler;
 @group(0) @binding(3) var ssr_tex: texture_2d<f32>;
@@ -525,20 +545,38 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let dist = length(ray);
         let ray_dir = ray / max(dist, 0.001);
 
+        // The march covers only the part of the ray past the fog's start, d0; nothing
+        // nearer than d0 is fogged at all. Each step's optical depth is the height
+        // density at its middle times the exact integral of the start ramp's weight
+        // over the step, so a ramp shorter than a step is still integrated exactly
+        // (for fog without height falloff, the whole ray's is exact). Past the ramp
+        // that integral is the step itself, taken as is: d0 = 0 and ramp = 0 give
+        // the march as it was, bit for bit.
+        let fog_d0 = max(u.fog_start.x, 0.0);
+        let fog_ramp = max(u.fog_start.y, 0.0);
+        if (dist > fog_d0) {
         let n_steps = 16u;
-        let step_size = dist / f32(n_steps);
+        let step_size = (dist - fog_d0) / f32(n_steps);
         var transmittance = 1.0;
         var in_scatter = vec3<f32>(0.0);
         for (var i = 0u; i < n_steps; i = i + 1u) {
-            let t = (f32(i) + 0.5) * step_size;
+            let t = fog_d0 + (f32(i) + 0.5) * step_size;
+            let a = fog_d0 + f32(i) * step_size;
+            let path = select(
+                fog_start_integral(a + step_size, fog_d0, fog_ramp)
+                    - fog_start_integral(a, fog_d0, fog_ramp),
+                step_size,
+                a >= fog_d0 + fog_ramp,
+            );
             let p = cam_pos + ray_dir * t;
             let height_fade = exp(-height_falloff * max(p.y - height_ref, 0.0));
             let local_density = fog_density * height_fade;
-            let step_extinction = exp(-local_density * step_size);
-            in_scatter += u.fog_color_density.rgb * local_density * step_size * transmittance;
+            let step_extinction = exp(-local_density * path);
+            in_scatter += u.fog_color_density.rgb * local_density * path * transmittance;
             transmittance *= step_extinction;
         }
         color = color * transmittance + in_scatter;
+        }
     }
     }
 

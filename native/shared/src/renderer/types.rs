@@ -1380,6 +1380,8 @@ pub(super) struct SceneComposeParams {
     pub(super) fog_params: [f32; 4],
     pub(super) sun_shaft_uv_strength: [f32; 4],
     pub(super) sun_shaft_color: [f32; 4],
+    /// x = fog start distance, y = its ramp (renderer/fog_start.rs), zw padding.
+    pub(super) fog_start: [f32; 4],
 }
 
 #[repr(C)]
