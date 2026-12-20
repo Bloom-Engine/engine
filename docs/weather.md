@@ -89,7 +89,8 @@ no native code and nothing to the renderer.
 
 - **Rain knows no roof.** Streaks fall through awnings and ceilings; use
   `weatherIndoors` for interiors. No splashes where drops land, no spray.
-- **Lightning does not light the clouds** or cast shadows.
+- **Lightning does not light the clouds** or cast shadows. (With the volumetric clouds on, a
+  point light placed in or under them, `addPointLight` with a reach to the layer, lights them.)
 - **Shelter.** Wetness does not know what is under a roof.
 - **Water.** Seas, rivers and puddles are a separate piece of work.
 - A game's own materials get the weather in their uniform block, but only

@@ -1281,3 +1281,200 @@ fn a_lake_reflects_the_clouds() {
         rough_changed * 100.0
     );
 }
+
+/// The clouds at night from the ground, looking up at their bases, with point lights `lights`
+/// ((x, y, z, range, intensity), warm): `pics` frames kept after 60.
+fn night_frames(lights: &[(f32, f32, f32, f32, f32)], pics: usize) -> Option<Vec<Vec<u8>>> {
+    sky_frames(lights, pics, false)
+}
+
+/// `night_frames`, or (`day`) the same clouds by day with no light, at a lower exposure.
+fn sky_frames(
+    lights: &[(f32, f32, f32, f32, f32)],
+    pics: usize,
+    day: bool,
+) -> Option<Vec<Vec<u8>>> {
+    let sun = if day {
+        [0.3, 0.6, -0.7]
+    } else {
+        [0.3, -0.3, -0.9]
+    };
+    let mut eng = engine()?;
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(sun[0], sun[1], sun[2], 1.0);
+    eng.renderer.set_cloud_shadows(0.0, 800.0, 0.0006, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 800.0, 2000.0, 0.6, 0.04);
+    eng.renderer.set_auto_exposure(false);
+    eng.renderer
+        .set_manual_exposure(if day { 0.12 } else { 0.5 });
+    let mut out = Vec::new();
+    for f in 0..60 + pics {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(0.0, 2.0, 0.0, 0.0, 8.0, -10.0, 0.0, 1.0, 0.0, 70.0, 0.0);
+        r.set_directional_light(
+            sun[0] as f64,
+            sun[1] as f64,
+            sun[2] as f64,
+            255.0,
+            255.0,
+            255.0,
+            if day { 3.0 } else { 0.0 },
+        );
+        r.set_ambient_light(40.0, 50.0, 80.0, 0.05);
+        for &(x, y, z, range, power) in lights {
+            r.add_point_light(x, y, z, range, 1.0, 0.6, 0.3, power);
+        }
+        r.screenshot_requested = f >= 60;
+        eng.end_frame();
+        if f >= 60 {
+            out.push(
+                eng.renderer
+                    .screenshot_data
+                    .take()
+                    .expect("no screenshot")
+                    .2,
+            );
+        }
+    }
+    Some(out)
+}
+
+/// Point lights light the clouds (a fire under a low base, a flash inside one): a light 500 m
+/// under the base with a 2 km reach brightens it, warm; one whose reach stops short of the layer
+/// changes nothing; and the lit clouds change frame to frame no more than the same clouds lit by
+/// the sun do (TAA's jitter and the sky's dither move a few per cent of any sky's pixels). A light switched on
+/// is on the clouds the same frame (it is applied at full rate, not in the march).
+#[test]
+fn point_lights_light_the_clouds() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(dark) = night_frames(&[], 9) else {
+        return;
+    };
+    let lit = night_frames(&[(0.0, 300.0, -900.0, 2000.0, 400.0)], 9).unwrap();
+    let short = night_frames(&[(0.0, 2.0, -20.0, 50.0, 400.0)], 1).unwrap();
+    let day = sky_frames(&[], 9, true).unwrap();
+    keep("clouds_night_day.png", &day[0]);
+    keep("clouds_night.png", &dark[0]);
+    keep("clouds_night_lit.png", &lit[0]);
+    let rows = 0..H / 2;
+    let mean = |pic: &[u8], c: usize| {
+        let mut s = 0.0;
+        for y in rows.clone() {
+            for x in 0..W {
+                s += pic[((y * W + x) * 4) as usize + c] as f64;
+            }
+        }
+        s / (rows.len() as f64 * W as f64)
+    };
+    // BGRA
+    let (r_dark, r_lit, b_lit) = (mean(&dark[0], 2), mean(&lit[0], 2), mean(&lit[0], 0));
+    let changed = differs(&dark[0], &lit[0], rows.clone());
+    let unchanged = differs(&dark[0], &short[0], 0..H);
+    // pixels changing by more than 4 % of their value (and 2 levels) from one frame to the next:
+    // relative, as the two skies are not as bright
+    let flicker = |frames: &[Vec<u8>]| {
+        frames
+            .windows(2)
+            .map(|w| {
+                let mut n = 0usize;
+                for y in rows.clone() {
+                    for x in 0..W {
+                        let i = ((y * W + x) * 4) as usize;
+                        if (0..3).any(|c| {
+                            let (a, b) = (w[0][i + c] as f64, w[1][i + c] as f64);
+                            (a - b).abs() > 2.0 && (a - b).abs() > 0.04 * a.max(b)
+                        }) {
+                            n += 1;
+                        }
+                    }
+                }
+                n as f64 / (rows.len() as f64 * W as f64)
+            })
+            .fold(0.0f64, f64::max)
+    };
+    let (f_lit, f_day) = (flicker(&lit), flicker(&day));
+    eprintln!(
+        "night clouds: red {r_dark:.1} -> {r_lit:.1} (blue {b_lit:.1}) with a light under them, {:.0} % of the sky changed; a short light changed {:.2} %; frame to frame {:.2} % lit by the light, {:.2} % by the sun",
+        changed * 100.0,
+        unchanged * 100.0,
+        f_lit * 100.0,
+        f_day * 100.0
+    );
+    assert!(
+        changed > 0.2 && r_lit > r_dark + 5.0 && r_lit > b_lit,
+        "a light under the clouds changed {:.1} % of the sky, red {r_dark:.1} -> {r_lit:.1}",
+        changed * 100.0
+    );
+    assert!(
+        unchanged < 0.001,
+        "a light that does not reach the clouds changed {:.2} % of the picture",
+        unchanged * 100.0
+    );
+    assert!(
+        f_lit < f_day + 0.02,
+        "clouds lit by a point light change {:.2} % a frame, by the sun {:.2} %",
+        f_lit * 100.0,
+        f_day * 100.0
+    );
+}
+
+/// The apply pass's GPU time at 1920 x 1080 with no point light on the clouds and with four,
+/// alternated over three windows each; printed, not judged.
+#[test]
+fn point_light_cost_at_1080p() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(mut eng) = engine_at(1920, 1080) else {
+        return;
+    };
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(0.5, 0.45, -0.7, 1.0);
+    eng.renderer.set_cloud_shadows(0.0, 1200.0, 0.0006, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 1200.0, 2400.0, 0.55, 0.05);
+    eng.profiler.set_enabled(true);
+    eng.profiler.set_serial_passes(Some(true));
+    let mut run = |eng: &mut EngineState, lights: usize| {
+        eng.profiler.set_enabled(false);
+        eng.profiler.set_enabled(true);
+        for _ in 0..30 {
+            eng.begin_frame();
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            r.begin_mode_3d(0.0, 2.0, 0.0, 0.0, 2.6, -10.0, 0.0, 1.0, 0.0, 75.0, 0.0);
+            r.set_directional_light(0.5, 0.45, -0.7, 255.0, 244.0, 228.0, 3.0);
+            r.set_ambient_light(150.0, 180.0, 230.0, 0.6);
+            for i in 0..lights {
+                r.add_point_light(
+                    i as f32 * 500.0,
+                    600.0,
+                    -2000.0,
+                    2000.0,
+                    1.0,
+                    0.6,
+                    0.3,
+                    50.0,
+                );
+            }
+            eng.end_frame();
+        }
+        eng.profiler
+            .snapshot()
+            .iter()
+            .find_map(|(l, _, gpu)| (*l == "vclouds_apply").then_some(*gpu))
+            .flatten()
+            .map_or(-1.0, |us| us / 1000.0)
+    };
+    run(&mut eng, 0);
+    let mut out = Vec::new();
+    for _ in 0..3 {
+        out.push((run(&mut eng, 0), run(&mut eng, 4)));
+    }
+    eprintln!("cloud apply at 1080p, (no light, four lights) ms: {out:.3?}");
+}
