@@ -519,6 +519,16 @@ pub fn bloom_set_max_texture_size(px: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_texture_array_detail(drop_levels: f64, max_size: f64) -> f64 {
+    bloom_shared::texture_array_detail::set_game_detail(
+        bloom_shared::texture_array_detail::ArrayDetail {
+            drop_levels: drop_levels.clamp(0.0, 16.0) as u32,
+            max_size: max_size.max(0.0) as u32,
+        },
+    );
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_texture_streaming(_budget_mb: f64) -> f64 {
     // Not on the web: models arrive as bytes with no file to read levels
     // from later. 0 tells the game nothing was turned on.

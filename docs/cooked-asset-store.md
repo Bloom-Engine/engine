@@ -108,6 +108,44 @@ and links it with `setMaterialTextureArray`. If the package has only the family 
 sample, the engine decodes that one on the CPU at half the resolution, which takes the same memory as
 the blocks, and logs the file that is missing.
 
+**HDR layers: `--hdr`.** Emissive layers, such as the lit rooms behind a building's windows, and
+lightmaps hold values past 1. RGBM in RGBA8 bands and blocks badly once compressed, so cook them as
+half floats instead:
+
+```shell
+cargo run --release --manifest-path tools/bloom-cook/Cargo.toml -- \
+  texture-array out/town/windows rooms_a.exr rooms_b.exr rooms_c.hdr --hdr
+```
+
+That writes three files, and the engine reads the first one its device samples:
+
+| File | Format | Size | Read by |
+|---|---|---|---|
+| `windows.bc.ktx2` | BC6H, unsigned half floats | 1 byte a texel | desktop GPUs (Direct3D 12, Vulkan, Macs), and browsers with BC |
+| `windows.astc-hdr.ktx2` | ASTC HDR 4x4 | 1 byte a texel | Apple6 GPUs and later (A13, M1: newer iPhones, iPads, Apple TV 4K from the A15), and Vulkan devices with `VK_EXT_texture_compression_astc_hdr` |
+| `windows.rgba16f.ktx2` | RGBA16F, not compressed | 8 bytes a texel | every device: phones and TVs without ASTC HDR, and browsers without BC |
+
+`--family` names fewer: `bc`, `astc` (ASTC HDR here) and `rgba16f`. A package for one platform needs
+only its file; ship RGBA16F wherever ASTC HDR may be missing, which includes the web. Without
+RGBA16F, a device that samples no BC decodes BC6H on the CPU into it, at half the resolution;
+nothing decodes ASTC HDR, so that array fails to load and the log names the missing file.
+
+Sources are OpenEXR (`.exr`) and Radiance HDR (`.hdr`), read as linear values. PNG has no float
+format: an 8- or 16-bit layer is read as sRGB colour made linear, so it holds nothing past 1. The
+layers are RGB: BC6H has no alpha, so every file stores 1 there and the report names a source whose
+alpha was not. Values below 0 and past 65504 (the largest half float) are clamped. Mips are averaged
+in linear light, and the device class drops and caps the levels as for any array (issue #836).
+
+In the material, the layer is linear colour past 1, ready to add to `out.hdr`:
+
+```wgsl
+let emissive = textureSample(albedo_array, albedo_array_samp, uv, layer).rgb;
+```
+
+The report gives each layer's relative error at full size. On a test glow from 0.05 to 40 with dark
+window frames, at `--quality fast`, ASTC HDR is off by 1.1% on average and BC6H by 3.5%; their worst
+hundredth, where a frame and the glow share a block, by 4% and 20%. RGBA16F is off by 0.02%.
+
 ### Store/cache location
 
 The final positional argument is the complete store and cache root. There is

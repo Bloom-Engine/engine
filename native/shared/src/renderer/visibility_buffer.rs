@@ -72,7 +72,26 @@ const SHADE_FRAGMENT_STORAGE_BUFFERS: u32 = 9;
 /// enough fragment storage buffers. The GPU-driven renderer asks this before
 /// building shade-mode pipelines, so a fallback leaves both on the forward path.
 pub(crate) fn shading_device_supported(device: &gpu::Device) -> bool {
-    device.features().contains(gpu::Features::PRIMITIVE_INDEX) && shading_storage_supported(device)
+    primitive_index_available(device) && shading_storage_supported(device)
+}
+
+/// Whether fragment shaders may read which triangle they are in. Without it
+/// (MoltenVK, Vulkan without geometry shaders such as Mali, the browser) the
+/// ordinary geometry stays forward and only virtual geometry is shaded from
+/// the visibility target, its triangle taken from the vertex index
+/// ("virtual-only"). `BLOOM_VISIBILITY_NO_PRIMITIVE_INDEX=1` takes that path
+/// on any device, to compare the two.
+pub(crate) fn primitive_index_available(device: &gpu::Device) -> bool {
+    device.features().contains(gpu::Features::PRIMITIVE_INDEX) && !primitive_index_refused()
+}
+
+pub(crate) fn primitive_index_refused() -> bool {
+    static REFUSED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REFUSED.get_or_init(|| {
+        !cfg!(target_arch = "wasm32")
+            && std::env::var("BLOOM_VISIBILITY_NO_PRIMITIVE_INDEX")
+                .is_ok_and(|value| matches!(value.trim(), "1" | "true" | "on"))
+    })
 }
 
 /// The shading pass binds one storage buffer more in its fragment stage than the core contract
@@ -86,8 +105,10 @@ pub(crate) fn request_shading_storage_if_supported(
     adapter: &gpu::Limits,
     limits: &mut gpu::Limits,
 ) {
+    // (with or without the primitive index: virtual geometry's shading binds
+    // as many)
+    let _ = supported;
     if requested_mode().shades()
-        && supported.contains(gpu::Features::PRIMITIVE_INDEX)
         && adapter.max_storage_buffers_per_shader_stage >= SHADE_FRAGMENT_STORAGE_BUFFERS
     {
         limits.max_storage_buffers_per_shader_stage = limits
@@ -153,7 +174,7 @@ static SHADING_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 /// value says whether the renderer will (or did) start in shading mode.
 pub fn request_shading() -> bool {
     SHADING_REQUESTED.store(true, std::sync::atomic::Ordering::Relaxed);
-    requested_mode_if_read().map_or(!cfg!(target_arch = "wasm32"), RuntimeMode::shades)
+    requested_mode_if_read().map_or(true, RuntimeMode::shades)
 }
 
 static MODE: std::sync::OnceLock<RuntimeMode> = std::sync::OnceLock::new();
@@ -179,10 +200,12 @@ fn requested_mode_if_read() -> Option<RuntimeMode> {
 
 pub(crate) fn requested_mode() -> RuntimeMode {
     *MODE.get_or_init(|| {
-        if cfg!(target_arch = "wasm32") {
-            RuntimeMode::Off
-        } else if SHADING_REQUESTED.load(std::sync::atomic::Ordering::Relaxed) {
+        // The browser shades only when asked from code (virtual geometry:
+        // `request_shading`); it has no environment to ask from.
+        if SHADING_REQUESTED.load(std::sync::atomic::Ordering::Relaxed) {
             RuntimeMode::Shade
+        } else if cfg!(target_arch = "wasm32") {
+            RuntimeMode::Off
         } else {
             parse_runtime_mode(std::env::var("BLOOM_VISIBILITY_BUFFER").ok().as_deref())
         }
@@ -226,6 +249,9 @@ struct RuntimeResources {
 pub(crate) struct VisibilityBufferRuntime {
     mode: RuntimeMode,
     enabled: bool,
+    /// Shade mode without a primitive index: the target and its shading for
+    /// virtual geometry only; every ordinary draw is forward.
+    virtual_only: bool,
     disabled_reason: &'static str,
     /// Draws the shared arena, in its vertex format (vertex_formats.rs),
     /// with `skin_zero` as the zero joints/weights of the static one.
@@ -323,7 +349,22 @@ impl VisibilityBufferRuntime {
         if !mode.requested() {
             return runtime;
         }
-        if !device.features().contains(gpu::Features::PRIMITIVE_INDEX) {
+        if !primitive_index_available(device) {
+            // Virtual geometry needs no primitive index (its raster takes the
+            // triangle from the vertex index), only the target and the
+            // tier-A materials its shading reads.
+            if mode.shades()
+                && global_material_layout.is_some()
+                && shading_storage_supported(device)
+            {
+                log::info!(
+                    "bloom: visibility-buffer runtime enabled mode=shade composition=virtual-only+forward (no primitive index)"
+                );
+                runtime.enabled = true;
+                runtime.virtual_only = true;
+                runtime.disabled_reason = "none";
+                return runtime;
+            }
             runtime.disabled_reason = "primitive-index-unavailable";
             return runtime;
         }
@@ -508,6 +549,7 @@ impl VisibilityBufferRuntime {
         Self {
             mode,
             enabled: true,
+            virtual_only: false,
             disabled_reason: "none",
             raster_pipeline: Some((
                 raster_pipeline,
@@ -530,6 +572,7 @@ impl VisibilityBufferRuntime {
         Self {
             mode,
             enabled: false,
+            virtual_only: false,
             disabled_reason,
             raster_pipeline: None,
             reconstruct_pipeline: None,
@@ -563,6 +606,11 @@ impl VisibilityBufferRuntime {
 
     pub(crate) const fn shading_requested(&self) -> bool {
         self.enabled && self.mode.shades()
+    }
+
+    /// Shade mode for virtual geometry alone (no primitive index).
+    pub(crate) const fn virtual_only(&self) -> bool {
+        self.enabled && self.virtual_only
     }
 
     pub(crate) fn begin_frame(&mut self) {
@@ -685,7 +733,7 @@ impl VisibilityBufferRuntime {
         } else {
             None
         };
-        let shade_bind_group = if self.mode.shades() {
+        let shade_bind_group = if self.mode.shades() && self.shade_layout.is_some() {
             Some(
                 device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some("visibility_buffer_pbr_bind_group"),
@@ -946,7 +994,7 @@ impl VisibilityBufferRuntime {
         global_materials: &'a gpu::BindGroup,
         joints: &'a gpu::BindGroup,
     ) {
-        if !self.shading_active() {
+        if !self.shading_active() || self.shade_pipeline.is_none() {
             return;
         }
         let Some(resources) = self.resources.as_ref() else {
@@ -1008,7 +1056,9 @@ impl VisibilityBufferRuntime {
             self.enabled,
             self.disabled_reason,
             !shading_active,
-            if shading_active {
+            if shading_active && self.virtual_only {
+                "virtual-only+forward"
+            } else if shading_active {
                 "visibility-eligible+forward-compatibility"
             } else {
                 "forward-authoritative"

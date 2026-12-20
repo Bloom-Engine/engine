@@ -679,3 +679,139 @@ fn a_moving_virtual_caster_draws_over_the_shadow_caches_without_redrawing_them()
         share * 100.0
     );
 }
+
+/// Child of the parity test: one picture of the square seen from above at
+/// an angle (virtual clusters shaded from the visibility target, the ground
+/// beside and under it, its sun and lamp shadows), written to the path in
+/// `BLOOM_VG_PARITY_CHILD`. A process decides once whether it uses the
+/// primitive index, so each path is its own process.
+#[test]
+fn virtual_geometry_parity_child() {
+    let Some(path) = std::env::var_os("BLOOM_VG_PARITY_CHILD") else {
+        return;
+    };
+    let Some(mut scene) = scene(true) else {
+        std::fs::write(&path, b"skip").expect("write skip");
+        return;
+    };
+    let instance = scene.instance;
+    let report: serde_json::Value =
+        serde_json::from_str(&scene.engine.renderer.renderer_capability_report_json())
+            .expect("capability report");
+    let composition = report["runtime_support"]["gpu_driven"]["visibility_buffer_runtime"]
+        ["composition"]
+        .as_str()
+        .unwrap_or("?")
+        .to_owned();
+    let engine = &mut scene.engine;
+    engine.scene.set_visible(scene.ordinary, false);
+    let mut picture = None;
+    for frame in 0..30 {
+        engine.begin_frame();
+        let r = &mut engine.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 1.0);
+        r.begin_mode_3d(-1.0, 7.5, 5.0, -1.5, 1.5, 0.0, 0.0, 1.0, 0.0, 60.0, 0.0);
+        // Dim enough that no lit surface clips to white.
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.03);
+        r.set_directional_light(SUN[0], SUN[1], SUN[2], 255.0, 230.0, 200.0, 0.15);
+        r.add_point_light_with_shadow(LAMP[0], LAMP[1], LAMP[2], 20.0, 0.6, 0.8, 1.0, 20.0);
+        r.submit_virtual_geometry_current_view(&[instance], 1.0)
+            .expect("the virtual submission is bounded");
+        r.screenshot_requested = frame == 29;
+        engine.end_frame();
+        if frame == 29 {
+            picture = Some(take_rgba(&mut engine.renderer));
+        }
+    }
+    let after: serde_json::Value =
+        serde_json::from_str(&engine.renderer.renderer_capability_report_json())
+            .expect("capability report");
+    let shaded = after["runtime_support"]["gpu_driven"]["visibility_buffer_runtime"]["composition"]
+        .as_str()
+        .unwrap_or("?")
+        .to_owned();
+    let mut bytes = format!("{composition}|{shaded}\n").into_bytes();
+    bytes.extend(picture.expect("a picture"));
+    std::fs::write(&path, bytes).expect("write the picture");
+}
+
+#[test]
+fn virtual_geometry_draws_the_same_without_a_primitive_index() {
+    if std::env::var_os("BLOOM_VG_PARITY_CHILD").is_some() {
+        return;
+    }
+    let directory = std::env::temp_dir().join(format!("bloom-vg-parity-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("parity folder");
+    let run = |name: &str, refuse: bool| -> Option<(String, Vec<u8>)> {
+        let out = directory.join(name);
+        let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        command
+            .args(["--exact", "virtual_geometry_parity_child", "--nocapture"])
+            .env("BLOOM_VG_PARITY_CHILD", &out);
+        if refuse {
+            command.env("BLOOM_VISIBILITY_NO_PRIMITIVE_INDEX", "1");
+        } else {
+            command.env_remove("BLOOM_VISIBILITY_NO_PRIMITIVE_INDEX");
+        }
+        let status = command.status().expect("run the parity child");
+        assert!(status.success(), "the {name} child failed");
+        let bytes = std::fs::read(&out).expect("the child's picture");
+        if bytes == b"skip" {
+            return None;
+        }
+        let split = bytes.iter().position(|b| *b == b'\n').expect("header");
+        Some((
+            String::from_utf8_lossy(&bytes[..split]).into_owned(),
+            bytes[split + 1..].to_vec(),
+        ))
+    };
+    let Some((with_header, with_index)) = run("primitive-index", false) else {
+        eprintln!("skip: no virtual geometry on this device");
+        return;
+    };
+    let (without_header, without_index) =
+        run("vertex-triangle", true).expect("the second child ran where the first did");
+    eprintln!("compositions: with the primitive index {with_header}; without {without_header}");
+    if with_header.contains("virtual-only") {
+        eprintln!("skip: this device has no primitive index, both children took the same path");
+        return;
+    }
+    assert!(
+        without_header.ends_with("virtual-only+forward"),
+        "the refused child did not shade virtual geometry alone: {without_header}"
+    );
+    let (mean, share) = difference(&with_index, &without_index, 24);
+    let lit = with_index
+        .chunks_exact(4)
+        .filter(|pixel| pixel[0].max(pixel[1]).max(pixel[2]) > 8)
+        .count() as f64
+        / (with_index.len() / 4) as f64;
+    eprintln!(
+        "primitive-index parity: mean {mean:.4} of 255, {:.3} % of pixels over 24 ({:.1} % of the picture lit)",
+        share * 100.0,
+        lit * 100.0
+    );
+    if let Some(folder) = std::env::var_os("BLOOM_VG_SHADOW_PICTURES") {
+        for (name, pixels) in [
+            ("parity-index", &with_index),
+            ("parity-vertex", &without_index),
+        ] {
+            let mut ppm = format!("P6\n{SIZE} {SIZE}\n255\n").into_bytes();
+            for pixel in pixels.chunks_exact(4) {
+                ppm.extend_from_slice(&pixel[..3]);
+            }
+            std::fs::write(
+                std::path::Path::new(&folder).join(format!("{name}.ppm")),
+                ppm,
+            )
+            .expect("write picture");
+        }
+    }
+    assert!(lit > 0.2, "the parity picture is mostly empty");
+    assert!(
+        mean < 0.5 && share < 0.005,
+        "virtual geometry without the primitive index differs: mean {mean:.4}, {:.3} %",
+        share * 100.0
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}

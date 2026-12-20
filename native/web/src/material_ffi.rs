@@ -695,9 +695,24 @@ pub fn bloom_anim_set_root_motion(handle: f64, on: f64) {
 
 #[wasm_bindgen]
 pub fn bloom_anim_update_matrix(
-    handle: f64, dt: f64,
-    m0: f64, m1: f64, m2: f64, m3: f64, m4: f64, m5: f64, m6: f64, m7: f64,
-    m8: f64, m9: f64, m10: f64, m11: f64, m12: f64, m13: f64, m14: f64, m15: f64,
+    handle: f64,
+    dt: f64,
+    m0: f64,
+    m1: f64,
+    m2: f64,
+    m3: f64,
+    m4: f64,
+    m5: f64,
+    m6: f64,
+    m7: f64,
+    m8: f64,
+    m9: f64,
+    m10: f64,
+    m11: f64,
+    m12: f64,
+    m13: f64,
+    m14: f64,
+    m15: f64,
 ) {
     let model = [
         [m0 as f32, m1 as f32, m2 as f32, m3 as f32],
@@ -709,8 +724,11 @@ pub fn bloom_anim_update_matrix(
     eng.models.advance_and_update(handle, dt as f32);
     if let Some(anim) = eng.models.get_animation(handle) {
         if !anim.joint_matrices.is_empty() {
-            eng.renderer
-                .set_joint_matrices_transformed(handle.to_bits(), &anim.joint_matrices, model);
+            eng.renderer.set_joint_matrices_transformed(
+                handle.to_bits(),
+                &anim.joint_matrices,
+                model,
+            );
             bloom_shared::anim_morph::stage_weights(&mut eng.models, &mut eng.renderer, handle);
         }
     }
@@ -816,32 +834,74 @@ pub fn bloom_anim_set_ik_pole(handle: f64, slot: f64, px: f64, py: f64, pz: f64,
 
 #[wasm_bindgen]
 pub fn bloom_anim_set_blend_sync(handle: f64, slot: f64, of: f64, phase: f64, cycles: f64) {
-    engine().models.anim_set_blend_sync(handle, slot as usize, of as i32, phase as f32, cycles as f32);
+    engine().models.anim_set_blend_sync(
+        handle,
+        slot as usize,
+        of as i32,
+        phase as f32,
+        cycles as f32,
+    );
 }
 
 #[wasm_bindgen]
 pub fn bloom_anim_set_clip_rate(handle: f64, slot: f64, clip: f64, rate: f64) {
-    engine().models.anim_set_clip_rate(handle, slot as usize, clip as i32, rate as f32);
+    engine()
+        .models
+        .anim_set_clip_rate(handle, slot as usize, clip as i32, rate as f32);
 }
 
 #[wasm_bindgen]
-pub fn bloom_anim_set_foot_place(handle: f64, dt: f64, scale: f64, px: f64, py: f64, pz: f64, rot_y: f64) {
-    engine().models.anim_set_foot_place(handle, dt as f32, scale as f32, [px as f32, py as f32, pz as f32], rot_y as f32);
+pub fn bloom_anim_set_foot_place(
+    handle: f64,
+    dt: f64,
+    scale: f64,
+    px: f64,
+    py: f64,
+    pz: f64,
+    rot_y: f64,
+) {
+    engine().models.anim_set_foot_place(
+        handle,
+        dt as f32,
+        scale as f32,
+        [px as f32, py as f32, pz as f32],
+        rot_y as f32,
+    );
 }
 
 #[wasm_bindgen]
-pub fn bloom_anim_set_foot_lock(handle: f64, slot: f64, end_joint: f64, planted: f64, max_dist: f64, blend: f64, lift: f64) {
-    engine().models.anim_set_foot_lock(handle, slot as usize, end_joint as i32, planted != 0.0, max_dist as f32, blend as f32, lift as f32);
+pub fn bloom_anim_set_foot_lock(
+    handle: f64,
+    slot: f64,
+    end_joint: f64,
+    planted: f64,
+    max_dist: f64,
+    blend: f64,
+    lift: f64,
+) {
+    engine().models.anim_set_foot_lock(
+        handle,
+        slot as usize,
+        end_joint as i32,
+        planted != 0.0,
+        max_dist as f32,
+        blend as f32,
+        lift as f32,
+    );
 }
 
 #[wasm_bindgen]
 pub fn bloom_anim_set_foot_pivot(handle: f64, slot: f64, twist: f64) {
-    engine().models.anim_set_foot_pivot(handle, slot as usize, twist as f32);
+    engine()
+        .models
+        .anim_set_foot_pivot(handle, slot as usize, twist as f32);
 }
 
 #[wasm_bindgen]
 pub fn bloom_anim_joint_info(handle: f64, joint: f64, which: f64) -> f64 {
-    engine().models.anim_joint_info(handle, joint as i32, which as u32) as f64
+    engine()
+        .models
+        .anim_joint_info(handle, joint as i32, which as u32) as f64
 }
 
 #[wasm_bindgen]
