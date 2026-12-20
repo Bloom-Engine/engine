@@ -39,9 +39,11 @@ fn raw_virtual_clusters_rasterize_namespaced_visibility_ids_on_the_real_gpu() {
         eprintln!("no GPU adapter — skipping virtual visibility raster oracle");
         return;
     };
-    let required = gpu::Features::PRIMITIVE_INDEX | gpu::Features::INDIRECT_FIRST_INSTANCE;
+    // No primitive index needed: without one the raster takes the triangle
+    // from the vertex index (the same number).
+    let required = gpu::Features::INDIRECT_FIRST_INSTANCE;
     if !device.features().contains(required) {
-        eprintln!("adapter lacks primitive-index/indirect-first-instance — skipping oracle");
+        eprintln!("adapter lacks indirect-first-instance — skipping oracle");
         return;
     }
 
@@ -416,8 +418,7 @@ fn try_virtual_pbr_renderer_or_none() -> Option<Renderer> {
     if crate::test_device::virtual_geometry_skips(&adapter) {
         return None;
     }
-    let required = gpu::Features::PRIMITIVE_INDEX
-        | gpu::Features::INDIRECT_FIRST_INSTANCE
+    let required = gpu::Features::INDIRECT_FIRST_INSTANCE
         | crate::renderer::material_indirection::TIER_A_FEATURES;
     if !adapter.features().contains(required) {
         return None;

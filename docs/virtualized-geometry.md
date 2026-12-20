@@ -225,22 +225,47 @@ know no clusters yet.
 
 What virtual geometry needs, and what runs where (#821, step 2):
 
-| Backend | Visibility shading (needs a primitive index) | Draws counted by the GPU | Virtual geometry |
+| Backend | Primitive index | Draws counted by the GPU | Virtual geometry |
 |---|---|---|---|
 | Metal | yes | no: the binned fallback (22 draws, under 2x the vertices) | runs; qualified on an M1 Max (camera, shadows, the 10M gate) |
 | Direct3D 12 | yes | yes | compiles (`cargo check` for `x86_64-pc-windows-msvc` with `d3d12-backend`, library and tests); not run here, no Windows machine |
-| Vulkan, desktop GPUs and lavapipe | yes | yes where the driver has `drawIndirectCount` | the library's virtual-geometry tests run on lavapipe in CI (`vulkan-lavapipe`, a device required); full frames need a GPU: the visibility shading pass crashes lavapipe's JIT (`tests/visibility_lavapipe_crashes.txt`) |
-| Vulkan through MoltenVK | no: MoltenVK has no geometry shaders, so no `PrimitiveId` in a fragment shader | no: the binned fallback | the renderer starts without visibility shading, so `enableVirtualGeometry` returns false and models draw as ordinary geometry; selection, emission, the cube selection and the shadow raster run and match Metal (the library's tests, 66 passed) |
-| WebGPU (browser) | no: the web renderer does not start visibility shading, and Bloom's WebGPU backend names no primitive-index feature | no: the binned fallback, its 22 draws one `drawIndirect` each | not available: `enableVirtualGeometry` returns false |
+| Vulkan with geometry shaders (desktop GPUs, Adreno, lavapipe) | yes | yes where the driver has `drawIndirectCount` | the library's tests run on lavapipe in CI (`vulkan-lavapipe`); full frames need a GPU (the visibility shading pass crashes lavapipe's JIT, `tests/visibility_lavapipe_crashes.txt`) |
+| Vulkan without geometry shaders (MoltenVK, Mali) | no | no on MoltenVK: the binned fallback | runs virtual-only (below); qualified on MoltenVK: the library's and the picture tests |
+| WebGPU (browser) | no | no: the binned fallback, its 22 draws one `drawIndirect` each | virtual-only once tier-A materials exist there (below); not yet |
 
-The shadow raster needs no primitive index (`shadow_raster_tests.rs` draws a
-selection into a depth target on every backend that runs the library's GPU
-tests: the same 496 texels at depth 0.5 on Metal and on MoltenVK). What keeps
-virtual geometry off MoltenVK and the web is the camera's visibility raster:
-the visibility buffer as a whole requires the primitive index. A virtual-only
-visibility raster could take its triangle from the vertex index (draws are
-non-indexed, three corners a triangle) and route ordinary geometry to the
-forward path; that is the way to the web, not done yet.
+**Without a primitive index ("virtual-only").** Bloom's Vulkan names the
+primitive index only where the device has geometry shaders; MoltenVK and Mali
+GPUs do not, and the browser has none. There, shade mode still starts, for
+virtual geometry alone (`visibility_buffer.rs`, composition
+`virtual-only+forward`):
+
+- Every ordinary draw is forward (nothing is routed to the visibility target).
+- The depth prepass writes depth only; virtual geometry then rasterizes its
+  IDs in a pass of its own against that depth (`bloom_virtual_visibility`),
+  which clears the target. Ordinary geometry it covers then fails the main
+  pass's depth test, as when both shared the prepass.
+- The virtual raster takes the triangle from the vertex index: its draws are
+  non-indexed, three corners a triangle, so `vertex_index / 3` is the number
+  the primitive index would give (`visibility_raster_vertex_triangle.wgsl`).
+- Shadows need no primitive index at all.
+
+`BLOOM_VISIBILITY_NO_PRIMITIVE_INDEX=1` takes this path on any device. The
+parity test (`virtual_geometry_shadow_runtime.rs`,
+`virtual_geometry_draws_the_same_without_a_primitive_index`) renders the same
+scene of virtual and ordinary geometry, sun and lamp shadows, in one process
+per path: on Metal the two pictures are identical (mean difference 0.0000).
+Cost on Metal, the 10M gate in paired, alternated runs (12, a busy machine
+whose clock state doubled some runs in both paths): the frame's GPU time over
+the camera's selection, which neither path changes, is 3.19 with the
+primitive index and 3.16 without; no difference to measure.
+
+**The browser** gets the same path (shade mode when `requestVirtualGeometry`
+is called, the web's FFI for virtual geometry, the archive fetched by the
+glue), but virtual geometry's shading reads the tier-A material table, whose
+texture binding arrays WebGPU does not have, so `enableVirtualGeometry` still
+returns false there. Android devices without binding arrays (a Pixel 4a)
+stop at the same point. A material path for virtual shading without binding
+arrays is what is left.
 
 ### Bounded memory at the low class
 

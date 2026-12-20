@@ -663,7 +663,10 @@ impl GpuDrivenRenderer {
         joints: &'a gpu::BindGroup,
         prepassed: bool,
     ) {
-        let pipeline = match (prepassed, self.visibility.shading_active()) {
+        // Ordinary draws are split between the visibility target and forward
+        // only where routing is on (not in virtual-only shade mode).
+        let routed = self.visibility.shading_active() && self.visibility_routing_enabled();
+        let pipeline = match (prepassed, routed) {
             (true, true) => self.main_visibility_compat_prepassed_pipeline.as_ref(),
             (false, true) => self.main_visibility_compat_pipeline.as_ref(),
             (true, false) => self.main_prepassed_pipeline.as_ref(),
@@ -675,7 +678,7 @@ impl GpuDrivenRenderer {
         if self.draw_scratch.is_empty() {
             return;
         }
-        let route = if self.visibility.shading_active() {
+        let route = if routed {
             IndirectRoute::Compatibility
         } else {
             IndirectRoute::All
@@ -712,6 +715,15 @@ impl GpuDrivenRenderer {
     }
 
     fn update_visibility_draw_counts(&mut self) -> u32 {
+        // Virtual-only shade mode routes no ordinary draw to the target.
+        if self.visibility.virtual_only() {
+            let forward = self
+                .stats
+                .compatibility
+                .saturating_add(self.draw_scratch.len() as u32);
+            self.visibility.set_draw_counts(0, forward);
+            return 0;
+        }
         let eligible = self
             .draw_scratch
             .iter()
@@ -778,10 +790,26 @@ impl GpuDrivenRenderer {
     }
 
     pub(crate) fn visibility_raster_attachment(&self) -> Option<gpu::ColorTarget<'_>> {
-        self.visibility
-            .shading_requested()
+        // Without a primitive index the prepass pipelines write no IDs: the
+        // virtual raster gets its own pass (`virtual_visibility_attachment`).
+        (self.visibility.shading_requested() && !self.visibility.virtual_only())
             .then(|| self.visibility.raster_attachment())
             .flatten()
+    }
+
+    /// The visibility target for virtual geometry's own raster pass, in shade
+    /// mode without a primitive index.
+    #[cfg(feature = "models3d")]
+    pub(crate) fn virtual_visibility_attachment(&self) -> Option<gpu::ColorTarget<'_>> {
+        self.visibility
+            .virtual_only()
+            .then(|| self.visibility.raster_attachment())
+            .flatten()
+    }
+
+    /// Shade mode for virtual geometry alone: no primitive index here.
+    pub(crate) const fn visibility_virtual_only(&self) -> bool {
+        self.visibility.virtual_only()
     }
 
     #[cfg(feature = "models3d")]

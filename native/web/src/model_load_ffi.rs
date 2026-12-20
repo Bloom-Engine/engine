@@ -1,5 +1,5 @@
-//! Loading models by path, over frames, and as virtual geometry: none of it on the web, where models
-//! arrive as fetched bytes (`bloom_load_model_bytes`, `bloom_stage_model_bytes`).
+//! Loading models by path and over frames: none of it on the web, where models arrive as fetched
+//! bytes (`bloom_load_model_bytes`, `bloom_stage_model_bytes`). Virtual geometry: its archive too.
 
 use crate::engine;
 use wasm_bindgen::prelude::*;
@@ -67,56 +67,265 @@ pub fn bloom_set_model_upload_budget(_megabytes: f64) -> f64 {
     0.0
 }
 
-// Virtual geometry needs the visibility-shading path, which the web
-// renderer does not start: every call reports that nothing was done.
+// Virtual geometry in the browser: shade mode for virtual geometry alone (the
+// browser has no primitive index; the virtual raster takes the triangle from
+// the vertex index), the archive fetched as bytes by the glue
+// (`bloom_model_attach_virtual_geometry_bytes`).
 #[wasm_bindgen]
 pub fn bloom_request_virtual_geometry() -> f64 {
+    #[cfg(feature = "models3d")]
+    {
+        if bloom_shared::renderer::Renderer::request_virtual_geometry() {
+            1.0
+        } else {
+            0.0
+        }
+    }
+    #[cfg(not(feature = "models3d"))]
     0.0
 }
 
 #[wasm_bindgen]
-pub fn bloom_enable_virtual_geometry(_p0: f64) -> f64 {
-    0.0
+pub fn bloom_enable_virtual_geometry(pool_megabytes: f64) -> f64 {
+    #[cfg(feature = "models3d")]
+    {
+        let megabytes = pool_megabytes.max(0.0) as u32;
+        if megabytes > 0 {
+            bloom_shared::quality_pins::pin(bloom_shared::quality_pins::Knob::VirtualGeometryPool);
+        }
+        match engine().renderer.enable_virtual_models(megabytes) {
+            Ok(()) => 1.0,
+            Err(error) => {
+                web_sys_log(&format!("bloom: virtual geometry stays off: {error}"));
+                0.0
+            }
+        }
+    }
+    #[cfg(not(feature = "models3d"))]
+    {
+        let _ = pool_megabytes;
+        0.0
+    }
 }
 
+/// The path form is the glue's: it fetches the archive and calls
+/// `bloom_model_attach_virtual_geometry_bytes`.
 #[wasm_bindgen]
 pub fn bloom_model_attach_virtual_geometry(_p0: f64, _p1: f64) -> f64 {
     0.0
 }
 
+/// Attach a cooked archive to a loaded model, from its bytes.
+#[wasm_bindgen]
+pub fn bloom_model_attach_virtual_geometry_bytes(handle: f64, data: &[u8]) -> f64 {
+    #[cfg(feature = "models3d")]
+    {
+        let eng = engine();
+        if !eng.renderer.virtual_models_enabled() {
+            return 0.0;
+        }
+        let bloom_shared::engine::EngineState {
+            ref models,
+            ref mut renderer,
+            ..
+        } = *eng;
+        let Some(model) = models.get(handle) else {
+            return 0.0;
+        };
+        match renderer.attach_model_virtual_geometry(handle.to_bits(), model, data.to_vec()) {
+            Ok(()) => 1.0,
+            Err(error) => {
+                web_sys_log(&format!(
+                    "bloom: virtual geometry archive not attached: {error}"
+                ));
+                0.0
+            }
+        }
+    }
+    #[cfg(not(feature = "models3d"))]
+    {
+        let _ = (handle, data);
+        0.0
+    }
+}
+
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
 pub fn bloom_draw_model_virtual_transform16(
-    _p0: f64,
-    _p1: f64,
-    _p2: f64,
-    _p3: f64,
-    _p4: f64,
-    _p5: f64,
-    _p6: f64,
-    _p7: f64,
-    _p8: f64,
-    _p9: f64,
-    _p10: f64,
-    _p11: f64,
-    _p12: f64,
-    _p13: f64,
-    _p14: f64,
-    _p15: f64,
-    _p16: f64,
-    _p17: f64,
+    handle: f64,
+    m0: f64,
+    m1: f64,
+    m2: f64,
+    m3: f64,
+    m4: f64,
+    m5: f64,
+    m6: f64,
+    m7: f64,
+    m8: f64,
+    m9: f64,
+    m10: f64,
+    m11: f64,
+    m12: f64,
+    m13: f64,
+    m14: f64,
+    m15: f64,
+    color_packed_argb: f64,
 ) -> f64 {
-    0.0
+    #[cfg(feature = "models3d")]
+    {
+        let bits = color_packed_argb as u32;
+        let a = ((bits >> 24) & 0xff) as f32 / 255.0;
+        let r = ((bits >> 16) & 0xff) as f32 / 255.0;
+        let g = ((bits >> 8) & 0xff) as f32 / 255.0;
+        let b = (bits & 0xff) as f32 / 255.0;
+        let s = [
+            m0, m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15,
+        ];
+        let mut mat = [[0.0f32; 4]; 4];
+        for col in 0..4 {
+            for row in 0..4 {
+                mat[col][row] = s[col * 4 + row] as f32;
+            }
+        }
+        if engine()
+            .renderer
+            .draw_model_virtual(handle.to_bits(), mat, [r, g, b, a])
+        {
+            1.0
+        } else {
+            0.0
+        }
+    }
+    #[cfg(not(feature = "models3d"))]
+    {
+        let _ = (
+            handle,
+            m0,
+            m1,
+            m2,
+            m3,
+            m4,
+            m5,
+            m6,
+            m7,
+            m8,
+            m9,
+            m10,
+            m11,
+            m12,
+            m13,
+            m14,
+            m15,
+            color_packed_argb,
+        );
+        0.0
+    }
 }
 
 #[wasm_bindgen]
-pub fn bloom_set_virtual_geometry_error_pixels(_p0: f64) -> f64 {
-    0.0
+pub fn bloom_set_virtual_geometry_error_pixels(pixels: f64) -> f64 {
+    #[cfg(feature = "models3d")]
+    {
+        bloom_shared::quality_pins::pin(bloom_shared::quality_pins::Knob::VirtualGeometryError);
+        let renderer = &mut engine().renderer;
+        renderer.set_virtual_model_error_pixels(pixels as f32);
+        if renderer.virtual_models_enabled() {
+            1.0
+        } else {
+            0.0
+        }
+    }
+    #[cfg(not(feature = "models3d"))]
+    {
+        let _ = pixels;
+        0.0
+    }
+}
+
+/// 0 resident bytes, 1 pool bytes, 2 resident pages, 3 placements last frame.
+#[wasm_bindgen]
+pub fn bloom_virtual_geometry_stat(which: f64) -> f64 {
+    #[cfg(feature = "models3d")]
+    {
+        let stats = engine().renderer.virtual_model_stats();
+        stats.get(which as usize).copied().unwrap_or(0.0)
+    }
+    #[cfg(not(feature = "models3d"))]
+    {
+        let _ = which;
+        0.0
+    }
 }
 
 #[wasm_bindgen]
-pub fn bloom_virtual_geometry_stat(_p0: f64) -> f64 {
-    0.0
+pub fn bloom_scene_attach_virtual_model(
+    node_handle: f64,
+    model_handle: f64,
+    mesh_index: f64,
+) -> f64 {
+    #[cfg(feature = "models3d")]
+    {
+        let eng = engine();
+        let mi = mesh_index as usize;
+        let Some(model_data) = eng.models.models.get(model_handle) else {
+            return 0.0;
+        };
+        if mi >= model_data.meshes.len() {
+            return 0.0;
+        }
+        let source_transform = model_data.mesh_transform(mi);
+        let source_cast_shadow = model_data.mesh_cast_shadow(mi);
+        match eng.renderer.virtual_node_role(model_handle.to_bits(), mi) {
+            Some(bloom_shared::renderer::VirtualNodeRole::Virtual { proxy, link }) => {
+                eng.scene.attach_virtual_proxy(
+                    node_handle,
+                    proxy,
+                    source_transform,
+                    source_cast_shadow,
+                    link,
+                );
+                1.0
+            }
+            Some(bloom_shared::renderer::VirtualNodeRole::Compatibility) => {
+                eng.scene.attach_model_mesh(
+                    node_handle,
+                    std::sync::Arc::clone(&model_data.meshes[mi]),
+                    source_transform,
+                    source_cast_shadow,
+                );
+                eng.scene
+                    .set_node_joint(node_handle, model_data.mesh_joint(mi));
+                2.0
+            }
+            None => 0.0,
+        }
+    }
+    #[cfg(not(feature = "models3d"))]
+    {
+        let _ = (node_handle, model_handle, mesh_index);
+        0.0
+    }
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_virtual_geometry_proxy_error(relative_error: f64) -> f64 {
+    #[cfg(feature = "models3d")]
+    {
+        engine()
+            .renderer
+            .set_virtual_model_proxy_error(relative_error as f32);
+        1.0
+    }
+    #[cfg(not(feature = "models3d"))]
+    {
+        let _ = relative_error;
+        0.0
+    }
+}
+
+#[cfg(feature = "models3d")]
+fn web_sys_log(message: &str) {
+    crate::console_warn(message);
 }
 
 // A WebGPU error scope resolves in a later microtask. Pop all three
