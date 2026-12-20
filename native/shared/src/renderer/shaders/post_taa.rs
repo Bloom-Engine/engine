@@ -355,11 +355,15 @@ fn fs_main(in: VsOut) -> TaaOut {
         // Seed a persistent detail lock from statistics already required by
         // rectification. Restrict it to real camera motion: settled output is
         // byte-for-byte unchanged, while moving high-frequency detail can
-        // retain history through a transient source-phase excursion.
+        // retain history through a transient source-phase excursion. Only a
+        // surface takes the lock: it leans on geometric provenance (the depth
+        // test) to drop history that no longer belongs, and the sky has none.
+        // Locked sky pixels kept unrectified cloud history for as long as the
+        // camera turned, smearing the clouds into streaks and blocks.
         current_feature_lock = select(
             0.0,
             1.0,
-            camera_moving &&
+            camera_moving && depth < TAA_SKY_DEPTH &&
                 reconstructed.stddev.x > max(abs(reconstructed.mean.x) * 0.05, 0.002),
         );
         // At half scale, the Lanczos taps move substantially with source
@@ -720,7 +724,8 @@ fn fs_main(in: VsOut) -> TaaOut {
     let protected_feature_lock = select(
         0.0,
         history_feature_lock,
-        camera_moving && accepted_history >= 0.99 && feature_shading_stable,
+        camera_moving && depth < TAA_SKY_DEPTH &&
+            accepted_history >= 0.99 && feature_shading_stable,
     );
     let next_feature_lock = max(
         select(current_feature_lock, 0.0, current_reactive > 0.01),

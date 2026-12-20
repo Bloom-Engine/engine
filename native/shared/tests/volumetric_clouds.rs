@@ -1560,3 +1560,264 @@ fn a_flat_base_of_zero_changes_nothing_and_flattens_only_the_underside() {
         changed[0] * 100.0
     );
 }
+
+/// The clouds over a camera that pans: a deck at 2.2 to 3.4 km (big soft heaps, 1.8 edge
+/// softness), settled still, then turned at 2 degrees a second (30 frames a second by default). Returns the
+/// picture during the pan and, with `still`, one at the same heading after the camera rested.
+fn pan_pictures(w: u32, h: u32, pan_frames: u32, start: f32) -> Option<(Vec<u8>, Vec<u8>)> {
+    let mut eng = engine_at(w, h)?;
+    // TAA reconstructs the output from three quarters of it, the scale most quality levels use.
+    let scale: f32 = std::env::var("CLOUDPAN_SCALE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.75);
+    eng.renderer.set_render_scale(scale);
+    if std::env::var_os("CLOUDS_MFX").is_some() {
+        eprintln!(
+            "platform upscaler: {}",
+            eng.renderer.set_platform_upscaler(true)
+        );
+    }
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(0.5, 0.35, -0.7, 1.0);
+    eng.renderer.set_cloud_shadows(0.5, 2200.0, 0.00025, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 2200.0, 3400.0, 0.5, 0.06);
+    eng.renderer
+        .set_volumetric_cloud_shape(5000.0, 350.0, 0.7, 1.8);
+    let pitch: f32 = std::env::var("CLOUDPAN_PITCH")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.25);
+    let shot = |eng: &mut EngineState, yaw_deg: f32, take: bool| -> Option<Vec<u8>> {
+        let yaw = yaw_deg.to_radians();
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        // Looking 14 degrees up, so the deck fills most of the picture.
+        r.begin_mode_3d(
+            0.0,
+            2.0,
+            0.0,
+            10.0 * yaw.sin(),
+            2.0 + 10.0 * pitch,
+            -10.0 * yaw.cos(),
+            0.0,
+            1.0,
+            0.0,
+            60.0,
+            0.0,
+        );
+        r.set_directional_light(0.5, 0.35, -0.7, 255.0, 244.0, 228.0, 3.0);
+        r.set_ambient_light(150.0, 180.0, 230.0, 0.5);
+        r.draw_plane(0.0, 0.0, -200.0, 4000.0, 4000.0, 90.0, 110.0, 70.0, 255.0);
+        r.screenshot_requested = take;
+        eng.end_frame();
+        take.then(|| {
+            eng.renderer
+                .screenshot_data
+                .take()
+                .expect("no screenshot")
+                .2
+        })
+    };
+    if std::env::var_os("CLOUDS_NO_TAA").is_some() {
+        eng.renderer.set_taa_enabled(false);
+    }
+    for _ in 0..90 {
+        shot(&mut eng, start, false);
+    }
+    if let Some(dir) = std::env::var_os("BLOOM_KEEP_CLOUDS") {
+        let pic = shot(&mut eng, start, true)?;
+        let rgba: Vec<u8> = pic
+            .chunks(4)
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect();
+        image::save_buffer(
+            std::path::Path::new(&dir).join("pan_start.png"),
+            &rgba,
+            w,
+            h,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+    // 2 degrees a second at 60 frames a second.
+    let fps: f32 = std::env::var("CLOUDPAN_FPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30.0);
+    let step = 2.0 / fps;
+    let timed = std::env::var_os("CLOUDPAN_TIME").is_some();
+    let cost = |eng: &mut EngineState| {
+        let rows = eng.profiler.snapshot();
+        let ms = |label: &str| {
+            rows.iter()
+                .find_map(|(l, _, gpu)| (*l == label).then_some(*gpu))
+                .flatten()
+                .map_or(-1.0, |us| us / 1000.0)
+        };
+        (ms("vclouds_carry"), ms("vclouds_march"), ms("taa_pass"))
+    };
+    if timed {
+        eng.profiler.set_enabled(true);
+        eng.profiler.set_serial_passes(Some(true));
+        eng.profiler.set_enabled(false);
+        eng.profiler.set_enabled(true);
+    }
+    for i in 1..pan_frames {
+        shot(&mut eng, start + step * i as f32, false);
+    }
+    let end = start + step * pan_frames as f32;
+    if timed {
+        eprintln!(
+            "CLOUDPAN cost (carry, march, taa) ms panning: {:.3?}",
+            cost(&mut eng)
+        );
+    }
+    let panned = shot(&mut eng, end, true)?;
+    for _ in 0..30 {
+        shot(&mut eng, end, false);
+    }
+    if timed {
+        eng.profiler.set_enabled(false);
+        eng.profiler.set_enabled(true);
+    }
+    for _ in 0..60 {
+        shot(&mut eng, end, false);
+    }
+    if timed {
+        eprintln!(
+            "CLOUDPAN cost (carry, march, taa) ms still: {:.3?}",
+            cost(&mut eng)
+        );
+    }
+    let still = shot(&mut eng, end, true)?;
+    Some((panned, still))
+}
+
+/// How much of a picture's fine detail repeats with the march's 8-pixel period (a 4x4 block of the
+/// half-resolution march): the luminance less its 9x9 mean, squared, averaged over each of the 64
+/// places in an 8x8 tile; the spread of those 64 means over their average. A picture without the
+/// pattern gives about 0.02 to 0.05 (the sky's own detail), the pattern well above.
+fn block_energy(pic: &[u8], w: u32, rows: std::ops::Range<u32>) -> f64 {
+    let lum = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        // BGRA
+        0.0722 * pic[i] as f64 + 0.7152 * pic[i + 1] as f64 + 0.2126 * pic[i + 2] as f64
+    };
+    let mut sum = [0f64; 64];
+    let mut n = [0usize; 64];
+    for y in rows.start + 4..rows.end - 4 {
+        for x in 4..w - 4 {
+            let mut m = 0.0;
+            for dy in 0..9 {
+                for dx in 0..9 {
+                    m += lum(x + dx - 4, y + dy - 4);
+                }
+            }
+            let hp = lum(x, y) - m / 81.0;
+            let k = ((y % 8) * 8 + x % 8) as usize;
+            sum[k] += hp * hp;
+            n[k] += 1;
+        }
+    }
+    let means: Vec<f64> = (0..64).map(|k| sum[k] / n[k].max(1) as f64).collect();
+    let avg = means.iter().sum::<f64>() / 64.0;
+    let var = means.iter().map(|m| (m - avg).powi(2)).sum::<f64>() / 64.0;
+    var.sqrt() / avg.max(1e-9)
+}
+
+/// A panning camera keeps the clouds clean under TAA at a 0.75 render scale: no blocks along their
+/// edges (the 4x4 turn the march's pixels are marched in), and no streaks. TAA's moving-detail lock
+/// once held unrectified cloud history for as long as the camera turned, which smeared the clouds
+/// into vertical streaks and flat blocks (rms 7.1 against the settled view, 5.0 without it).
+#[test]
+fn panning_clouds_stay_clean_under_taa() {
+    pan_check();
+}
+
+fn pan_check() -> Option<()> {
+    if !Renderer::volumetric_clouds_supported() {
+        return None;
+    }
+    let env = |k: &str, d: u32| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let (w, h) = (env("CLOUDPAN_W", 1600), env("CLOUDPAN_H", 1018));
+    let frames = env("CLOUDPAN_FRAMES", 60);
+    let (panned, still) = pan_pictures(w, h, frames, 0.0)?;
+    // The same heading reached without a pan: settled for 90 frames, then 90 more.
+    let fps: f32 = std::env::var("CLOUDPAN_FPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30.0);
+    let (_, reference) = pan_pictures(w, h, 1, 2.0 / fps * (frames - 1) as f32)?;
+    let lum = |pic: &[u8], i: usize| {
+        0.0722 * pic[i * 4] as f64 + 0.7152 * pic[i * 4 + 1] as f64 + 0.2126 * pic[i * 4 + 2] as f64
+    };
+    let rows_n = (h * 55 / 100) as usize;
+    let diff: Vec<u8> = (0..rows_n * w as usize)
+        .flat_map(|i| {
+            let d = (128.0 + 4.0 * (lum(&panned, i) - lum(&reference, i))).clamp(0.0, 255.0) as u8;
+            [d, d, d, 255]
+        })
+        .collect();
+    let rms = ((0..rows_n * w as usize)
+        .map(|i| (lum(&panned, i) - lum(&reference, i)).powi(2))
+        .sum::<f64>()
+        / (rows_n as f64 * w as f64))
+        .sqrt();
+    eprintln!(
+        "CLOUDPAN error against a settled view: rms {rms:.2} (8-bit), its block energy {:.3}",
+        block_energy(&diff, w, 0..rows_n as u32)
+    );
+    if let Some(dir) = std::env::var_os("BLOOM_KEEP_CLOUDS") {
+        let rgba: Vec<u8> = reference
+            .chunks(4)
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect();
+        image::save_buffer(
+            std::path::Path::new(&dir).join("pan_reference.png"),
+            &rgba,
+            w,
+            h,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+    }
+    if let Some(dir) = std::env::var_os("BLOOM_KEEP_CLOUDS") {
+        for (name, pic) in [("pan_moving.png", &panned), ("pan_still.png", &still)] {
+            let rgba: Vec<u8> = pic
+                .chunks(4)
+                .flat_map(|p| [p[2], p[1], p[0], p[3]])
+                .collect();
+            image::save_buffer(
+                std::path::Path::new(&dir).join(name),
+                &rgba,
+                w,
+                h,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+    }
+    let rows = 0..h * 55 / 100;
+    let (moving, rest) = (
+        block_energy(&panned, w, rows.clone()),
+        block_energy(&still, w, rows),
+    );
+    eprintln!("CLOUDPAN block energy at {w}x{h}: panning {moving:.3}, still {rest:.3}");
+    assert!(
+        rms < 6.0,
+        "the panned clouds are {rms:.2} (8-bit rms) from the same heading reached still; TAA smears them"
+    );
+    assert!(
+        moving < rest * 2.0 + 0.05,
+        "a panning camera shows the march's 8-pixel blocks: {moving:.3} against {rest:.3} at rest"
+    );
+    Some(())
+}
