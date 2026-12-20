@@ -44,7 +44,9 @@ enum Target {
     Point([f32; 3]),
     /// A scene node, by its handle's bits, as [`CasterOrigin::Node`].
     Node(u64),
-    /// Every mesh of a cached model, as [`CasterOrigin::Model`].
+    /// Every mesh of a cached model, as [`CasterOrigin::Model`]: by its
+    /// handle's bits, as the model cache keys it (`drawModel`'s skinned and
+    /// rigid draws, material draws and figures all go by them).
     Model(u64),
 }
 
@@ -82,7 +84,14 @@ fn parse(value: &str) -> Option<Config> {
             .filter(|h| h.is_finite())?;
         (Target::Node(handle.to_bits()), &fields[1..])
     } else if let Some(handle) = fields[0].strip_prefix("model:") {
-        (Target::Model(handle.trim().parse().ok()?), &fields[1..])
+        // (the number the game holds, an f64, as for a node: the model cache is keyed by
+        // its bits, so a plain integer parse never matched a model)
+        let handle = handle
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|h| h.is_finite())?;
+        (Target::Model(handle.to_bits()), &fields[1..])
     } else {
         if fields.len() < 3 {
             return None;
@@ -109,7 +118,22 @@ fn parse(value: &str) -> Option<Config> {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test's own setting, in place of the environment's, on its thread.
+    static TEST_CONFIG: std::cell::Cell<Option<Config>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn set_test_config(value: &str) {
+    TEST_CONFIG.set(parse(value));
+}
+
 fn config() -> Option<Config> {
+    #[cfg(test)]
+    if let Some(config) = TEST_CONFIG.get() {
+        return Some(config);
+    }
     static CONFIG: std::sync::OnceLock<Option<Config>> = std::sync::OnceLock::new();
     *CONFIG.get_or_init(|| {
         let value = std::env::var("BLOOM_SHADOW_FACELOG").ok()?;
@@ -233,11 +257,11 @@ impl std::fmt::Display for Named<'_> {
                 (None, "")
             }
             CasterOrigin::Model { model, mesh } => {
-                write!(f, "model {model} mesh {mesh}")?;
+                write!(f, "model {} mesh {mesh}", f64::from_bits(model))?;
                 (model_material(model, mesh), "")
             }
             CasterOrigin::Proxy { model, mesh } => {
-                write!(f, "model {model} mesh {mesh}")?;
+                write!(f, "model {} mesh {mesh}", f64::from_bits(model))?;
                 (model_material(model, mesh), " (ray proxy)")
             }
         };
@@ -445,18 +469,38 @@ impl FaceLog {
     }
 }
 
-/// The union of the bounds of the frame's casters that are `target`.
+/// The union of the bounds of the frame's casters that are `target`. Where
+/// none of them has bounds (a skinned draw without joint bounds), the box of
+/// their origins.
 fn caster_bounds(target: Target, nodes: &[ShadowDrawEntry]) -> Option<([f32; 3], [f32; 3])> {
-    nodes
-        .iter()
-        .filter(|entry| target.is(entry.origin) && entry.wmin[0] <= entry.wmax[0])
-        .fold(None, |bounds, entry| {
-            let (lo, hi) = bounds.unwrap_or((entry.wmin, entry.wmax));
-            Some((
-                std::array::from_fn(|a| lo[a].min(entry.wmin[a])),
-                std::array::from_fn(|a| hi[a].max(entry.wmax[a])),
-            ))
-        })
+    let union = |boxes: &mut dyn Iterator<Item = ([f32; 3], [f32; 3])>| {
+        boxes.fold(
+            None,
+            |bounds: Option<([f32; 3], [f32; 3])>, (wmin, wmax)| {
+                let (lo, hi) = bounds.unwrap_or((wmin, wmax));
+                Some((
+                    std::array::from_fn(|a| lo[a].min(wmin[a])),
+                    std::array::from_fn(|a| hi[a].max(wmax[a])),
+                ))
+            },
+        )
+    };
+    let own = || nodes.iter().filter(|entry| target.is(entry.origin));
+    union(
+        &mut own()
+            .filter(|entry| entry.wmin[0] <= entry.wmax[0])
+            .map(|entry| (entry.wmin, entry.wmax)),
+    )
+    .or_else(|| {
+        union(&mut own().map(|entry| {
+            let origin = [
+                entry.transform[3][0],
+                entry.transform[3][1],
+                entry.transform[3][2],
+            ];
+            (origin, origin)
+        }))
+    })
 }
 
 #[cfg(test)]
@@ -498,7 +542,7 @@ mod tests {
         assert_eq!(
             parse("model:3,5,5"),
             Some(Config {
-                target: Target::Model(3),
+                target: Target::Model(3f64.to_bits()),
                 from: 5,
                 to: 5,
                 moving: true,
@@ -519,8 +563,7 @@ mod tests {
             "node:nan",
             "node:1,2",
             "node:1,2,3,4",
-            "model:-1",
-            "model:1.5",
+            "model:nan",
             "model:1,9,3",
             "1,2",
             "1,2,3,4",
