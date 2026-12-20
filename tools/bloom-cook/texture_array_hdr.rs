@@ -77,7 +77,9 @@ fn mips(layer: &Rgba32FImage) -> Vec<(Vec<f32>, (u32, u32))> {
     let (mut width, mut height) = layer.dimensions();
     let mut level: Vec<f32> = layer
         .as_raw()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|texel| [stored(texel[0]), stored(texel[1]), stored(texel[2]), 1.0])
         .collect();
     let mut out = vec![(level.clone(), (width, height))];
@@ -198,8 +200,10 @@ pub(crate) fn decode(
 ) -> Result<Vec<f32>, String> {
     match format {
         BlockFormat::Rgba16Float => Ok(bytes
-            .chunks_exact(2)
-            .map(|half| f16::from_le_bytes([half[0], half[1]]).to_f32())
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&half| f16::from_le_bytes(half).to_f32())
             .collect()),
         BlockFormat::Bc6hUfloat => image_dds::Surface {
             width,
@@ -249,8 +253,10 @@ pub(crate) fn decode(
 /// hundredth, and the largest.
 pub(crate) fn error(source: &[f32], decoded: &[f32]) -> (f64, f64, f64) {
     let mut errors: Vec<f64> = source
-        .chunks_exact(4)
-        .zip(decoded.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(decoded.as_chunks::<4>().0)
         .flat_map(|(a, b)| (0..3).map(move |c| (a[c], b[c])))
         .map(|(a, b)| f64::from((a - b).abs() / a.abs().max(1.0 / 64.0)))
         .collect();

@@ -699,7 +699,7 @@ pub(crate) struct PassInputs<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct CasterNames<'a> {
     pub scene: &'a crate::scene::SceneGraph,
-    pub models: &'a std::collections::HashMap<u64, Option<Vec<super::GpuMesh>>>,
+    pub(super) models: &'a std::collections::HashMap<u64, Option<Vec<super::GpuMesh>>>,
 }
 
 /// The frame's ray proxies as lamp-only casters: entries indexing their own buffer lists.

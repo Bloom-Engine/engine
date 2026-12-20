@@ -522,7 +522,8 @@ fn displace_mesh(
     for (vertex, part) in mesh.vertices.into_iter().zip(&mesh.vertex_part) {
         primitives[parts[*part as usize].0].vertices.push(vertex);
     }
-    for (triangle, &part) in mesh.indices.chunks_exact(3).zip(&mesh.triangle_part) {
+    let (triangles, _) = mesh.indices.as_chunks::<3>();
+    for (triangle, &part) in triangles.iter().zip(&mesh.triangle_part) {
         let primitive = &mut primitives[parts[part as usize].0];
         for &vertex in triangle {
             debug_assert_eq!(mesh.vertex_part[vertex as usize], part);
@@ -692,7 +693,7 @@ impl Work {
             let triangles = self.indices.len() / 3;
             let mut masks = Vec::with_capacity(triangles);
             let mut added = 0u64;
-            for triangle in self.indices.chunks_exact(3) {
+            for triangle in self.indices.as_chunks::<3>().0 {
                 let mut mask = 0u8;
                 for edge in 0..3 {
                     let a = self.vertices[triangle[edge] as usize].position;
@@ -719,8 +720,8 @@ impl Work {
             let mut parts = Vec::with_capacity(next as usize);
             let indices = std::mem::take(&mut self.indices);
             let triangle_part = std::mem::take(&mut self.triangle_part);
-            for ((triangle, mask), part) in indices.chunks_exact(3).zip(masks).zip(triangle_part) {
-                let v = [triangle[0], triangle[1], triangle[2]];
+            let (triangles, _) = indices.as_chunks::<3>();
+            for ((&v, mask), part) in triangles.iter().zip(masks).zip(triangle_part) {
                 parts.extend(std::iter::repeat_n(part, mask.count_ones() as usize + 1));
                 match mask.count_ones() {
                     0 => out.extend_from_slice(&v),
@@ -918,9 +919,8 @@ impl Work {
     /// For every triangle corner, the corner's vertex and the triangle's unit
     /// normal weighted by the corner's angle.
     fn for_each_corner(&self, mut visit: impl FnMut(u32, [f32; 3])) {
-        for triangle in self.indices.chunks_exact(3) {
-            let p =
-                [triangle[0], triangle[1], triangle[2]].map(|i| self.vertices[i as usize].position);
+        for triangle in self.indices.as_chunks::<3>().0 {
+            let p = triangle.map(|i| self.vertices[i as usize].position);
             let normal = normalize_or(cross(sub(p[1], p[0]), sub(p[2], p[0])), [0.0; 3]);
             if normal == [0.0; 3] {
                 continue;
@@ -973,9 +973,8 @@ impl Work {
     fn retangent(&mut self) {
         let mut s = vec![[0.0f32; 3]; self.vertices.len()];
         let mut t = vec![[0.0f32; 3]; self.vertices.len()];
-        for triangle in self.indices.chunks_exact(3) {
-            let [a, b, c] =
-                [triangle[0], triangle[1], triangle[2]].map(|i| &self.vertices[i as usize]);
+        for triangle in self.indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|i| &self.vertices[i as usize]);
             let (e1, e2) = (sub(b.position, a.position), sub(c.position, a.position));
             let (du1, dv1) = (b.uv0[0] - a.uv0[0], b.uv0[1] - a.uv0[1]);
             let (du2, dv2) = (c.uv0[0] - a.uv0[0], c.uv0[1] - a.uv0[1]);
