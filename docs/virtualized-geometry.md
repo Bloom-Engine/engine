@@ -264,15 +264,16 @@ moving, so the cascades are redrawn every frame; GPU frame mean):
 
 | Case | virtual | empty | Cost |
 |---|---|---|---|
-| Cascades only | 5.52, 5.57, 5.72, 5.54 ms | 4.58, 4.61, 4.50, 4.45 ms | about 1.0 ms |
-| With the shadow pages (`BLOOM_VSM=1`, `..._GROUND=1`), 4 page views a frame | 8.32, 7.60, 8.09, 8.12 ms | 4.89, 4.86, 4.44, 4.57 ms | about 3.4 ms, 2.4 over the cascades |
-| With a character tile (`..._CHARACTER=1`), 1 tile view a frame | 6.28, 6.99, 8.27, 6.43 ms | 4.96, 4.98, 4.96, 4.79 ms | about 1.7 ms, 0.7 over the cascades |
+| Cascades only | 5.51, 5.45 ms | 4.18, 4.18 ms | about 1.3 ms |
+| With the shadow pages (`BLOOM_VSM=1`, `..._GROUND=1`), 4 page views a frame | 7.84, 7.98 (and 8.32, 7.60, 8.09, 8.12) ms | 4.53, 4.33 (and 4.89, 4.86, 4.44, 4.57) ms | about 3.5 ms, 2.2 over the cascades |
+| With a character tile (`..._CHARACTER=1`), 1 tile view a frame | 5.88, 5.84, 5.92, 6.18 ms | 4.83, 4.85, 4.80, 4.87 ms | about 1.1 ms: the cascades' share; the tile's own not measurable |
 
-The tile's pass goes from 0.05 to about 1.0 ms with its clusters drawn, the
-pages' from 0.03 to 0.4 ms; a page's selection is about 0.1 ms. That the
-tile's raster costs that much for the few clusters near one figure is not
-explained yet, and is the next thing to look at, with a selection shared by
-the pages of a level that render in the same frame.
+The tile's pass goes from 0.05 to 0.14 ms with its clusters drawn (a tile of
+the size the figure has on screen, 30 m away); the pages' pass from 0.03 to
+0.4 ms, and their four selections add about 0.3 ms to the shadow views'
+selection. The pages are the larger cost: a selection per page is what a
+shared selection for the pages of a level rendered in the same frame would
+save, and is the next thing to look at.
 
 ### Backends
 
