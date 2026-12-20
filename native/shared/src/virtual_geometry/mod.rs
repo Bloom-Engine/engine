@@ -61,7 +61,8 @@ pub use traversal::{
     GpuSelectedVirtualCluster, GpuVirtualHierarchySelector, GpuVirtualInstance,
     GpuVirtualPageRequest, GpuVirtualPageUse, GpuVirtualTraversalConfig,
     GpuVirtualTraversalCounters, VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError,
-    VirtualGeometryView, VirtualShadowCasters, VIRTUAL_SHADOW_VIEW_SLOTS,
+    VirtualGeometryView, VirtualShadowCasters, VIRTUAL_CUBE_FACE_FLAG_SHIFT,
+    VIRTUAL_SHADOW_VIEW_SLOTS,
 };
 pub use visibility::{
     GpuVirtualVisibilityFrame, GpuVirtualVisibilityRaster, VirtualGeometryVisibilityError,

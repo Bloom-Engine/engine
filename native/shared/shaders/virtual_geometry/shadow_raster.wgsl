@@ -3,7 +3,10 @@
 // the visibility raster does; writes depth only. Alpha-masked clusters stay
 // with the ordinary renderer, whose cut-out shadow pipeline casts them.
 
-struct VirtualShadowView { view_projection: mat4x4<f32>, };
+// `face_bit`: for a face of a light's cube selected as a whole, the
+// selected-flag bit of this face; clusters without it are dropped. 0 for
+// every other view.
+struct VirtualShadowView { view_projection: mat4x4<f32>, face_bit: vec4<u32>, };
 
 @group(0) @binding(0) var<storage, read> virtual_page_words: BloomVirtualRawWords;
 @group(0) @binding(1) var<storage, read> virtual_clusters: VirtualClusterTable;
@@ -19,7 +22,9 @@ fn bloom_virtual_shadow_vertex(selected_index: u32, corner: u32) -> vec4<f32> {
         return BLOOM_VIRTUAL_SHADOW_DROPPED;
     }
     let selection = virtual_selected.records[selected_index];
+    let face_bit = virtual_shadow_view.face_bit.x;
     if ((selection.flags & BLOOM_VIRTUAL_FLAG_ALPHA_MASKED) != 0u
+        || (face_bit != 0u && (selection.flags & face_bit) == 0u)
         || selection.instance_index >= arrayLength(&virtual_instances.records)
         || selection.cluster_table_index >= arrayLength(&virtual_clusters.records)) {
         return BLOOM_VIRTUAL_SHADOW_DROPPED;

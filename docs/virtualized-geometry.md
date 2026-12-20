@@ -118,9 +118,29 @@ orthographic one, the face's perspective one from the light), the emitter
 writes its indirect draws, and the view's static depth pass draws them with
 one indirect call (`virtual_geometry/shadow_raster.rs`, the ordinary shadow
 pipelines' depth state: no culling, the same bias). All of it stays on the
-GPU. A frame has 32 shadow-view slots: three for the cascades' static
-casters, three for their movers, then up to 26 cube-face views; a face that
-finds none left waits for the next frame, as it does for the face budget.
+GPU. A light's cube is selected once for all its faces
+(`VirtualGeometryView::for_shadow_cube`): culled against the light's reach,
+error by the distance along the nearest cube axis (what each face's
+projection measures), and every selected cluster tagged with the faces its
+bounds can reach; each face's pass then draws the same emitted commands and
+drops the clusters not tagged for it in the vertex stage. Faces of one light
+drawn one after another share that selection. A frame has 32 shadow-view
+slots: three for the cascades' static casters, three for their movers, then
+the cube selections and the faces' raster views; a face that finds none left
+waits for the next frame, as it does for the face budget.
+
+Shadow views write no page requests and no page-use feedback: the camera's
+selection runs after them and only its feedback is read back. (Writing them
+was most of a shadow view's cost: requests for every group a light's face
+wanted finer than the camera had made resident, each with a scan for
+duplicate pages.)
+
+Measured on the 10M stress scene (M1 Max, a lamp 12 m over the field with a
+40 m reach and a 512 cube, moving every frame so all six faces are redrawn
+every frame; paired, alternated runs against the same lamp with no virtual
+casters): about 11.5 ms of GPU time per frame with a selection per face and
+feedback written, 3.5 ms without the feedback, 1.6 ms with one selection per
+cube (0.7 ms selection, 0.06 ms emission, 0.9 ms for the six face passes).
 
 - **Error in shadow texels.** A shadow view measures projected error in
   texels of its map (`VirtualGeometryView::for_shadow_map`): a cascade that

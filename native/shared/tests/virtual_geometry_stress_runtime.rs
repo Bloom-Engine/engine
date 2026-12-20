@@ -350,11 +350,24 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
                 .unwrap_or(0.0)
         };
         eprintln!(
-            "virtual stress shadows {shadows:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), cascades {:.3} ms, lamp cube {:.3} ms, shadow selection {:.3} ms",
+            "virtual stress shadows {shadows:?}: gpu {gpu_frame_mean_ms:.3} ms (p95 {gpu_frame_p95_ms:.3}), cascades {:.3} ms, lamp cube {:.3} ms, shadow selection {:.3} ms, shadow emission {:.3} ms",
             optional_mean("shadow_pass"),
             optional_mean("local_light_shadows"),
             optional_mean("virtual_geometry_shadow_selection"),
+            optional_mean("virtual_geometry_shadow_emission"),
         );
+        // Every timed pass, for finding where shadow time goes.
+        if std::env::var_os("BLOOM_VIRTUAL_STRESS_PASSES").is_some() {
+            if let Some(passes) = profile["passes"].as_array() {
+                for pass in passes {
+                    eprintln!(
+                        "  pass {:<48} gpu {:.3} ms",
+                        pass["label"].as_str().unwrap_or("?"),
+                        pass["gpu_mean_ms"].as_f64().unwrap_or(0.0)
+                    );
+                }
+            }
+        }
         return;
     }
     assert!(wall_frame_mean_ms <= MAXIMUM_WALL_FRAME_MEAN_MS);

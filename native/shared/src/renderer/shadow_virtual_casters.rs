@@ -113,3 +113,91 @@ pub(crate) fn moving(casters: &VirtualCasters<'_>, planes: &[[f32; 4]; 6]) -> bo
 pub(crate) fn moving(_: &VirtualCasters<'_>, _: &[[f32; 4]; 6]) -> bool {
     false
 }
+
+/// A light's whole cube in one selection, in selection slot `slot`
+/// (`VirtualGeometryView::for_shadow_cube`): its movers, or those holding
+/// still. Its faces are then drawn with [`prepare_face`] and [`draw`].
+#[cfg(feature = "models3d")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_cube(
+    casters: &mut VirtualCasters<'_>,
+    queue: &gpu::Queue,
+    encoder: &mut gpu::CommandEncoder,
+    profiler: &mut crate::profiler::Profiler,
+    slot: u32,
+    cube: CubeView,
+    moving: bool,
+) -> bool {
+    casters.as_deref_mut().is_some_and(|state| {
+        let error = state.shadow_error_texels();
+        state.record_shadow_cube(
+            queue,
+            encoder,
+            crate::virtual_geometry::VirtualGeometryView::for_shadow_cube(
+                cube.position,
+                cube.range,
+                cube.near,
+                cube.face_scale,
+                cube.resolution,
+                error,
+            ),
+            slot,
+            if moving {
+                crate::virtual_geometry::VirtualShadowCasters::Moving
+            } else {
+                crate::virtual_geometry::VirtualShadowCasters::Static
+            },
+            profiler,
+        )
+    })
+}
+
+#[cfg(not(feature = "models3d"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_cube(
+    _: &mut VirtualCasters<'_>,
+    _: &gpu::Queue,
+    _: &mut gpu::CommandEncoder,
+    _: &mut crate::profiler::Profiler,
+    _: u32,
+    _: CubeView,
+    _: bool,
+) -> bool {
+    false
+}
+
+/// A light's shadow cube as one selection view sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CubeView {
+    pub position: [f32; 3],
+    pub range: f32,
+    pub near: f32,
+    pub face_scale: f32,
+    pub resolution: u32,
+}
+
+/// Raster slot `slot` draws face `face` (+X -X +Y -Y +Z -Z) of the cube
+/// [`record_cube`] last selected.
+#[cfg(feature = "models3d")]
+pub(crate) fn prepare_face(
+    casters: &mut VirtualCasters<'_>,
+    queue: &gpu::Queue,
+    slot: u32,
+    view_projection: [[f32; 4]; 4],
+    face: u32,
+) -> bool {
+    casters
+        .as_deref_mut()
+        .is_some_and(|state| state.prepare_shadow_face(queue, slot, view_projection, face))
+}
+
+#[cfg(not(feature = "models3d"))]
+pub(crate) fn prepare_face(
+    _: &mut VirtualCasters<'_>,
+    _: &gpu::Queue,
+    _: u32,
+    _: [[f32; 4]; 4],
+    _: u32,
+) -> bool {
+    false
+}

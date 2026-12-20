@@ -254,12 +254,18 @@ impl RendererVirtualGeometry {
                 view,
                 slot,
                 casters,
-                Some(profiler),
+                Some(&mut *profiler),
             )
             .map_err(|error| error.to_string())
             .and_then(|_| {
                 self.emitter
-                    .record(queue, encoder, &self.selector)
+                    .record_labeled(
+                        queue,
+                        encoder,
+                        &self.selector,
+                        profiler,
+                        "virtual_geometry_shadow_emission",
+                    )
                     .map_err(|error| error.to_string())
             })
             .and_then(|()| {
@@ -267,6 +273,83 @@ impl RendererVirtualGeometry {
                     .prepare_view(queue, slot, view_projection)
                     .map_err(|error| error.to_string())
             });
+        match result {
+            Ok(()) => true,
+            Err(message) => {
+                if self.shadows.last_failure.as_deref() != Some(message.as_str()) {
+                    log::error!("bloom: virtual-geometry shadow view suppressed: {message}");
+                    self.shadows.last_failure = Some(message);
+                }
+                false
+            }
+        }
+    }
+
+    /// One selection and emission for a light's whole cube, its parameters
+    /// in shadow-view slot `slot`. Each face then needs only
+    /// [`Self::prepare_shadow_face`] and [`Self::draw_shadow_view`] while
+    /// no other view has been selected since.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_shadow_cube(
+        &mut self,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        view: VirtualGeometryView,
+        slot: u32,
+        casters: VirtualShadowCasters,
+        profiler: &mut crate::profiler::Profiler,
+    ) -> bool {
+        let Some(submission) = self.submission.as_ref().filter(|_| self.shadows.active) else {
+            return false;
+        };
+        if self.shadows.raster.is_none() {
+            return false;
+        }
+        let result = self
+            .selector
+            .record_shadow_cube(
+                queue,
+                encoder,
+                &self.pool,
+                &submission.instances,
+                view,
+                slot,
+                casters,
+                Some(&mut *profiler),
+            )
+            .map_err(|error| error.to_string())
+            .and_then(|_| {
+                self.emitter
+                    .record_labeled(
+                        queue,
+                        encoder,
+                        &self.selector,
+                        profiler,
+                        "virtual_geometry_shadow_emission",
+                    )
+                    .map_err(|error| error.to_string())
+            });
+        self.shadow_result(result)
+    }
+
+    /// Set raster slot `slot` to face `face` of the cube last selected.
+    pub(crate) fn prepare_shadow_face(
+        &mut self,
+        queue: &gpu::Queue,
+        slot: u32,
+        view_projection: [[f32; 4]; 4],
+        face: u32,
+    ) -> bool {
+        let Some(raster) = self.shadows.raster.as_ref() else {
+            return false;
+        };
+        let result = raster
+            .prepare_view_of_face(queue, slot, view_projection, Some(face))
+            .map_err(|error| error.to_string());
+        self.shadow_result(result)
+    }
+
+    fn shadow_result(&mut self, result: Result<(), String>) -> bool {
         match result {
             Ok(()) => true,
             Err(message) => {
@@ -297,6 +380,10 @@ impl RendererVirtualGeometry {
         if texels.is_finite() && texels >= 0.0 {
             self.shadows.error_texels = texels;
         }
+    }
+
+    pub(crate) fn shadow_error_texels(&self) -> f32 {
+        self.shadows.error_texels
     }
 
     pub(crate) fn shadows_active(&self) -> bool {

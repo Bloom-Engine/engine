@@ -252,6 +252,19 @@ impl GpuVirtualDrawEmitter {
         self.record_internal(queue, encoder, selector, None)
     }
 
+    /// `record` with its passes timed under `label` (a shadow view's emission
+    /// apart from the camera's).
+    pub(crate) fn record_labeled(
+        &self,
+        queue: &gpu::Queue,
+        encoder: &mut gpu::CommandEncoder,
+        selector: &GpuVirtualHierarchySelector,
+        profiler: &mut crate::profiler::Profiler,
+        label: &'static str,
+    ) -> Result<(), VirtualGeometryDrawEmissionError> {
+        self.record_internal(queue, encoder, selector, Some((profiler, label)))
+    }
+
     pub(crate) fn record_profiled(
         &self,
         queue: &gpu::Queue,
@@ -261,7 +274,7 @@ impl GpuVirtualDrawEmitter {
     ) -> Result<(), VirtualGeometryDrawEmissionError> {
         const LABEL: &str = "virtual_geometry_draw_emission";
         profiler.begin(LABEL);
-        let result = self.record_internal(queue, encoder, selector, Some(profiler));
+        let result = self.record_internal(queue, encoder, selector, Some((profiler, LABEL)));
         profiler.end(LABEL);
         result
     }
@@ -271,9 +284,12 @@ impl GpuVirtualDrawEmitter {
         queue: &gpu::Queue,
         encoder: &mut gpu::CommandEncoder,
         selector: &GpuVirtualHierarchySelector,
-        mut profiler: Option<&mut crate::profiler::Profiler>,
+        profiler: Option<(&mut crate::profiler::Profiler, &'static str)>,
     ) -> Result<(), VirtualGeometryDrawEmissionError> {
-        const PROFILE_LABEL: &str = "virtual_geometry_draw_emission";
+        let (mut profiler, label) = match profiler {
+            Some((profiler, label)) => (Some(profiler), label),
+            None => (None, ""),
+        };
         if selector.id() != self.selector_id {
             return Err(VirtualGeometryDrawEmissionError::SelectorMismatch);
         }
@@ -295,7 +311,7 @@ impl GpuVirtualDrawEmitter {
         {
             let timestamp_writes = profiler
                 .as_deref_mut()
-                .and_then(|profiler| profiler.compute_pass_timestamp_writes(PROFILE_LABEL));
+                .and_then(|profiler| profiler.compute_pass_timestamp_writes(label));
             let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("virtual_geometry_draw_prepare"),
                 timestamp_writes,
@@ -307,7 +323,7 @@ impl GpuVirtualDrawEmitter {
         {
             let timestamp_writes = profiler
                 .as_deref_mut()
-                .and_then(|profiler| profiler.compute_pass_timestamp_writes(PROFILE_LABEL));
+                .and_then(|profiler| profiler.compute_pass_timestamp_writes(label));
             let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                 label: Some("virtual_geometry_draw_emit"),
                 timestamp_writes,
@@ -320,7 +336,7 @@ impl GpuVirtualDrawEmitter {
             {
                 let timestamp_writes = profiler
                     .as_deref_mut()
-                    .and_then(|profiler| profiler.compute_pass_timestamp_writes(PROFILE_LABEL));
+                    .and_then(|profiler| profiler.compute_pass_timestamp_writes(label));
                 let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("virtual_geometry_binned_count"),
                     timestamp_writes,
@@ -332,7 +348,7 @@ impl GpuVirtualDrawEmitter {
             {
                 let timestamp_writes = profiler
                     .as_deref_mut()
-                    .and_then(|profiler| profiler.compute_pass_timestamp_writes(PROFILE_LABEL));
+                    .and_then(|profiler| profiler.compute_pass_timestamp_writes(label));
                 let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("virtual_geometry_binned_finalize"),
                     timestamp_writes,
@@ -344,7 +360,7 @@ impl GpuVirtualDrawEmitter {
             {
                 let timestamp_writes = profiler
                     .as_deref_mut()
-                    .and_then(|profiler| profiler.compute_pass_timestamp_writes(PROFILE_LABEL));
+                    .and_then(|profiler| profiler.compute_pass_timestamp_writes(label));
                 let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
                     label: Some("virtual_geometry_binned_scatter"),
                     timestamp_writes,
