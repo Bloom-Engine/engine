@@ -1881,7 +1881,9 @@ fn panning_clouds_have_no_streaks_along_the_top() {
             column_stripes(&reference, w, top.clone()),
         );
         let lum = |pic: &[u8], i: usize| {
-            0.0722 * pic[i * 4] as f64 + 0.7152 * pic[i * 4 + 1] as f64 + 0.2126 * pic[i * 4 + 2] as f64
+            0.0722 * pic[i * 4] as f64
+                + 0.7152 * pic[i * 4 + 1] as f64
+                + 0.2126 * pic[i * 4 + 2] as f64
         };
         let n = (top.end * w) as usize;
         let rms = ((0..n)
@@ -1893,7 +1895,10 @@ fn panning_clouds_have_no_streaks_along_the_top() {
             "CLOUDTOP scale {scale} platform {platform}: stripes panning {moving:.3}, still {still:.3}; rms against still {rms:.2}"
         );
         if let Some(dir) = std::env::var_os("BLOOM_KEEP_CLOUDS") {
-            let rgba: Vec<u8> = panned.chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+            let rgba: Vec<u8> = panned
+                .chunks(4)
+                .flat_map(|p| [p[2], p[1], p[0], p[3]])
+                .collect();
             image::save_buffer(
                 std::path::Path::new(&dir).join(format!("top_{scale}_{platform}.png")),
                 &rgba,
