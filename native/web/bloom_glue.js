@@ -348,6 +348,13 @@ function buildFfiImports() {
     };
   }
 
+  // Virtual geometry's archive: fetched like a model, attached from its bytes.
+  imports.bloom_model_attach_virtual_geometry = (handle, path) => {
+    if (!bloom.bloom_model_attach_virtual_geometry_bytes) return 0;
+    const data = syncFetchBytes(String(path));
+    return data ? bloom.bloom_model_attach_virtual_geometry_bytes(handle, data) : 0;
+  };
+
   // Texture array from a comma-separated path list: fetch each file's bytes,
   // decode + assemble engine-side (same codecs as the native from-files FFI).
   imports.bloom_create_texture_array_from_files = (paths, format, mipLevels) => {

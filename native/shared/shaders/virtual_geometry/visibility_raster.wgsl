@@ -2,6 +2,10 @@ struct VirtualVisibilityVertexOut {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) draw_index: u32,
     @location(1) @interpolate(flat) flags: u32,
+    // The triangle in its cluster: the draw is non-indexed, three corners a
+    // triangle, so this is what the primitive index would say. The fragment
+    // stage reads it where the device has no primitive index.
+    @location(2) @interpolate(flat) triangle: u32,
 };
 
 @group(0) @binding(0) var<storage, read> virtual_page_words: BloomVirtualRawWords;
@@ -11,7 +15,7 @@ struct VirtualVisibilityVertexOut {
 @group(0) @binding(4) var<uniform> virtual_frame: GpuVirtualVisibilityFrame;
 
 fn bloom_invalid_virtual_vertex() -> VirtualVisibilityVertexOut {
-    return VirtualVisibilityVertexOut(vec4<f32>(2.0, 2.0, 2.0, 1.0), 0u, 0u);
+    return VirtualVisibilityVertexOut(vec4<f32>(2.0, 2.0, 2.0, 1.0), 0u, 0u, 0u);
 }
 
 fn bloom_virtual_visibility_vertex(
@@ -57,6 +61,7 @@ fn bloom_virtual_visibility_vertex(
         virtual_frame.view_projection * world,
         selected_index,
         selection.flags,
+        corner / 3u,
     );
 }
 
@@ -66,21 +71,4 @@ fn vs_virtual_visibility(
     @builtin(instance_index) selected_index: u32,
 ) -> VirtualVisibilityVertexOut {
     return bloom_virtual_visibility_vertex(selected_index, corner);
-}
-
-@fragment
-fn fs_virtual_visibility(
-    in: VirtualVisibilityVertexOut,
-    @builtin(primitive_index) primitive_id: u32,
-    @builtin(front_facing) front_facing: bool,
-) -> @location(0) vec2<u32> {
-    // Masked clusters remain on compatibility rendering until this pass owns
-    // the exact alpha-coverage texture/sampler and cutoff contract.
-    if ((in.flags & BLOOM_VIRTUAL_FLAG_ALPHA_MASKED) != 0u) { discard; }
-    // Match the ordinary retained-scene pipeline: glTF single-sided opaque
-    // primitives cull back faces, while explicitly double-sided materials
-    // retain both orientations. The raster builtin already includes any
-    // winding reversal introduced by a mirrored instance transform.
-    if ((in.flags & BLOOM_VIRTUAL_FLAG_DOUBLE_SIDED) == 0u && !front_facing) { discard; }
-    return bloom_encode_virtual_visibility(in.draw_index, primitive_id, front_facing);
 }
