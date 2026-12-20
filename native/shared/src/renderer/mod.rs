@@ -177,6 +177,8 @@ mod virtual_model_api;
 #[cfg(feature = "models3d")]
 pub use virtual_model_api::VirtualNodeRole;
 mod volumetric_clouds;
+// The features' GPU memory for BLOOM_MEM_STATS.
+mod memory_by_feature;
 mod volumetric_fog;
 #[cfg(feature = "models3d")]
 pub use virtual_geometry_integration::RendererVirtualGeometryError;

@@ -675,6 +675,23 @@ pub(super) struct VolumetricClouds {
 }
 
 impl VolumetricClouds {
+    /// GPU bytes of the noise volume and the march's targets (`BLOOM_MEM_STATS`); 0 before the
+    /// clouds first draw.
+    pub(super) fn gpu_bytes(&self) -> u64 {
+        use crate::app_services::memory_figures::texture_bytes;
+        self.gpu.as_ref().map_or(0, |gpu| {
+            let targets = gpu.targets.as_ref().map_or(0, |targets| {
+                targets
+                    .color
+                    .iter()
+                    .chain(&targets.depth)
+                    .map(|view| texture_bytes(view.texture()))
+                    .sum()
+            });
+            texture_bytes(gpu.noise_view.texture()) + targets
+        })
+    }
+
     /// Forget the clouds' history: the next frame marches every pixel afresh (a camera cut).
     pub(super) fn invalidate_history(&mut self) {
         self.history_valid = false;
