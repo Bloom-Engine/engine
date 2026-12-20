@@ -11,7 +11,10 @@
 //! Normals are made length 1 before anything else.
 //!
 //! Colour mips are averaged in linear light, normal mips are renormalised, and alpha is averaged by
-//! itself, so a height or a roughness kept there survives. The arrays the engine builds from raw
+//! itself, so a height or a roughness kept there survives.
+//!
+//! `--hdr` cooks layers with values past 1 as half floats instead (`texture_array_hdr.rs`): BC6H in
+//! the BC file, `<out>.astc-hdr.ktx2` and `<out>.rgba16f.ktx2`. The arrays the engine builds from raw
 //! images average the stored bytes, so a distant surface looks slightly different, colour a little
 //! brighter.
 
@@ -70,36 +73,75 @@ impl Quality {
 struct Options {
     layers: Vec<PathBuf>,
     kind: Kind,
-    families: Vec<BlockFormat>,
+    /// Values past 1, as half floats (`--hdr`).
+    hdr: bool,
+    /// Named with `--family`; else every family of the kind.
+    families: Option<Vec<BlockFormat>>,
     quality: Quality,
+}
+
+/// `rgba16f`, a family of HDR arrays only.
+use crate::texture_array_hdr::RGBA16F;
+
+impl Options {
+    /// The formats to write: `bc` and `astc` are BC7 and ASTC 4x4, or with `--hdr` BC6H and ASTC
+    /// HDR 4x4; `rgba16f` is for `--hdr` only.
+    fn formats(&self) -> Result<Vec<BlockFormat>, String> {
+        use crate::texture_array_hdr::{ASTC_HDR, BC6H};
+        let named = self.families.clone();
+        if !self.hdr {
+            let families = named.unwrap_or_else(|| vec![BC7, ASTC]);
+            if families.contains(&RGBA16F) {
+                return Err("--family rgba16f is for --hdr arrays".to_string());
+            }
+            return Ok(families);
+        }
+        let families = named.unwrap_or_else(|| vec![BC7, ASTC, RGBA16F]);
+        Ok(families
+            .into_iter()
+            .map(|family| match family {
+                BC7 => BC6H,
+                ASTC => ASTC_HDR,
+                other => other,
+            })
+            .collect())
+    }
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut options = Options {
         layers: Vec::new(),
         kind: Kind::Color,
-        families: vec![BC7, ASTC],
+        hdr: false,
+        families: None,
         quality: Quality::named("thorough").expect("a name of the list"),
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
-            "--linear" | "--normal" | "--normal-xy" if options.kind != Kind::Color => {
-                return Err("--linear, --normal and --normal-xy: one, once".to_string());
+            "--linear" | "--normal" | "--normal-xy" | "--hdr"
+                if options.kind != Kind::Color || options.hdr =>
+            {
+                return Err("--linear, --normal, --normal-xy and --hdr: one, once".to_string());
             }
+            "--hdr" => options.hdr = true,
             "--linear" => options.kind = Kind::Data,
             "--normal" => options.kind = Kind::Normal,
             "--normal-xy" => options.kind = Kind::NormalXy,
             "--family" => {
-                options.families = value()?
+                let families = value()?
                     .split(',')
                     .map(|name| match name {
                         "bc" => Ok(BC7),
                         "astc" => Ok(ASTC),
-                        other => Err(format!("unknown --family {other:?}: bc, astc or bc,astc")),
+                        "rgba16f" => Ok(RGBA16F),
+                        other => Err(format!(
+                            "unknown --family {other:?}: bc, astc, and with --hdr rgba16f"
+                        )),
                     })
                     .collect::<Result<_, _>>()?;
+                options.families = Some(families);
             }
             "--quality" => {
                 let name = value()?;
@@ -120,6 +162,11 @@ pub(crate) fn texture_array_command(output: &Path, args: &[String]) -> Result<St
         return Err("the output is a name without an ending: each family's is added".to_string());
     }
     let options = parse(args)?;
+    let families = options.formats()?;
+    if options.hdr {
+        let quality = (options.quality.bc, options.quality.astc);
+        return crate::texture_array_hdr::command(output, &options.layers, &families, quality);
+    }
     let mut layers = Vec::with_capacity(options.layers.len());
     for path in &options.layers {
         let bytes =
@@ -129,7 +176,7 @@ pub(crate) fn texture_array_command(output: &Path, args: &[String]) -> Result<St
         layers.push(image.to_rgba8());
     }
     let mut report = Vec::new();
-    for &family in &options.families {
+    for &family in &families {
         let cooked = cook(&layers, options.kind, family, options.quality)?;
         let mut path = output.as_os_str().to_owned();
         path.push(family.file_suffix());
@@ -155,8 +202,8 @@ pub(crate) fn texture_array_command(output: &Path, args: &[String]) -> Result<St
             },
             match cooked.array.format {
                 BlockFormat::Bc5 => "BC5",
-                BlockFormat::Bc7 => "BC7",
                 BlockFormat::Astc { .. } => "ASTC 4x4",
+                _ => "BC7",
             },
             bytes as f64 / f64::from(1 << 20),
         ));
@@ -416,6 +463,7 @@ fn encode(
         // The blocks are the same bytes for the sRGB format: the container says which it is.
         BlockFormat::Bc7 => image_dds::ImageFormat::BC7RgbaUnorm,
         BlockFormat::Bc5 => image_dds::ImageFormat::BC5RgUnorm,
+        other => return Err(format!("{other:?}: HDR formats are cooked with --hdr")),
     };
     let (padded, width, height) = whole_blocks(texels, width, height);
     image_dds::SurfaceRgba8 {
@@ -581,6 +629,9 @@ fn decode(blocks: &[u8], width: u32, height: u32, format: BlockFormat) -> Result
     match format {
         BlockFormat::Bc7 => bc(image_dds::ImageFormat::BC7RgbaUnorm),
         BlockFormat::Bc5 => bc(image_dds::ImageFormat::BC5RgUnorm),
+        BlockFormat::Bc6hUfloat | BlockFormat::AstcHdr { .. } | BlockFormat::Rgba16Float => Err(
+            format!("{format:?}: HDR formats are decoded by texture_array_hdr.rs"),
+        ),
         BlockFormat::Astc {
             width: w,
             height: h,
@@ -913,13 +964,27 @@ mod tests {
         .unwrap();
         assert_eq!(options.layers, [Path::new("a.png"), Path::new("b.png")]);
         assert_eq!(options.kind, Kind::Normal);
-        assert_eq!(options.families, [ASTC]);
-        assert_eq!(parse(&strings(&["a.png"])).unwrap().families, [BC7, ASTC]);
+        assert_eq!(options.formats(), Ok(vec![ASTC]));
+        assert_eq!(
+            parse(&strings(&["a.png"])).unwrap().formats(),
+            Ok(vec![BC7, ASTC])
+        );
+        // --hdr: BC6H, ASTC HDR and RGBA16F, or those named.
+        use crate::texture_array_hdr::{ASTC_HDR, BC6H};
+        let hdr = parse(&strings(&["a.exr", "--hdr"])).unwrap();
+        assert_eq!(hdr.formats(), Ok(vec![BC6H, ASTC_HDR, RGBA16F]));
+        let hdr = parse(&strings(&["--hdr", "--family", "bc,rgba16f"])).unwrap();
+        assert_eq!(hdr.formats(), Ok(vec![BC6H, RGBA16F]));
+        let ldr = parse(&strings(&["--family", "rgba16f"])).unwrap();
+        assert!(ldr.formats().is_err());
         let kind = |args: &[&str]| parse(&strings(args)).map(|options| options.kind);
         assert_eq!(kind(&["--normal-xy"]), Ok(Kind::NormalXy));
         for wrong in [
             &["--normal", "--linear"][..],
             &["--normal", "--normal-xy"],
+            &["--hdr", "--linear"],
+            &["--normal", "--hdr"],
+            &["--hdr", "--hdr"],
             &["--family", "etc"],
             &["--family"],
             &["--quality", "best"],

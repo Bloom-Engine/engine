@@ -958,16 +958,6 @@ pub fn bloom_set_texture_filter(handle: f64, mode: f64) {
 // ============================================================
 
 #[wasm_bindgen]
-pub fn bloom_scene_attach_virtual_model(_p0: f64, _p1: f64, _p2: f64) -> f64 {
-    0.0
-}
-
-#[wasm_bindgen]
-pub fn bloom_set_virtual_geometry_proxy_error(_p0: f64) -> f64 {
-    0.0
-}
-
-#[wasm_bindgen]
 pub fn bloom_load_model_bytes(data: &[u8]) -> f64 {
     let eng = engine();
     eng.models.load_model_with_textures(data, &mut eng.renderer)
@@ -1466,7 +1456,9 @@ pub fn bloom_scene_update_geometry(
 
 #[wasm_bindgen]
 pub fn bloom_scene_set_indirect_occlusion(handle: f64, occlusion: f64) -> f64 {
-    engine().scene.set_indirect_occlusion(handle, occlusion as f32);
+    engine()
+        .scene
+        .set_indirect_occlusion(handle, occlusion as f32);
     1.0
 }
 

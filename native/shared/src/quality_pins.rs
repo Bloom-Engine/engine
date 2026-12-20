@@ -34,12 +34,14 @@ pub enum Knob {
     VirtualGeometryShadowRequests = 19,
     /// The shadow views' error thresholds (`set_virtual_geometry_shadow_error`).
     VirtualGeometryShadowError = 20,
+    /// What texture arrays drop at load (`setTextureArrayDetail`, `texture_array_detail.rs`).
+    TextureArrayDetail = 21,
     /// The volumetric clouds in the environment (`setVolumetricCloudReflections`).
-    CloudReflections = 21,
+    CloudReflections = 22,
 }
 
 impl Knob {
-    pub const ALL: [Knob; 22] = [
+    pub const ALL: [Knob; 23] = [
         Knob::OutputScale,
         Knob::RenderScale,
         Knob::QualityPreset,
@@ -61,6 +63,7 @@ impl Knob {
         Knob::VirtualGeometryError,
         Knob::VirtualGeometryShadowRequests,
         Knob::VirtualGeometryShadowError,
+        Knob::TextureArrayDetail,
         Knob::CloudReflections,
     ];
 
@@ -87,6 +90,7 @@ impl Knob {
             Knob::VirtualGeometryError => "virtual-geometry-error",
             Knob::VirtualGeometryShadowRequests => "virtual-geometry-shadow-requests",
             Knob::VirtualGeometryShadowError => "virtual-geometry-shadow-error",
+            Knob::TextureArrayDetail => "texture-array-detail",
             Knob::CloudReflections => "cloud-reflections",
         }
     }

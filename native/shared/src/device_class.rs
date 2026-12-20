@@ -301,6 +301,9 @@ pub struct ClassSettings {
     pub shadow_distance: Option<f32>,
     pub shadow_stagger: Option<bool>,
     pub max_texture_size: Option<u32>,
+    /// Top mip levels every texture array drops at load, besides the cap above
+    /// (`texture_array_detail.rs`).
+    pub texture_array_drop_levels: u32,
     pub skin_lod_bias: Option<f32>,
     /// Chromatic aberration, motion blur and film grain off (they cost a low GPU most at the
     /// full output resolution: 6.5 ms for the aberration alone on an Adreno 618).
@@ -451,6 +454,9 @@ pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<C
             shadow_distance: Some(40.0),
             shadow_stagger: Some(true),
             max_texture_size: Some(if small_memory { 1024 } else { 2048 }),
+            texture_array_drop_levels: crate::texture_array_detail::class_drop_levels(
+                DeviceClass::MobileLow,
+            ),
             skin_lod_bias: Some(0.7),
             lens_effects_off: true,
             cloud_reflections: Some(false),
@@ -465,6 +471,9 @@ pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<C
             shadow_distance: None,
             shadow_stagger: None,
             max_texture_size: Some(2048),
+            texture_array_drop_levels: crate::texture_array_detail::class_drop_levels(
+                DeviceClass::MobileMid,
+            ),
             skin_lod_bias: None,
             lens_effects_off: false,
             cloud_reflections: None,
@@ -479,6 +488,9 @@ pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<C
             shadow_distance: None,
             shadow_stagger: None,
             max_texture_size: Some(if small_memory { 2048 } else { 4096 }),
+            texture_array_drop_levels: crate::texture_array_detail::class_drop_levels(
+                DeviceClass::MobileHigh,
+            ),
             skin_lod_bias: None,
             lens_effects_off: false,
             cloud_reflections: None,
@@ -536,6 +548,11 @@ pub fn apply_before_renderer(settings: &ClassSettings, pins: &crate::quality_pin
         }
         #[cfg(not(feature = "models3d"))]
         let _ = px;
+    }
+    if !pins.is_pinned(Knob::TextureArrayDetail) {
+        let levels = settings.texture_array_drop_levels;
+        crate::texture_array_detail::set_class_drop_levels(levels);
+        said.push(format!("texture-array-drop {levels}"));
     }
     said.join(" ")
 }
@@ -912,7 +929,8 @@ mod tests {
         let pins = Pins::new();
         pins.pin(Knob::ShadowMapSize);
         pins.pin(Knob::MaxTextureSize);
-        // What the game set itself before the window is not touched: with both pinned the
+        pins.pin(Knob::TextureArrayDetail);
+        // What the game set itself before the window is not touched: with all three pinned the
         // class sets nothing before the renderer (and so leaves the process's globals alone).
         assert_eq!(apply_before_renderer(&low, &pins), "");
         // and the class still makes all its other settings

@@ -58,6 +58,7 @@ export {
   loadModelAsync, raiseModelTextures, modelTexturesReady, releaseModelTextures, isModelReady, modelLoadProgress, setModelUploadBudget, stageModels, stageModelsSync, commitModel,
 } from './models/index';
 
+export { setTextureArrayDetail } from './models/texture_array_detail';
 export type { DrawCubeOpts, ProceduralSkyOptions } from './models/index';
 export type { LineBreak } from './text/index';
 

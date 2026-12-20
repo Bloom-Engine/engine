@@ -148,6 +148,26 @@ impl Renderer {
             .map_err(|error| error.to_string())
     }
 
+    /// The pool, selection and streaming configurations a device class
+    /// would enable virtual geometry with (`pool_megabytes` 0: the class's
+    /// pool), for tools and tests that qualify a class's budgets.
+    pub fn virtual_geometry_class_configs(
+        &self,
+        class: crate::device_class::DeviceClass,
+        pool_megabytes: u32,
+    ) -> (
+        GpuVirtualGeometryConfig,
+        GpuVirtualTraversalConfig,
+        crate::virtual_geometry::GpuVirtualStreamingConfig,
+    ) {
+        let budget = crate::device_class::virtual_geometry_budget(class);
+        virtual_model_configs(
+            &budget,
+            crate::device_class::virtual_geometry_pool_megabytes(pool_megabytes, &budget),
+            self.device.limits().max_storage_buffer_binding_size as u64,
+        )
+    }
+
     pub fn virtual_models_enabled(&self) -> bool {
         self.virtual_geometry.is_some()
     }

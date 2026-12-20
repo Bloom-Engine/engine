@@ -215,6 +215,16 @@ impl Interactors {
         true
     }
 
+    /// A body takes part this frame or did last frame.
+    pub(super) fn busy(&self) -> bool {
+        self.count > 0 || self.previous_count > 0
+    }
+
+    /// A body taking part this frame tramples.
+    pub(super) fn trampling(&self) -> bool {
+        self.slots[..self.count].iter().any(|body| body.b[3] > 0.0)
+    }
+
     pub(super) fn reupload(&mut self) {
         self.stale = true;
     }

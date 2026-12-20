@@ -10,6 +10,39 @@ const VIRTUAL_VISIBILITY_RASTER_WGSL: &str =
 const VIRTUAL_DECODE_WGSL: &str = include_str!("../../shaders/virtual_geometry/decode.wgsl");
 const VIRTUAL_RENDER_ABI_WGSL: &str =
     include_str!("../../shaders/virtual_geometry/render_abi.wgsl");
+const VIRTUAL_VISIBILITY_RASTER_PRIMITIVE_WGSL: &str =
+    include_str!("../../shaders/virtual_geometry/visibility_raster_primitive.wgsl");
+const VIRTUAL_VISIBILITY_RASTER_VERTEX_TRIANGLE_WGSL: &str =
+    include_str!("../../shaders/virtual_geometry/visibility_raster_vertex_triangle.wgsl");
+
+/// The raster's WGSL: with the device's primitive index, or with the triangle
+/// from the vertex index (draws are non-indexed, three corners a triangle, so
+/// both give the same number).
+pub(crate) fn visibility_raster_source(primitive_index: bool, binned: bool) -> String {
+    let mut source = format!(
+        "{}{}\n{}\n{}\n{}\n{}",
+        if primitive_index {
+            "enable primitive_index;\n"
+        } else {
+            ""
+        },
+        crate::renderer::visibility_buffer::RECONSTRUCTION_WGSL,
+        VIRTUAL_RENDER_ABI_WGSL,
+        VIRTUAL_DECODE_WGSL,
+        VIRTUAL_VISIBILITY_RASTER_WGSL,
+        if primitive_index {
+            VIRTUAL_VISIBILITY_RASTER_PRIMITIVE_WGSL
+        } else {
+            VIRTUAL_VISIBILITY_RASTER_VERTEX_TRIANGLE_WGSL
+        },
+    );
+    if binned {
+        source.push('\n');
+        source.push_str(VIRTUAL_VISIBILITY_RASTER_BINNED_WGSL);
+    }
+    source
+}
+
 const VIRTUAL_VISIBILITY_RASTER_BINNED_WGSL: &str =
     include_str!("../../shaders/virtual_geometry/visibility_raster_binned.wgsl");
 
@@ -81,8 +114,7 @@ impl GpuVirtualVisibilityRaster {
         let binned_fallback =
             emitter.submission_mode() == VirtualGeometrySubmissionMode::BinnedFallback;
         let required_storage_buffers = if binned_fallback { 5 } else { 4 };
-        if !features
-            .contains(gpu::Features::PRIMITIVE_INDEX | gpu::Features::INDIRECT_FIRST_INSTANCE)
+        if !features.contains(gpu::Features::INDIRECT_FIRST_INSTANCE)
             || limits.max_storage_buffers_per_shader_stage < required_storage_buffers
         {
             return Err(VirtualGeometryVisibilityError::DeviceUnsupported);
@@ -117,17 +149,10 @@ impl GpuVirtualVisibilityRaster {
             layout: &layout,
             entries: &entries,
         });
-        let mut source = format!(
-            "enable primitive_index;\n{}\n{}\n{}\n{}",
-            crate::renderer::visibility_buffer::RECONSTRUCTION_WGSL,
-            VIRTUAL_RENDER_ABI_WGSL,
-            VIRTUAL_DECODE_WGSL,
-            VIRTUAL_VISIBILITY_RASTER_WGSL,
+        let source = visibility_raster_source(
+            crate::renderer::visibility_buffer::primitive_index_available(device),
+            binned_fallback,
         );
-        if binned_fallback {
-            source.push('\n');
-            source.push_str(VIRTUAL_VISIBILITY_RASTER_BINNED_WGSL);
-        }
         let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
             label: Some("virtual_geometry_visibility_shader"),
             source: gpu::ShaderSource::Wgsl(source.into()),
@@ -317,7 +342,7 @@ impl fmt::Display for VirtualGeometryVisibilityError {
             Self::InvalidFrame => write!(formatter, "invalid virtual visibility frame transforms"),
             Self::DeviceUnsupported => write!(
                 formatter,
-                "device lacks virtual visibility vertex-pulling or primitive-index support"
+                "device lacks virtual visibility vertex pulling (first-instance indirect draws)"
             ),
             Self::PoolMismatch => {
                 write!(formatter, "virtual visibility pool does not match selector")
@@ -366,15 +391,16 @@ mod shader_tests {
             GpuVirtualVisibilityFrame::new(identity, invalid),
             Err(VirtualGeometryVisibilityError::InvalidFrame)
         );
-        let source = format!(
-            "enable primitive_index;\n{}\n{}\n{}\n{}",
-            crate::renderer::visibility_buffer::RECONSTRUCTION_WGSL,
-            VIRTUAL_RENDER_ABI_WGSL,
-            VIRTUAL_DECODE_WGSL,
-            VIRTUAL_VISIBILITY_RASTER_WGSL,
-        );
-        gpu::naga::front::wgsl::parse_str(&source)
-            .unwrap_or_else(|error| panic!("virtual visibility WGSL failed: {error:?}"));
+        for (primitive_index, binned) in
+            [(true, false), (true, true), (false, false), (false, true)]
+        {
+            let source = visibility_raster_source(primitive_index, binned);
+            gpu::naga::front::wgsl::parse_str(&source).unwrap_or_else(|error| {
+                panic!("virtual visibility WGSL ({primitive_index}, {binned}) failed: {error:?}")
+            });
+            assert_eq!(source.contains("primitive_index"), primitive_index);
+        }
+        let source = visibility_raster_source(true, false);
         assert!(source.contains("bloom_encode_virtual_visibility"));
         assert!(source.contains("previous_model: mat4x4<f32>"));
         assert!(source.contains("BLOOM_VIRTUAL_FLAG_ALPHA_MASKED) != 0u"));

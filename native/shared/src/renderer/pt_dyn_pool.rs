@@ -385,6 +385,9 @@ impl Renderer {
         } else {
             gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST
         };
+        // Tests read the ray scene's vertices back (pt_morph_tests.rs).
+        #[cfg(test)]
+        let usage = usage | gpu::BufferUsages::COPY_SRC;
         let need_vb = (u64::from(v_end) * 96).max(16);
         let need_ib = (u64::from(i_end) * 4).max(16);
         let mut recreated = false;
