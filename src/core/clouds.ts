@@ -16,7 +16,8 @@ declare function bloom_set_volumetric_cloud_shape(size: number, detailSize: numb
  * so the shadows `setCloudShadows` casts on the ground lie under these clouds. While on, the sky's
  * flat cloud deck is not drawn; a game drawing its own sky should leave its own clouds out. Off by
  * default. On every platform but the watch; phones, the TV and the web draw them at low quality
- * (setVolumetricCloudQuality). Returns false where not applied.
+ * (setVolumetricCloudQuality). The first four point lights whose range reaches the layer light the
+ * clouds too (a fire under a low base, a flash inside one). Returns false where not applied.
  */
 export function setVolumetricClouds(enabled: boolean, base: number = -1, top: number = 900, coverage: number = -1, density: number = 0.04): boolean {
   return bloom_set_volumetric_clouds(enabled ? 1 : 0, base, top, coverage, density) !== 0;

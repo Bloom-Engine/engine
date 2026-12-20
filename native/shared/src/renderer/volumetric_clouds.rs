@@ -25,7 +25,9 @@
 //! The environment (reflections, probes, the sky's light) gets the clouds too: `env`
 //! (`volumetric_clouds_env.rs`).
 //!
-//! Not yet: clouds lit by point lights, clouds seen from far above the slab over a curved earth.
+//! Point lights that reach the layer light the clouds (in the apply pass, at full rate).
+//!
+//! Not yet: clouds seen from far above the slab over a curved earth; spot lights on the clouds.
 
 #[path = "volumetric_clouds_env.rs"]
 pub(super) mod env;
@@ -165,10 +167,17 @@ struct CloudParams {
     lin: [f32; 4],
     /// log2 of the turn block's side, share of the long steps, sun steps, the target's divisor.
     tier: [f32; 4],
-    /// The fringe: x = how many times longer a step through thin cloud is, y unused, z = the
-    /// share of the edge softness over a cloud's upper part, w = the transmittance a ray ends at.
+    /// The fringe: x = how many times longer a step through thin cloud is, y = how many point
+    /// lights reach the clouds (`lights`), z = the share of the edge softness over a cloud's upper
+    /// part, w = the transmittance a ray ends at.
     fringe: [f32; 4],
+    /// Up to `MAX_CLOUD_LIGHTS` point lights that reach the layer: position and range, then
+    /// colour times intensity.
+    lights: [[f32; 4]; 2 * MAX_CLOUD_LIGHTS],
 }
+
+/// The point lights the clouds take, at most (the first that reach the layer).
+const MAX_CLOUD_LIGHTS: usize = 4;
 
 const COMMON_WGSL: &str = "
 struct CloudParams {
@@ -187,6 +196,7 @@ struct CloudParams {
     lin: vec4<f32>,
     tier: vec4<f32>,
     fringe: vec4<f32>,
+    lights: array<vec4<f32>, 8>,
 };
 @group(0) @binding(0) var<uniform> p: CloudParams;
 
@@ -680,6 +690,39 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> ApplyOut {
     out.color = textureSampleLevel(cloud_color, lin_samp, uv, 0.0);
     let reach = select(min(p.slab.w, 20000.0), cloud_t, cloud_t < 1.0e8);
     let dir = normalize((p.inv_view * vec4<f32>(rv, 0.0)).xyz);
+    // Point lights that reach the layer (a fire under a low base, a flash inside a cloud), here
+    // at full rate rather than in the march: the march's pixels are each marched one frame in 16
+    // and carried between, so a light switched on would come up in a sparkle over 16 frames. The
+    // cloud is taken as a surface at its mean distance, covering 1 - transmittance of the pixel,
+    // lit as a white diffuse surface (albedo 0.8) by the light's falloff as the scene's surfaces
+    // are, half of it on average facing the light; from behind, the light reaches the eye only
+    // through the cloud, as its transmittance lets it.
+    let lights = i32(p.fringe.y);
+    if (lights > 0 && cloud_t < 1.0e8) {
+        // Where the light falls: the layer's base seen from below it (its top from above), not
+        // the march's mean distance, which moves a little each time a pixel is marched again
+        // (with a light's falloff, the lit clouds flickered: 12 % of them a frame).
+        let cam = p.inv_view[3].xyz;
+        var lit_t = cloud_t;
+        if (cam.y < p.slab.x && dir.y > 1e-4) {
+            lit_t = min((p.slab.x - cam.y) / dir.y, cloud_t);
+        } else if (cam.y > p.slab.y && dir.y < -1e-4) {
+            lit_t = min((p.slab.y - cam.y) / dir.y, cloud_t);
+        }
+        let at = cam + dir * lit_t;
+        var lit = vec3<f32>(0.0);
+        for (var i = 0; i < lights; i = i + 1) {
+            let lp = p.lights[i * 2];
+            let to = lp.xyz - at;
+            let d = length(to);
+            if (d < lp.w) {
+                let a = 1.0 - d / lp.w;
+                let facing = dot(to / max(d, 1e-3), -dir) * 0.5 + 0.5;
+                lit += p.lights[i * 2 + 1].rgb * (a * a) * mix(out.color.a, 1.0, facing);
+            }
+        }
+        out.color = vec4<f32>(out.color.rgb + lit * (1.0 - out.color.a) * 0.8 / 3.14159265 * 0.5, out.color.a);
+    }
     let world = vec4<f32>(p.inv_view[3].xyz + dir * reach, 1.0);
     let now = p.view_proj * world;
     let then = p.prev_view_proj * vec4<f32>(cloud_then(world.xyz), 1.0);
@@ -1512,6 +1555,27 @@ impl Renderer {
             self.weather_params[0]
         };
         let thickness = (top - base).max(1.0);
+        // The point lights whose reach overlaps the layer, the first MAX_CLOUD_LIGHTS of them.
+        let mut lights = [[0.0f32; 4]; 2 * MAX_CLOUD_LIGHTS];
+        let mut light_count = 0;
+        for l in &lu.point_lights[..(lu.point_light_count[0] as usize).min(lu.point_lights.len())] {
+            let (y, range, power) = (l.position[1], l.position[3], l.color[3]);
+            if light_count < MAX_CLOUD_LIGHTS
+                && range > 0.0
+                && power > 0.0
+                && y + range > base
+                && y - range < top
+            {
+                lights[light_count * 2] = l.position;
+                lights[light_count * 2 + 1] = [
+                    l.color[0] * power,
+                    l.color[1] * power,
+                    l.color[2] * power,
+                    0.0,
+                ];
+                light_count += 1;
+            }
+        }
         let clouds = &mut self.volumetric_clouds;
         let prev_time = if clouds.history_valid {
             clouds.prev_time
@@ -1583,7 +1647,8 @@ impl Renderer {
                 s.edge_softness,
             ],
             tier: [block_bits as f32, step_share, sun_steps, divisor as f32],
-            fringe: [thin_steps, 0.0, 0.4, 0.02],
+            fringe: [thin_steps, light_count as f32, 0.4, 0.02],
+            lights,
         };
         clouds.prev_view_proj = super::util::mat4_multiply(proj, view);
         clouds.history_valid = true;
@@ -1676,7 +1741,7 @@ mod tests {
     #[test]
     fn params_match_the_wgsl_layout() {
         // 3 mat4 + 11 vec4.
-        assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 12 * 16);
+        assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 20 * 16);
     }
 
     #[test]
