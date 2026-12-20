@@ -121,6 +121,17 @@ fn shading_storage_supported(device: &gpu::Device) -> bool {
     device.limits().max_storage_buffers_per_shader_stage >= SHADE_FRAGMENT_STORAGE_BUFFERS
 }
 
+/// Says why the shading (and with it virtual geometry) stays off on this device.
+#[cold]
+#[inline(never)]
+fn log_storage_buffer_limit(device: &gpu::Device) {
+    log::info!(
+        "bloom: visibility-buffer shading off: the device has {} storage buffers per shader stage, the shading needs {}",
+        device.limits().max_storage_buffers_per_shader_stage,
+        SHADE_FRAGMENT_STORAGE_BUFFERS,
+    );
+}
+
 pub(crate) const RECONSTRUCTION_WGSL: &str =
     include_str!("../../shaders/visibility_buffer/reconstruct.wgsl");
 pub(crate) const GEOMETRY_WGSL: &str =
@@ -343,26 +354,45 @@ impl VisibilityBufferRuntime {
         global_material_layout: Option<&gpu::BindGroupLayout>,
         joint_layout: &gpu::BindGroupLayout,
         gpu_scene_source: Option<&str>,
+        bucket_materials_fit: bool,
     ) -> Self {
         let mode = requested_mode();
         let mut runtime = Self::disabled(mode, "not-requested");
         if !mode.requested() {
             return runtime;
         }
-        if !primitive_index_available(device) {
+        // Without tier-A materials (no texture binding arrays: WebGPU,
+        // low-end Android) ordinary geometry cannot be shaded from the
+        // target, but virtual geometry can, in material buckets
+        // (virtual_material_buckets.rs), so shade mode runs virtual-only.
+        let tier_a = global_material_layout.is_some() && gpu_driven_enabled;
+        if !primitive_index_available(device) || (!tier_a && bucket_materials_fit) {
             // Virtual geometry needs no primitive index (its raster takes the
-            // triangle from the vertex index), only the target and the
-            // tier-A materials its shading reads.
+            // triangle from the vertex index), only the target and a material
+            // path for its shading: tier A's table, or material buckets.
             if mode.shades()
-                && global_material_layout.is_some()
+                && (global_material_layout.is_some() || bucket_materials_fit)
                 && shading_storage_supported(device)
             {
                 log::info!(
-                    "bloom: visibility-buffer runtime enabled mode=shade composition=virtual-only+forward (no primitive index)"
+                    "bloom: visibility-buffer runtime enabled mode=shade composition=virtual-only+forward (primitive index: {}, materials: {})",
+                    primitive_index_available(device),
+                    if global_material_layout.is_some() { "tier-a" } else { "buckets" },
                 );
                 runtime.enabled = true;
                 runtime.virtual_only = true;
                 runtime.disabled_reason = "none";
+                return runtime;
+            }
+            if mode.shades()
+                && (global_material_layout.is_some() || bucket_materials_fit)
+                && !shading_storage_supported(device)
+            {
+                // The device has fewer storage buffers per stage than the shading binds
+                // (WebGPU's default is 8): virtual geometry stays off, and the forward path
+                // draws everything as before.
+                log_storage_buffer_limit(device);
+                runtime.disabled_reason = "storage-buffer-limit";
                 return runtime;
             }
             runtime.disabled_reason = "primitive-index-unavailable";
@@ -389,6 +419,7 @@ impl VisibilityBufferRuntime {
         // Adapters with WebGPU's default of 8 per stage (paravirtual and
         // simulator GPUs among them) stay on the forward path.
         if mode.shades() && !shading_storage_supported(device) {
+            log_storage_buffer_limit(device);
             runtime.disabled_reason = "storage-buffer-limit";
             return runtime;
         }

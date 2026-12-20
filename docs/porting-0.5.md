@@ -147,7 +147,11 @@ Each of these is off by default:
 - `setMaxTextureSize(1024)` and `setTextureStreaming(budgetMb)`.
 - `setSkinLodFirst(1)` skips the finest level of skinned figures.
 - `setSceneCovered` and the cover budgets behind a loading screen.
-- `BLOOM_MEM_STATS=1` logs where the memory goes.
+- `BLOOM_MEM_STATS=1` logs where the memory goes: a `bloom mem:` line on stderr about once a
+  second, from the end of a frame (and while no frame ends, from a thread of its own). It has the
+  process's footprint (Apple's systems), the GPU memory by kind as `getGpuMemoryMb` gives it (Metal),
+  and the GPU memory of each feature on every backend: shadow cascades, character tiles, lamp
+  shadows, virtual shadow pages, virtual geometry, impulse field and clouds, in MB.
 
 ## New APIs, by area
 

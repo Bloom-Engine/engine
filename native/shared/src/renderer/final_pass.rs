@@ -72,6 +72,17 @@ impl Renderer {
                 0.0,
             ],
             white_balance: self.white_balance,
+            // (a perspective projection only: orthographic depth is linear and needs none)
+            depth: if self.current_proj_matrix[2][3] == -1.0 {
+                [
+                    self.current_proj_matrix[2][2],
+                    self.current_proj_matrix[3][2],
+                    0.0,
+                    0.0,
+                ]
+            } else {
+                [0.0; 4]
+            },
         };
         self.composite_uniform_buffer.write(&self.queue, &params);
 

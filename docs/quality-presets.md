@@ -102,6 +102,10 @@ How the table is used:
 - **Lens effects.** On the low class these are chromatic aberration, motion blur and film grain.
   They stay off in every preset the game picks later, too.
 - **Skin LOD.** The low class also sets the skin LOD bias to 0.7.
+- **Volumetric clouds.** Phones, the TV and the web march them at low quality
+  (`setVolumetricCloudQuality`). The low class also keeps them out of the environment
+  (`setVolumetricCloudReflections`): reflections, rough reflections and the sky's light show the
+  clear sky. A game that calls `setVolumetricCloudReflections` keeps its choice.
 - **Texture arrays.** A material's texture arrays get the texture cap too, and the low class drops
   one more top mip level (issue #836): a 4096 array keeps 1024 on a low device under 4.5 GiB,
   2048 on one above, 2048 on mid. A cooked array (`loadTextureArray`) keeps its cooked chain from

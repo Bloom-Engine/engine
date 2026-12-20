@@ -166,6 +166,7 @@ impl GpuDrivenRenderer {
         joint_layout: &gpu::BindGroupLayout,
         global_material_layout: Option<&gpu::BindGroupLayout>,
         scene_source: &str,
+        bucket_materials_fit: bool,
     ) -> Self {
         let forced_off = gpu_driven_forced_off();
         let feature_ready = device
@@ -336,6 +337,7 @@ impl GpuDrivenRenderer {
             global_material_layout,
             joint_layout,
             visibility_source.as_deref(),
+            bucket_materials_fit,
         );
 
         let renderer = Self {

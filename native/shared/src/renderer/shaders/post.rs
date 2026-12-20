@@ -857,6 +857,8 @@ struct CompositeParams {
     /// scene radiance (0 = off), y = the blue shift's strength (0..1).
     night: vec4<f32>,
     white_balance: array<vec4<f32>, 3>,
+    /// x = proj[2][2], y = proj[3][2]: linear depth for the AO upsample.
+    depth: vec4<f32>,
 };
 
 @group(0) @binding(0) var hdr_tex: texture_2d<f32>;
@@ -879,6 +881,50 @@ fn balance(c: vec3<f32>) -> vec3<f32> {
         dot(u.white_balance[1].xyz, c),
         dot(u.white_balance[2].xyz, c),
     ));
+}
+
+// The half-resolution AO and contact pair at a full-resolution pixel. With the volume's contact
+// term on (u.color.w), the four half-resolution texels around it are weighed by how near their
+// depth is to the pixel's own, so the contact term of a lip or a nose does not spread a texel
+// onto the skin beside it, nor the skin's onto them (issue 859). Otherwise the bilinear read, as
+// before.
+fn linear_scene_depth(d: f32) -> f32 {
+    return abs(u.depth.y / (d + u.depth.x));
+}
+fn ao_upsampled(uv: vec2<f32>) -> vec2<f32> {
+    if (!BLOOM_DETAILED_SURFACE || u.color.w < 0.5 || u.depth.y == 0.0) {
+        return textureSampleLevel(ssao_tex, ssao_samp, uv, 0.0).rg;
+    }
+    let depth_dims = vec2<i32>(textureDimensions(scene_depth_tex));
+    let d0 = textureLoad(scene_depth_tex, clamp(vec2<i32>(uv * vec2<f32>(depth_dims)), vec2<i32>(0), depth_dims - 1), 0);
+    if (d0 >= 0.99999994) {
+        return textureSampleLevel(ssao_tex, ssao_samp, uv, 0.0).rg;
+    }
+    let z0 = linear_scene_depth(d0);
+    let dims = vec2<f32>(textureDimensions(ssao_tex));
+    let f = uv * dims - 0.5;
+    let base = floor(f);
+    let t = f - base;
+    var sum = vec2<f32>(0.0);
+    var total = 0.0;
+    var nearest = vec2<f32>(1.0);
+    var nearest_dz = 1e30;
+    for (var k = 0; k < 4; k = k + 1) {
+        let corner = vec2<f32>(f32(k & 1), f32(k >> 1u));
+        let texel = clamp(base + corner, vec2<f32>(0.0), dims - 1.0);
+        let pair = textureLoad(ssao_tex, vec2<i32>(texel), 0).rg;
+        let at = clamp(vec2<i32>((texel + 0.5) / dims * vec2<f32>(depth_dims)), vec2<i32>(0), depth_dims - 1);
+        let dz = abs(linear_scene_depth(textureLoad(scene_depth_tex, at, 0)) - z0) / z0;
+        let bilinear = mix(1.0 - t.x, t.x, corner.x) * mix(1.0 - t.y, t.y, corner.y);
+        let w = bilinear * exp(-dz / 0.01);
+        sum = sum + pair * w;
+        total = total + w;
+        if (dz < nearest_dz) {
+            nearest_dz = dz;
+            nearest = pair;
+        }
+    }
+    return select(nearest, sum / total, total > 1e-4);
 }
 
 override BLOOM_DETAILED_SURFACE: bool = true;
@@ -1017,7 +1063,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // ray from the sun, which the shadow map already handles. Sky
     // pixels get indirect_weight = 0 via the scene_compose pass (sky
     // albedo = 0) so AO also leaves them alone.
-    let ao_pair = textureSample(ssao_tex, ssao_samp, sample_uv).rg;
+    let ao_pair = ao_upsampled(sample_uv);
     let ao_weighted = diffuse_visibility(ao_pair, indirect_weight, sample_uv);
     let hdr_ao = balance(hdr_raw * ao_weighted);
 

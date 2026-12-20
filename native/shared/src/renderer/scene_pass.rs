@@ -401,6 +401,13 @@ impl Renderer {
             self.note_depth_prepass(scene, prepass_model_draws);
         }
         profiler.end("depth_prepass");
+        // Material buckets (no texture binding arrays): list each bucket's
+        // tiles before the main pass shades them.
+        #[cfg(feature = "models3d")]
+        if virtual_visibility_recorded {
+            virtual_visibility_recorded =
+                self.record_registered_virtual_material_buckets(encoder, profiler);
+        }
 
         // #27 qualification path. This is inert unless explicitly requested
         // with BLOOM_VISIBILITY_BUFFER and the negotiated device retained the
@@ -644,10 +651,12 @@ impl Renderer {
                 // their exact depth. That is what lets the hardware early-Z reject the
                 // occluded leaf cards instead of shading every one of them.
                 // Without prepass draws (wasm, Android): classic Less + write.
+                // (only while the shadow pass drew a tile this frame: with every character out
+                // of range, their draws keep the pipelines without the lookup)
                 let character_tiles = self
                     .character_tile_pipelines
                     .as_ref()
-                    .filter(|_| self.character_shadows.active > 0);
+                    .filter(|_| self.character_shadows.assigned > 0);
                 let skin_scattering = self.skin_scattering.active();
                 // (layered, uv1, vertex format); each picked per draw.
                 let mut current_cached_pipeline = None;

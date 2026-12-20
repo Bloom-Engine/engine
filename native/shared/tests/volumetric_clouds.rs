@@ -244,10 +244,11 @@ fn volumetric_cloud_cost_at_1080p() {
                 ms("vclouds_carry"),
                 ms("vclouds_march"),
                 ms("vclouds_apply"),
+                ms("vclouds_env"),
             ));
         }
         eprintln!(
-            "clouds at 1080p, quality {}, (carry, march, apply) ms over three windows: {out:.2?}",
+            "clouds at 1080p, quality {}, (carry, march, apply, environment band) ms over three windows: {out:.2?}",
             if quality == 1 { "high" } else { "low" }
         );
     }
@@ -697,4 +698,783 @@ fn a_camera_cut_starts_the_clouds_afresh() {
         "after a cut {:.1} % of the sky differs from a fresh engine's (the old sky's clouds stayed)",
         d * 100.0
     );
+}
+
+/// A game's view from the ground with auto exposure: the sun at `elevation` degrees, ahead and a
+/// little to the right; the camera looking `yaw` degrees from it, a little up. Settled, 120 frames.
+fn game_view(elevation: f32, yaw: f32, shape: Option<(f32, f32, f32)>) -> Option<Vec<u8>> {
+    let mut eng = engine()?;
+    let e = elevation.to_radians();
+    let sun = [0.35 * e.cos(), e.sin(), -0.94 * e.cos()];
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(sun[0], sun[1], sun[2], 1.0);
+    eng.renderer.set_cloud_shadows(0.0, 1500.0, 0.0006, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 1500.0, 2700.0, 0.45, 0.04);
+    if let Some((size, detail, strength)) = shape {
+        eng.renderer
+            .set_volumetric_cloud_shape(size, detail, strength, 1.4);
+    }
+    let yaw = yaw.to_radians();
+    let low = elevation < 20.0;
+    let mut pic = None;
+    for f in 0..120 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(
+            0.0,
+            2.0,
+            0.0,
+            10.0 * yaw.sin(),
+            4.0,
+            -10.0 * yaw.cos(),
+            0.0,
+            1.0,
+            0.0,
+            70.0,
+            0.0,
+        );
+        r.set_directional_light(
+            sun[0] as f64,
+            sun[1] as f64,
+            sun[2] as f64,
+            255.0,
+            if low { 200.0 } else { 248.0 },
+            if low { 150.0 } else { 235.0 },
+            3.0,
+        );
+        r.set_ambient_light(150.0, 180.0, 230.0, 0.4);
+        r.draw_plane(0.0, 0.0, 0.0, 4000.0, 4000.0, 90.0, 110.0, 70.0, 255.0);
+        r.screenshot_requested = f == 119;
+        eng.end_frame();
+        if f == 119 {
+            pic = eng.renderer.screenshot_data.take();
+        }
+    }
+    Some(pic.expect("no screenshot").2)
+}
+
+/// The detail inside the clouds of a picture: the mean |Laplacian| of 8-bit luminance over the
+/// pixels of cloud (grey, above the horizon) whose 7 x 7 neighbourhood is all cloud, and the share
+/// of the picture those cover.
+fn cloud_detail(pic: &[u8]) -> (f64, f64) {
+    let (w, h) = (W as usize, H as usize);
+    // BGRA
+    let lum = |x: usize, y: usize| {
+        let i = (y * w + x) * 4;
+        0.0722 * pic[i] as f64 + 0.7152 * pic[i + 1] as f64 + 0.2126 * pic[i + 2] as f64
+    };
+    let cloud = |x: usize, y: usize| {
+        let i = (y * w + x) * 4;
+        y < h / 2 - 12 && (pic[i] as f64) < pic[i + 2] as f64 * 1.25 + 4.0 && lum(x, y) > 40.0
+    };
+    let (mut sum, mut n) = (0.0, 0usize);
+    for y in 4..h / 2 - 16 {
+        for x in 4..w - 4 {
+            if !(0..7).all(|dy| (0..7).all(|dx| cloud(x + dx - 3, y + dy - 3))) {
+                continue;
+            }
+            let lap =
+                4.0 * lum(x, y) - lum(x - 1, y) - lum(x + 1, y) - lum(x, y - 1) - lum(x, y + 1);
+            sum += lap.abs();
+            n += 1;
+        }
+    }
+    (sum / n.max(1) as f64, n as f64 / (w * h) as f64)
+}
+
+/// By day and at a low sun, toward the sun and away from it: the clouds fill a fair share of the
+/// sky; the interior detail is printed. Kept with BLOOM_KEEP_CLOUDS
+/// (clouds_<day|low>_<toward|away>.png).
+#[test]
+fn clouds_by_day_and_at_a_low_sun() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    for (name, elevation) in [("day", 50f32), ("low", 8.0)] {
+        for (side, yaw) in [("toward", 0f32), ("away", 180.0)] {
+            let Some(pic) = game_view(elevation, yaw, None) else {
+                eprintln!("skip: no GPU device");
+                return;
+            };
+            keep(&format!("clouds_{name}_{side}.png"), &pic);
+            let (detail, share) = cloud_detail(&pic);
+            eprintln!(
+                "clouds {name} {side}: interior detail {detail:.2} over {:.1} % of the picture",
+                share * 100.0
+            );
+            assert!(
+                share > 0.05,
+                "{name} {side}: clouds inside only {:.1} % of the picture",
+                share * 100.0
+            );
+        }
+    }
+}
+
+/// `set_volumetric_cloud_shape`: a stronger detail frays the clouds more (more detail inside
+/// them), and another shape size builds them of other heaps (the sky changes, the clouds stay:
+/// where they are is the deck's field, `set_cloud_shadows`).
+#[test]
+fn the_cloud_shape_knob_changes_the_clouds() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(smooth) = game_view(50.0, 180.0, Some((0.0, 0.0, 0.1))) else {
+        return;
+    };
+    let ragged = game_view(50.0, 180.0, Some((0.0, 0.0, 0.95))).unwrap();
+    let other = game_view(50.0, 180.0, Some((12_000.0, 0.0, 0.7))).unwrap();
+    let default = game_view(50.0, 180.0, None).unwrap();
+    keep("clouds_shape_smooth.png", &smooth);
+    keep("clouds_shape_ragged.png", &ragged);
+    keep("clouds_shape_12km.png", &other);
+    let (d_smooth, _) = cloud_detail(&smooth);
+    let (d_ragged, _) = cloud_detail(&ragged);
+    let (_, share) = cloud_detail(&other);
+    let changed = differs(&default, &other, 0..H / 2 - 12);
+    eprintln!(
+        "cloud shape: detail {d_smooth:.2} smooth, {d_ragged:.2} ragged; a 12 km shape changes {:.0} % of the sky, clouds inside {:.1} % of it",
+        changed * 100.0,
+        share * 100.0
+    );
+    assert!(
+        d_ragged > d_smooth * 1.05,
+        "a ragged detail ({d_ragged:.2}) is no more detailed than a smooth one ({d_smooth:.2})"
+    );
+    assert!(
+        changed > 0.1 && share > 0.03,
+        "a 12 km shape changed {:.1} % of the sky, clouds inside {:.1} %",
+        changed * 100.0,
+        share * 100.0
+    );
+}
+
+/// How much of the sky a pixel's cloud covers, from how much less blue it is than the clear sky at
+/// that pixel: the chromaticity (b - r) / (b + r), which the exposure leaves alone. 0 clear, 1
+/// cloud (grey).
+fn coverage(pic: &[u8], clear: &[u8]) -> Vec<f32> {
+    let chroma = |p: &[u8], i: usize| {
+        let (b, r) = (p[i] as f32, p[i + 2] as f32);
+        (b - r) / (b + r + 1.0)
+    };
+    (0..(W * H) as usize)
+        .map(|k| {
+            let i = k * 4;
+            let sky = chroma(clear, i);
+            if sky < 0.08 {
+                return 0.0;
+            }
+            (1.0 - chroma(pic, i) / sky).clamp(0.0, 1.0)
+        })
+        .collect()
+}
+
+/// The edges of the clouds in the rows `rows` of a coverage map: (the 10-90 % widths of the rise
+/// across each edge, in pixels, measured along the coverage's gradient; the share of the
+/// outline's turning that lies in its sharpest tenth, as a measure of corners).
+fn cloud_edges(c: &[f32], rows: std::ops::Range<u32>) -> (Vec<f32>, f32) {
+    let (w, h) = (W as i32, H as i32);
+    let at = |x: f32, y: f32| -> f32 {
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let g = |xi: i32, yi: i32| c[(yi.clamp(0, h - 1) * w + xi.clamp(0, w - 1)) as usize];
+        let (xi, yi) = (x0 as i32, y0 as i32);
+        (g(xi, yi) * (1.0 - fx) + g(xi + 1, yi) * fx) * (1.0 - fy)
+            + (g(xi, yi + 1) * (1.0 - fx) + g(xi + 1, yi + 1) * fx) * fy
+    };
+    let inside = |x: i32, y: i32| c[(y * w + x) as usize] >= 0.5;
+    let mut widths = Vec::new();
+    for y in rows.start as i32 + 2..rows.end as i32 - 2 {
+        for x in 2..w - 2 {
+            // an edge pixel: inside, with a neighbour outside
+            if !inside(x, y)
+                || (inside(x + 1, y) && inside(x - 1, y) && inside(x, y + 1) && inside(x, y - 1))
+            {
+                continue;
+            }
+            // every third edge pixel each way is plenty
+            if (x + y) % 3 != 0 {
+                continue;
+            }
+            let (gx, gy) = (
+                at(x as f32 + 2.0, y as f32) - at(x as f32 - 2.0, y as f32),
+                at(x as f32, y as f32 + 2.0) - at(x as f32, y as f32 - 2.0),
+            );
+            let len = (gx * gx + gy * gy).sqrt();
+            if len < 1e-3 {
+                continue;
+            }
+            let (dx, dy) = (gx / len, gy / len);
+            // walk down the gradient to 10 %, up it to 90 %, a quarter pixel a step, 60 px at most
+            let find = |sign: f32, level: f32| {
+                let mut t = 0.0f32;
+                while t < 60.0 {
+                    let v = at(x as f32 + sign * dx * t, y as f32 + sign * dy * t);
+                    if (sign < 0.0 && v <= level) || (sign > 0.0 && v >= level) {
+                        return Some(t);
+                    }
+                    t += 0.25;
+                }
+                None
+            };
+            if let (Some(a), Some(b)) = (find(-1.0, 0.1), find(1.0, 0.9)) {
+                widths.push(a + b);
+            }
+        }
+    }
+    // the outline of the largest cloud: Moore tracing of the mask's boundary
+    let mut seen = vec![false; (w * h) as usize];
+    let (mut best, mut best_n) = (None, 0usize);
+    for y in rows.start as i32..rows.end as i32 {
+        for x in 0..w {
+            if !inside(x, y) || seen[(y * w + x) as usize] {
+                continue;
+            }
+            let mut stack = vec![(x, y)];
+            seen[(y * w + x) as usize] = true;
+            let mut n = 0;
+            while let Some((px, py)) = stack.pop() {
+                n += 1;
+                for (qx, qy) in [(px + 1, py), (px - 1, py), (px, py + 1), (px, py - 1)] {
+                    if qx >= 0 && qx < w && qy >= rows.start as i32 && qy < rows.end as i32 {
+                        let k = (qy * w + qx) as usize;
+                        if !seen[k] && inside(qx, qy) {
+                            seen[k] = true;
+                            stack.push((qx, qy));
+                        }
+                    }
+                }
+            }
+            if n > best_n {
+                best_n = n;
+                best = Some((x, y));
+            }
+        }
+    }
+    let mut corners = 0.0;
+    if let Some(start) = best {
+        let inside_r = |x: i32, y: i32| {
+            x >= 0 && x < w && y >= rows.start as i32 && y < rows.end as i32 && inside(x, y)
+        };
+        const N8: [(i32, i32); 8] = [
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+        ];
+        let mut contour = vec![start];
+        let (mut cur, mut dir) = (start, 6usize);
+        for _ in 0..20000 {
+            let mut moved = false;
+            for k in 0..8 {
+                let d = (dir + 6 + k) % 8;
+                let (nx, ny) = (cur.0 + N8[d].0, cur.1 + N8[d].1);
+                if inside_r(nx, ny) {
+                    cur = (nx, ny);
+                    dir = d;
+                    moved = true;
+                    break;
+                }
+            }
+            if !moved || cur == start {
+                break;
+            }
+            contour.push(cur);
+        }
+        // resampled every 2 px of arc, turning measured over 6 px each way
+        let mut pts = vec![(contour[0].0 as f32, contour[0].1 as f32)];
+        let mut acc = 0.0;
+        for win in contour.windows(2) {
+            let d = (((win[1].0 - win[0].0).pow(2) + (win[1].1 - win[0].1).pow(2)) as f32).sqrt();
+            acc += d;
+            if acc >= 2.0 {
+                pts.push((win[1].0 as f32, win[1].1 as f32));
+                acc = 0.0;
+            }
+        }
+        let n = pts.len();
+        if n > 40 {
+            let k = 3;
+            let mut turns: Vec<f32> = (0..n)
+                .map(|i| {
+                    let (a, b, c) = (pts[(i + n - k) % n], pts[i], pts[(i + k) % n]);
+                    let a1 = (b.1 - a.1).atan2(b.0 - a.0);
+                    let a2 = (c.1 - b.1).atan2(c.0 - b.0);
+                    let mut d = a2 - a1;
+                    while d > std::f32::consts::PI {
+                        d -= 2.0 * std::f32::consts::PI;
+                    }
+                    while d < -std::f32::consts::PI {
+                        d += 2.0 * std::f32::consts::PI;
+                    }
+                    d.abs()
+                })
+                .collect();
+            turns.sort_by(|a, b| b.partial_cmp(a).unwrap());
+            let total: f32 = turns.iter().sum();
+            let top: f32 = turns[..n / 10].iter().sum();
+            corners = top / total.max(1e-6);
+        }
+    }
+    widths.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    (widths, corners)
+}
+
+/// The clouds overhead from the ground, by day: the camera looking 50 degrees up through a 40
+/// degree view (a cloud a few hundred pixels across), auto exposure,
+/// with the clouds and (the reference for their coverage) without them.
+fn overhead_view(clouds: bool) -> Option<Vec<u8>> {
+    let mut eng = engine()?;
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(0.35, 0.77, -0.53, 1.0);
+    eng.renderer.set_cloud_shadows(0.0, 1500.0, 0.0006, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(clouds, 1500.0, 2700.0, 0.55, 0.04);
+    let mut pic = None;
+    for f in 0..120 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(0.0, 2.0, 0.0, 0.0, 14.0, 10.0, 0.0, 1.0, 0.0, 40.0, 0.0);
+        r.set_directional_light(0.35, 0.77, -0.53, 255.0, 248.0, 235.0, 3.0);
+        r.set_ambient_light(150.0, 180.0, 230.0, 0.4);
+        r.screenshot_requested = f == 119;
+        eng.end_frame();
+        if f == 119 {
+            pic = eng.renderer.screenshot_data.take();
+        }
+    }
+    Some(pic.expect("no screenshot").2)
+}
+
+/// The clouds' edges are soft, as a cumulus' are in a photograph, and their outlines curve rather
+/// than turn in corners. Measured on the clouds overhead (`overhead_view`): the 10-90 % rise of
+/// the coverage across each edge, in pixels along its gradient, and scaled as if the largest
+/// cloud were 400 px across (photographs of winter cumulus: medians of 22 to 48 px, none under
+/// 2 px); and the share of the largest cloud's outline turning in its sharpest tenth (photographs
+/// 0.32 to 0.38; a thresholded trilinear noise, 0.43 to 0.60).
+#[test]
+fn cloud_edges_are_soft_and_curved() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(pic) = overhead_view(true) else {
+        return;
+    };
+    let clear = overhead_view(false).unwrap();
+    keep("clouds_overhead.png", &pic);
+    let c = coverage(&pic, &clear);
+    // the cloud's extent: the widest run of coverage over a half along a row
+    let mut extent = 0;
+    for y in 0..H {
+        let mut run = 0;
+        for x in 0..W {
+            if c[(y * W + x) as usize] >= 0.5 {
+                run += 1;
+                extent = extent.max(run);
+            } else {
+                run = 0;
+            }
+        }
+    }
+    let (widths, corners) = cloud_edges(&c, 0..H);
+    let q = |f: f32| {
+        widths
+            .get(((widths.len() as f32 - 1.0) * f) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let scale = 400.0 / extent.max(1) as f32;
+    let hard =
+        widths.iter().filter(|w| **w * scale <= 2.0).count() as f32 / widths.len().max(1) as f32;
+    eprintln!(
+        "cloud edges: {} profiles, 10-90 % width median {:.1} px (p25 {:.1}, p75 {:.1}); scaled to a 400 px cloud ({} px wide): median {:.1} px, {:.0} % at 2 px or less; corner share {corners:.2}",
+        widths.len(),
+        q(0.5),
+        q(0.25),
+        q(0.75),
+        extent,
+        q(0.5) * scale,
+        hard * 100.0
+    );
+    // the clouds' bodies: pixels fully covered, their median luminance and saturation (8-bit)
+    let mut lum = Vec::new();
+    let mut sat = Vec::new();
+    for k in 0..(W * H) as usize {
+        if c[k] >= 0.95 {
+            let (b, g, r) = (
+                pic[k * 4] as f32,
+                pic[k * 4 + 1] as f32,
+                pic[k * 4 + 2] as f32,
+            );
+            lum.push(0.0722 * b + 0.7152 * g + 0.2126 * r);
+            let (mx, mn) = (b.max(g).max(r), b.min(g).min(r));
+            sat.push(if mx > 0.0 { (mx - mn) / mx } else { 0.0 });
+        }
+    }
+    let median = |v: &mut Vec<f32>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v.get(v.len() / 2).copied().unwrap_or(0.0)
+    };
+    eprintln!(
+        "cloud bodies: {} px, median luminance {:.1}, saturation {:.3}",
+        lum.len(),
+        median(&mut lum),
+        median(&mut sat)
+    );
+    assert!(widths.len() > 100, "only {} edge profiles", widths.len());
+    // (the cutout edge of before: a median of 6.6 px a 400 px cloud, corner share 0.42)
+    assert!(
+        q(0.5) * scale > 15.0 && hard < 0.02,
+        "the clouds' edges rise over {:.1} px of a 400 px cloud ({:.0} % at 2 px or less): a cutout",
+        q(0.5) * scale,
+        hard * 100.0
+    );
+    assert!(
+        corners < 0.40,
+        "{corners:.2} of the outline's turning is in its sharpest tenth: corners, not curves"
+    );
+}
+
+/// A still lake: a horizontal metal mirror (roughness `roughness`) 400 m across, cached as a model.
+fn lake(eng: &mut EngineState, roughness: f32) -> u64 {
+    use bloom_shared::models::{MaterialAlphaMode, MeshData};
+    use bloom_shared::renderer::Vertex3D;
+    let vertices: Vec<Vertex3D> = [
+        [-200.0, -200.0],
+        [200.0, -200.0],
+        [200.0, 200.0],
+        [-200.0, 200.0],
+    ]
+    .iter()
+    .map(|p: &[f32; 2]| Vertex3D {
+        position: [p[0], 0.0, p[1]],
+        normal: [0.0, 1.0, 0.0],
+        color: [0.9, 0.9, 0.9, 1.0],
+        uv: [0.0; 2],
+        joints: [0.0; 4],
+        weights: [0.0; 4],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    })
+    .collect();
+    let mesh = MeshData {
+        material_name: None,
+        vertices: vertices.into(),
+        indices: vec![0, 2, 1, 0, 3, 2],
+        secondary_tex_coords: None,
+        fabric: None,
+        texture_idx: None,
+        normal_texture_idx: None,
+        metallic_roughness_texture_idx: None,
+        specular_glossiness_factor: None,
+        emissive_texture_idx: None,
+        occlusion_texture_idx: None,
+        metallic_factor: 1.0,
+        roughness_factor: roughness,
+        emissive_factor: [0.0; 3],
+        alpha_mode: MaterialAlphaMode::Opaque,
+        alpha_cutoff: 0.0,
+        alpha_coverage_mips: false,
+        double_sided: true,
+        transmission: Default::default(),
+        layered_pbr: Default::default(),
+        texture_params: Default::default(),
+        morph: None,
+    };
+    let handle = 0x7C10_0D00 + (roughness * 100.0) as u64;
+    assert!(eng.renderer.cache_model_if_static(handle, &[mesh]));
+    handle
+}
+
+/// The lake under the clouds, seen from 3 m above it looking out and a little down: the sky in the
+/// top rows, its reflection below. `pics` frames kept after 90.
+fn lake_frames(reflections: bool, roughness: f32, pics: usize) -> Option<Vec<Vec<u8>>> {
+    let mut eng = engine()?;
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(0.4, 0.6, -0.7, 1.0);
+    eng.renderer.set_cloud_shadows(0.0, 1500.0, 0.0006, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 1500.0, 2700.0, 0.55, 0.04);
+    eng.renderer.set_volumetric_cloud_reflections(reflections);
+    let model = lake(&mut eng, roughness);
+    let mut out = Vec::new();
+    for f in 0..90 + pics {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(0.0, 3.0, 40.0, 0.0, 2.0, 30.0, 0.0, 1.0, 0.0, 70.0, 0.0);
+        r.set_directional_light(0.4, 0.6, -0.7, 255.0, 245.0, 230.0, 3.0);
+        r.set_ambient_light(150.0, 180.0, 230.0, 0.4);
+        r.draw_model_cached(model, [0.0; 3], 1.0, [1.0; 4]);
+        r.screenshot_requested = f >= 90;
+        eng.end_frame();
+        if f >= 90 {
+            out.push(
+                eng.renderer
+                    .screenshot_data
+                    .take()
+                    .expect("no screenshot")
+                    .2,
+            );
+        }
+    }
+    Some(out)
+}
+
+/// Reflections see the clouds (`set_volumetric_cloud_reflections`, on by default): a mirror lake
+/// under them shows them, and it does not flicker more than the lake without them. The
+/// environment is marched a band of rows a frame and re-baked once a sweep; frame to frame, over
+/// two sweeps, the lake changes as much as it does with the clear sky's reflection.
+#[test]
+fn a_lake_reflects_the_clouds() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(on) = lake_frames(true, 0.05, 17) else {
+        return;
+    };
+    let off = lake_frames(false, 0.05, 17).unwrap();
+    keep("clouds_lake_on.png", &on[0]);
+    keep("clouds_lake_off.png", &off[0]);
+    // the lake: the rows well below the horizon
+    let rows = H / 2 + 30..H;
+    let lake_changed = differs(&off[0], &on[0], rows.clone());
+    let flicker = |frames: &[Vec<u8>]| {
+        frames
+            .windows(2)
+            .map(|w| differs(&w[0], &w[1], rows.clone()))
+            .fold(0.0f64, f64::max)
+    };
+    let (f_on, f_off) = (flicker(&on), flicker(&off));
+    eprintln!(
+        "lake: {:.0} % changed by the clouds' reflection; frame to frame at most {:.2} % with them, {:.2} % without",
+        lake_changed * 100.0,
+        f_on * 100.0,
+        f_off * 100.0
+    );
+    assert!(
+        lake_changed > 0.2,
+        "the clouds changed only {:.1} % of the lake",
+        lake_changed * 100.0
+    );
+    assert!(
+        f_on < f_off + 0.01,
+        "the lake changes {:.2} % a frame with the clouds' reflection, {:.2} % without",
+        f_on * 100.0,
+        f_off * 100.0
+    );
+    // A rougher lake (0.4) shows them blurred, through the environment's mips.
+    let rough_on = lake_frames(true, 0.4, 1).unwrap();
+    let rough_off = lake_frames(false, 0.4, 1).unwrap();
+    keep("clouds_lake_rough.png", &rough_on[0]);
+    let rough_changed = differs(&rough_off[0], &rough_on[0], rows);
+    eprintln!("rough lake: {:.0} % changed", rough_changed * 100.0);
+    assert!(
+        rough_changed > 0.2,
+        "the clouds changed only {:.1} % of the rough lake",
+        rough_changed * 100.0
+    );
+}
+
+/// The clouds at night from the ground, looking up at their bases, with point lights `lights`
+/// ((x, y, z, range, intensity), warm): `pics` frames kept after 60.
+fn night_frames(lights: &[(f32, f32, f32, f32, f32)], pics: usize) -> Option<Vec<Vec<u8>>> {
+    sky_frames(lights, pics, false)
+}
+
+/// `night_frames`, or (`day`) the same clouds by day with no light, at a lower exposure.
+fn sky_frames(
+    lights: &[(f32, f32, f32, f32, f32)],
+    pics: usize,
+    day: bool,
+) -> Option<Vec<Vec<u8>>> {
+    let sun = if day {
+        [0.3, 0.6, -0.7]
+    } else {
+        [0.3, -0.3, -0.9]
+    };
+    let mut eng = engine()?;
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(sun[0], sun[1], sun[2], 1.0);
+    eng.renderer.set_cloud_shadows(0.0, 800.0, 0.0006, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 800.0, 2000.0, 0.6, 0.04);
+    eng.renderer.set_auto_exposure(false);
+    eng.renderer
+        .set_manual_exposure(if day { 0.12 } else { 0.5 });
+    let mut out = Vec::new();
+    for f in 0..60 + pics {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(0.0, 2.0, 0.0, 0.0, 8.0, -10.0, 0.0, 1.0, 0.0, 70.0, 0.0);
+        r.set_directional_light(
+            sun[0] as f64,
+            sun[1] as f64,
+            sun[2] as f64,
+            255.0,
+            255.0,
+            255.0,
+            if day { 3.0 } else { 0.0 },
+        );
+        r.set_ambient_light(40.0, 50.0, 80.0, 0.05);
+        for &(x, y, z, range, power) in lights {
+            r.add_point_light(x, y, z, range, 1.0, 0.6, 0.3, power);
+        }
+        r.screenshot_requested = f >= 60;
+        eng.end_frame();
+        if f >= 60 {
+            out.push(
+                eng.renderer
+                    .screenshot_data
+                    .take()
+                    .expect("no screenshot")
+                    .2,
+            );
+        }
+    }
+    Some(out)
+}
+
+/// Point lights light the clouds (a fire under a low base, a flash inside one): a light 500 m
+/// under the base with a 2 km reach brightens it, warm; one whose reach stops short of the layer
+/// changes nothing; and the lit clouds change frame to frame no more than the same clouds lit by
+/// the sun do (TAA's jitter and the sky's dither move a few per cent of any sky's pixels). A light switched on
+/// is on the clouds the same frame (it is applied at full rate, not in the march).
+#[test]
+fn point_lights_light_the_clouds() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(dark) = night_frames(&[], 9) else {
+        return;
+    };
+    let lit = night_frames(&[(0.0, 300.0, -900.0, 2000.0, 400.0)], 9).unwrap();
+    let short = night_frames(&[(0.0, 2.0, -20.0, 50.0, 400.0)], 1).unwrap();
+    let day = sky_frames(&[], 9, true).unwrap();
+    keep("clouds_night_day.png", &day[0]);
+    keep("clouds_night.png", &dark[0]);
+    keep("clouds_night_lit.png", &lit[0]);
+    let rows = 0..H / 2;
+    let mean = |pic: &[u8], c: usize| {
+        let mut s = 0.0;
+        for y in rows.clone() {
+            for x in 0..W {
+                s += pic[((y * W + x) * 4) as usize + c] as f64;
+            }
+        }
+        s / (rows.len() as f64 * W as f64)
+    };
+    // BGRA
+    let (r_dark, r_lit, b_lit) = (mean(&dark[0], 2), mean(&lit[0], 2), mean(&lit[0], 0));
+    let changed = differs(&dark[0], &lit[0], rows.clone());
+    let unchanged = differs(&dark[0], &short[0], 0..H);
+    // pixels changing by more than 4 % of their value (and 2 levels) from one frame to the next:
+    // relative, as the two skies are not as bright
+    let flicker = |frames: &[Vec<u8>]| {
+        frames
+            .windows(2)
+            .map(|w| {
+                let mut n = 0usize;
+                for y in rows.clone() {
+                    for x in 0..W {
+                        let i = ((y * W + x) * 4) as usize;
+                        if (0..3).any(|c| {
+                            let (a, b) = (w[0][i + c] as f64, w[1][i + c] as f64);
+                            (a - b).abs() > 2.0 && (a - b).abs() > 0.04 * a.max(b)
+                        }) {
+                            n += 1;
+                        }
+                    }
+                }
+                n as f64 / (rows.len() as f64 * W as f64)
+            })
+            .fold(0.0f64, f64::max)
+    };
+    let (f_lit, f_day) = (flicker(&lit), flicker(&day));
+    eprintln!(
+        "night clouds: red {r_dark:.1} -> {r_lit:.1} (blue {b_lit:.1}) with a light under them, {:.0} % of the sky changed; a short light changed {:.2} %; frame to frame {:.2} % lit by the light, {:.2} % by the sun",
+        changed * 100.0,
+        unchanged * 100.0,
+        f_lit * 100.0,
+        f_day * 100.0
+    );
+    assert!(
+        changed > 0.2 && r_lit > r_dark + 5.0 && r_lit > b_lit,
+        "a light under the clouds changed {:.1} % of the sky, red {r_dark:.1} -> {r_lit:.1}",
+        changed * 100.0
+    );
+    assert!(
+        unchanged < 0.001,
+        "a light that does not reach the clouds changed {:.2} % of the picture",
+        unchanged * 100.0
+    );
+    assert!(
+        f_lit < f_day + 0.02,
+        "clouds lit by a point light change {:.2} % a frame, by the sun {:.2} %",
+        f_lit * 100.0,
+        f_day * 100.0
+    );
+}
+
+/// The apply pass's GPU time at 1920 x 1080 with no point light on the clouds and with four,
+/// alternated over three windows each; printed, not judged.
+#[test]
+fn point_light_cost_at_1080p() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(mut eng) = engine_at(1920, 1080) else {
+        return;
+    };
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(0.5, 0.45, -0.7, 1.0);
+    eng.renderer.set_cloud_shadows(0.0, 1200.0, 0.0006, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 1200.0, 2400.0, 0.55, 0.05);
+    eng.profiler.set_enabled(true);
+    eng.profiler.set_serial_passes(Some(true));
+    let mut run = |eng: &mut EngineState, lights: usize| {
+        eng.profiler.set_enabled(false);
+        eng.profiler.set_enabled(true);
+        for _ in 0..30 {
+            eng.begin_frame();
+            let r = &mut eng.renderer;
+            r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+            r.begin_mode_3d(0.0, 2.0, 0.0, 0.0, 2.6, -10.0, 0.0, 1.0, 0.0, 75.0, 0.0);
+            r.set_directional_light(0.5, 0.45, -0.7, 255.0, 244.0, 228.0, 3.0);
+            r.set_ambient_light(150.0, 180.0, 230.0, 0.6);
+            for i in 0..lights {
+                r.add_point_light(
+                    i as f32 * 500.0,
+                    600.0,
+                    -2000.0,
+                    2000.0,
+                    1.0,
+                    0.6,
+                    0.3,
+                    50.0,
+                );
+            }
+            eng.end_frame();
+        }
+        eng.profiler
+            .snapshot()
+            .iter()
+            .find_map(|(l, _, gpu)| (*l == "vclouds_apply").then_some(*gpu))
+            .flatten()
+            .map_or(-1.0, |us| us / 1000.0)
+    };
+    run(&mut eng, 0);
+    let mut out = Vec::new();
+    for _ in 0..3 {
+        out.push((run(&mut eng, 0), run(&mut eng, 4)));
+    }
+    eprintln!("cloud apply at 1080p, (no light, four lights) ms: {out:.3?}");
 }

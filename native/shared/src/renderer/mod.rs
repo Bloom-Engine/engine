@@ -173,10 +173,14 @@ mod transparent_gi;
 #[cfg(feature = "models3d")]
 mod virtual_geometry_integration;
 #[cfg(feature = "models3d")]
+pub(crate) mod virtual_material_buckets;
+#[cfg(feature = "models3d")]
 mod virtual_model_api;
 #[cfg(feature = "models3d")]
 pub use virtual_model_api::VirtualNodeRole;
 mod volumetric_clouds;
+// The features' GPU memory for BLOOM_MEM_STATS.
+mod memory_by_feature;
 mod volumetric_fog;
 #[cfg(feature = "models3d")]
 pub use virtual_geometry_integration::RendererVirtualGeometryError;
@@ -3421,7 +3425,9 @@ impl Renderer {
             sample_count: 1,
             dimension: gpu::TextureDimension::D2,
             format: gpu::TextureFormat::Rgba16Float,
-            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let procedural_sky_equirect_full_view =
@@ -7800,6 +7806,12 @@ impl Renderer {
             &joint_layout,
             material_system.indirection.global_layout.as_ref(),
             &gpu_scene_shader_source,
+            cfg!(feature = "models3d")
+                && lighting::bucket_shading_fits_or_off(
+                    &device,
+                    froxel.is_some(),
+                    crate::virtual_shadows::virtual_shadows_requested(),
+                ),
         );
         #[cfg(not(target_arch = "wasm32"))]
         let scene_depth_visibility_pipeline = gpu_driven.visibility_routing_enabled().then(|| {
@@ -10850,6 +10862,14 @@ impl Renderer {
             pass.set_pipeline(&self.prefilter_pipeline);
             pass.set_bind_group(0, &prefilter_bg, &[]);
             pass.draw(0..3, 0..1);
+            drop(pass);
+            // Each level its own submission: the uniforms written for the next level would
+            // otherwise reach the GPU first (all queue writes precede a submission's commands).
+            let done = std::mem::replace(
+                &mut encoder,
+                self.device.create_command_encoder(&Default::default()),
+            );
+            self.queue.submit(std::iter::once(done.finish()));
         }
 
         // Dedicated diffuse irradiance texture — 128×64 equirect with
@@ -11178,12 +11198,13 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
 
-        // --- Step 2: GGX prefilter mips 1..N ---
+        self.composite_env_clouds(&mut encoder); // the volumetric clouds over the sky
+                                                 // --- Step 2: GGX prefilter mips 1..N ---
         for level in 1..mip_count {
             let mip_w = (proc_w >> level).max(1);
             let mip_h = (proc_h >> level).max(1);
             let roughness = level as f32 / (mip_count - 1) as f32;
-            let sample_count = (128.0 + 384.0 * roughness).round();
+            let sample_count = (128.0 + 384.0 * roughness).round() * self.env_bake_samples();
             let uniforms = PrefilterUniforms {
                 params: [roughness, sample_count, mip_w as f32, mip_h as f32],
             };
@@ -11215,13 +11236,26 @@ impl Renderer {
             pass.set_pipeline(&self.prefilter_pipeline);
             pass.set_bind_group(0, &self.procedural_prefilter_bind_group, &[]);
             pass.draw(0..3, 0..1);
+            drop(pass);
+            // Each level its own submission: the uniforms written for the next level would
+            // otherwise reach the GPU first (all queue writes precede a submission's commands).
+            let done = std::mem::replace(
+                &mut encoder,
+                self.device.create_command_encoder(&Default::default()),
+            );
+            self.queue.submit(std::iter::once(done.finish()));
         }
 
         // --- Step 3: diffuse irradiance pass ---
         let diffuse_w = self.procedural_env_diffuse_texture.width();
         let diffuse_h = self.procedural_env_diffuse_texture.height();
         let diffuse_uniforms = PrefilterUniforms {
-            params: [1.0, 1024.0, diffuse_w as f32, diffuse_h as f32],
+            params: [
+                1.0,
+                1024.0 * self.env_bake_samples(),
+                diffuse_w as f32,
+                diffuse_h as f32,
+            ],
         };
         self.queue.write_buffer(
             &self.prefilter_uniform_buffer,

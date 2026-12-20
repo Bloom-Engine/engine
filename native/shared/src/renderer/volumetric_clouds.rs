@@ -22,8 +22,15 @@
 //! The noise volume (64³, RGBA8) is made on the CPU once, the first time the clouds are on:
 //! R a Perlin-Worley shape, G B A Worley at three higher frequencies for the edges.
 //!
-//! Not yet: clouds lit by point lights, the clouds in reflections and probes, clouds seen from far
-//! above the slab over a curved earth. Desktop only, as the lit fog.
+//! The environment (reflections, probes, the sky's light) gets the clouds too: `env`
+//! (`volumetric_clouds_env.rs`).
+//!
+//! Point lights that reach the layer light the clouds (in the apply pass, at full rate).
+//!
+//! Not yet: clouds seen from far above the slab over a curved earth; spot lights on the clouds.
+
+#[path = "volumetric_clouds_env.rs"]
+pub(super) mod env;
 
 use super::lazy_pipeline::{LazyComputePipeline, LazyRenderPipeline};
 use super::{Renderer, HDR_FORMAT};
@@ -56,6 +63,15 @@ pub(super) struct Settings {
     pub range: f32,
     /// How much work a frame does (`Quality`), by device unless the game sets it.
     pub quality: Quality,
+    /// Metres across one tile of the shape noise (the heaps a cloud is built of) and of the detail noise
+    /// (how big its billows are); 0 follows the layer's thickness (4 and 0.25 times it).
+    pub shape_size: f32,
+    pub detail_size: f32,
+    /// How deep the detail eats into a cloud's edge, 0 (smooth) to 1 (ragged).
+    pub detail_strength: f32,
+    /// Over how much of the shaped noise a cloud's density rises from its skin: 0.06 a cutout's
+    /// hard edge, 1.4 (the default) the soft one of a cumulus in a photograph.
+    pub edge_softness: f32,
 }
 
 /// The clouds' work per frame. `High`: a march target of half the render resolution each way, one
@@ -85,6 +101,15 @@ impl Quality {
         }
     }
 
+    /// How many times longer a step through a cloud's thin fringe is than one through its body:
+    /// the soft edges' fringes took most of the march's steps.
+    pub(super) fn thin_steps(self) -> f32 {
+        match self {
+            Quality::High => 6.0,
+            Quality::Low => 8.0,
+        }
+    }
+
     /// (march target divisor, log2 of the turn block's side, share of the steps, sun steps)
     pub(super) fn plan(self) -> (u32, u32, f32, f32) {
         match self {
@@ -106,6 +131,10 @@ impl Default for Settings {
             sun_strength: 1.0,
             range: 30_000.0,
             quality: Quality::for_device(),
+            shape_size: 0.0,
+            detail_size: 0.0,
+            detail_strength: 0.7,
+            edge_softness: 1.4,
         }
     }
 }
@@ -138,7 +167,17 @@ struct CloudParams {
     lin: [f32; 4],
     /// log2 of the turn block's side, share of the long steps, sun steps, the target's divisor.
     tier: [f32; 4],
+    /// The fringe: x = how many times longer a step through thin cloud is, y = how many point
+    /// lights reach the clouds (`lights`), z = the share of the edge softness over a cloud's upper
+    /// part, w = the transmittance a ray ends at.
+    fringe: [f32; 4],
+    /// Up to `MAX_CLOUD_LIGHTS` point lights that reach the layer: position and range, then
+    /// colour times intensity.
+    lights: [[f32; 4]; 2 * MAX_CLOUD_LIGHTS],
 }
+
+/// The point lights the clouds take, at most (the first that reach the layer).
+const MAX_CLOUD_LIGHTS: usize = 4;
 
 const COMMON_WGSL: &str = "
 struct CloudParams {
@@ -156,6 +195,8 @@ struct CloudParams {
     misc: vec4<f32>,
     lin: vec4<f32>,
     tier: vec4<f32>,
+    fringe: vec4<f32>,
+    lights: array<vec4<f32>, 8>,
 };
 @group(0) @binding(0) var<uniform> p: CloudParams;
 
@@ -256,10 +297,14 @@ fn density_at(pos: vec3<f32>, cov: f32, fine: bool) -> f32 {
         let erode = mix(detail, 1.0 - detail, clamp(h * 4.0, 0.0, 1.0));
         s = remap(s, erode * p.shape.w, 1.0);
     }
-    // A cumulus' edge is sharp: full density within a short way of its skin. (Over 0 to 0.3 of
-    // the remapped noise, most of a cloud's inside stayed a fraction of the density: optical
-    // depths of 1 to 3 across a whole cloud, lit through, flat.)
-    return smoothstep(0.0, 0.06, s) * p.slab.z;
+    // Density rises from a cloud's skin over `lin.w` of the remapped noise (the edge softness),
+    // as a power 0.7 of a smoothstep: soft at the fringe, most of the density soon inside. At
+    // 0.06 (as it was) the edge was a cutout: the 10-90 % rise across it a few pixels wide where
+    // a photograph's is tens. Over a cloud's upper part the softness falls to `fringe.z` of
+    // itself: the tops stay a cumulus' heaped, sunlit skin (soft throughout, a top seen from
+    // above was a fifth darker than a white surface in the same sun, its base as bright as it).
+    let soft = p.lin.w * mix(1.0, p.fringe.z, smoothstep(0.35, 0.8, h / top));
+    return pow(smoothstep(0.0, soft, s), 0.7) * p.slab.z;
 }
 
 fn hg(cos_t: f32, g: f32) -> f32 {
@@ -326,7 +371,9 @@ fn octave_phases(cos_t: f32) -> vec4<f32> {
 fn sun_scatter(od: f32, ph: vec4<f32>, sigma: f32) -> f32 {
     let single = exp(-od) * ph.x;
     let thick = 1.0 - exp(-sigma * 120.0);
-    let many = (1.0 + 9.0 * thick) * 0.0795775 / (1.0 + 0.1125 * od);
+    // (times `thick` again: a thin fringe scatters a few times, not many; lit whole, the soft
+    // fringes on a cloud's far side were as bright as on its sunlit one)
+    let many = (1.0 + 9.0 * thick) * thick * 0.0795775 / (1.0 + 0.1125 * od);
     // (the octaves: a^i, b^i, c^i for weight, extinction and lean, a = b = c = 0.5; their 7 is measured
     // as the 10 above is)
     let oct = dot(ph, vec4<f32>(1.0, 0.5, 0.25, 0.125)
@@ -432,30 +479,12 @@ fn cs_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
     march_pixel(gid.xy);
 }
 
-fn march_pixel(px: vec2<u32>) {
-    let gid = vec3<u32>(px, 0u);
-    // A different place inside the pixel each time it is marched (an R2 sequence over its turns):
-    // the history then holds the cloud's cover of the whole pixel, not of its centre, so an edge
-    // comes out antialiased and the upsample has no steps to blow up. Marched at the centre every
-    // time, a sharp edge followed the march grid in steps of a pixel of it.
-    let turns = floor(p.misc.x / f32((block_mask() + 1u) * (block_mask() + 1u)));
-    let sub = fract(vec2<f32>(0.5) + turns * vec2<f32>(0.7548777, 0.5698403));
-    let r = ray_at(gid.xy, sub);
-    let dir = r.dir;
-    let cam = r.cam;
-    let ray_len = r.ray_len;
-    // The farthest scene depth under this block of full-resolution pixels: past it nothing shows.
-    let full = vec2<i32>(textureDimensions(depth_tex));
-    // (the block is the march target's divisor to the side, 2 or 4: tier.w)
-    let div = i32(p.tier.w);
-    let at = vec2<i32>(gid.xy) * div;
-    var far_depth = 0.0;
-    for (var k = 0; k < div * div; k = k + 1) {
-        let q = min(at + vec2<i32>(k % div, k / div), full - vec2<i32>(1));
-        far_depth = max(far_depth, textureLoad(depth_tex, q, 0));
-    }
-    let scene_t = scene_distance(far_depth, ray_len);
-
+// Light scattered toward `cam` along `dir` by the clouds before `scene_t` metres, and what is left
+// of what lies behind them: rgb in-scatter, a transmittance; `dist` their mean distance (1e9: none).
+// `jitter` (0..1) places the first step; `step_share` scales the number of long steps and
+// `fine_scale` the length of the short ones in cloud.
+struct Marched { value: vec4<f32>, dist: f32 };
+fn march_ray(cam: vec3<f32>, dir: vec3<f32>, scene_t: f32, jitter: f32, step_share: f32, fine_scale: f32) -> Marched {
     // The slab along the ray.
     let base = p.slab.x;
     let top = p.slab.y;
@@ -482,12 +511,8 @@ fn march_pixel(px: vec2<u32>) {
         // in short ones (a tenth, 12 to 60 m) until well past it. With long steps only, the first
         // sample in a cloud lay hundreds of metres inside: its sunlit skin was never seen, and
         // every cloud was the even grey of its depths, soft at the edge.
-        let coarse = (t1 - t0) / (mix(48.0, 96.0, 1.0 - abs(dir.y)) * p.tier.y);
-        let fine = clamp(coarse * 0.1, 12.0, 60.0);
-        // The offset advances by the golden ratio each time THIS pixel is marched (one frame in
-        // sixteen), not each frame: stepped per frame, a pixel saw only a few offsets, each pixel
-        // of a 4x4 block a different few, and the clouds' edges showed the blocks as steps.
-        let jitter = fract(ign(vec2<f32>(gid.xy)) + floor(p.misc.x / f32((block_mask() + 1u) * (block_mask() + 1u))) * 0.61803399);
+        let coarse = (t1 - t0) / (mix(48.0, 96.0, 1.0 - abs(dir.y)) * step_share);
+        let fine = clamp(coarse * 0.1, 12.0, 60.0) * fine_scale;
         let cos_t = dot(dir, p.sun_dir.xyz);
         let ph = octave_phases(cos_t);
         // The sky's light from above and the ground's from below (radiance: irradiance / pi).
@@ -520,7 +545,11 @@ fn march_pixel(px: vec2<u32>) {
                 continue;
             }
             close = 12;
-            let dt = fine;
+            // Thin cloud (a soft edge's fringe) in longer steps, up to fringe.x times: the
+            // soft edges' wide fringes took most of the march's steps, each lit by seven toward
+            // the sun.
+            let dense = smoothstep(0.0, 0.5, sigma / max(p.slab.z, 1e-6));
+            let dt = fine * mix(max(p.fringe.x, 1.0), 1.0, dense);
             let h = clamp((pos.y - base) / max(top - base, 1.0), 0.0, 1.0);
             // Ambient: the sky's own irradiance (the scene's environment), more of it toward the top,
             // the ground's below, and the game's ambient.
@@ -543,10 +572,10 @@ fn march_pixel(px: vec2<u32>) {
             depth_sum += t * absorbed;
             weight_sum += absorbed;
             trans *= step_t;
-            if (trans < 0.01) {
+            if (trans < p.fringe.w) {
                 break;
             }
-            t += fine;
+            t += dt;
         }
         // Far clouds fade into the haze rather than ending at the range.
         let fade = 1.0 - smoothstep(p.slab.w * 0.5, p.slab.w, t0);
@@ -557,7 +586,40 @@ fn march_pixel(px: vec2<u32>) {
     if (weight_sum > 1e-4) {
         dist = depth_sum / weight_sum;
     }
-    var value = vec4<f32>(light, trans);
+    return Marched(vec4<f32>(light, trans), dist);
+}
+
+fn march_pixel(px: vec2<u32>) {
+    let gid = vec3<u32>(px, 0u);
+    // A different place inside the pixel each time it is marched (an R2 sequence over its turns):
+    // the history then holds the cloud's cover of the whole pixel, not of its centre, so an edge
+    // comes out antialiased and the upsample has no steps to blow up. Marched at the centre every
+    // time, a sharp edge followed the march grid in steps of a pixel of it.
+    let turns = floor(p.misc.x / f32((block_mask() + 1u) * (block_mask() + 1u)));
+    let sub = fract(vec2<f32>(0.5) + turns * vec2<f32>(0.7548777, 0.5698403));
+    let r = ray_at(gid.xy, sub);
+    let dir = r.dir;
+    let cam = r.cam;
+    let ray_len = r.ray_len;
+    // The farthest scene depth under this block of full-resolution pixels: past it nothing shows.
+    let full = vec2<i32>(textureDimensions(depth_tex));
+    // (the block is the march target's divisor to the side, 2 or 4: tier.w)
+    let div = i32(p.tier.w);
+    let at = vec2<i32>(gid.xy) * div;
+    var far_depth = 0.0;
+    for (var k = 0; k < div * div; k = k + 1) {
+        let q = min(at + vec2<i32>(k % div, k / div), full - vec2<i32>(1));
+        far_depth = max(far_depth, textureLoad(depth_tex, q, 0));
+    }
+    let scene_t = scene_distance(far_depth, ray_len);
+
+    // The offset advances by the golden ratio each time THIS pixel is marched (one frame in
+    // sixteen), not each frame: stepped per frame, a pixel saw only a few offsets, each pixel
+    // of a 4x4 block a different few, and the clouds' edges showed the blocks as steps.
+    let jitter = fract(ign(vec2<f32>(gid.xy)) + turns * 0.61803399);
+    let m = march_ray(cam, dir, scene_t, jitter, p.tier.y, 1.0);
+    let dist = m.dist;
+    var value = m.value;
 
     // Last frame's value where this pixel's cloud was then (or where the sky far away was).
     let reach = select(min(p.slab.w, 20000.0), dist, dist < 1.0e8);
@@ -628,6 +690,39 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> ApplyOut {
     out.color = textureSampleLevel(cloud_color, lin_samp, uv, 0.0);
     let reach = select(min(p.slab.w, 20000.0), cloud_t, cloud_t < 1.0e8);
     let dir = normalize((p.inv_view * vec4<f32>(rv, 0.0)).xyz);
+    // Point lights that reach the layer (a fire under a low base, a flash inside a cloud), here
+    // at full rate rather than in the march: the march's pixels are each marched one frame in 16
+    // and carried between, so a light switched on would come up in a sparkle over 16 frames. The
+    // cloud is taken as a surface at its mean distance, covering 1 - transmittance of the pixel,
+    // lit as a white diffuse surface (albedo 0.8) by the light's falloff as the scene's surfaces
+    // are, half of it on average facing the light; from behind, the light reaches the eye only
+    // through the cloud, as its transmittance lets it.
+    let lights = i32(p.fringe.y);
+    if (lights > 0 && cloud_t < 1.0e8) {
+        // Where the light falls: the layer's base seen from below it (its top from above), not
+        // the march's mean distance, which moves a little each time a pixel is marched again
+        // (with a light's falloff, the lit clouds flickered: 12 % of them a frame).
+        let cam = p.inv_view[3].xyz;
+        var lit_t = cloud_t;
+        if (cam.y < p.slab.x && dir.y > 1e-4) {
+            lit_t = min((p.slab.x - cam.y) / dir.y, cloud_t);
+        } else if (cam.y > p.slab.y && dir.y < -1e-4) {
+            lit_t = min((p.slab.y - cam.y) / dir.y, cloud_t);
+        }
+        let at = cam + dir * lit_t;
+        var lit = vec3<f32>(0.0);
+        for (var i = 0; i < lights; i = i + 1) {
+            let lp = p.lights[i * 2];
+            let to = lp.xyz - at;
+            let d = length(to);
+            if (d < lp.w) {
+                let a = 1.0 - d / lp.w;
+                let facing = dot(to / max(d, 1e-3), -dir) * 0.5 + 0.5;
+                lit += p.lights[i * 2 + 1].rgb * (a * a) * mix(out.color.a, 1.0, facing);
+            }
+        }
+        out.color = vec4<f32>(out.color.rgb + lit * (1.0 - out.color.a) * 0.8 / 3.14159265 * 0.5, out.color.a);
+    }
     let world = vec4<f32>(p.inv_view[3].xyz + dir * reach, 1.0);
     let now = p.view_proj * world;
     let then = p.prev_view_proj * vec4<f32>(cloud_then(world.xyz), 1.0);
@@ -672,12 +767,32 @@ pub(super) struct VolumetricClouds {
     frame: u32,
     /// Last frame's time (the deck's clock), for its drift since (`cloud_then`).
     prev_time: f32,
+    /// The clouds in the environment (reflections, probes, IBL).
+    pub(super) env: env::EnvClouds,
 }
 
 impl VolumetricClouds {
+    /// GPU bytes of the noise volume and the march's targets (`BLOOM_MEM_STATS`); 0 before the
+    /// clouds first draw.
+    pub(super) fn gpu_bytes(&self) -> u64 {
+        use crate::app_services::memory_figures::texture_bytes;
+        self.gpu.as_ref().map_or(0, |gpu| {
+            let targets = gpu.targets.as_ref().map_or(0, |targets| {
+                targets
+                    .color
+                    .iter()
+                    .chain(&targets.depth)
+                    .map(|view| texture_bytes(view.texture()))
+                    .sum()
+            });
+            texture_bytes(gpu.noise_view.texture()) + targets
+        })
+    }
+
     /// Forget the clouds' history: the next frame marches every pixel afresh (a camera cut).
     pub(super) fn invalidate_history(&mut self) {
         self.history_valid = false;
+        self.env.invalidate_history();
     }
 
     pub(super) fn new() -> Self {
@@ -688,6 +803,7 @@ impl VolumetricClouds {
             history_valid: false,
             frame: 0,
             prev_time: 0.0,
+            env: env::EnvClouds::new(),
         }
     }
 
@@ -744,6 +860,11 @@ fn worley(p: [f32; 3], cells: i32, seed: u32) -> f32 {
         q[1].floor() as i32,
         q[2].floor() as i32,
     ];
+    // A smooth minimum of the distances (the exponential one, k = 6 per cell): the plain
+    // minimum's value is creased along the cells' borders, which are flat, and a cloud thresholded
+    // from it had flat faces, straight runs of outline and corners.
+    let k = worley_k();
+    let mut sum = 0.0f32;
     let mut best = f32::MAX;
     for dz in -1..=1 {
         for dy in -1..=1 {
@@ -758,10 +879,20 @@ fn worley(p: [f32; 3], cells: i32, seed: u32) -> f32 {
                 ];
                 let d = (f[0] - q[0]).powi(2) + (f[1] - q[1]).powi(2) + (f[2] - q[2]).powi(2);
                 best = best.min(d);
+                sum += (-k * d.sqrt()).exp();
             }
         }
     }
-    (1.0 - best.sqrt()).clamp(0.0, 1.0)
+    let d = if k > 0.0 {
+        -sum.max(1e-30).ln() / k
+    } else {
+        best.sqrt()
+    };
+    (1.0 - d).clamp(0.0, 1.0)
+}
+
+fn worley_k() -> f32 {
+    6.0
 }
 
 /// Gradient (Perlin) noise with period `period` cells, in -1..1 roughly.
@@ -1251,6 +1382,15 @@ impl Gpu {
     }
 }
 
+/// `size` metres, or `or` where it is 0 (follows the layer).
+fn size_or(size: f32, or: f32) -> f32 {
+    if size > 0.0 {
+        size
+    } else {
+        or.max(1.0)
+    }
+}
+
 /// Inverse of a rigid (rotation + translation) column-major matrix.
 fn rigid_inverse(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
     let t = [m[3][0], m[3][1], m[3][2]];
@@ -1326,6 +1466,42 @@ impl Renderer {
         deck
     }
 
+    /// The clouds' shape: `size` metres across one tile of the noise that builds each cloud's body
+    /// (its heaps and towers; where the clouds are and how far apart is the deck's field,
+    /// `set_cloud_shadows`' scale), `detail_size` metres across one of the detail noise that
+    /// frays their edges and heaps their tops, `detail_strength` how deep it eats in (0 smooth,
+    /// 1 ragged; 0.7 by default), and `softness` over how much of the shaped noise the density
+    /// rises from a cloud's skin (0.06 a cutout's hard edge, 1.4 by default, 0.02 to 3). A size
+    /// of 0 or less follows the layer's thickness: 4 and 0.25 times it.
+    pub fn set_volumetric_cloud_shape(
+        &mut self,
+        size: f32,
+        detail_size: f32,
+        detail_strength: f32,
+        softness: f32,
+    ) {
+        let s = &mut self.volumetric_clouds.settings;
+        let metres = |v: f32| {
+            if v.is_finite() && v > 0.0 {
+                v.clamp(50.0, 200_000.0)
+            } else {
+                0.0
+            }
+        };
+        s.shape_size = metres(size);
+        s.detail_size = metres(detail_size);
+        s.detail_strength = if detail_strength.is_finite() {
+            detail_strength.clamp(0.0, 1.0)
+        } else {
+            0.7
+        };
+        s.edge_softness = if softness.is_finite() {
+            softness.clamp(0.02, 3.0)
+        } else {
+            1.4
+        };
+    }
+
     /// How much work the clouds do a frame (`Quality`): 0 low (phones, the TV, the web by
     /// default), 1 high (the desktop's default). Anything else: the device's own.
     pub fn set_volumetric_cloud_quality(&mut self, quality: u32) {
@@ -1335,6 +1511,7 @@ impl Renderer {
             _ => Quality::for_device(),
         };
         self.volumetric_clouds.history_valid = false;
+        self.volumetric_clouds.env.invalidate_history();
     }
 
     /// The slab's bottom and top this frame, metres.
@@ -1355,6 +1532,10 @@ impl Renderer {
         encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
     ) {
+        self.refresh_env_clouds();
+        // The sky's light for the march: the clear sky's while the environment holds the clouds
+        // (they would light themselves).
+        let clear = self.cloud_sky_light_view();
         let s = self.volumetric_clouds.settings;
         let perspective = self.current_proj_matrix[2][3] < -0.5;
         if !self.volumetric_clouds.replaces_deck()
@@ -1371,6 +1552,7 @@ impl Renderer {
         }
         let (rw, rh) = self.render_extent();
         let (divisor, block_bits, step_share, sun_steps) = s.quality.plan();
+        let thin_steps = s.quality.thin_steps();
         let size = (rw.div_ceil(divisor).max(1), rh.div_ceil(divisor).max(1));
         let view = self.current_view_matrix;
         let proj = self.current_proj_matrix_unjittered;
@@ -1390,6 +1572,27 @@ impl Renderer {
             self.weather_params[0]
         };
         let thickness = (top - base).max(1.0);
+        // The point lights whose reach overlaps the layer, the first MAX_CLOUD_LIGHTS of them.
+        let mut lights = [[0.0f32; 4]; 2 * MAX_CLOUD_LIGHTS];
+        let mut light_count = 0;
+        for l in &lu.point_lights[..(lu.point_light_count[0] as usize).min(lu.point_lights.len())] {
+            let (y, range, power) = (l.position[1], l.position[3], l.color[3]);
+            if light_count < MAX_CLOUD_LIGHTS
+                && range > 0.0
+                && power > 0.0
+                && y + range > base
+                && y - range < top
+            {
+                lights[light_count * 2] = l.position;
+                lights[light_count * 2 + 1] = [
+                    l.color[0] * power,
+                    l.color[1] * power,
+                    l.color[2] * power,
+                    0.0,
+                ];
+                light_count += 1;
+            }
+        }
         let clouds = &mut self.volumetric_clouds;
         let prev_time = if clouds.history_valid {
             clouds.prev_time
@@ -1412,13 +1615,14 @@ impl Renderer {
             view_proj: super::util::mat4_multiply(proj, view),
             proj: [proj[0][0], proj[1][1], proj[2][0], proj[2][1]],
             slab: [base, top, s.density, s.range],
-            // One noise tile across about four times the layer's thickness for the shape, a
-            // sixth of that for the edges.
+            // By default one noise tile across about four times the layer's thickness for the
+            // shape, a sixteenth of that for the edges (set_volumetric_cloud_shape): at 0.6 of
+            // the thickness (as it was) the billows were too coarse to fray an edge.
             shape: [
                 coverage,
-                1.0 / (thickness * 4.0),
-                1.0 / (thickness * 0.6),
-                0.35,
+                1.0 / size_or(s.shape_size, thickness * 4.0),
+                1.0 / size_or(s.detail_size, thickness * 0.25),
+                s.detail_strength,
             ],
             deck: self.cloud_params,
             // z: last frame's time, for the deck's drift since then (cloud_then)
@@ -1457,9 +1661,11 @@ impl Renderer {
                 // The environment's intensity (as the scene's diffuse light takes it) times the game's
                 // ambient strength for the clouds.
                 lu.camera_pos[3] * s.ambient_strength,
-                0.0,
+                s.edge_softness,
             ],
             tier: [block_bits as f32, step_share, sun_steps, divisor as f32],
+            fringe: [thin_steps, light_count as f32, 0.4, 0.02],
+            lights,
         };
         clouds.prev_view_proj = super::util::mat4_multiply(proj, view);
         clouds.history_valid = true;
@@ -1470,7 +1676,9 @@ impl Renderer {
             .then(|| self.env_diffuse_texture.as_ref())
             .flatten()
             .map(|t| t.create_view(&Default::default()));
-        let sky = if self.lighting_bg_is_procedural {
+        let sky = if let Some(clear) = clear.as_ref() {
+            clear
+        } else if self.lighting_bg_is_procedural {
             &self.procedural_env_diffuse_view
         } else {
             env_owned.as_ref().unwrap_or(&self.scene_env_default_view)
@@ -1538,6 +1746,7 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         crate::graph_leave!(encoder, "vclouds_apply");
+        self.record_env_clouds(encoder, profiler, write);
         profiler.end("volumetric_clouds");
     }
 }
@@ -1549,7 +1758,7 @@ mod tests {
     #[test]
     fn params_match_the_wgsl_layout() {
         // 3 mat4 + 11 vec4.
-        assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 11 * 16);
+        assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 20 * 16);
     }
 
     #[test]
