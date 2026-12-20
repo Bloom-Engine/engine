@@ -2,7 +2,7 @@
 
 The field records short-lived footprints, flattened grass and ripples in world XZ.
 All materials see the same splats. The default window covers −64 to +64 metres on
-each axis with 256 × 256 texels.
+each axis with 256 × 256 texels (128 × 128 on the low device class).
 
 ```ts
 import {
@@ -30,6 +30,65 @@ The field caps the sum at 1. Submit up to 48 splats per frame. Bloom drops extra
 and logs once. Before adding splats, Bloom decays existing values to 2% over
 the configured time (default 2 seconds), counting at most 0.25 seconds per frame.
 
+## Live interactors
+
+For bodies that move through plants every frame (people, animals, a cart), set up to
+64 capsules instead of splatting footprints. They stay set until changed:
+
+```ts
+import {
+  setFoliageInteractor, setFoliageInteractorCount, getFoliageInteractorLimit,
+  setImpulseSpring, setImpulseMemorySeconds
+} from "@bloomengine/engine";
+
+// Each frame, one slot per body: a capsule from hip to head, radius 0.35 m,
+// flattening grass at 0.4 a second where it covers it fully.
+setFoliageInteractor(0, x, y + 0.3, z, x, y + 1.6, z, 0.35, 0.4);
+setFoliageInteractor(1, dogX, dogY + 0.3, dogZ, dogX + 0.5, dogY + 0.3, dogZ, 0.25, 0.2);
+setFoliageInteractorCount(2);
+```
+
+A capsule runs from (ax, ay, az) to (bx, by, bz). Give both ends the same point for a
+sphere. `trample` is the memory added per second where the body covers the ground fully,
+0 for none. Keep each body in the same slot. The engine keeps last frame's list for motion
+vectors. The setters return false past `getFoliageInteractorLimit()`, for a radius not
+above 0, a negative trample or a value that is not finite.
+
+The number of interactors and the default field size depend on the device class:
+
+| Class | Interactors | Default field |
+|---|---:|---|
+| desktop, high | 64 | 256 texels over 128 m |
+| mid | 32 | 256 texels over 128 m |
+| low | 16 | 128 texels over 128 m |
+
+`setImpulseField` still chooses any size on any class.
+
+The field's compute pass sees the interactors from above. It ignores their height and uses
+the distance in x and z to the capsule's axis. Vertex shaders push in 3D.
+
+## Two timescales
+
+Each texel holds four lanes, all updated in the same compute pass:
+
+- **r: the splat field.** As before: `splatImpulse` with `setImpulseDecaySeconds`. Interactors
+  do not write it, so existing materials behave as before.
+- **g: trample memory.** Each interactor adds `trample × seconds × (1 - distance / radius)²`
+  each frame, up to 1. The memory fades to 2% over `setImpulseMemorySeconds` (default 30).
+  Use it to keep grass flattened along paths.
+- **b, a: the bush spring.** A displacement in world x and z. Its target is the push away
+  from every interactor covering the texel: `(1 - distance / radius)` along the direction away
+  from the axis, at most 1 long. The texel follows the target as a damped spring. When a body
+  walks off, the bush swings back past rest and settles.
+  `setImpulseSpring(hz, damping)` sets the natural frequency (0.05 to 20 Hz, default 1.5) and the
+  damping ratio (0 to 1, default 0.5). With the defaults the swing back overshoots by about 16%,
+  then by under 3%, and it settles within 2 seconds. A damping ratio of 1 gives no overshoot.
+  The step is exact for the frame time, so the motion is the same at 30 and 144 frames a second.
+  Frame times are capped at 0.25 seconds, like the decay.
+
+Splats do not move the spring. A material can read any lane, so bushes can use the spring
+while grass uses memory and the live push.
+
 ## Bending a blade
 
 Include `material_abi.wgsl` and sample at the blade root so all its vertices agree.
@@ -52,6 +111,36 @@ updates the field deformation even when the wind is still.
   to flat, regardless of field resolution.
 - `impulse_prev_at(previousXZ)` samples the previous texture with its own window.
   Use it to reconstruct previous displacement for motion vectors.
+- `impulse_memory_at(xz)` and `impulse_memory_prev_at(previousXZ)` return the trample memory
+  (0 to 1).
+- `impulse_spring_at(xz)` and `impulse_spring_prev_at(previousXZ)` return the spring's
+  displacement in world x and z, a little over 1 long at most while it overshoots.
+- `interactor_push(worldPos)` returns the displacement in metres that moves `worldPos` out of
+  every current interactor: along the direction away from the capsule's axis, by how far the
+  point is inside it. It is zero outside the radius and on the axis, and pushes from
+  overlapping bodies add up. Use full world positions; the push is in 3D, so a point above a
+  capsule's top end is pushed up.
+- `interactor_prev_push(previousWorldPos)` does the same with last frame's list, for motion
+  vectors.
+
+A bush that springs and a blade that also gives way to the body at full resolution:
+
+```wgsl
+let tip = tip_weight;                       // 0 at the root, 1 at the top
+let spring = impulse_spring_at(root.xz);
+let live = interactor_push(world);
+let flat = impulse_memory_at(root.xz);
+let bent = world + tip * (vec3<f32>(0.4 * spring.x, -0.6 * flat, 0.4 * spring.y) + live);
+// Last frame, for the velocity target:
+let prev_spring = impulse_spring_prev_at(prev_root.xz);
+let prev_live = interactor_prev_push(prev_world);
+let prev_flat = impulse_memory_prev_at(prev_root.xz);
+let prev_bent = prev_world + tip * (vec3<f32>(0.4 * prev_spring.x, -0.6 * prev_flat, 0.4 * prev_spring.y) + prev_live);
+```
+
+The interactors are bound at group 1 binding 17, for the vertex stage only. The field's
+compute pass also records which bodies reach each 8 × 8 texel tile (binding 18), so a vertex
+tests only the bodies near it. Outside the field's window a vertex tests every body.
 
 ## Choosing the bindings
 

@@ -337,6 +337,31 @@ pub struct VirtualGeometryBudget {
 
 const MIB: u64 = 1024 * 1024;
 
+/// The impulse field's default resolution and the live foliage interactors a class takes
+/// (docs/impulse-field.md). The game can still pick another resolution with `setImpulseField`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImpulseBudget {
+    pub texels: u32,
+    pub interactors: usize,
+}
+
+pub const fn impulse_budget(class: DeviceClass) -> ImpulseBudget {
+    match class {
+        DeviceClass::Desktop | DeviceClass::MobileHigh => ImpulseBudget {
+            texels: 256,
+            interactors: 64,
+        },
+        DeviceClass::MobileMid => ImpulseBudget {
+            texels: 256,
+            interactors: 32,
+        },
+        DeviceClass::MobileLow => ImpulseBudget {
+            texels: 128,
+            interactors: 16,
+        },
+    }
+}
+
 /// The virtual geometry budget of `class`. Desktop's is what the engine used before classes
 /// had one, so desktop pictures and tests are unchanged.
 pub const fn virtual_geometry_budget(class: DeviceClass) -> VirtualGeometryBudget {

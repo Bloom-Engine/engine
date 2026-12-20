@@ -598,3 +598,173 @@ fn vertex_terrain_height_matches_fragment_and_displaces_instances() {
 fn impulse_terrain_blades_follow_slope_and_bend_at_splat() {
     terrain_blades(true);
 }
+
+/// What `interactor_push_one` should give for a capsule from `a` to `b` of radius `r`.
+fn expected_push(p: [f32; 3], a: [f32; 3], b: [f32; 3], r: f32) -> [f32; 3] {
+    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let len2 = ab.iter().map(|v| v * v).sum::<f32>();
+    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+    let t = if len2 > 0.0 {
+        ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let away: [f32; 3] = std::array::from_fn(|i| p[i] - (a[i] + t * ab[i]));
+    let d = away.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if d >= r || d < 1e-5 {
+        return [0.0; 3];
+    }
+    away.map(|v| v * (r - d) / d)
+}
+
+#[test]
+fn interactor_push_points_out_of_the_body_and_is_zero_outside_it() {
+    let Some((device, queue)) = try_create_device() else {
+        return;
+    };
+    let joint = make_joint_buffer(&device);
+    let mut sys = MaterialSystem::new(&device, &queue, &joint);
+    let mut field = ImpulseField::new(&device);
+    sys.set_impulse_views(&device, &field);
+    // Each instance writes its vertex result to one pixel of the 64-wide target.
+    let material = |call: &str| {
+        format!(
+            r#"
+// bloom: reads_impulse
+#include "material_abi.wgsl"
+struct Out {{
+    @builtin(position) clip: vec4<f32>,
+    @location(0) push: vec3<f32>,
+}}
+@vertex fn vs_main(@location(0) pos: vec3<f32>, @location(7) root: vec3<f32>,
+                   @builtin(instance_index) index: u32) -> Out {{
+    let x = -1.0 + (pos.x + 1.0 + 2.0 * f32(index)) / 64.0;
+    return Out(vec4<f32>(x, pos.y, 0.5, 1.0), {call}(root));
+}}
+@fragment fn fs_main(i: Out) -> OpaqueOut {{
+    var o: OpaqueOut;
+    o.hdr = vec4<f32>(i.push, 1.0);
+    return o;
+}}
+"#
+        )
+    };
+    let current = compile_instanced(&mut sys, &device, &material("interactor_push"));
+    let previous = compile_instanced(&mut sys, &device, &material("interactor_prev_push"));
+    // A standing body (a vertical capsule) and roots at its middle height, around it.
+    let (a, b, r) = ([10.0, 0.0, 0.25], [10.0, 2.0, 0.25], 1.0);
+    let mut roots = Vec::new();
+    let mut points = Vec::new();
+    for distance in [0.0, 0.25, 0.6, 0.95, 1.05, 2.0] {
+        for i in 0..8 {
+            let (z, x) = (i as f32 * std::f32::consts::FRAC_PI_4 + 0.3).sin_cos();
+            points.push([a[0] + distance * x, 1.0, a[2] + distance * z]);
+        }
+    }
+    // Over the top end the push is upward; a second body far away adds nothing here.
+    points.push([10.0, 2.4, 0.25]);
+    points.push([10.3, 2.3, 0.25]);
+    // Just past the edge of the 4 m tile at x = 12, for the body once it has moved.
+    points.push([12.05, 1.0, 0.25]);
+    points.push([12.4, 1.0, 0.6]);
+    // A third body stands outside the field's window, where every body is tested.
+    let outside = ([70.0, 0.0, 0.25], [70.0, 2.0, 0.25], 1.0);
+    points.push([70.5, 1.0, 0.25]);
+    for p in &points {
+        roots.extend([p[0], p[1], p[2], 0., 1., 1., 1., 1., 1.]);
+    }
+    let count = points.len() as u32;
+    assert!(count <= 64);
+    let instances = sys.create_instance_buffer(&device, &queue, &roots, count);
+    let id = IDENTITY_MAT4;
+    sys.submit_draw_instanced(
+        &device,
+        &joint,
+        current,
+        1,
+        0,
+        instances,
+        count,
+        id,
+        id,
+        id,
+        [1.; 4],
+        [0; 4],
+        1.,
+        ([0.; 3], None),
+    );
+    sys.flush_per_draw(&queue);
+    let body = |field: &mut ImpulseField, dx: f32| {
+        let shift = |p: [f32; 3]| [p[0] + dx, p[1], p[2]];
+        assert!(field.interactors.set(0, shift(a), shift(b), r, 0.0));
+        assert!(field
+            .interactors
+            .set(1, [40.0, 0.0, 0.0], [40.0, 2.0, 0.0], 0.5, 0.0));
+        assert!(field
+            .interactors
+            .set(2, outside.0, outside.1, outside.2, 0.0));
+        assert!(field.interactors.set_count(3));
+    };
+    let render = |sys: &mut MaterialSystem, field: &mut ImpulseField, handle| {
+        sys.commands[0].material = handle;
+        let (hdr, _) = draw_opaque(&device, &queue, sys, field, false, 1);
+        let pixels: Vec<[f32; 3]> = bytemuck::cast_slice::<u8, [u16; 4]>(&hdr)
+            .iter()
+            .take(count as usize)
+            .map(|p| {
+                assert_eq!(p[3], half::f16::ONE.to_bits(), "missing pixel");
+                std::array::from_fn(|c| half::f16::from_bits(p[c]).to_f32())
+            })
+            .collect();
+        pixels
+    };
+    let check = |pixels: &[[f32; 3]], dx: f32, what: &str| {
+        let (a, b) = ([a[0] + dx, a[1], a[2]], [b[0] + dx, b[1], b[2]]);
+        for (i, (p, got)) in points.iter().zip(pixels).enumerate() {
+            let near = expected_push(*p, a, b, r);
+            let far = expected_push(*p, outside.0, outside.1, outside.2);
+            let want: [f32; 3] = std::array::from_fn(|c| near[c] + far[c]);
+            for c in 0..3 {
+                assert!(
+                    (got[c] - want[c]).abs() < 2e-3,
+                    "{what} sample {i} at {p:?}: {got:?}, expected {want:?}"
+                );
+            }
+            if want == [0.0; 3] {
+                assert_eq!(*got, [0.0; 3], "{what} sample {i}: outside or on the axis");
+            }
+        }
+    };
+    body(&mut field, 0.0);
+    let first = render(&mut sys, &mut field, current);
+    check(&first, 0.0, "current");
+    assert!(first[9][0].abs() > 0.1, "inside samples moved");
+    let top = first[points.iter().position(|p| *p == [10.0, 2.4, 0.25]).unwrap()];
+    assert!(
+        top[0] == 0.0 && (top[1] - 0.6).abs() < 2e-3,
+        "pushed up over the top: {top:?}"
+    );
+    assert!(
+        (first[points.len() - 1][0] - 0.5).abs() < 2e-3,
+        "outside the window"
+    );
+    // The body steps 1.7 m east, across the edge of a 4 m tile at x = 12: last frame's list
+    // gives last frame's push exactly, and the new push reaches the samples past the edge.
+    body(&mut field, 1.7);
+    let previous_push = render(&mut sys, &mut field, previous);
+    assert_eq!(previous_push, first, "the previous list is last frame's");
+    let moved = render(&mut sys, &mut field, current);
+    check(&moved, 1.7, "moved");
+    let past: Vec<_> = (0..points.len())
+        .filter(|&i| (12.0..13.0).contains(&points[i][0]))
+        .collect();
+    assert_eq!(past.len(), 2);
+    for i in past {
+        assert_eq!(first[i], [0.0; 3]);
+        assert!(
+            moved[i][0] > 0.1,
+            "sample {i} past the tile edge is pushed: {:?}",
+            moved[i]
+        );
+    }
+}

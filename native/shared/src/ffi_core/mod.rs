@@ -62,6 +62,7 @@ mod app_services;
 mod assets;
 mod audio_ffi;
 mod draw;
+mod foliage;
 mod game_loop;
 mod input;
 mod models;
@@ -90,6 +91,7 @@ macro_rules! define_core_ffi {
         $crate::__bloom_ffi_models!();
         $crate::__bloom_ffi_scene!();
         $crate::__bloom_ffi_visual!();
+        $crate::__bloom_ffi_foliage!();
         $crate::__bloom_ffi_quality!();
         $crate::__bloom_ffi_vfx!();
         $crate::__bloom_ffi_ragdoll!();

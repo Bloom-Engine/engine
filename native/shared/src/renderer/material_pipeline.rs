@@ -144,6 +144,18 @@ fn view_entries(impulse: bool, shadows: Shadows) -> Vec<gpu::BindGroupLayoutEntr
     if impulse {
         let both = gpu::ShaderStages::VERTEX | frag;
         entries.extend([entry_tex_f_nonfilt(10, both), entry_tex_f_nonfilt(11, both)]);
+        // The live interactors and which of them reach each tile, for the vertex stage only.
+        entries.push(entry_ubo(17, gpu::ShaderStages::VERTEX));
+        entries.push(gpu::BindGroupLayoutEntry {
+            binding: 18,
+            visibility: gpu::ShaderStages::VERTEX,
+            ty: gpu::BindingType::Texture {
+                sample_type: gpu::TextureSampleType::Uint,
+                view_dimension: gpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        });
     }
     if shadows.vsm {
         entries.extend([

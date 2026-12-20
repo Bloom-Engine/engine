@@ -29,8 +29,18 @@ const BEND: &str = r#"
     let down = impulse_at(root.xz);
     world += (pos.y / 0.6) * vec3<f32>(0.3 * push.x, -0.5 * down, 0.3 * push.y);
 "#;
+// The bend plus the live bodies, the spring and the trample memory.
+const FOLIAGE: &str = r#"
+    let push = impulse_push(root.xz);
+    let down = impulse_at(root.xz);
+    let spring = impulse_spring_at(root.xz);
+    let flat = impulse_memory_at(root.xz);
+    let tip = pos.y / 0.6;
+    world += tip * (vec3<f32>(0.3 * (push.x + spring.x), -0.5 * max(down, flat), 0.3 * (push.y + spring.y))
+        + interactor_push(world));
+"#;
 
-fn grass(device: &gpu::Device, queue: &gpu::Queue) -> (MaterialSystem, [u32; 2]) {
+fn grass(device: &gpu::Device, queue: &gpu::Queue) -> (MaterialSystem, [u32; 3]) {
     let joint = device.create_buffer(&gpu::BufferDescriptor {
         label: Some("grass_joint_stub"),
         size: 64 << 10,
@@ -42,7 +52,11 @@ fn grass(device: &gpu::Device, queue: &gpu::Queue) -> (MaterialSystem, [u32; 2])
         "// bloom: reads_impulse\n{}",
         BLADE.replace("// bend", BEND)
     );
-    let materials = [BLADE, &bent].map(|source| {
+    let foliage = format!(
+        "// bloom: reads_impulse\n{}",
+        BLADE.replace("// bend", FOLIAGE)
+    );
+    let materials = [BLADE, &bent, &foliage].map(|source| {
         sys.compile(
             device,
             source,
@@ -189,7 +203,12 @@ pub(super) fn time_grass_frames(device: &gpu::Device, queue: &gpu::Queue) {
     let resolve = buffer(gpu::BufferUsages::QUERY_RESOLVE | gpu::BufferUsages::COPY_SRC);
     let readback = buffer(gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ);
     eprintln!("1920x1080, {BLADES} blades, 512² field, GPU median and middle half, {FRAMES} frames each after {WARMUP} warm-up pairs");
-    for count in [MAX_SPLATS_PER_FRAME, 0] {
+    // The last pair: the bend against the full foliage material with 64 bodies walking.
+    for (count, bodies, pair) in [
+        (MAX_SPLATS_PER_FRAME, 0, [0, 1]),
+        (0, 0, [0, 1]),
+        (MAX_SPLATS_PER_FRAME, super::MAX_INTERACTORS, [1, 2]),
+    ] {
         // Fresh history for the empty-field control. Both A and B run the field
         // every frame, as in Renderer, changing only the grass material.
         let mut field = ImpulseField::with_size(device, 512, 128.);
@@ -198,11 +217,20 @@ pub(super) fn time_grass_frames(device: &gpu::Device, queue: &gpu::Queue) {
         let mut samples = [Vec::new(), Vec::new()];
         for frame in 0..2 * (WARMUP + FRAMES) {
             let variant = frame % 2;
-            sys.commands[0].material = materials[variant];
+            sys.commands[0].material = materials[pair[variant]];
             let t = frame as f32 / 60.;
             let x = 1.5 * t.sin();
             let eye = [x, 20., 30.];
             field.prepare(eye);
+            for i in 0..bodies {
+                let (dz, dx) = (t * 0.7 + i as f32).sin_cos();
+                let (x, z) = (
+                    (i % 8) as f32 * 8. - 28. + dx,
+                    (i / 8) as f32 * 8. - 28. + dz,
+                );
+                assert!(field.interactors.set(i, [x, 0.3, z], [x, 1.6, z], 0.4, 0.3));
+            }
+            assert!(field.interactors.set_count(bodies));
             for i in 0..count {
                 let (dz, dx) = (t + i as f32).sin_cos();
                 field.submit_splat(
@@ -278,21 +306,36 @@ pub(super) fn time_grass_frames(device: &gpu::Device, queue: &gpu::Queue) {
             let data = slice.get_mapped_range();
             let ticks: &[u64] = bytemuck::cast_slice(&data);
             assert!(
-                ticks[1] > 0 && ticks[3] > ticks[1],
+                ticks[1] > 0 && ticks[3] > ticks[2],
                 "invalid frame timestamps: {ticks:?}"
             );
+            // Where render and compute passes stamp different clocks (Bloom's Metal), only
+            // the grass pass itself is timed; `impulse_gpu_time` times the field.
+            let start = if ticks[3] > ticks[1] {
+                ticks[1]
+            } else {
+                ticks[2]
+            };
+            if frame == 0 && start == ticks[2] {
+                eprintln!("render and compute timestamps disagree: timing the grass pass only");
+            }
             if frame >= 2 * WARMUP {
                 samples[variant]
-                    .push((ticks[3] - ticks[1]) as f64 * queue.get_timestamp_period() as f64 / 1e6);
+                    .push((ticks[3] - start) as f64 * queue.get_timestamp_period() as f64 / 1e6);
             }
             drop(data);
             readback.unmap();
         }
         let [a, b] = samples;
         let paired = b.iter().zip(&a).map(|(b, a)| b - a).collect();
-        eprintln!("{count} splats/frame");
-        let a = report("A (plain)", a);
-        let b = report("B (reads_impulse)", b);
+        eprintln!("{count} splats/frame, {bodies} interactors");
+        let names = [
+            "plain",
+            "reads_impulse",
+            "foliage: + spring, memory, interactor_push",
+        ];
+        let a = report(&format!("A ({})", names[pair[0]]), a);
+        let b = report(&format!("B ({})", names[pair[1]]), b);
         report("B - A (paired)", paired);
         eprintln!("Difference of medians: {:+.4} ms", b - a);
     }

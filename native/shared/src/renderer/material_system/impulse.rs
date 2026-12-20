@@ -1,7 +1,10 @@
 //! Only a material that asks for the field pays for its two texture slots.
 use super::{MaterialAbiLayouts, MaterialHandle, MaterialSystem};
 use crate::gpu;
-use crate::renderer::{impulse_field::ImpulseField, material_pipeline::impulse_material_binding};
+use crate::renderer::{
+    impulse_field::{ImpulseBindings, ImpulseField},
+    material_pipeline::impulse_material_binding,
+};
 
 pub struct ViewGroups {
     pub ordinary: gpu::BindGroup,
@@ -14,7 +17,7 @@ impl MaterialAbiLayouts {
         device: &gpu::Device,
         label: &str,
         mut entries: Vec<gpu::BindGroupEntry<'a>>,
-        views: &'a [gpu::TextureView; 2],
+        impulse: &'a ImpulseBindings,
     ) -> ViewGroups {
         let ordinary = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some(label),
@@ -27,12 +30,20 @@ impl MaterialAbiLayouts {
                 entry.binding += 5;
             }
         }
-        for (binding, view) in [10, 11].into_iter().zip(views) {
+        for (binding, view) in [10, 11].into_iter().zip(&impulse.views) {
             entries.push(gpu::BindGroupEntry {
                 binding,
                 resource: gpu::BindingResource::TextureView(view),
             });
         }
+        entries.push(gpu::BindGroupEntry {
+            binding: 17,
+            resource: impulse.interactors.as_entire_binding(),
+        });
+        entries.push(gpu::BindGroupEntry {
+            binding: 18,
+            resource: gpu::BindingResource::TextureView(&impulse.tiles),
+        });
         let impulse = device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("impulse_view"),
             layout: &self.impulse_view,
@@ -72,7 +83,7 @@ impl MaterialSystem {
         device: &gpu::Device,
         field: &ImpulseField,
     ) {
-        self.impulse_views = field.views.clone();
+        self.impulse = field.bindings.clone();
         self.per_view_bg = self.stand_in_view(device, &self.per_view_buffer);
         self.refresh_impulse_cascades(device);
         self.scene_inputs_cache = Default::default();

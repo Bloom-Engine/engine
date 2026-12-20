@@ -185,6 +185,9 @@ struct PerView {
 // ABI 4, reads_impulse only
 @group(1) @binding(10) var impulse_tex: texture_2d<f32>;
 @group(1) @binding(11) var impulse_prev_tex: texture_2d<f32>;
+// reads_impulse only, vertex stage: live foliage interactors and their tiles
+@group(1) @binding(17) var<uniform> impulse_interactors: ImpulseInteractors;
+@group(1) @binding(18) var impulse_interactor_tiles: texture_2d<u32>;
 ```
 
 This is essentially the current `LightingUniforms` + env + shadow bindings
