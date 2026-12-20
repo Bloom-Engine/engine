@@ -456,19 +456,22 @@ fn cone_culled(
     return dot(axis, view_direction) <= conservative_threshold;
 }
 
+fn cluster_is_resident(mesh: GpuVirtualMeshEntry, local_cluster: u32) -> bool {
+    if (!valid_cluster(mesh, local_cluster)) {
+        return false;
+    }
+    let cluster = clusters.records[mesh.cluster_table_base + local_cluster];
+    let page_index = cluster.page_lod_counts.x;
+    if (!valid_page(mesh, page_index)) {
+        return false;
+    }
+    let page = pages.records[mesh.page_table_base + page_index];
+    return page.slot_plus_one != 0u && page.mesh_id == mesh.mesh_id && (page.flags & 1u) != 0u;
+}
+
 fn group_is_resident(mesh: GpuVirtualMeshEntry, first: u32, count: u32) -> bool {
     for (var offset = 0u; offset < count; offset++) {
-        let local_cluster = first + offset;
-        if (!valid_cluster(mesh, local_cluster)) {
-            return false;
-        }
-        let cluster = clusters.records[mesh.cluster_table_base + local_cluster];
-        let page_index = cluster.page_lod_counts.x;
-        if (!valid_page(mesh, page_index)) {
-            return false;
-        }
-        let page = pages.records[mesh.page_table_base + page_index];
-        if (page.slot_plus_one == 0u || page.mesh_id != mesh.mesh_id || (page.flags & 1u) == 0u) {
+        if (!cluster_is_resident(mesh, first + offset)) {
             return false;
         }
     }
@@ -485,6 +488,11 @@ fn emit_missing_requests(
         emit_shadow_request(mesh, first, count, priority_bits);
         return;
     }
+    // One request per missing group: the streamer loads a group whole from
+    // any page of it (its key is the group's first cluster), so the first
+    // missing page says it all. Asking for every missing page, with a scan
+    // of the group for repeats, cost the camera most of its selection time
+    // low over dense ground (12.6 ms on the 10M scene at the low class).
     for (var offset = 0u; offset < count; offset++) {
         let local_cluster = first + offset;
         if (!valid_cluster(mesh, local_cluster)) {
@@ -501,27 +509,18 @@ fn emit_missing_requests(
         if (page.slot_plus_one != 0u && page.mesh_id == mesh.mesh_id && (page.flags & 1u) != 0u) {
             continue;
         }
-        var duplicate = false;
-        for (var previous = 0u; previous < offset; previous++) {
-            let previous_cluster = clusters.records[mesh.cluster_table_base + first + previous];
-            if (previous_cluster.page_lod_counts.x == page_index) {
-                duplicate = true;
-                break;
-            }
+        let output_index = atomicAdd(&counters.page_request_count, 1u);
+        if (output_index < params.dispatch.w) {
+            requests.records[output_index] = GpuVirtualPageRequest(
+                mesh.mesh_id,
+                page_index,
+                priority_bits,
+                first
+            );
+        } else {
+            atomicAdd(&counters.request_overflow, 1u);
         }
-        if (!duplicate) {
-            let output_index = atomicAdd(&counters.page_request_count, 1u);
-            if (output_index < params.dispatch.w) {
-                requests.records[output_index] = GpuVirtualPageRequest(
-                    mesh.mesh_id,
-                    page_index,
-                    priority_bits,
-                    first
-                );
-            } else {
-                atomicAdd(&counters.request_overflow, 1u);
-            }
-        }
+        return;
     }
 }
 
@@ -579,6 +578,13 @@ fn select_group(
     scale: f32,
     priority_bits: u32,
 ) {
+    record_page_use(mesh, first, priority_bits);
+    for (var offset = 0u; offset < count; offset++) {
+        select_cluster(mesh, instance_index, instance, first + offset, scale, priority_bits);
+    }
+}
+
+fn record_page_use(mesh: GpuVirtualMeshEntry, first: u32, priority_bits: u32) {
     // One final group identifies the entire selected hierarchy path. The CPU
     // owns the validated archive metadata and protects this group plus every
     // ancestor, avoiding an atomic feedback write for every intermediate group.
@@ -604,54 +610,62 @@ fn select_group(
             page_uses.records[page_use_index] = GpuVirtualPageUse(0u, 0u, 0u);
         }
     }
-    for (var offset = 0u; offset < count; offset++) {
-        let local_cluster = first + offset;
-        if (!valid_cluster(mesh, local_cluster)) {
-            atomicAdd(&counters.invalid_records, 1u);
-            continue;
-        }
-        let cluster = clusters.records[mesh.cluster_table_base + local_cluster];
-        let sphere = world_sphere(cluster, instance, scale);
-        if (cluster_frustum_outside_mask(cluster, instance, sphere) != 0u) {
-            continue;
-        }
-        if (cone_culled(cluster, instance, sphere)) {
-            atomicAdd(&counters.cone_culled_clusters, 1u);
-            continue;
-        }
-        let page_index = cluster.page_lod_counts.x;
-        if (!valid_page(mesh, page_index)) {
-            atomicAdd(&counters.invalid_records, 1u);
-            continue;
-        }
-        let page = pages.records[mesh.page_table_base + page_index];
-        if (page.slot_plus_one == 0u || page.mesh_id != mesh.mesh_id || (page.flags & 1u) == 0u) {
-            atomicAdd(&counters.missing_current_pages, 1u);
-            emit_missing_requests(mesh, local_cluster, 1u, priority_bits);
-            continue;
-        }
-        var face_bits = 0u;
-        if (cube_view()) {
-            face_bits = cube_face_mask(sphere) << CUBE_FACE_SHIFT;
-        }
-        let output_index = atomicAdd(&counters.selected_count, 1u);
-        if (output_index < params.dispatch.z) {
-            selected.records[output_index] = GpuSelectedVirtualCluster(
-                mesh.mesh_id,
-                instance_index,
-                mesh.cluster_table_base + local_cluster,
-                (page.slot_plus_one - 1u) * mesh.page_stride_bytes,
-                cluster.page_lod_counts.y,
-                cluster.page_lod_counts.w,
-                cluster.identity.z,
-                (cluster.identity.w
-                    & ~(VIRTUAL_CLUSTER_UNIFORM_CHILD_RANGE | VIRTUAL_CLUSTER_UNIFORM_GROUP_BOUNDS))
-                    | (mesh.vertex_encoding << 28u)
-                    | face_bits
-            );
-        } else {
-            atomicAdd(&counters.selected_overflow, 1u);
-        }
+}
+
+// Cull, check and emit one cluster of a selected group.
+fn select_cluster(
+    mesh: GpuVirtualMeshEntry,
+    instance_index: u32,
+    instance: GpuVirtualInstance,
+    local_cluster: u32,
+    scale: f32,
+    priority_bits: u32,
+) {
+    if (!valid_cluster(mesh, local_cluster)) {
+        atomicAdd(&counters.invalid_records, 1u);
+        return;
+    }
+    let cluster = clusters.records[mesh.cluster_table_base + local_cluster];
+    let sphere = world_sphere(cluster, instance, scale);
+    if (cluster_frustum_outside_mask(cluster, instance, sphere) != 0u) {
+        return;
+    }
+    if (cone_culled(cluster, instance, sphere)) {
+        atomicAdd(&counters.cone_culled_clusters, 1u);
+        return;
+    }
+    let page_index = cluster.page_lod_counts.x;
+    if (!valid_page(mesh, page_index)) {
+        atomicAdd(&counters.invalid_records, 1u);
+        return;
+    }
+    let page = pages.records[mesh.page_table_base + page_index];
+    if (page.slot_plus_one == 0u || page.mesh_id != mesh.mesh_id || (page.flags & 1u) == 0u) {
+        atomicAdd(&counters.missing_current_pages, 1u);
+        emit_missing_requests(mesh, local_cluster, 1u, priority_bits);
+        return;
+    }
+    var face_bits = 0u;
+    if (cube_view()) {
+        face_bits = cube_face_mask(sphere) << CUBE_FACE_SHIFT;
+    }
+    let output_index = atomicAdd(&counters.selected_count, 1u);
+    if (output_index < params.dispatch.z) {
+        selected.records[output_index] = GpuSelectedVirtualCluster(
+            mesh.mesh_id,
+            instance_index,
+            mesh.cluster_table_base + local_cluster,
+            (page.slot_plus_one - 1u) * mesh.page_stride_bytes,
+            cluster.page_lod_counts.y,
+            cluster.page_lod_counts.w,
+            cluster.identity.z,
+            (cluster.identity.w
+                & ~(VIRTUAL_CLUSTER_UNIFORM_CHILD_RANGE | VIRTUAL_CLUSTER_UNIFORM_GROUP_BOUNDS))
+                | (mesh.vertex_encoding << 28u)
+                | face_bits
+        );
+    } else {
+        atomicAdd(&counters.selected_overflow, 1u);
     }
 }
 
@@ -753,27 +767,34 @@ fn traverse_groups(
     spill_level: u32,
     spill: bool,
 ) {
-    let root_group_first = first_group;
-    let root_group_count = first_group_count;
-    let scale = scale_bound(instance.model);
     // Hierarchies branch whenever one coarse group replaces several lower
     // atomic ranges. A bounded depth-first stack follows every branch in this
     // invocation. Stack overflow fails closed to the complete resident parent,
     // preserving coverage without another pass or allocation.
     var group_stack: array<vec4<u32>, TRAVERSAL_GROUP_STACK_CAPACITY>;
-    var stack_count = 1u;
-    group_stack[0] = vec4<u32>(
-        root_group_first,
-        root_group_count,
-        first_priority_bits,
-        first_depth
-    );
+    group_stack[0] = vec4<u32>(first_group, first_group_count, first_priority_bits, first_depth);
+    traverse_stack(mesh, instance_index, instance, &group_stack, 1u, spill_level, spill);
+}
+
+// Walk the groups on `group_stack` (`initial_count` of them) and everything
+// below them, depth-first in this invocation.
+fn traverse_stack(
+    mesh: GpuVirtualMeshEntry,
+    instance_index: u32,
+    instance: GpuVirtualInstance,
+    group_stack: ptr<function, array<vec4<u32>, TRAVERSAL_GROUP_STACK_CAPACITY>>,
+    initial_count: u32,
+    spill_level: u32,
+    spill: bool,
+) {
+    let scale = scale_bound(instance.model);
+    var stack_count = initial_count;
     loop {
         if (stack_count == 0u) {
             break;
         }
         stack_count -= 1u;
-        let pending = group_stack[stack_count];
+        let pending = (*group_stack)[stack_count];
         let group_first = pending.x;
         let group_count = pending.y;
         let group_priority_bits = pending.z;
@@ -1030,7 +1051,7 @@ fn traverse_groups(
         }
         atomicAdd(&counters.refined_groups, 1u);
         if (uniform_child_range) {
-            group_stack[stack_count] = vec4<u32>(
+            (*group_stack)[stack_count] = vec4<u32>(
                 first_cluster.relations.z,
                 first_cluster.relations.w,
                 refinement_priority_bits,
@@ -1047,7 +1068,7 @@ fn traverse_groups(
                 if (child_first != NO_RELATION && child_count != 0u
                     && (child_first != previous_child_first
                         || child_count != previous_child_count)) {
-                    group_stack[stack_count] = vec4<u32>(
+                    (*group_stack)[stack_count] = vec4<u32>(
                         child_first,
                         child_count,
                         refinement_priority_bits,
@@ -1102,5 +1123,451 @@ fn select_queued_groups(@builtin(global_invocation_id) gid: vec3<u32>) {
         PASS_LEVEL + 1u,
         PASS_LEVEL + 1u < TRAVERSAL_QUEUE_LEVELS
     );
+}
+
+// ---------------------------------------------------------------------------
+// Queued levels, one workgroup a group. A group of a few hundred clusters
+// walked by one invocation (select_queued_groups) keeps the GPU mostly idle:
+// a level holds a few hundred groups, so a few hundred invocations each loop
+// over hundreds of clusters. Here the 64 invocations of a workgroup share one
+// group: they judge its clusters, scan its children, check their residency
+// and emit its clusters in parallel, and the group's decision is made once
+// from workgroup reductions. Workgroups stride over the level's queue. The
+// counters and the output are those of select_queued_groups (the CPU
+// reference checks both); only the order of records differs. Rare paths (a
+// full queue, the depth limit, more than WIDE_CHILD_GROUPS child groups) fall
+// back to the one-invocation walk in invocation 0.
+
+const WIDE_LANES: u32 = 64u;
+const WIDE_CHILD_GROUPS: u32 = 64u;
+// wide_plan.x: what the group needs after its item is read
+const WIDE_SKIP: u32 = 0u;
+const WIDE_JUDGE: u32 = 1u;
+const WIDE_SELECT: u32 = 2u;
+const WIDE_CHECK_RESIDENCY: u32 = 3u;
+// wide_child_flags
+const WIDE_HAS_CHILDREN: u32 = 1u;
+const WIDE_HAS_TERMINAL: u32 = 2u;
+const WIDE_CHILD_INVALID: u32 = 4u;
+const WIDE_CHILD_OVERFLOW: u32 = 8u;
+const WIDE_CHILD_MISSING: u32 = 16u;
+
+var<workgroup> wide_queued: u32;
+var<workgroup> wide_item: vec4<u32>;
+// x: WIDE_* step, y: clusters to judge (child groups to check after
+// wide_decide), z: uniform child range (0/1), w: refinement priority
+var<workgroup> wide_plan: vec4<u32>;
+var<workgroup> wide_outside: atomic<u32>;
+var<workgroup> wide_group_error: atomic<u32>;
+var<workgroup> wide_intersecting_error: atomic<u32>;
+var<workgroup> wide_has_intersecting: atomic<u32>;
+var<workgroup> wide_bounds: array<atomic<u32>, 6>;
+var<workgroup> wide_invalid: atomic<u32>;
+var<workgroup> wide_child_flags: atomic<u32>;
+var<workgroup> wide_child_count: atomic<u32>;
+var<workgroup> wide_children: array<vec2<u32>, WIDE_CHILD_GROUPS>;
+
+// Floats as unsigned integers of the same order, for atomicMin/atomicMax.
+fn wide_ordered(value: f32) -> u32 {
+    let bits = bitcast<u32>(value);
+    return select(bits | 0x80000000u, ~bits, (bits & 0x80000000u) != 0u);
+}
+
+fn wide_unordered(ordered: u32) -> f32 {
+    return bitcast<f32>(select(~ordered, ordered & 0x7fffffffu, (ordered & 0x80000000u) != 0u));
+}
+
+// The mesh of an instance, as select_queued_groups finds it; mesh_id 0 when
+// there is none.
+fn wide_mesh(instance: GpuVirtualInstance) -> GpuVirtualMeshEntry {
+    var mesh: GpuVirtualMeshEntry;
+    mesh.mesh_id = 0u;
+    let descriptor_index = instance.instance_info.x & 0xfffffu;
+    if (descriptor_index == 0u || descriptor_index - 1u >= arrayLength(&meshes.records)) {
+        return mesh;
+    }
+    return meshes.records[descriptor_index - 1u];
+}
+
+fn wide_select_group(
+    mesh: GpuVirtualMeshEntry,
+    instance_index: u32,
+    instance: GpuVirtualInstance,
+    first: u32,
+    count: u32,
+    scale: f32,
+    priority_bits: u32,
+    lane: u32,
+) {
+    if (lane == 0u) {
+        record_page_use(mesh, first, priority_bits);
+    }
+    for (var offset = lane; offset < count; offset += WIDE_LANES) {
+        select_cluster(mesh, instance_index, instance, first + offset, scale, priority_bits);
+    }
+}
+
+// Invocation 0: read the queued item and decide what the group needs first.
+fn wide_begin(item_index: u32) {
+    let item = counters.queue[PASS_LEVEL * params.limits.z + item_index];
+    wide_item = item;
+    wide_plan = vec4<u32>(WIDE_SKIP, 0u, 0u, 0u);
+    atomicStore(&wide_outside, 0x3fu);
+    atomicStore(&wide_group_error, wide_ordered(0.0));
+    atomicStore(&wide_intersecting_error, wide_ordered(0.0));
+    atomicStore(&wide_has_intersecting, 0u);
+    for (var axis = 0u; axis < 3u; axis++) {
+        atomicStore(&wide_bounds[axis], 0xffffffffu);
+        atomicStore(&wide_bounds[axis + 3u], 0u);
+    }
+    atomicStore(&wide_invalid, 0u);
+    atomicStore(&wide_child_flags, 0u);
+    atomicStore(&wide_child_count, 0u);
+    let group_count = item.z & QUEUE_COUNT_MASK;
+    if (group_count == 0u) {
+        return;
+    }
+    let instance_index = item.x;
+    if (instance_index >= params.dispatch.x || instance_index >= arrayLength(&instances.records)) {
+        atomicAdd(&counters.invalid_records, 1u);
+        return;
+    }
+    let instance = instances.records[instance_index];
+    let descriptor_index = instance.instance_info.x & 0xfffffu;
+    if (descriptor_index == 0u || descriptor_index - 1u >= arrayLength(&meshes.records)) {
+        atomicAdd(&counters.invalid_records, 1u);
+        return;
+    }
+    let mesh = meshes.records[descriptor_index - 1u];
+    if (mesh.mesh_id != instance.instance_info.x) {
+        return;
+    }
+    let group_first = item.y;
+    let depth = item.z >> QUEUE_DEPTH_SHIFT;
+    if (depth >= params.limits.x) {
+        atomicAdd(&counters.depth_limit_fallbacks, 1u);
+        wide_plan = vec4<u32>(WIDE_SELECT, 0u, 0u, 0u);
+        return;
+    }
+    if (group_count > params.limits.y || group_first + group_count > mesh.cluster_count) {
+        atomicAdd(&counters.invalid_records, 1u);
+        return;
+    }
+    var judged_count = group_count;
+    if (valid_cluster(mesh, group_first)
+        && (clusters.records[mesh.cluster_table_base + group_first].identity.w
+            & VIRTUAL_CLUSTER_UNIFORM_GROUP_BOUNDS) != 0u) {
+        judged_count = 1u;
+    }
+    let first_cluster = clusters.records[mesh.cluster_table_base + group_first];
+    let uniform_child_range =
+        (first_cluster.identity.w & VIRTUAL_CLUSTER_UNIFORM_CHILD_RANGE) != 0u;
+    if (uniform_child_range) {
+        let child_first = first_cluster.relations.z;
+        let child_count = first_cluster.relations.w;
+        if (child_first == NO_RELATION || child_count == 0u) {
+            atomicStore(&wide_child_flags, WIDE_HAS_TERMINAL);
+        } else if (child_count > params.limits.y
+            || child_first + child_count > mesh.cluster_count) {
+            atomicStore(&wide_child_flags, WIDE_HAS_CHILDREN | WIDE_CHILD_INVALID);
+        } else {
+            atomicStore(&wide_child_flags, WIDE_HAS_CHILDREN);
+            atomicStore(&wide_child_count, 1u);
+            wide_children[0] = vec2<u32>(child_first, child_count);
+        }
+    }
+    wide_plan = vec4<u32>(WIDE_JUDGE, judged_count, u32(uniform_child_range), 0u);
+}
+
+// One lane's share of judging the group and scanning its children.
+fn wide_judge(
+    mesh: GpuVirtualMeshEntry,
+    instance: GpuVirtualInstance,
+    scale: f32,
+    group_first: u32,
+    group_count: u32,
+    plan: vec4<u32>,
+    lane: u32,
+) {
+    for (var offset = lane; offset < plan.y; offset += WIDE_LANES) {
+        let local_cluster = group_first + offset;
+        if (!valid_cluster(mesh, local_cluster)) {
+            atomicAdd(&wide_invalid, 1u);
+            continue;
+        }
+        let cluster = clusters.records[mesh.cluster_table_base + local_cluster];
+        let sphere = world_sphere(cluster, instance, scale);
+        let outside_mask = cluster_frustum_outside_mask(cluster, instance, sphere);
+        let error = wide_ordered(projected_error(cluster, sphere, scale));
+        atomicAnd(&wide_outside, outside_mask);
+        atomicMax(&wide_group_error, error);
+        if (outside_mask == 0u) {
+            atomicStore(&wide_has_intersecting, 1u);
+            atomicMax(&wide_intersecting_error, error);
+            for (var axis = 0u; axis < 3u; axis++) {
+                atomicMin(&wide_bounds[axis], wide_ordered(cluster.aabb_min_error[axis]));
+                atomicMax(&wide_bounds[axis + 3u], wide_ordered(cluster.aabb_max_radius[axis]));
+            }
+        }
+    }
+    if (plan.z != 0u) {
+        return;
+    }
+    // Distinct child ranges: a cluster starts one where its range differs
+    // from the cluster before it. (A group mixing terminal clusters, or with
+    // an invalid range, is invalid as a whole, so "before it" is enough.)
+    for (var offset = lane; offset < group_count; offset += WIDE_LANES) {
+        let cluster = clusters.records[mesh.cluster_table_base + group_first + offset];
+        let child_first = cluster.relations.z;
+        let child_count = cluster.relations.w;
+        if (child_first == NO_RELATION || child_count == 0u) {
+            atomicOr(&wide_child_flags, WIDE_HAS_TERMINAL);
+            continue;
+        }
+        atomicOr(&wide_child_flags, WIDE_HAS_CHILDREN);
+        if (child_count > params.limits.y || child_first + child_count > mesh.cluster_count) {
+            atomicOr(&wide_child_flags, WIDE_CHILD_INVALID);
+            continue;
+        }
+        var starts = offset == 0u;
+        if (!starts) {
+            let before = clusters.records[mesh.cluster_table_base + group_first + offset - 1u];
+            starts = before.relations.z != child_first || before.relations.w != child_count;
+        }
+        if (starts) {
+            let slot = atomicAdd(&wide_child_count, 1u);
+            if (slot < WIDE_CHILD_GROUPS) {
+                wide_children[slot] = vec2<u32>(child_first, child_count);
+            } else {
+                atomicOr(&wide_child_flags, WIDE_CHILD_OVERFLOW);
+            }
+        }
+    }
+}
+
+// Invocation 0, after judging: cull, count, and decide the group's fate.
+// Returns the next step (WIDE_SKIP, WIDE_SELECT or WIDE_CHECK_RESIDENCY).
+fn wide_decide(
+    mesh: GpuVirtualMeshEntry,
+    instance_index: u32,
+    instance: GpuVirtualInstance,
+    item: vec4<u32>,
+) -> u32 {
+    let group_first = item.y;
+    let group_count = item.z & QUEUE_COUNT_MASK;
+    let depth = item.z >> QUEUE_DEPTH_SHIFT;
+    let flags = atomicLoad(&wide_child_flags);
+    if ((flags & WIDE_CHILD_OVERFLOW) != 0u) {
+        // Too many child groups to hold: the one-invocation walk, from the
+        // start (nothing of this group has been counted yet).
+        traverse_groups(
+            mesh,
+            instance_index,
+            instance,
+            group_first,
+            group_count,
+            item.w,
+            depth,
+            PASS_LEVEL + 1u,
+            PASS_LEVEL + 1u < TRAVERSAL_QUEUE_LEVELS
+        );
+        return WIDE_SKIP;
+    }
+    let invalid = atomicLoad(&wide_invalid);
+    if (invalid != 0u) {
+        atomicAdd(&counters.invalid_records, invalid);
+    }
+    if (atomicLoad(&wide_outside) != 0u) {
+        atomicAdd(&counters.frustum_culled_groups, 1u);
+        return WIDE_SKIP;
+    }
+    let has_intersecting_cluster = atomicLoad(&wide_has_intersecting) != 0u;
+    let maximum_error = wide_unordered(select(
+        atomicLoad(&wide_group_error),
+        atomicLoad(&wide_intersecting_error),
+        has_intersecting_cluster
+    ));
+    let occlusion_test = hiz_params.extent.w != 0u && !shadow_view();
+    var occlusion_visible = !occlusion_test;
+    var occlusion_uncertain = false;
+    if (occlusion_test) {
+        if (has_intersecting_cluster) {
+            let hiz_result = previous_hiz_group_result(
+                vec3<f32>(
+                    wide_unordered(atomicLoad(&wide_bounds[0])),
+                    wide_unordered(atomicLoad(&wide_bounds[1])),
+                    wide_unordered(atomicLoad(&wide_bounds[2]))
+                ),
+                vec3<f32>(
+                    wide_unordered(atomicLoad(&wide_bounds[3])),
+                    wide_unordered(atomicLoad(&wide_bounds[4])),
+                    wide_unordered(atomicLoad(&wide_bounds[5]))
+                ),
+                instance
+            );
+            occlusion_visible = hiz_result != 0u;
+            occlusion_uncertain = hiz_result == 2u;
+        } else {
+            occlusion_visible = true;
+            occlusion_uncertain = true;
+        }
+    }
+    if (!occlusion_visible) {
+        atomicAdd(&counters.occlusion_culled_groups, 1u);
+        return WIDE_SKIP;
+    }
+    if (occlusion_uncertain) {
+        atomicAdd(&counters.occlusion_uncertain_groups, 1u);
+    }
+    atomicAdd(&counters.visible_groups, 1u);
+    let has_children = (flags & WIDE_HAS_CHILDREN) != 0u;
+    if ((flags & WIDE_CHILD_INVALID) != 0u
+        || (has_children && (flags & WIDE_HAS_TERMINAL) != 0u)) {
+        atomicAdd(&counters.invalid_records, 1u);
+        return WIDE_SELECT;
+    }
+    if (!(maximum_error > params.thresholds.x && has_children)) {
+        return WIDE_SELECT;
+    }
+    // Refinement wanted: the children's residency decides. wide_plan.y
+    // carries how many child groups to check, .w their priority.
+    wide_plan.y = min(atomicLoad(&wide_child_count), WIDE_CHILD_GROUPS);
+    wide_plan.w = bitcast<u32>(max(maximum_error, 0.0));
+    return WIDE_CHECK_RESIDENCY;
+}
+
+// Invocation 0, after the residency check: ask for missing children and
+// select the group, or queue its children (or walk them here when the queue
+// is full or the depth limit is near). Returns WIDE_SELECT or WIDE_SKIP.
+fn wide_refine(
+    mesh: GpuVirtualMeshEntry,
+    instance_index: u32,
+    instance: GpuVirtualInstance,
+    item: vec4<u32>,
+    refinement_priority_bits: u32,
+) -> u32 {
+    let depth = item.z >> QUEUE_DEPTH_SHIFT;
+    let child_group_count = min(atomicLoad(&wide_child_count), WIDE_CHILD_GROUPS);
+    if ((atomicLoad(&wide_child_flags) & WIDE_CHILD_MISSING) != 0u) {
+        atomicAdd(&counters.fallback_groups, 1u);
+        for (var child = 0u; child < child_group_count; child++) {
+            emit_missing_requests(
+                mesh,
+                wide_children[child].x,
+                wide_children[child].y,
+                refinement_priority_bits
+            );
+        }
+        return WIDE_SELECT;
+    }
+    let spill = PASS_LEVEL + 1u < TRAVERSAL_QUEUE_LEVELS;
+    var queue_slot = NO_RELATION;
+    if (spill && depth + 1u < params.limits.x) {
+        queue_slot = queue_reserve(PASS_LEVEL + 1u, child_group_count);
+    }
+    if (queue_slot != NO_RELATION) {
+        atomicAdd(&counters.refined_groups, 1u);
+        let packed_depth = (depth + 1u) << QUEUE_DEPTH_SHIFT;
+        for (var child = 0u; child < child_group_count; child++) {
+            counters.queue[queue_slot + child] = vec4<u32>(
+                instance_index,
+                wide_children[child].x,
+                wide_children[child].y | packed_depth,
+                refinement_priority_bits
+            );
+        }
+        return WIDE_SKIP;
+    }
+    if (child_group_count > TRAVERSAL_GROUP_STACK_CAPACITY) {
+        atomicAdd(&counters.depth_limit_fallbacks, 1u);
+        return WIDE_SELECT;
+    }
+    atomicAdd(&counters.refined_groups, 1u);
+    var group_stack: array<vec4<u32>, TRAVERSAL_GROUP_STACK_CAPACITY>;
+    for (var child = 0u; child < child_group_count; child++) {
+        group_stack[child] = vec4<u32>(
+            wide_children[child].x,
+            wide_children[child].y,
+            refinement_priority_bits,
+            depth + 1u
+        );
+    }
+    traverse_stack(
+        mesh,
+        instance_index,
+        instance,
+        &group_stack,
+        child_group_count,
+        PASS_LEVEL + 1u,
+        spill
+    );
+    return WIDE_SKIP;
+}
+
+@compute @workgroup_size(64)
+fn select_queued_groups_wide(
+    @builtin(workgroup_id) workgroup: vec3<u32>,
+    @builtin(num_workgroups) workgroups: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    if (lane == 0u) {
+        wide_queued = min(atomicLoad(&counters.queue_counts[PASS_LEVEL]), params.limits.z);
+    }
+    let queued = workgroupUniformLoad(&wide_queued);
+    for (var item_index = workgroup.x; item_index < queued; item_index += workgroups.x) {
+        // Every lane is done with the last group's shared state.
+        workgroupBarrier();
+        if (lane == 0u) {
+            wide_begin(item_index);
+        }
+        let plan = workgroupUniformLoad(&wide_plan);
+        if (plan.x == WIDE_SKIP) {
+            continue;
+        }
+        let item = workgroupUniformLoad(&wide_item);
+        let instance_index = item.x;
+        let instance = instances.records[instance_index];
+        let mesh = wide_mesh(instance);
+        let scale = scale_bound(instance.model);
+        let group_first = item.y;
+        let group_count = item.z & QUEUE_COUNT_MASK;
+        var step = plan.x;
+        if (step == WIDE_JUDGE) {
+            wide_judge(mesh, instance, scale, group_first, group_count, plan, lane);
+            workgroupBarrier();
+            if (lane == 0u) {
+                wide_plan.x = wide_decide(mesh, instance_index, instance, item);
+            }
+            let decided = workgroupUniformLoad(&wide_plan);
+            step = decided.x;
+            if (step == WIDE_CHECK_RESIDENCY) {
+                for (var child = 0u; child < decided.y; child++) {
+                    let range = wide_children[child];
+                    for (var offset = lane; offset < range.y; offset += WIDE_LANES) {
+                        if (!cluster_is_resident(mesh, range.x + offset)) {
+                            atomicOr(&wide_child_flags, WIDE_CHILD_MISSING);
+                        }
+                    }
+                }
+                workgroupBarrier();
+                if (lane == 0u) {
+                    wide_plan.x = wide_refine(mesh, instance_index, instance, item, decided.w);
+                }
+                step = workgroupUniformLoad(&wide_plan).x;
+            }
+        }
+        if (step == WIDE_SELECT) {
+            wide_select_group(
+                mesh,
+                instance_index,
+                instance,
+                group_first,
+                group_count,
+                scale,
+                item.w,
+                lane
+            );
+        }
+    }
 }
 "#;

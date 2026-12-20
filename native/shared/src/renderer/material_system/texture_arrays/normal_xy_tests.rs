@@ -305,7 +305,7 @@ fn the_layout_is_told_from_the_sample_where_that_is_hardest() {
                 };
                 ("sampled", format.required_feature(), texels, self::plain(0))
             } else {
-                let texels = decoded(&array).expect("decodes");
+                let texels = decoded(&array, Default::default()).expect("decodes");
                 ("decoded", gpu::Features::empty(), texels, self::plain(1))
             };
             let gpu = Gpu::new(&adapter, features);

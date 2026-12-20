@@ -1474,7 +1474,7 @@ impl Renderer {
                     })
                     .collect();
                 if sun_log.is_some() {
-                    sun_tiles = Some(sun_log::tiles(&plans, &seeds));
+                    sun_tiles = Some(sun_log::tiles(&plans, &seeds, &shadow_nodes));
                 }
                 let mut uniform_data = std::mem::take(&mut self.character_shadows.uniform_data);
                 for (tile, plan) in plans.iter().enumerate() {

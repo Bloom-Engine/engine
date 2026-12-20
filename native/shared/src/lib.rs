@@ -108,6 +108,7 @@ pub mod sdf_cache;
 pub(crate) mod shadow_bend;
 pub mod shadows;
 pub mod staging;
+pub mod texture_array_detail;
 pub(crate) mod virtual_shadows;
 // Jolt C ABI + Rust wrapper live on native only. On wasm32 the web crate
 // routes bloom_physics_* calls through wasm_bindgen to JoltPhysics.js;

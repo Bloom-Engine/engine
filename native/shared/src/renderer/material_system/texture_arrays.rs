@@ -174,25 +174,9 @@ impl MaterialSystem {
                 let mut prev: Vec<u8> = bytes[..bytes_per_layer].to_vec();
                 let (mut pw, mut ph) = (width as usize, height as usize);
                 for mip in 1..mip_level_count {
-                    let nw = (pw / 2).max(1);
-                    let nh = (ph / 2).max(1);
-                    let mut next = vec![0u8; nw * nh * 4];
-                    for y in 0..nh {
-                        let y0 = (y * 2).min(ph - 1);
-                        let y1 = (y * 2 + 1).min(ph - 1);
-                        for x in 0..nw {
-                            let x0 = (x * 2).min(pw - 1);
-                            let x1 = (x * 2 + 1).min(pw - 1);
-                            let o = (y * nw + x) * 4;
-                            for c in 0..4 {
-                                let sum = prev[(y0 * pw + x0) * 4 + c] as u32
-                                    + prev[(y0 * pw + x1) * 4 + c] as u32
-                                    + prev[(y1 * pw + x0) * 4 + c] as u32
-                                    + prev[(y1 * pw + x1) * 4 + c] as u32;
-                                next[o + c] = ((sum + 2) / 4) as u8;
-                            }
-                        }
-                    }
+                    let (next, nw, nh) =
+                        crate::texture_array_detail::halve_rgba8(&prev, pw as u32, ph as u32);
+                    let (nw, nh) = (nw as usize, nh as usize);
                     queue.write_texture(
                         gpu::TexelCopyTextureInfo {
                             texture: &texture,

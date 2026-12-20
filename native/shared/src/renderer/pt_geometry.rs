@@ -163,6 +163,9 @@ impl Renderer {
         } else {
             gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST
         };
+        // Tests read the ray scene's vertices back (pt_morph_tests.rs).
+        #[cfg(test)]
+        let geometry_usage = geometry_usage | gpu::BufferUsages::COPY_SRC;
         if vertex_recreate {
             self.pt_geo_vertex_buffer = Some(self.device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("pt_geo_vertices"),

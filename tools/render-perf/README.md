@@ -77,3 +77,28 @@ GPU-driven draw counts, visibility runtime state, `gpu_frame_*`,
 Shade mode folds ID rasterization into `depth_prepass` and visibility PBR into
 `main_hdr_pass`, so compare those complete pass totals; there is deliberately
 no artificial pass split merely to make the two stages easier to time.
+
+## Foliage and crowd workloads
+
+Two workloads stand in for an open-world street. Both draw 160 walking skinned
+figures, 100 domed houses of 16k vertices each, and height fog. They light the
+scene with the sun's cascades and four shadowed lamps, and SSGI is on.
+
+- `foliage-crowd` adds four instanced cut-out grass materials that read the
+  impulse field (`reads_impulse`). The field is 512 texels over 128 m, and the
+  walkers press it with 40 splats a frame.
+- `crowd` has no grass, no splats and no impulse-field call. It measures what a
+  game that does not use the field pays for it.
+
+Neither sets a foliage interactor or a bent model. The fog is height fog with
+a falloff of 0.05 a metre, from the camera. `--fog-start D0,RAMP` starts it D0
+metres out, rising over RAMP metres (`setFogStart`). `--fog-falloff F` sets the
+falloff, and 0 is uniform fog. Run them with
+`--profile-passes` and alternate the revisions in a matched, rotated order.
+On a busy machine, compare the per-pass GPU means pair by pair.
+
+```sh
+cargo run --release --manifest-path tools/render-perf/Cargo.toml -- \
+  --workload crowd --warmup 120 --frames 300 --profile-passes \
+  --out tools/quality/out/render-perf/crowd.json
+```

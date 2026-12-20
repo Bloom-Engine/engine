@@ -439,10 +439,13 @@ pub fn bloom_texture_array_files_push(data: &[u8]) -> f64 {
 
 #[wasm_bindgen]
 pub fn bloom_texture_array_files_commit(format: f64, mip_levels: f64) -> f64 {
-    let decoded = TEXARRAY_FILES.with(|f| f.borrow_mut().split_off(0));
+    let mut decoded = TEXARRAY_FILES.with(|f| f.borrow_mut().split_off(0));
     if decoded.is_empty() {
         return 0.0;
     }
+    // The device's detail (issue #836): every layer halved alike.
+    let detail = bloom_shared::texture_array_detail::current();
+    bloom_shared::texture_array_detail::shrink_layers(&mut decoded, detail);
     let (w, h) = (decoded[0].1, decoded[0].2);
     let mut layers: Vec<(&[u8], u32, u32)> = Vec::with_capacity(decoded.len());
     for (bytes, lw, lh) in decoded.iter() {

@@ -436,3 +436,7 @@ impl Renderer {
         }
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "pt_morph_tests.rs"]
+mod morph_tests;

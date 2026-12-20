@@ -412,6 +412,84 @@ fn fog_start_integral(t: f32, d0: f32, ramp: f32) -> f32 {
     let s = x / ramp;
     return ramp * s * s * s * (1.0 - 0.5 * s);
 }
+
+// The height fade's integral along a view ray from a to b metres:
+//   ∫ exp(-f * max(h0 + dy * t, 0)) dt,
+// h0 the camera's height above the fog's reference, dy the ray's vertical
+// component. Below the reference the fade is 1. Above it the fade is
+// exponential in t, so its integral is (fade(lo) - fade(hi)) / (f * dy). Where
+// the fade hardly changes over the span (|f dy L| < 1e-3), that difference
+// cancels, so the middle's fade times the length is taken instead.
+fn fog_height_span(a: f32, b: f32, h0: f32, dy: f32, f: f32) -> f32 {
+    if (b <= a) {
+        return 0.0;
+    }
+    var lo = a;
+    var hi = b;
+    var below = 0.0;
+    if (abs(dy) > 1e-6) {
+        // Where the ray crosses the reference height, held to the span.
+        let m = clamp(-h0 / dy, a, b);
+        if (dy > 0.0) {
+            below = m - a;
+            lo = m;
+        } else {
+            below = b - m;
+            hi = m;
+        }
+    } else if (h0 <= 0.0) {
+        return b - a;
+    }
+    if (hi <= lo) {
+        return below;
+    }
+    let len = hi - lo;
+    let x = f * dy * len;
+    if (abs(x) < 1e-3) {
+        return below + len * exp(-f * max(h0 + dy * (lo + 0.5 * len), 0.0));
+    }
+    let top = exp(-f * max(h0 + dy * lo, 0.0));
+    let bottom = exp(-f * max(h0 + dy * hi, 0.0));
+    return below + (top - bottom) / x * len;
+}
+
+// The fog's optical depth along a view ray of length dist past a start d0 with
+// a ramp, per unit of density: ∫ w(t) * fade(t) dt over [d0, dist]. With no
+// height falloff the fade is 1 and this is W(dist), exactly. Otherwise the
+// rest of the ray past the ramp, where w = 1, is the fade's closed-form
+// integral, and the ramp's own span takes steps of the exact W over the step
+// times the fade at the step's centroid of weight: one step where the fade
+// hardly changes over the ramp, up to 8 where it changes fast (a quarter of
+// an e-fold a step).
+fn fog_start_depth(dist: f32, d0: f32, ramp: f32, h0: f32, dy: f32, f: f32) -> f32 {
+    if (f <= 0.0) {
+        return fog_start_integral(dist, d0, ramp);
+    }
+    let ramp_end = min(dist, d0 + ramp);
+    var depth = 0.0;
+    if (ramp_end > d0) {
+        let span = ramp_end - d0;
+        let n = u32(clamp(ceil(abs(f * dy) * span * 4.0), 1.0, 8.0));
+        let h = span / f32(n);
+        for (var i = 0u; i < n; i = i + 1u) {
+            // In the ramp's own s = (t - d0) / ramp: the step's weight
+            // Q(s) = s^3 - s^4 / 2 (W / ramp) and its first moment
+            // P(s) = 3 s^4 / 4 - 2 s^5 / 5, so the fade is taken at the step's
+            // centroid of weight, where an exponential's error is second order.
+            let sa = f32(i) * h / ramp;
+            let sb = min(f32(i + 1u) * h / ramp, 1.0);
+            let qa = sa * sa * sa * (1.0 - 0.5 * sa);
+            let qb = sb * sb * sb * (1.0 - 0.5 * sb);
+            let pa = sa * sa * sa * sa * (0.75 - 0.4 * sa);
+            let pb = sb * sb * sb * sb * (0.75 - 0.4 * sb);
+            let w = qb - qa;
+            let centre = d0 + ramp * select(0.5 * (sa + sb), (pb - pa) / w, w > 0.0);
+            depth += ramp * w * exp(-f * max(h0 + dy * centre, 0.0));
+        }
+    }
+    return depth + fog_height_span(d0 + ramp, dist, h0, dy, f);
+}
+
 @group(0) @binding(1) var hdr_tex: texture_2d<f32>;
 @group(0) @binding(2) var hdr_samp: sampler;
 @group(0) @binding(3) var ssr_tex: texture_2d<f32>;
@@ -545,37 +623,35 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let dist = length(ray);
         let ray_dir = ray / max(dist, 0.001);
 
-        // The march covers only the part of the ray past the fog's start, d0; nothing
-        // nearer than d0 is fogged at all. Each step's optical depth is the height
-        // density at its middle times the exact integral of the start ramp's weight
-        // over the step, so a ramp shorter than a step is still integrated exactly
-        // (for fog without height falloff, the whole ray's is exact). Past the ramp
-        // that integral is the step itself, taken as is: d0 = 0 and ramp = 0 give
-        // the march as it was, bit for bit.
         let fog_d0 = max(u.fog_start.x, 0.0);
         let fog_ramp = max(u.fog_start.y, 0.0);
-        if (dist > fog_d0) {
+        if (fog_d0 == 0.0 && fog_ramp == 0.0) {
+        // Fog from the camera (no setFogStart): the march as it always was, with
+        // its fixed steps, which the compiler unrolls.
         let n_steps = 16u;
-        let step_size = (dist - fog_d0) / f32(n_steps);
+        let step_size = dist / f32(n_steps);
         var transmittance = 1.0;
         var in_scatter = vec3<f32>(0.0);
         for (var i = 0u; i < n_steps; i = i + 1u) {
-            let t = fog_d0 + (f32(i) + 0.5) * step_size;
-            let a = fog_d0 + f32(i) * step_size;
-            let path = select(
-                fog_start_integral(a + step_size, fog_d0, fog_ramp)
-                    - fog_start_integral(a, fog_d0, fog_ramp),
-                step_size,
-                a >= fog_d0 + fog_ramp,
-            );
+            let t = (f32(i) + 0.5) * step_size;
             let p = cam_pos + ray_dir * t;
             let height_fade = exp(-height_falloff * max(p.y - height_ref, 0.0));
             let local_density = fog_density * height_fade;
-            let step_extinction = exp(-local_density * path);
-            in_scatter += u.fog_color_density.rgb * local_density * path * transmittance;
+            let step_extinction = exp(-local_density * step_size);
+            in_scatter += u.fog_color_density.rgb * local_density * step_size * transmittance;
             transmittance *= step_extinction;
         }
         color = color * transmittance + in_scatter;
+        } else if (dist > fog_d0) {
+        // With a start: no march. Nearer than d0 there is no fog at all (the
+        // test above). Past it the optical depth is the integral of the density
+        // times the ramp's weight (fog_start_depth), and with the fog's colour
+        // the same everywhere, the light it scatters in along the ray is that
+        // colour times 1 - T, exactly.
+        let depth = fog_density * fog_start_depth(
+            dist, fog_d0, fog_ramp, cam_pos.y - height_ref, ray_dir.y, height_falloff);
+        let transmittance = exp(-depth);
+        color = color * transmittance + u.fog_color_density.rgb * (1.0 - transmittance);
         }
     }
     }

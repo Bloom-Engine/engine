@@ -221,6 +221,110 @@ With the virtual shadow pages (`BLOOM_VSM=1`) the cascades and cubes keep
 drawing the stand-in mesh: the pages draw from the cascades' caster lists and
 know no clusters yet.
 
+### Backends
+
+What virtual geometry needs, and what runs where (#821, step 2):
+
+| Backend | Primitive index | Draws counted by the GPU | Virtual geometry |
+|---|---|---|---|
+| Metal | yes | no: the binned fallback (22 draws, under 2x the vertices) | runs; qualified on an M1 Max (camera, shadows, the 10M gate) |
+| Direct3D 12 | yes | yes | compiles (`cargo check` for `x86_64-pc-windows-msvc` with `d3d12-backend`, library and tests); not run here, no Windows machine |
+| Vulkan with geometry shaders (desktop GPUs, Adreno, lavapipe) | yes | yes where the driver has `drawIndirectCount` | the library's tests run on lavapipe in CI (`vulkan-lavapipe`); full frames need a GPU (the visibility shading pass crashes lavapipe's JIT, `tests/visibility_lavapipe_crashes.txt`) |
+| Vulkan without geometry shaders (MoltenVK, Mali) | no | no on MoltenVK: the binned fallback | runs virtual-only (below); qualified on MoltenVK: the library's and the picture tests |
+| WebGPU (browser) | no | no: the binned fallback, its 22 draws one `drawIndirect` each | virtual-only once tier-A materials exist there (below); not yet |
+
+**Without a primitive index ("virtual-only").** Bloom's Vulkan names the
+primitive index only where the device has geometry shaders; MoltenVK and Mali
+GPUs do not, and the browser has none. There, shade mode still starts, for
+virtual geometry alone (`visibility_buffer.rs`, composition
+`virtual-only+forward`):
+
+- Every ordinary draw is forward (nothing is routed to the visibility target).
+- The depth prepass writes depth only; virtual geometry then rasterizes its
+  IDs in a pass of its own against that depth (`bloom_virtual_visibility`),
+  which clears the target. Ordinary geometry it covers then fails the main
+  pass's depth test, as when both shared the prepass.
+- The virtual raster takes the triangle from the vertex index: its draws are
+  non-indexed, three corners a triangle, so `vertex_index / 3` is the number
+  the primitive index would give (`visibility_raster_vertex_triangle.wgsl`).
+- Shadows need no primitive index at all.
+
+`BLOOM_VISIBILITY_NO_PRIMITIVE_INDEX=1` takes this path on any device. The
+parity test (`virtual_geometry_shadow_runtime.rs`,
+`virtual_geometry_draws_the_same_without_a_primitive_index`) renders the same
+scene of virtual and ordinary geometry, sun and lamp shadows, in one process
+per path: on Metal the two pictures are identical (mean difference 0.0000).
+Cost on Metal, the 10M gate in paired, alternated runs (12, a busy machine
+whose clock state doubled some runs in both paths): the frame's GPU time over
+the camera's selection, which neither path changes, is 3.19 with the
+primitive index and 3.16 without; no difference to measure.
+
+**The browser** gets the same path (shade mode when `requestVirtualGeometry`
+is called, the web's FFI for virtual geometry, the archive fetched by the
+glue), but virtual geometry's shading reads the tier-A material table, whose
+texture binding arrays WebGPU does not have, so `enableVirtualGeometry` still
+returns false there. Android devices without binding arrays (a Pixel 4a)
+stop at the same point. A material path for virtual shading without binding
+arrays is what is left.
+
+### Bounded memory at the low class
+
+`BLOOM_VIRTUAL_STRESS_CLASS=low BLOOM_VIRTUAL_STRESS_FLIGHT=1` runs the 10M
+stress scene with the low class's budgets (`virtual_geometry_budget`: 64 MiB
+pool, 2 px, 262,144 cluster records, 131,072 selected, 4 MiB uploads a frame,
+8 MiB of page reads) from the store (pages read from the cooked chunk on a
+worker), on a 600-frame flight 12 m over the field from corner to corner,
+looking 30 m ahead, and checks the runtime report every 5 frames. On an M1
+Max (Metal): residency peaked at the 64 MiB pool (789 to 1,024 pages) and
+never passed it, 96 MiB of GPU memory in all, page reads at most 7 of their
+8 MiB, about 14,000 pages streamed in, with no missing page (a hole), no
+selection, request or page-use overflow, no invalid record, no failed read;
+at most 68 groups a frame stood in with a resident ancestor while their
+detail streamed.
+
+The camera now asks for one page per missing group (the streamer loads groups
+whole from any of their pages): its scan of every missing page of a group for
+repeats was most of its selection time on that flight (12.6 ms, 7.1 ms
+without it; one run each, a busy machine). The flight's selection is still
+the largest cost of its frame, and the next thing to look at for the low
+class.
+
+Where that selection time goes (`BLOOM_VG_LEVEL_TIMING=1` times each of the
+selection's dispatches in a pass of its own; the stress test's flight prints
+the hierarchy's group sizes and the selection's counts). On the low-class
+flight, an M1 Max: about 7 ms in all, of which 1.9 to 2.5 ms in the 5th
+queued level and 2.9 to 3.4 ms in the 6th; the empty levels cost 0.03 to
+0.05 ms each. A frame selects about 4,500 clusters from only about 200
+visible groups. The stress archive's groups at its finest three levels hold
+63, 224 and 333 clusters each (100 to 1,700 groups a level), and one
+invocation judges, refines and emits a whole group cluster by cluster:
+those levels run a few hundred invocations, each looping over hundreds of
+clusters, so the GPU is mostly idle waiting on them. Deferring the residency
+check of child groups to the groups that want refinement changed nothing
+measurable, so it is not the cost.
+
+**A workgroup a group.** The queued levels now spread each group over a
+workgroup (`select_queued_groups_wide` in `traversal_shader.rs`): 256
+workgroups stride over the level's queue, one group at a time each, and the
+64 invocations of a workgroup judge the group's clusters, scan its child
+ranges, check the children's residency and emit its clusters together. The
+group's decision (frustum mask, largest error, bounds for the HiZ test,
+whether its children are valid and resident) comes from workgroup atomics,
+and invocation 0 makes it once, as the one-invocation kernel did, so the
+counters and the selection are the same (the CPU reference checks both;
+`gpu_hierarchy_selector_matches_cpu_for_groups_wider_than_a_workgroup`
+covers groups of 150 clusters, missing children and more child groups than a
+workgroup holds). Rare paths stay in invocation 0: a full queue or the depth
+limit (the depth-first walk), and a group with more than 64 child ranges
+(walked whole by the one-invocation code). `BLOOM_VG_NARROW_QUEUE=1` takes
+the one-invocation kernel, to compare.
+
+On the low-class flight (M1 Max, a busy machine, paired and alternated runs),
+the selection went from 8.6, 8.1, 7.7, 7.3 ms to 1.3, 1.5, 1.7, 1.5 ms, and
+the frame's GPU time from 8.2 to 9.7 ms to 2.8 to 3.5 ms. Per level
+(`BLOOM_VG_LEVEL_TIMING=1`): the 5th queued level 2.3 ms to 0.3 ms, the 6th
+3.6 ms to 0.5 ms. The 10M gate passes with it (selector 0.63 ms).
+
 ### GI: the stand-in mesh
 
 The ray scene, mesh cards and the distance field consume ordinary triangles, so a virtual model also keeps a
@@ -240,12 +344,14 @@ that does not keeps most of them.
 
 ### Known limits of this first game-facing version
 
-- Hierarchy selection walks each root group on one GPU thread. A single
-  dense mesh whose hierarchy ends in one large root group is walked almost
-  serially: an 80,000-triangle house measured 14 ms of selection on an M1
-  Max at 3200x1800, 3.7 ms when cooked with three levels. The evidence
-  timings in this document were taken at 640x360 on scenes of many small
-  meshes, where the roots spread the work.
+- Hierarchy selection walks each root group on one GPU thread (the queued
+  levels below it take a workgroup a group, see above). A single dense mesh
+  whose hierarchy ends in one large root group is walked almost serially at
+  its root: an 80,000-triangle house measured 14 ms of selection on an M1
+  Max at 3200x1800, 3.7 ms when cooked with three levels (both before the
+  queued levels went wide). The evidence timings in this document were taken
+  at 640x360 on scenes of many small meshes, where the roots spread the
+  work.
 - The cooker does not collapse across attribute seams, so a mesh with many
   UV islands stops simplifying early (the same house: 80,000 triangles to
   21,000 and no further).

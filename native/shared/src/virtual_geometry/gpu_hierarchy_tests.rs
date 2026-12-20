@@ -958,3 +958,180 @@ fn gpu_hierarchy_selector_refines_more_child_groups_than_one_stack_holds() {
     assert_eq!(counters.depth_limit_fallbacks, 0);
     assert_eq!(counters.invalid_records, 0);
 }
+
+/// A root over one middle group of `middle` clusters strung along x (one
+/// metre apart), each over leaves of its own: `per_leaf_group` consecutive
+/// middle clusters share one leaf group of that many clusters. The middle
+/// group is far wider than a workgroup, so a queued level walks it with
+/// every invocation of one.
+#[cfg(not(target_arch = "wasm32"))]
+fn strung_hierarchy_archive(middle: u32, per_leaf_group: u32, seed: u8) -> GeometryArchive {
+    let placed = |mut record: ClusterRecord, x: f32| {
+        record.aabb_min = [x, 0.0, 0.0];
+        record.aabb_max = [x + 1.0, 1.0, 1.0];
+        record.sphere_center = [x + 0.5, 0.5, 0.5];
+        record
+    };
+    let leaf_first = 1 + middle;
+    let middle_pages = middle.div_ceil(10);
+    let mut clusters = vec![cluster(0, 2, NO_RELATION, 1, middle, true)];
+    for index in 0..middle {
+        let group = index / per_leaf_group;
+        clusters.push(placed(
+            cluster(
+                1 + index / 10,
+                1,
+                0,
+                leaf_first + group * per_leaf_group,
+                per_leaf_group,
+                false,
+            ),
+            index as f32,
+        ));
+    }
+    for index in 0..middle {
+        let group = index / per_leaf_group;
+        let mut leaf = placed(
+            cluster(
+                1 + middle_pages + group,
+                0,
+                1 + group * per_leaf_group,
+                NO_RELATION,
+                0,
+                false,
+            ),
+            index as f32,
+        );
+        leaf.parent_count = per_leaf_group;
+        clusters.push(leaf);
+    }
+    let mut pages = vec![page(0, 0, 1)];
+    for page_index in 0..middle_pages {
+        let first = 1 + page_index * 10;
+        pages.push(page(0, first, 10.min(middle - page_index * 10)));
+    }
+    for group in 0..middle / per_leaf_group {
+        pages.push(page(0, leaf_first + group * per_leaf_group, per_leaf_group));
+    }
+    for (index, record) in pages.iter_mut().enumerate() {
+        record.payload_offset = index as u64 * 100;
+    }
+    GeometryArchive {
+        format_version: VERSION,
+        vertex_encoding: VertexEncoding::Float32,
+        source_sha256: [seed; 32],
+        payload_sha256: [seed.wrapping_add(1); 32],
+        page_budget_bytes: MIN_PAGE_BYTES,
+        file_payload_offset: 0,
+        clusters,
+        pages,
+        compatibility: Vec::new(),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn gpu_hierarchy_selector_matches_cpu_for_groups_wider_than_a_workgroup() {
+    let Some((device, queue)) = try_traversal_device() else {
+        eprintln!("no eight-storage-buffer GPU adapter — skipping wide group oracle");
+        return;
+    };
+    let mut pool = GpuVirtualGeometryPool::new(
+        &device,
+        GpuVirtualGeometryConfig {
+            max_meshes: 4,
+            max_page_records: 512,
+            max_cluster_records: 1024,
+            max_clusters_per_group: 256,
+            max_upload_bytes_per_frame: 512 * u64::from(MIN_PAGE_BYTES),
+            max_upload_pages_per_frame: 512,
+            ..gpu_config(400)
+        },
+    )
+    .unwrap();
+    // Every leaf resident: the 150-cluster middle group refines into 50
+    // queued leaf groups.
+    let resident = pool
+        .register_mesh(
+            &queue,
+            hierarchy_asset(strung_hierarchy_archive(150, 3, 11)),
+        )
+        .unwrap();
+    // Every other leaf group missing: the middle group stands in and asks.
+    let streaming = pool
+        .register_mesh(
+            &queue,
+            hierarchy_asset(strung_hierarchy_archive(150, 3, 21)),
+        )
+        .unwrap();
+    // 100 leaf groups of one cluster: more child groups than a workgroup
+    // holds, so invocation 0 walks the group alone.
+    let branching = pool
+        .register_mesh(
+            &queue,
+            hierarchy_asset(strung_hierarchy_archive(100, 1, 31)),
+        )
+        .unwrap();
+    for (mesh, middle, per_leaf_group, every) in [
+        (resident, 150, 3, 1),
+        (streaming, 150, 3, 2),
+        (branching, 100, 1, 1),
+    ] {
+        bind_test_materials(&mut pool, &queue, mesh);
+        pool.begin_frame(2);
+        pool.make_group_resident(&queue, mesh, 1).unwrap();
+        for group in (0..middle / per_leaf_group).step_by(every) {
+            pool.make_group_resident(&queue, mesh, 1 + middle + group * per_leaf_group)
+                .unwrap();
+        }
+    }
+    let selector = GpuVirtualHierarchySelector::new(
+        &device,
+        &pool,
+        GpuVirtualTraversalConfig {
+            max_instances: 4,
+            max_selected_clusters: 1024,
+            max_page_requests: 128,
+        },
+    )
+    .unwrap();
+    let instances = [
+        GpuVirtualInstance::identity(resident, 1),
+        GpuVirtualInstance::identity(streaming, 2),
+        GpuVirtualInstance::identity(branching, 3),
+    ];
+    let (selected, requests, counters) = assert_traversal_matches_cpu(
+        &device,
+        &queue,
+        &pool,
+        &selector,
+        &instances,
+        traversal_view(0.5),
+    );
+    assert!(selected
+        .iter()
+        .any(|record| record.instance_index == 0 && record.cluster_table_index >= 151));
+    assert!(!requests.is_empty());
+    assert!(counters.fallback_groups >= 1);
+    assert!(counters.refined_groups >= 3);
+    assert_eq!(counters.invalid_records, 0);
+
+    // A plane through the middle of the string: groups straddle it, and
+    // their error comes from the clusters inside alone.
+    let mut half = traversal_view(0.5);
+    half.frustum_planes[0] = [-1.0, 0.0, 0.0, 75.0];
+    let (selected, _, counters) =
+        assert_traversal_matches_cpu(&device, &queue, &pool, &selector, &instances, half);
+    assert!(!selected.is_empty());
+    assert!(counters.frustum_culled_groups > 0);
+
+    // Coarser: some middle clusters stop refining, others do not.
+    assert_traversal_matches_cpu(
+        &device,
+        &queue,
+        &pool,
+        &selector,
+        &instances,
+        traversal_view(4.0),
+    );
+}

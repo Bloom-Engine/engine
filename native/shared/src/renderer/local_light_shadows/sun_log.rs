@@ -32,6 +32,8 @@ use std::sync::Mutex;
 pub(crate) struct Tile {
     pub params: TileParams,
     pub casters: usize,
+    /// How many of them are the followed caster's own draws.
+    pub own: usize,
     /// The cascade whose static depth seeded it.
     pub seed: Option<usize>,
 }
@@ -100,6 +102,8 @@ pub(crate) fn log(sun: &SunFrame<'_>) {
         return;
     }
     let line = describe(config.target, sun);
+    #[cfg(test)]
+    CAPTURED.with_borrow_mut(|lines| lines.push(line.clone()));
     if line != state.last {
         emit(&mut state.lines, format_args!("frame {} {line}", sun.frame));
         state.last = line;
@@ -134,17 +138,31 @@ pub(crate) fn cache_work(
     })
 }
 
-/// The frame's character tiles as the log reads them.
+#[cfg(test)]
+thread_local! {
+    /// Every line described on this thread, printed or not (the tests read them).
+    static CAPTURED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The frame's character tiles as the log reads them; `nodes` the frame's
+/// casters, which the tiles' caster lists index.
 pub(crate) fn tiles(
     plans: &[crate::character_shadows::TilePlan],
     seeds: &[Option<usize>],
+    nodes: &[ShadowDrawEntry],
 ) -> Vec<Tile> {
+    let target = config().map(|config| config.target);
     plans
         .iter()
         .zip(seeds)
         .map(|(plan, &seed)| Tile {
             params: plan.params,
             casters: plan.casters.len(),
+            own: plan
+                .casters
+                .iter()
+                .filter(|&&index| target.is_some_and(|t| t.is(nodes[index].origin)))
+                .count(),
             seed,
         })
         .collect()
@@ -176,7 +194,7 @@ fn mm(metres: f32) -> String {
 fn describe(target: Target, sun: &SunFrame<'_>) -> String {
     let name = match target {
         Target::Node(bits) => format!("node {}", f64::from_bits(bits)),
-        Target::Model(handle) => format!("model {handle}"),
+        Target::Model(bits) => format!("model {}", f64::from_bits(bits)),
         Target::Point(_) => unreachable!("wanted() leaves points out"),
     };
     let Some((lo, hi)) = caster_bounds(target, sun.nodes) else {
@@ -199,6 +217,14 @@ fn describe(target: Target, sun: &SunFrame<'_>) -> String {
     let mut out = format!(
         "sun on {name}: bounds {lo:.3?} - {hi:.3?}, view depth {near:.2}-{far:.2} m (middle {mid_depth:.2})"
     );
+    let unbounded = sun
+        .nodes
+        .iter()
+        .filter(|entry| target.is(entry.origin) && entry.wmin[0] > entry.wmax[0])
+        .count();
+    if unbounded > 0 {
+        out += &format!(" ({unbounded} draws without bounds: their origins taken)");
+    }
     let (first, last) = (cascade_at(near, &sun.splits), cascade_at(far, &sun.splits));
     if first != last {
         out += &format!(", spans cascades {first}-{last}");
@@ -276,9 +302,10 @@ fn tile_part(target: Target, sun: &SunFrame<'_>, mid: [f32; 3]) -> String {
             .seed
             .map_or("none".to_string(), |cascade| format!("cascade {cascade}"));
         return format!(
-            "; tile {index} (texel {}, half-width {half:.3} m, {} casters, seed {seed}, drawn every frame)",
+            "; tile {index} (texel {}, half-width {half:.3} m, {} casters, {} of them its own, seed {seed}, drawn every frame)",
             mm(tile.params.lo[3]),
             tile.casters,
+            tile.own,
         );
     }
     if sun.tiles_active == 0 {
@@ -354,3 +381,7 @@ mod tests {
         assert!((texel_of(&vp, 2048) - 12.0 / 2048.0).abs() < 1e-7);
     }
 }
+
+#[cfg(test)]
+#[path = "sun_log_tests.rs"]
+mod model_tests;

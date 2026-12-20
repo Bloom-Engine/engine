@@ -206,8 +206,14 @@ impl Renderer {
         // Without draws and without a visibility target to clear, the prepass
         // would only clear depth: the main pass clears it instead, which on a
         // tiled GPU saves storing the depth buffer and loading it back.
+        #[cfg(feature = "models3d")]
+        let virtual_pass_follows =
+            virtual_visibility_prepared && self.gpu_driven.visibility_virtual_only();
+        #[cfg(not(feature = "models3d"))]
+        let virtual_pass_follows = false;
         let main_pass_clears_depth = !prepass_draws
             && !self.dbg_skip("prepass")
+            && !virtual_pass_follows
             && self.gpu_driven.visibility_raster_attachment().is_none();
         if !self.dbg_skip("prepass") && !main_pass_clears_depth {
             prepass_ran = true;
@@ -354,13 +360,41 @@ impl Renderer {
                     );
                 }
                 #[cfg(feature = "models3d")]
-                if virtual_visibility_prepared {
+                if virtual_visibility_prepared && !virtual_pass_follows {
                     virtual_visibility_recorded =
                         self.draw_registered_virtual_visibility_raster(&mut pass);
                     inline_visibility_recorded |= virtual_visibility_recorded;
                 }
             }
         }
+        // Without a primitive index (virtual-only shade mode) the prepass
+        // writes depth alone, and virtual geometry rasterizes its IDs in a
+        // pass of its own against that depth: it clears the target, and
+        // the ordinary geometry it covers then fails the main pass's depth
+        // test, as when both shared the prepass.
+        #[cfg(feature = "models3d")]
+        if virtual_pass_follows && !self.dbg_skip("prepass") {
+            if let Some(attachment) = self.gpu_driven.virtual_visibility_attachment() {
+                let mut pass = encoder.begin_render(&gpu::RenderTargets {
+                    label: Some("bloom_virtual_visibility"),
+                    color: &[Some(attachment)],
+                    depth: Some(gpu::DepthTarget::new(
+                        &self.depth_view,
+                        gpu::LoadOp::Load,
+                        gpu::StoreOp::Store,
+                    )),
+                    timestamps: profiler.pass_timestamp_writes("virtual_visibility"),
+                });
+                virtual_visibility_recorded =
+                    self.draw_registered_virtual_visibility_raster(&mut pass);
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    inline_visibility_recorded |= virtual_visibility_recorded;
+                }
+            }
+        }
+        #[cfg(all(feature = "models3d", target_arch = "wasm32"))]
+        let inline_visibility_recorded = inline_visibility_recorded || virtual_visibility_recorded;
         self.gpu_driven
             .finish_visibility_raster_inline(inline_visibility_recorded);
         if prepass_ran {
