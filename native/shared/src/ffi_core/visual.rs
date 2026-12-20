@@ -375,6 +375,18 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_volumetric_cloud_reflections: the clouds in the environment (reflections,
+        // probes, the sky's light); pinned, so the device class leaves the game's choice.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_volumetric_cloud_reflections(on: f64) -> f64 {
+            $crate::quality_pins::pin($crate::quality_pins::Knob::CloudReflections);
+            $crate::ffi::guard_applied("bloom_set_volumetric_cloud_reflections", move || {
+                engine()
+                    .renderer
+                    .set_volumetric_cloud_reflections(on != 0.0);
+            })
+        }
+
         // bloom_set_volumetric_cloud_light
         #[no_mangle]
         pub extern "C" fn bloom_set_volumetric_cloud_light(

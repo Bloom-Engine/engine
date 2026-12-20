@@ -244,10 +244,11 @@ fn volumetric_cloud_cost_at_1080p() {
                 ms("vclouds_carry"),
                 ms("vclouds_march"),
                 ms("vclouds_apply"),
+                ms("vclouds_env"),
             ));
         }
         eprintln!(
-            "clouds at 1080p, quality {}, (carry, march, apply) ms over three windows: {out:.2?}",
+            "clouds at 1080p, quality {}, (carry, march, apply, environment band) ms over three windows: {out:.2?}",
             if quality == 1 { "high" } else { "low" }
         );
     }
@@ -1138,5 +1139,145 @@ fn cloud_edges_are_soft_and_curved() {
     assert!(
         corners < 0.40,
         "{corners:.2} of the outline's turning is in its sharpest tenth: corners, not curves"
+    );
+}
+
+/// A still lake: a horizontal metal mirror (roughness `roughness`) 400 m across, cached as a model.
+fn lake(eng: &mut EngineState, roughness: f32) -> u64 {
+    use bloom_shared::models::{MaterialAlphaMode, MeshData};
+    use bloom_shared::renderer::Vertex3D;
+    let vertices: Vec<Vertex3D> = [
+        [-200.0, -200.0],
+        [200.0, -200.0],
+        [200.0, 200.0],
+        [-200.0, 200.0],
+    ]
+    .iter()
+    .map(|p: &[f32; 2]| Vertex3D {
+        position: [p[0], 0.0, p[1]],
+        normal: [0.0, 1.0, 0.0],
+        color: [0.9, 0.9, 0.9, 1.0],
+        uv: [0.0; 2],
+        joints: [0.0; 4],
+        weights: [0.0; 4],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    })
+    .collect();
+    let mesh = MeshData {
+        material_name: None,
+        vertices: vertices.into(),
+        indices: vec![0, 2, 1, 0, 3, 2],
+        secondary_tex_coords: None,
+        fabric: None,
+        texture_idx: None,
+        normal_texture_idx: None,
+        metallic_roughness_texture_idx: None,
+        specular_glossiness_factor: None,
+        emissive_texture_idx: None,
+        occlusion_texture_idx: None,
+        metallic_factor: 1.0,
+        roughness_factor: roughness,
+        emissive_factor: [0.0; 3],
+        alpha_mode: MaterialAlphaMode::Opaque,
+        alpha_cutoff: 0.0,
+        alpha_coverage_mips: false,
+        double_sided: true,
+        transmission: Default::default(),
+        layered_pbr: Default::default(),
+        texture_params: Default::default(),
+        morph: None,
+    };
+    let handle = 0x7C10_0D00 + (roughness * 100.0) as u64;
+    assert!(eng.renderer.cache_model_if_static(handle, &[mesh]));
+    handle
+}
+
+/// The lake under the clouds, seen from 3 m above it looking out and a little down: the sky in the
+/// top rows, its reflection below. `pics` frames kept after 90.
+fn lake_frames(reflections: bool, roughness: f32, pics: usize) -> Option<Vec<Vec<u8>>> {
+    let mut eng = engine()?;
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    eng.renderer.set_sun_direction(0.4, 0.6, -0.7, 1.0);
+    eng.renderer.set_cloud_shadows(0.0, 1500.0, 0.0006, 0.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 1500.0, 2700.0, 0.55, 0.04);
+    eng.renderer.set_volumetric_cloud_reflections(reflections);
+    let model = lake(&mut eng, roughness);
+    let mut out = Vec::new();
+    for f in 0..90 + pics {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(0.0, 3.0, 40.0, 0.0, 2.0, 30.0, 0.0, 1.0, 0.0, 70.0, 0.0);
+        r.set_directional_light(0.4, 0.6, -0.7, 255.0, 245.0, 230.0, 3.0);
+        r.set_ambient_light(150.0, 180.0, 230.0, 0.4);
+        r.draw_model_cached(model, [0.0; 3], 1.0, [1.0; 4]);
+        r.screenshot_requested = f >= 90;
+        eng.end_frame();
+        if f >= 90 {
+            out.push(
+                eng.renderer
+                    .screenshot_data
+                    .take()
+                    .expect("no screenshot")
+                    .2,
+            );
+        }
+    }
+    Some(out)
+}
+
+/// Reflections see the clouds (`set_volumetric_cloud_reflections`, on by default): a mirror lake
+/// under them shows them, and it does not flicker more than the lake without them. The
+/// environment is marched a band of rows a frame and re-baked once a sweep; frame to frame, over
+/// two sweeps, the lake changes as much as it does with the clear sky's reflection.
+#[test]
+fn a_lake_reflects_the_clouds() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(on) = lake_frames(true, 0.05, 17) else {
+        return;
+    };
+    let off = lake_frames(false, 0.05, 17).unwrap();
+    keep("clouds_lake_on.png", &on[0]);
+    keep("clouds_lake_off.png", &off[0]);
+    // the lake: the rows well below the horizon
+    let rows = H / 2 + 30..H;
+    let lake_changed = differs(&off[0], &on[0], rows.clone());
+    let flicker = |frames: &[Vec<u8>]| {
+        frames
+            .windows(2)
+            .map(|w| differs(&w[0], &w[1], rows.clone()))
+            .fold(0.0f64, f64::max)
+    };
+    let (f_on, f_off) = (flicker(&on), flicker(&off));
+    eprintln!(
+        "lake: {:.0} % changed by the clouds' reflection; frame to frame at most {:.2} % with them, {:.2} % without",
+        lake_changed * 100.0,
+        f_on * 100.0,
+        f_off * 100.0
+    );
+    assert!(
+        lake_changed > 0.2,
+        "the clouds changed only {:.1} % of the lake",
+        lake_changed * 100.0
+    );
+    assert!(
+        f_on < f_off + 0.01,
+        "the lake changes {:.2} % a frame with the clouds' reflection, {:.2} % without",
+        f_on * 100.0,
+        f_off * 100.0
+    );
+    // A rougher lake (0.4) shows them blurred, through the environment's mips.
+    let rough_on = lake_frames(true, 0.4, 1).unwrap();
+    let rough_off = lake_frames(false, 0.4, 1).unwrap();
+    keep("clouds_lake_rough.png", &rough_on[0]);
+    let rough_changed = differs(&rough_off[0], &rough_on[0], rows);
+    eprintln!("rough lake: {:.0} % changed", rough_changed * 100.0);
+    assert!(
+        rough_changed > 0.2,
+        "the clouds changed only {:.1} % of the rough lake",
+        rough_changed * 100.0
     );
 }

@@ -102,6 +102,10 @@ How the table is used:
 - **Lens effects.** On the low class these are chromatic aberration, motion blur and film grain.
   They stay off in every preset the game picks later, too.
 - **Skin LOD.** The low class also sets the skin LOD bias to 0.7.
+- **Volumetric clouds.** Phones, the TV and the web march them at low quality
+  (`setVolumetricCloudQuality`). The low class also keeps them out of the environment
+  (`setVolumetricCloudReflections`): reflections, rough reflections and the sky's light show the
+  clear sky. A game that calls `setVolumetricCloudReflections` keeps its choice.
 - **Virtual geometry.** Each class has its own budget for virtual geometry: the error threshold
   is set with the rest, and the page pool and its other allocations when the game calls
   `enableVirtualGeometry()` without a size. See the table below.

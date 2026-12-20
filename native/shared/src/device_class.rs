@@ -305,6 +305,9 @@ pub struct ClassSettings {
     /// Chromatic aberration, motion blur and film grain off (they cost a low GPU most at the
     /// full output resolution: 6.5 ms for the aberration alone on an Adreno 618).
     pub lens_effects_off: bool,
+    /// The volumetric clouds drawn into the environment (reflections, probes, the sky's light):
+    /// `Some(false)` keeps them out where a game turns the clouds on.
+    pub cloud_reflections: Option<bool>,
     /// The frame rate the class aims at (the run-time governor's target).
     pub target_hz: f32,
     /// Virtual geometry's budgets on this class (its error threshold is set on the renderer
@@ -450,6 +453,7 @@ pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<C
             max_texture_size: Some(if small_memory { 1024 } else { 2048 }),
             skin_lod_bias: Some(0.7),
             lens_effects_off: true,
+            cloud_reflections: Some(false),
             target_hz: 30.0,
             virtual_geometry: virtual_geometry_budget(DeviceClass::MobileLow),
         }),
@@ -463,6 +467,7 @@ pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<C
             max_texture_size: Some(2048),
             skin_lod_bias: None,
             lens_effects_off: false,
+            cloud_reflections: None,
             target_hz: 60.0,
             virtual_geometry: virtual_geometry_budget(DeviceClass::MobileMid),
         }),
@@ -476,6 +481,7 @@ pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<C
             max_texture_size: Some(if small_memory { 2048 } else { 4096 }),
             skin_lod_bias: None,
             lens_effects_off: false,
+            cloud_reflections: None,
             target_hz: 60.0,
             virtual_geometry: virtual_geometry_budget(DeviceClass::MobileHigh),
         }),
@@ -508,6 +514,7 @@ pub trait QualitySink {
     fn set_motion_blur_enabled(&mut self, on: bool);
     fn set_film_grain(&mut self, strength: f32);
     fn set_virtual_geometry_error_pixels(&mut self, pixels: f32);
+    fn set_volumetric_cloud_reflections(&mut self, on: bool);
 }
 
 /// The settings needed before the renderer is built (the shadow maps' size, and the texture
@@ -590,6 +597,15 @@ pub fn apply_to(
         if !pins.is_pinned(Knob::FilmGrain) {
             sink.set_film_grain(0.0);
             said.push("film-grain off".to_owned());
+        }
+    }
+    if let Some(on) = settings.cloud_reflections {
+        if !pins.is_pinned(Knob::CloudReflections) {
+            sink.set_volumetric_cloud_reflections(on);
+            said.push(format!(
+                "cloud-reflections {}",
+                if on { "on" } else { "off" }
+            ));
         }
     }
     if !pins.is_pinned(Knob::VirtualGeometryError) {
@@ -834,6 +850,9 @@ mod tests {
         fn set_virtual_geometry_error_pixels(&mut self, pixels: f32) {
             self.calls.push(format!("vg-error {pixels}"));
         }
+        fn set_volumetric_cloud_reflections(&mut self, on: bool) {
+            self.calls.push(format!("cloud-reflections {on}"));
+        }
     }
 
     #[test]
@@ -872,6 +891,7 @@ mod tests {
                 "ca 0",
                 "motion false",
                 "grain 0",
+                "cloud-reflections false",
                 "vg-error 2"
             ]
         );
@@ -901,7 +921,7 @@ mod tests {
             ..Default::default()
         };
         apply_to(&low, &pins, &mut seen);
-        assert_eq!(seen.calls.len(), 10);
+        assert_eq!(seen.calls.len(), 11);
     }
 
     #[test]
@@ -920,7 +940,7 @@ mod tests {
             .calls
             .iter()
             .any(|c| c.starts_with("output") || c.starts_with("ca")));
-        assert_eq!(seen.calls.len(), 8);
+        assert_eq!(seen.calls.len(), 9);
     }
 
     #[test]
@@ -1033,7 +1053,7 @@ mod tests {
         assert!(!seen.calls.iter().any(|c| c.starts_with("vg-error")));
         assert!(!said.contains("virtual-geometry-error"));
         // the rest of the class is still set
-        assert_eq!(seen.calls.len(), 9);
+        assert_eq!(seen.calls.len(), 10);
         // unpinned, the mid class sets its own
         let mid = class_settings(DeviceClass::MobileMid, Some(4 << 30)).unwrap();
         let mut seen = Seen {
@@ -1043,5 +1063,36 @@ mod tests {
         let said = apply_to(&mid, &Pins::new(), &mut seen);
         assert_eq!(seen.calls.last().unwrap(), "vg-error 1.5");
         assert!(said.ends_with("virtual-geometry-error 1.5"));
+    }
+
+    /// The low class keeps the volumetric clouds out of the environment unless the game chose.
+    #[test]
+    fn the_low_class_keeps_the_clouds_out_of_reflections_unless_the_game_chose() {
+        use crate::quality_pins::{Knob, Pins};
+        let low = class_settings(DeviceClass::MobileLow, Some(6 << 30)).unwrap();
+        let mut seen = Seen::default();
+        let said = apply_to(&low, &Pins::new(), &mut seen);
+        assert!(seen.calls.iter().any(|c| c == "cloud-reflections false"));
+        assert!(said.contains("cloud-reflections off"));
+        let pins = Pins::new();
+        pins.pin(Knob::CloudReflections);
+        let mut seen = Seen::default();
+        apply_to(&low, &pins, &mut seen);
+        assert!(!seen
+            .calls
+            .iter()
+            .any(|c| c.starts_with("cloud-reflections")));
+        for class in [DeviceClass::MobileMid, DeviceClass::MobileHigh] {
+            let mut seen = Seen::default();
+            apply_to(
+                &class_settings(class, Some(6 << 30)).unwrap(),
+                &Pins::new(),
+                &mut seen,
+            );
+            assert!(!seen
+                .calls
+                .iter()
+                .any(|c| c.starts_with("cloud-reflections")));
+        }
     }
 }

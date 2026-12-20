@@ -91,6 +91,13 @@ pub fn bloom_set_volumetric_cloud_shape(
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_volumetric_cloud_reflections(on: f64) -> f64 {
+    engine()
+        .renderer
+        .set_volumetric_cloud_reflections(on != 0.0);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_volumetric_cloud_light(ambient: f64, sun: f64, range: f64) -> f64 {
     engine()
         .renderer

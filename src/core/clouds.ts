@@ -3,6 +3,7 @@
 declare function bloom_set_volumetric_clouds(enabled: number, base: number, top: number, coverage: number, density: number): number;
 declare function bloom_set_volumetric_cloud_light(ambient: number, sun: number, range: number): number;
 declare function bloom_set_volumetric_cloud_quality(quality: number): number;
+declare function bloom_set_volumetric_cloud_reflections(on: number): number;
 declare function bloom_set_volumetric_cloud_shape(size: number, detailSize: number, detailStrength: number, softness: number): number;
 
 /**
@@ -50,4 +51,16 @@ export function setVolumetricCloudQuality(quality: number): boolean {
  */
 export function setVolumetricCloudShape(size: number = 0, detailSize: number = 0, detailStrength: number = 0.7, softness: number = 1.4): boolean {
   return bloom_set_volumetric_cloud_shape(size, detailSize, detailStrength, softness) !== 0;
+}
+
+/**
+ * Whether the volumetric clouds are drawn into the environment the scene reflects and is lit by:
+ * mirrors, water and metal, rough reflections, the sky's light on everything, and screen-space
+ * reflections where they miss. Only with the procedural sky (`setProceduralSky`). The clouds are
+ * marched over the environment from the camera once every 16 frames at high quality (32 at low)
+ * and the environment is re-made half a sweep later. On by default, off on the
+ * low device class; calling this keeps the game's choice on every device.
+ */
+export function setVolumetricCloudReflections(on: boolean): boolean {
+  return bloom_set_volumetric_cloud_reflections(on ? 1 : 0) !== 0;
 }
