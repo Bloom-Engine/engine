@@ -72,6 +72,9 @@ struct Config {
     profile_passes: bool,
     /// Ask for the device the Android crate asks for (four bind groups), not the desktop one.
     folded_mobile: bool,
+    /// The crowd workloads' fog: start and ramp in metres (`setFogStart`), and the
+    /// height falloff.
+    fog: foliage_crowd::Fog,
     workload: Workload,
     output: PathBuf,
     /// Gets one more frame after the measured ones, as raw pixels.
@@ -193,6 +196,7 @@ fn config() -> Result<Config, String> {
     let mut reactive_transparency = false;
     let mut profile_passes = false;
     let mut folded_mobile = false;
+    let mut fog = foliage_crowd::Fog::default();
     let mut workload = Workload::StaticUltra;
     let mut output = None;
     let mut capture: Option<PathBuf> = None;
@@ -212,6 +216,21 @@ fn config() -> Result<Config, String> {
             "--reactive-transparency" => reactive_transparency = true,
             "--profile-passes" => profile_passes = true,
             "--folded-mobile" => folded_mobile = true,
+            "--fog-start" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "missing value for --fog-start".to_owned())?;
+                let parts: Vec<f32> = value
+                    .split(',')
+                    .map(|part| part.trim().parse::<f32>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| format!("--fog-start takes D0,RAMP in metres (got {value})"))?;
+                let [d0, ramp] = parts[..] else {
+                    return Err(format!("--fog-start takes D0,RAMP in metres (got {value})"));
+                };
+                fog.start = [d0, ramp];
+            }
+            "--fog-falloff" => fog.falloff = parse_f32(args.next(), "--fog-falloff")?,
             "--workload" => {
                 workload = Workload::parse(
                     &args
@@ -252,6 +271,7 @@ fn config() -> Result<Config, String> {
         reactive_transparency,
         profile_passes,
         folded_mobile,
+        fog,
         workload,
         output: output.ok_or_else(|| "--out is required".to_owned())?,
         capture,
@@ -762,7 +782,7 @@ fn run() -> Result<(), String> {
         Workload::MaterialDraws => scene.material = setup_material_draws(&mut engine)?,
         Workload::FoliageCrowd | Workload::Crowd => {
             let grass = config.workload == Workload::FoliageCrowd;
-            scene.foliage_crowd = Some(foliage_crowd::setup(&mut engine, grass)?);
+            scene.foliage_crowd = Some(foliage_crowd::setup(&mut engine, grass, config.fog)?);
         }
         _ => {}
     }
