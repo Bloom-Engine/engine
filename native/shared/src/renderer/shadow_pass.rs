@@ -49,6 +49,9 @@ pub(crate) struct ShadowDrawEntry {
     // caster MOVE, which is why it also forces `dynamic` — a swaying tree
     // cannot reuse its cached static shadow depth.
     pub(crate) foliage: f32,
+    // The impulse field's bend (amount, height) of a static cached model; 0 = unbent. Like
+    // the wind it makes the caster move, so it forces `dynamic` (sun cascades only).
+    pub(crate) bend: [f32; 2],
     // Rigid opaque geometry resident in the shared arena can use
     // the workload-gated per-page indirect path.
     pub(crate) gpu_opaque_shared: bool,
@@ -110,6 +113,7 @@ impl ShadowDrawEntry {
             dynamic: true,
             joint_offset: cmd.joint_offset,
             foliage: 0.0,
+            bend: [0.0; 2],
             gpu_opaque_shared: false,
             gpu_index_start: draw.first_index,
             gpu_base_vertex: draw.base_vertex,
@@ -120,6 +124,27 @@ impl ShadowDrawEntry {
                 mesh: cmd.mesh_idx as u32,
             },
         })
+    }
+
+    /// As [`Self::kind`], with 6 (opaque) and 7 (cutout) for a bent caster: the sun
+    /// cascades' bent pipelines (`shadow_bend.rs`) where the shadow map has them.
+    pub(super) fn sun_kind(&self, sm: &crate::shadows::ShadowMap) -> u8 {
+        if self.bend[0] > 0.0 && !self.skinned && sm.bend.is_some() {
+            6 + u8::from(self.cutout_idx >= 0)
+        } else {
+            self.kind()
+        }
+    }
+
+    /// Bind the field for a bent caster of `kind` (after [`Self::bind_caster`]).
+    pub(super) fn bind_bend<'a>(
+        pass: &mut gpu::RenderPass<'a>,
+        sm: &'a crate::shadows::ShadowMap,
+        kind: u8,
+    ) {
+        if let (6 | 7, Some(bend)) = (kind, sm.bend.as_ref()) {
+            pass.set_bind_group(u32::from(kind == 7) + 1, &bend.group, &[]);
+        }
     }
 
     pub(super) fn kind(&self) -> u8 {
@@ -161,15 +186,20 @@ impl ShadowDrawEntry {
 /// redrawn from its new direction (0.15 degrees).
 const STAGGER_LIGHT_HOLD_COS: f64 = 0.999_996_573;
 
-/// The shadow pipeline of a caster of `kind` (0 opaque, 1 cutout, 2 linear, 3 CoR, 4 and 5 masked) whose vertex buffer
+/// The shadow pipeline of a caster of `kind` (0 opaque, 1 cutout, 2 linear, 3 CoR, 4 and 5 masked, 6 and 7 bent) whose vertex buffer
 /// holds `layout`. Skinned casters are always 96-byte.
 fn caster_pipeline(
     sm: &crate::shadows::ShadowMap,
     kind: u8,
     layout: VertexLayout,
 ) -> &gpu::RenderPipeline {
+    match (kind, sm.bend.as_ref()) {
+        (6, Some(bend)) => return bend.opaque.get(layout),
+        (7, Some(bend)) => return bend.cutout.get(layout),
+        _ => {}
+    }
     match kind {
-        1 => sm.pipeline_cutout.get(layout),
+        1 | 7 => sm.pipeline_cutout.get(layout),
         4 | 5 => sm.pipeline_skinned_cutout.for_skin(kind == 5),
         2 | 3 => {
             debug_assert_eq!(layout, VertexLayout::Full96);
@@ -626,6 +656,7 @@ impl Renderer {
                     dynamic: false,
                     joint_offset: 0.0,
                     foliage: 0.0,
+                    bend: [0.0; 2],
                     gpu_opaque_shared: gpu_shared_draw.is_some() && cutout_idx < 0,
                     gpu_index_start: gpu_shared_draw.map_or(0, |draw| draw.0),
                     gpu_base_vertex: gpu_shared_draw.map_or(0, |draw| draw.1),
@@ -664,6 +695,7 @@ impl Renderer {
                                 dynamic: false,
                                 joint_offset: 0.0,
                                 foliage: 0.0,
+                                bend: [0.0; 2],
                                 gpu_opaque_shared: lshared.is_some(),
                                 gpu_index_start: lshared.map_or(0, |draw| draw.0),
                                 gpu_base_vertex: lshared.map_or(0, |draw| draw.1),
@@ -711,6 +743,7 @@ impl Renderer {
                         dynamic: true,
                         joint_offset: 0.0,
                         foliage: 0.0,
+                        bend: [0.0; 2],
                         gpu_opaque_shared: false,
                         gpu_index_start: 0,
                         gpu_base_vertex: 0,
@@ -752,6 +785,7 @@ impl Renderer {
                             dynamic: true,
                             joint_offset: 0.0,
                             foliage: 0.0,
+                            bend: [0.0; 2],
                             gpu_opaque_shared: false,
                             gpu_index_start: 0,
                             gpu_base_vertex: 0,
@@ -830,6 +864,15 @@ impl Renderer {
                             } else {
                                 0.0
                             };
+                            // The bend shares the wind's budget of moving casters.
+                            let bend = match self.impulse_bend.get(&cmd.cache_handle) {
+                                Some(&bend) if foliage_dynamic < MAX_FOLIAGE_DYNAMIC => {
+                                    foliage_dynamic += u32::from(fol == 0.0);
+                                    bend
+                                }
+                                _ => [0.0; 2],
+                            };
+                            let moving = fol > 0.0 || bend[0] > 0.0;
                             let (wmin, wmax) =
                                 transform_aabb(&cmd.model, mesh.local_min, mesh.local_max);
                             shadow_nodes.push(ShadowDrawEntry {
@@ -850,15 +893,16 @@ impl Renderer {
                                 // to the per-frame nonce and it renders as dynamic.
                                 // That is exactly the cost `foliage_shadow_motion`
                                 // gates, which is why it defaults off.
-                                sig: if fol > 0.0 {
+                                sig: if moving {
                                     nonce
                                 } else {
                                     entry_sig(1, cmd.cache_handle, cmd.mesh_idx as u64, &cmd.model)
                                 },
-                                dynamic: fol > 0.0,
+                                dynamic: moving,
                                 joint_offset: 0.0,
                                 foliage: fol,
-                                gpu_opaque_shared: fol == 0.0
+                                bend,
+                                gpu_opaque_shared: !moving
                                     && cutout_idx < 0
                                     && matches!(
                                         &mesh.geometry,
@@ -936,6 +980,7 @@ impl Renderer {
                             dynamic: skin.is_some(),
                             joint_offset: skin.map_or(0.0, |s| s.offset),
                             foliage: 0.0,
+                            bend: [0.0; 2],
                             gpu_opaque_shared: skin.is_none()
                                 && cutout_idx < 0
                                 && matches!(&mesh.geometry, gpu_driven::MeshGeometry::Shared(_)),

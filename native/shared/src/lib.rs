@@ -105,6 +105,7 @@ pub mod ragdoll;
 pub mod scene;
 mod scene_gi_soup;
 pub mod sdf_cache;
+pub(crate) mod shadow_bend;
 pub mod shadows;
 pub mod staging;
 pub(crate) mod virtual_shadows;

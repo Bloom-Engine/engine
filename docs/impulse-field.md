@@ -142,6 +142,44 @@ The interactors are bound at group 1 binding 17, for the vertex stage only. The 
 compute pass also records which bodies reach each 8 × 8 texel tile (binding 18), so a vertex
 tests only the bodies near it. Outside the field's window a vertex tests every body.
 
+## Loaded models
+
+Loaded glTF and scanned plants, drawn with the engine's own model material, can bend in the
+field too. There is no custom material to write:
+
+```ts
+import { loadModel, setModelImpulseBend } from "@bloomengine/engine";
+
+const bush = loadModel("assets/bush.glb");
+setModelImpulseBend(bush, 0.4, 1.2); // leans 0.4 m at full push, full bend from 1.2 m up
+```
+
+`setModelImpulseBend(model, amount, height)` applies the field in the built-in vertex stage:
+
+- **Weight.** A vertex's share is `(height above the model's origin / height)²`, at most 1. The
+  origin should be at the plant's root. No vertex colours or extra attributes are needed.
+- **Lean.** At full push the top moves `amount` metres along the bush spring plus the splat
+  field's downhill slope.
+- **Flatten.** The top sinks by `amount` times the stronger of the splat field and the trample
+  memory, never more than 70% of its height.
+- **Live push.** Vertices move out of the interactors (`interactor_push`), scaled by the weight.
+
+The previous frame's bend comes from the previous field, window and interactor list, so motion
+vectors (TAA, TSR and motion blur) carry only the bend's change. The previous position uses this
+frame's model matrix, so a moving model that also bends gets a slightly approximate velocity.
+
+The sun's shadow cascades draw the same bend. A bent caster is redrawn every frame, like a
+swaying one, and shares the wind's budget of 24 moving casters. Casters past the budget cast
+unbent. Local light shadows and virtual shadow pages cast the model unbent, as they do the wind.
+Only static draws bend (`drawModel`, `drawModelRotated`, `drawModelTransform` and the cached mesh
+subsets). Skinned draws and scene-graph nodes do not. The mobile and low-tier scene shaders do
+not bend either.
+
+The bend reads group 1 bindings 20–23 of the model pipelines (vertex stage only). Cost on an
+M1 Max: 100 bushes of 4096 vertices, all bent, with 64 walkers among them, add about 0.9 ms to
+the depth prepass and main pass together. That is about 2 ns a vertex. A flagged model pays
+the cost even when nothing is near it.
+
 ## Choosing the bindings
 
 The last optional argument `readsImpulse` is available on `compileMaterial`,

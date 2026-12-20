@@ -342,7 +342,7 @@ pub struct ShadowUniforms {
     /// whose vertex joints are pre-offset CPU-side.
     /// z = foliage wind amount for this caster (0 = rigid). A tree that bends in
     /// the scene pass but not in the shadow pass detaches from its own shadow.
-    /// yw unused.
+    /// y, w = the impulse bend's amount and height (`shadow_bend.rs`; 0 = unbent).
     pub misc: [f32; 4],
     /// Global wind: xy = direction in XZ, z = amplitude, w = elapsed seconds.
     /// The shadow pass needs it for the same reason the scene pass does.
@@ -391,6 +391,9 @@ pub struct ShadowMap {
     /// cutoff uniform. Per-mesh bind groups are built against this in
     /// `cache_model_if_static`.
     pub cutout_tex_layout: gpu::BindGroupLayout,
+    /// The bent variants and the field they read (`shadow_bend.rs`), once the renderer
+    /// has a field.
+    pub(crate) bend: Option<crate::shadow_bend::ShadowBend>,
     pub uniform_buffer: gpu::Buffer,
     pub uniform_bind_group: gpu::BindGroup,
     pub uniform_layout: gpu::BindGroupLayout,
@@ -997,6 +1000,7 @@ impl ShadowMap {
             pipeline_skinned,
             pipeline_skinned_cutout,
             cutout_tex_layout,
+            bend: None,
             uniform_buffer,
             uniform_bind_group,
             uniform_layout,

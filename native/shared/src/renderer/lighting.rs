@@ -147,6 +147,17 @@ pub(super) fn create_lighting_layout(
             },
         ]);
     }
+    // 20-23: the impulse field for the scene vertex stage's bend of flagged models
+    // (common/impulse_bend.wgsl): the field this frame and last, the interactors and their tiles.
+    let vertex = gpu::ShaderStages::VERTEX;
+    let field = gpu::BindingType::Texture {
+        sample_type: gpu::TextureSampleType::Float { filterable: false },
+        view_dimension: gpu::TextureViewDimension::D2,
+        multisampled: false,
+    };
+    entries.extend(super::impulse_interactors::bend_layout_entries(
+        vertex, field,
+    ));
     // 16/17: shadows from local lights for the scene shader's own point-light
     // loop (renderer/local_light_shadows.rs), where the device carries them.
     if crate::character_shadows::decide(device) > 0 {
@@ -173,6 +184,7 @@ pub(super) struct LightingBindSources<'a> {
     pub linear_depth: &'a gpu::TextureView,
     pub shadow_map: &'a crate::shadows::ShadowMap,
     pub froxel: Option<&'a froxel::FroxelPass>,
+    pub impulse: &'a super::impulse_field::ImpulseBindings,
 }
 
 /// The single source of truth for the group-1 entry list — every
@@ -230,6 +242,7 @@ pub(super) fn create_lighting_bind_group(
     if let Some(f) = src.froxel {
         entries.extend(f.extra_lighting_bind_entries());
     }
+    entries.extend(src.impulse.bend_entries());
     if src.shadow_map.virtual_map.requested() {
         entries.extend([
             gpu::BindGroupEntry {
@@ -339,6 +352,7 @@ impl Renderer {
                 linear_depth: &self.hiz_views[0],
                 shadow_map: &self.shadow_map,
                 froxel: self.froxel.as_ref(),
+                impulse: &self.impulse_field.bindings,
             },
             env_view,
             diffuse_view,

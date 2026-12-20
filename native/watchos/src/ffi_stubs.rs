@@ -236,6 +236,9 @@
 #[no_mangle] pub extern "C" fn bloom_get_foliage_interactor_limit() -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_model_impulse_bend(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_impulse_spring(_p0: f64, _p1: f64) -> f64 {
     0.0
 }

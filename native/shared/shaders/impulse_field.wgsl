@@ -47,6 +47,8 @@ struct Body {
 
 struct Bodies {
   count:    vec4<u32>,
+  rect:      vec4<f32>,
+  prev_rect: vec4<f32>,
   current:  array<Body, 64>,
   previous: array<Body, 64>,
 };

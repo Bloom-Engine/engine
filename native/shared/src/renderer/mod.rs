@@ -1649,6 +1649,8 @@ pub struct Renderer {
     /// Per-model foliage wind amount, keyed by cached-model handle. Absent or 0
     /// = not a plant, don't move it. See `common/foliage_wind.wgsl`.
     foliage_wind: std::collections::HashMap<u64, f32>,
+    /// Per cached model: the impulse field's bend, amount and height (`setModelImpulseBend`).
+    pub(super) impulse_bend: std::collections::HashMap<u64, [f32; 2]>,
     /// Per-model thin-sheet transmission (`set_model_sheet_transmission`, opt-in), keyed by cached-model handle: how much
     /// of the sun on a woven sheet's far side comes through it (0 .. 1). Absent = opaque as before.
     sheet_transmission: std::collections::HashMap<u64, f32>,
@@ -2629,6 +2631,11 @@ impl Renderer {
             create_linear_depth_hiz_chain(&device, surface_config.width, surface_config.height);
         let (ssao_blur_rt_texture, ssao_blur_rt_view) =
             create_ssao_blur_rt(&device, surface_config.width, surface_config.height);
+        // The scene vertex stage and the sun shadows bend flagged models in the field
+        // (group 1, 20-23; shadow_bend.rs).
+        let impulse_field = impulse_field::ImpulseField::new(&device);
+        let mut shadow_map = shadow_map;
+        shadow_map.set_impulse(&device, &impulse_field.bindings);
         let lighting_bind_group = lighting::create_lighting_bind_group(
             &device,
             &lighting_layout,
@@ -2642,6 +2649,7 @@ impl Renderer {
                 linear_depth: &hiz_views[0],
                 shadow_map: &shadow_map,
                 froxel: froxel.as_ref(),
+                impulse: &impulse_field.bindings,
             },
             &scene_env_default_view,
             &scene_env_default_view,
@@ -7813,7 +7821,6 @@ impl Renderer {
         let vsm_gpu_casters = vsm_gpu_casters::VsmGpuCasters::new(&device, gpu_driven.enabled());
         let transient_pool = transient::TransientPool::new();
         let frame_plan_cache = graph::PlanCache::new();
-        let impulse_field = impulse_field::ImpulseField::new(&device);
         material_system.set_impulse_views(&device, &impulse_field);
         let material_hot_reload = hot_reload::MaterialHotReload::new();
         let imported_refraction_enabled = crate::models::physical_transmission_requested();
@@ -8408,6 +8415,7 @@ impl Renderer {
             weather_params: [-1.0, 0.0, 0.0, 0.0],
             shadow_caster_tf: std::collections::HashSet::new(),
             foliage_wind: std::collections::HashMap::new(),
+            impulse_bend: std::collections::HashMap::new(),
             sheet_transmission: std::collections::HashMap::new(),
             foliage_shadow_motion: false,
             uniform_3d_layout,

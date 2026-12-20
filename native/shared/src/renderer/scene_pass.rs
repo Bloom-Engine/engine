@@ -1206,7 +1206,8 @@ impl Renderer {
             let (wmin, wmax) = transform_aabb(&cmd.model, mesh.local_min, mesh.local_max);
             let mut draw_flags =
                 gpu_driven::DRAW_FLAG_DOUBLE_SIDED | gpu_driven::leaf_flag(mesh.alpha_mode);
-            if uniforms.misc[2].abs() <= f32::EPSILON {
+            // Wind and the impulse bend move vertices the visibility buffer does not.
+            if uniforms.misc[2].abs() <= f32::EPSILON && uniforms.fade[2] == 0.0 {
                 draw_flags |= gpu_driven::DRAW_FLAG_VISIBILITY_ELIGIBLE;
             }
             self.gpu_driven

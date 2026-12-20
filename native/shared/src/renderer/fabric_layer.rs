@@ -1787,7 +1787,9 @@ mod tests {
                             )
                             .validate(&module)
                             .expect("validates");
-                            // Morph displacement uses a vertex slot, separate from the fragment budget.
+                            // Morph displacement and the impulse bend (field, previous field, body
+                            // tiles: common/impulse_bend.wgsl) use vertex slots, separate from the
+                            // fragment budget.
                             let count = |stage, sampler: bool| {
                                 module
                                     .global_variables
@@ -1813,7 +1815,7 @@ mod tests {
                             };
                             let peak = &mut most[prepass as usize][virtual_shadows as usize];
                             use gpu::naga::ShaderStage::{Fragment, Vertex};
-                            assert!(count(Vertex, false) <= 1 && count(Vertex, true) <= 16);
+                            assert!(count(Vertex, false) <= 4 && count(Vertex, true) <= 16);
                             peak[0] = peak[0].max(count(Fragment, false));
                             peak[1] = peak[1].max(count(Fragment, true));
                         }

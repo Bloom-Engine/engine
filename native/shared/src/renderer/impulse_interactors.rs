@@ -23,6 +23,10 @@ pub(super) struct Interactor {
 pub(super) struct InteractorUniforms {
     /// x: this frame's count, y: last frame's.
     count: [u32; 4],
+    /// The field's window this frame and last, as `impulse_rect` in the material ABI: for
+    /// shaders without the per-view uniforms (the built-in model material).
+    rect: [f32; 4],
+    prev_rect: [f32; 4],
     current: [Interactor; MAX_INTERACTORS],
     previous: [Interactor; MAX_INTERACTORS],
 }
@@ -46,7 +50,58 @@ pub struct ImpulseBindings {
     pub(super) tiles: gpu::TextureView,
 }
 
+/// The bend's entries 20 to 23 (`common/impulse_bend.wgsl`), in the scene's lighting group
+/// and the sun shadow pass's field group.
+pub(crate) fn bend_layout_entries(
+    visibility: gpu::ShaderStages,
+    field: gpu::BindingType,
+) -> [gpu::BindGroupLayoutEntry; 4] {
+    let entry = |binding, ty| gpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty,
+        count: None,
+    };
+    [
+        entry(20, field),
+        entry(21, field),
+        entry(
+            22,
+            gpu::BindingType::Buffer {
+                ty: gpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+        ),
+        entry(
+            23,
+            gpu::BindingType::Texture {
+                sample_type: gpu::TextureSampleType::Uint,
+                view_dimension: gpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+        ),
+    ]
+}
+
 impl ImpulseBindings {
+    /// Entries 20 to 23 over these resources (see [`bend_layout_entries`]).
+    pub(crate) fn bend_entries(&self) -> [gpu::BindGroupEntry<'_>; 4] {
+        let view = |binding, view| gpu::BindGroupEntry {
+            binding,
+            resource: gpu::BindingResource::TextureView(view),
+        };
+        [
+            view(20, &self.views[0]),
+            view(21, &self.views[1]),
+            gpu::BindGroupEntry {
+                binding: 22,
+                resource: self.interactors.as_entire_binding(),
+            },
+            view(23, &self.tiles),
+        ]
+    }
+
     /// Before the field exists: the white stand-in and no interactors.
     pub(super) fn stand_in(device: &gpu::Device, white: &gpu::TextureView) -> Self {
         let interactors = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -87,6 +142,8 @@ pub struct Interactors {
     previous_count: usize,
     /// The buffer has to be written even when both lists are empty.
     stale: bool,
+    /// The windows the buffer holds.
+    rects: [[f32; 4]; 2],
 }
 
 impl Default for Interactors {
@@ -98,6 +155,7 @@ impl Default for Interactors {
             previous: [Interactor::default(); MAX_INTERACTORS],
             previous_count: 0,
             stale: true,
+            rects: [[0.0; 4]; 2],
         }
     }
 }
@@ -150,12 +208,14 @@ impl Interactors {
     }
 
     /// This frame's upload, if the buffer needs one, and the current list becomes the previous.
-    pub(super) fn frame(&mut self) -> Option<InteractorUniforms> {
-        if self.count == 0 && self.previous_count == 0 && !self.stale {
+    pub(super) fn frame(&mut self, rects: [[f32; 4]; 2]) -> Option<InteractorUniforms> {
+        if self.count == 0 && self.previous_count == 0 && !self.stale && rects == self.rects {
             return None;
         }
+        self.rects = rects;
         let mut uniforms: InteractorUniforms = bytemuck::Zeroable::zeroed();
         uniforms.count = [self.count as u32, self.previous_count as u32, 0, 0];
+        [uniforms.rect, uniforms.prev_rect] = rects;
         uniforms.current[..self.count].copy_from_slice(&self.slots[..self.count]);
         uniforms.previous[..self.previous_count]
             .copy_from_slice(&self.previous[..self.previous_count]);
@@ -231,6 +291,24 @@ impl super::Renderer {
     pub fn foliage_interactor_limit(&self) -> usize {
         self.impulse_field.interactors.limit()
     }
+
+    /// Bend a cached model in the impulse field with the built-in model material
+    /// (`common/impulse_bend.wgsl`): it leans `amount` metres at full push from the bush
+    /// spring and the splats, sinks by `amount` where grass is flattened, and gives way to
+    /// the live interactors. A vertex's share is (height above the model's root / `height`)²,
+    /// at most 1. Static draws only, in the scene pass and the sun's shadow cascades.
+    /// An amount of 0 turns it off; false for a value that is not finite or a height not above 0.
+    pub fn set_model_impulse_bend(&mut self, handle_bits: u64, amount: f32, height: f32) -> bool {
+        if !amount.is_finite() || amount < 0.0 || !(height.is_finite() && height > 0.0) {
+            return false;
+        }
+        if amount == 0.0 {
+            self.impulse_bend.remove(&handle_bits);
+        } else {
+            self.impulse_bend.insert(handle_bits, [amount, height]);
+        }
+        true
+    }
 }
 
 #[cfg(test)]
@@ -277,6 +355,8 @@ mod tests {
         assert_eq!(spring_step(1.5, 0.5, 0.0), [1.0, 0.0, 0.0, 1.0]);
     }
 
+    const R: [[f32; 4]; 2] = [[0.0; 4]; 2];
+
     #[test]
     fn slots_respect_the_limit_and_the_previous_list_lags_one_frame() {
         let mut list = Interactors::default();
@@ -287,20 +367,24 @@ mod tests {
         assert!(!list.set_count(17));
         assert!(list.set(0, [1.0, 0.0, 0.0], [1.0, 2.0, 0.0], 0.5, 0.2));
         assert!(list.set_count(1));
-        let first = list.frame().unwrap();
+        let first = list.frame(R).unwrap();
         assert_eq!(first.count[..2], [1, 0]);
         assert_eq!(first.current[0].a, [1.0, 0.0, 0.0, 0.5]);
         assert!(list.set(0, [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], 0.5, 0.2));
-        let second = list.frame().unwrap();
+        let second = list.frame(R).unwrap();
         assert_eq!(second.count[..2], [1, 1]);
         assert_eq!(second.current[0].a[0], 2.0);
         assert_eq!(second.previous[0].a[0], 1.0);
         assert!(list.set_count(0));
-        assert_eq!(list.frame().unwrap().count[..2], [0, 1]);
-        assert!(list.frame().unwrap().count[..2] == [0, 0]);
+        assert_eq!(list.frame(R).unwrap().count[..2], [0, 1]);
+        assert!(list.frame(R).unwrap().count[..2] == [0, 0]);
         assert!(
-            list.frame().is_none(),
+            list.frame(R).is_none(),
             "nothing to upload once both lists are empty"
         );
     }
 }
+
+#[cfg(test)]
+#[path = "impulse_bend_tests.rs"]
+mod bend_tests;

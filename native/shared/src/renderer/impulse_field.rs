@@ -8,6 +8,7 @@ use crate::gpu;
 use crate::renderer::shader_include::ShaderSource;
 use crate::renderer::shader_library::library;
 
+pub(crate) use super::impulse_interactors::bend_layout_entries;
 pub use super::impulse_interactors::{spring_step, ImpulseBindings, Interactors, MAX_INTERACTORS};
 use super::impulse_interactors::{InteractorUniforms, Spring};
 
@@ -358,7 +359,7 @@ impl ImpulseField {
         };
         info.splats[..self.splats.len()].copy_from_slice(&self.splats);
         self.info_buf.write(queue, &info);
-        if let Some(uniforms) = self.interactors.frame() {
+        if let Some(uniforms) = self.interactors.frame([self.rect, self.prev_rect]) {
             queue.write_buffer(
                 &self.bindings.interactors,
                 0,
@@ -434,7 +435,8 @@ impl super::Renderer {
             return false;
         }
         let field = &mut self.impulse_field;
-        if size != field.size || extent != field.extent {
+        let rebuilt = size != field.size || extent != field.extent;
+        if rebuilt {
             let mut next = ImpulseField::with_size(&self.device, size, extent);
             next.decay_seconds = field.decay_seconds;
             next.memory_seconds = field.memory_seconds;
@@ -448,6 +450,16 @@ impl super::Renderer {
             self.planar_probe_view_bgs.fill_with(|| None);
         }
         field.follow = follow;
+        if rebuilt {
+            // The built-in model material and the sun shadow pass bind the field too.
+            if self.lighting_bg_is_procedural {
+                self.swap_lighting_bg_to_procedural();
+            } else {
+                self.swap_lighting_bg_to_panorama();
+            }
+            self.shadow_map
+                .set_impulse(&self.device, &self.impulse_field.bindings);
+        }
         true
     }
 }

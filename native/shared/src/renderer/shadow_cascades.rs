@@ -87,9 +87,9 @@ pub(super) fn record(
                         model: draw.nodes[ei].transform,
                         misc: [
                             joint_pages::joint_offset_in_page(draw.nodes[ei].joint_offset),
-                            0.0,
+                            draw.nodes[ei].bend[0],
                             draw.nodes[ei].foliage,
-                            0.0,
+                            draw.nodes[ei].bend[1],
                         ],
                         wind: draw.wind,
                     };
@@ -153,13 +153,14 @@ pub(super) fn record(
                         }
                         let entry = &draw.nodes[ei];
                         let offset = (static_base + slot * stride) as u32;
-                        let kind: u8 = entry.kind();
+                        let kind: u8 = entry.sun_kind(sm);
                         if cur_kind != Some((kind, entry.layout)) {
                             shadow_pass.set_pipeline(caster_pipeline(sm, kind, entry.layout));
                             cur_kind = Some((kind, entry.layout));
                         }
                         shadow_pass.set_bind_group(0, static_bind_group, &[offset]);
                         entry.bind_caster(&mut shadow_pass, draw.joint_pages, &draw.cutout_bgs);
+                        super::ShadowDrawEntry::bind_bend(&mut shadow_pass, sm, kind);
                         shadow_pass.set_vertex_buffer(0, draw.vbs[entry.vb_idx].slice(..));
                         bind_skin_zero(
                             &mut shadow_pass,
@@ -258,7 +259,7 @@ pub(super) fn record(
                     let e = &draw.nodes[ei];
                     if e.skinned {
                         0u8
-                    } else if e.foliage > 0.0 {
+                    } else if e.foliage > 0.0 || e.bend[0] > 0.0 {
                         2u8
                     } else {
                         1u8
@@ -273,9 +274,9 @@ pub(super) fn record(
                     model: draw.nodes[ei].transform,
                     misc: [
                         joint_pages::joint_offset_in_page(draw.nodes[ei].joint_offset),
-                        0.0,
+                        draw.nodes[ei].bend[0],
                         draw.nodes[ei].foliage,
-                        0.0,
+                        draw.nodes[ei].bend[1],
                     ],
                     wind: draw.wind,
                 };
@@ -333,13 +334,14 @@ pub(super) fn record(
                 for (slot, &ei) in dyn_entries.iter().enumerate() {
                     let entry = &draw.nodes[ei];
                     let offset = (dyn_base + slot * stride) as u32;
-                    let kind: u8 = entry.kind();
+                    let kind: u8 = entry.sun_kind(sm);
                     if cur_kind != Some((kind, entry.layout)) {
                         shadow_pass.set_pipeline(caster_pipeline(sm, kind, entry.layout));
                         cur_kind = Some((kind, entry.layout));
                     }
                     shadow_pass.set_bind_group(0, &sm.uniform_bind_group, &[offset]);
                     entry.bind_caster(&mut shadow_pass, draw.joint_pages, &draw.cutout_bgs);
+                    super::ShadowDrawEntry::bind_bend(&mut shadow_pass, sm, kind);
                     shadow_pass.set_vertex_buffer(0, draw.vbs[entry.vb_idx].slice(..));
                     bind_skin_zero(
                         &mut shadow_pass,

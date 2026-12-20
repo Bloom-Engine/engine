@@ -256,7 +256,13 @@ fn fs_strand_light(unrolled: VertexOutputScene) -> @location(0) vec4<f32> {
 
 /// The hair on screen: its coverage as the scene shader has it, its light from the map.
 pub(super) fn hair_shader(scene: &str) -> String {
-    with_stream(scene)
+    // Hair is not bent by the impulse field, and its group 1 has no field (bindings 20-23).
+    let scene = replace_once(
+        scene.to_owned(),
+        "        let bent = impulse_bend_local(local, prev_local, u.model, u.fade.zw);",
+        "        let bent = array<vec3<f32>, 2>(local, prev_local);",
+    );
+    with_stream(&scene)
         + r#"
 @group(1) @binding(40) var strand_map: texture_2d<f32>;
 // x = first column, y = rows of the map the longest strand takes, z = first row
