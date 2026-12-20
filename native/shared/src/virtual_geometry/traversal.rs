@@ -669,7 +669,7 @@ impl GpuVirtualHierarchySelector {
                         label: Some("virtual_geometry_traversal_queue_pipeline"),
                         layout: Some(&pipeline_layout),
                         module: &module,
-                        entry_point: Some("select_queued_groups"),
+                        entry_point: Some(queue_entry_point()),
                         compilation_options: Default::default(),
                         cache: None,
                     })
@@ -1055,7 +1055,7 @@ impl GpuVirtualHierarchySelector {
         if let (Some(profiler), true) = (levels, workgroups_x != 0 && !instances.is_empty()) {
             // Each dispatch in a pass of its own, timed (measurement only:
             // `BLOOM_VG_LEVEL_TIMING`).
-            let queue_workgroups = self.queue_groups_per_level.div_ceil(WORKGROUP_SIZE);
+            let queue_workgroups = queued_level_workgroups(self.queue_groups_per_level);
             for (level, pipeline) in std::iter::once(&self.pipeline)
                 .chain(&self.queue_pipelines)
                 .enumerate()
@@ -1086,7 +1086,7 @@ impl GpuVirtualHierarchySelector {
             pass.dispatch_workgroups(workgroups_x, instances.len() as u32, 1);
             // Each level's dispatch covers the whole level; invocations past
             // the queued count return at once.
-            let queue_workgroups = self.queue_groups_per_level.div_ceil(WORKGROUP_SIZE);
+            let queue_workgroups = queued_level_workgroups(self.queue_groups_per_level);
             for pipeline in &self.queue_pipelines {
                 pass.set_pipeline(pipeline);
                 pass.dispatch_workgroups(queue_workgroups, 1, 1);
@@ -1229,6 +1229,34 @@ fn create_buffer(
 
 /// Counters, then the queue's per-level counts, then its items. With no queue
 /// one item is still allocated so the shader's runtime array is never empty.
+/// The queued levels' kernel: a workgroup a group
+/// (`select_queued_groups_wide`), or with `BLOOM_VG_NARROW_QUEUE=1` an
+/// invocation a group (`select_queued_groups`, the kernel before it), to
+/// compare the two.
+fn queue_entry_point() -> &'static str {
+    static NARROW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *NARROW.get_or_init(|| {
+        !cfg!(target_arch = "wasm32") && std::env::var_os("BLOOM_VG_NARROW_QUEUE").is_some()
+    }) {
+        "select_queued_groups"
+    } else {
+        "select_queued_groups_wide"
+    }
+}
+
+/// Workgroups a queued level dispatches. The one-invocation kernel covers the
+/// level's capacity; the workgroup-a-group kernel strides its workgroups over
+/// the queue, and 256 of them (16,384 invocations) keep the GPU busy while an
+/// empty level costs little.
+fn queued_level_workgroups(queue_groups_per_level: u32) -> u32 {
+    const WIDE_QUEUE_WORKGROUPS: u32 = 256;
+    if queue_entry_point() == "select_queued_groups" {
+        queue_groups_per_level.div_ceil(WORKGROUP_SIZE)
+    } else {
+        queue_groups_per_level.min(WIDE_QUEUE_WORKGROUPS)
+    }
+}
+
 const fn traversal_counter_buffer_bytes(queue_groups_per_level: u32) -> u64 {
     let items = if queue_groups_per_level == 0 {
         1

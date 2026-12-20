@@ -301,10 +301,29 @@ invocation judges, refines and emits a whole group cluster by cluster:
 those levels run a few hundred invocations, each looping over hundreds of
 clusters, so the GPU is mostly idle waiting on them. Deferring the residency
 check of child groups to the groups that want refinement changed nothing
-measurable, so it is not the cost. The remedy is to spread a large group over
-a workgroup (one queued group a workgroup, its clusters strided over the
-invocations, the group's decision from workgroup reductions), or to cook
-smaller groups; either is its own change.
+measurable, so it is not the cost.
+
+**A workgroup a group.** The queued levels now spread each group over a
+workgroup (`select_queued_groups_wide` in `traversal_shader.rs`): 256
+workgroups stride over the level's queue, one group at a time each, and the
+64 invocations of a workgroup judge the group's clusters, scan its child
+ranges, check the children's residency and emit its clusters together. The
+group's decision (frustum mask, largest error, bounds for the HiZ test,
+whether its children are valid and resident) comes from workgroup atomics,
+and invocation 0 makes it once, as the one-invocation kernel did, so the
+counters and the selection are the same (the CPU reference checks both;
+`gpu_hierarchy_selector_matches_cpu_for_groups_wider_than_a_workgroup`
+covers groups of 150 clusters, missing children and more child groups than a
+workgroup holds). Rare paths stay in invocation 0: a full queue or the depth
+limit (the depth-first walk), and a group with more than 64 child ranges
+(walked whole by the one-invocation code). `BLOOM_VG_NARROW_QUEUE=1` takes
+the one-invocation kernel, to compare.
+
+On the low-class flight (M1 Max, a busy machine, paired and alternated runs),
+the selection went from 8.6, 8.1, 7.7, 7.3 ms to 1.3, 1.5, 1.7, 1.5 ms, and
+the frame's GPU time from 8.2 to 9.7 ms to 2.8 to 3.5 ms. Per level
+(`BLOOM_VG_LEVEL_TIMING=1`): the 5th queued level 2.3 ms to 0.3 ms, the 6th
+3.6 ms to 0.5 ms. The 10M gate passes with it (selector 0.63 ms).
 
 ### GI: the stand-in mesh
 
@@ -325,12 +344,14 @@ that does not keeps most of them.
 
 ### Known limits of this first game-facing version
 
-- Hierarchy selection walks each root group on one GPU thread. A single
-  dense mesh whose hierarchy ends in one large root group is walked almost
-  serially: an 80,000-triangle house measured 14 ms of selection on an M1
-  Max at 3200x1800, 3.7 ms when cooked with three levels. The evidence
-  timings in this document were taken at 640x360 on scenes of many small
-  meshes, where the roots spread the work.
+- Hierarchy selection walks each root group on one GPU thread (the queued
+  levels below it take a workgroup a group, see above). A single dense mesh
+  whose hierarchy ends in one large root group is walked almost serially at
+  its root: an 80,000-triangle house measured 14 ms of selection on an M1
+  Max at 3200x1800, 3.7 ms when cooked with three levels (both before the
+  queued levels went wide). The evidence timings in this document were taken
+  at 640x360 on scenes of many small meshes, where the roots spread the
+  work.
 - The cooker does not collapse across attribute seams, so a mesh with many
   UV islands stops simplifying early (the same house: 80,000 triangles to
   21,000 and no further).
