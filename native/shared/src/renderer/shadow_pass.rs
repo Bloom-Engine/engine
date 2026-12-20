@@ -1349,6 +1349,19 @@ impl Renderer {
                 .filter(|state| virtual_casting && state.shadows_active());
             #[cfg(not(feature = "models3d"))]
             let virtual_geometry = virtual_casters::NoVirtualCasters;
+            // BLOOM_SHADOW_FACELOG="node:<handle>": what each cascade's cache does
+            // this frame, worked out before the cascades record it.
+            let sun_log = sun_log::wanted().then(|| {
+                sun_log::cache_work(
+                    &self.shadow_map,
+                    force_all,
+                    &cascade_sigs,
+                    &stagger_skip,
+                    far_on.then_some(far_cascade),
+                    far_due,
+                )
+            });
+            let mut sun_tiles: Option<Vec<sun_log::Tile>> = None;
             cascades::record(
                 &mut self.shadow_map,
                 &draw,
@@ -1436,6 +1449,9 @@ impl Renderer {
                         })
                     })
                     .collect();
+                if sun_log.is_some() {
+                    sun_tiles = Some(sun_log::tiles(&plans, &seeds));
+                }
                 let mut uniform_data = std::mem::take(&mut self.character_shadows.uniform_data);
                 for (tile, plan) in plans.iter().enumerate() {
                     uniform_data.clear();
@@ -1577,6 +1593,26 @@ impl Renderer {
             self.shadow_map
                 .local_lights
                 .record(encoder, profiler, &local_inputs, virtual_geometry);
+            if let Some(cache) = sun_log {
+                sun_log::log(&sun_log::SunFrame {
+                    frame: self.shadow_map.local_lights.frame(),
+                    nodes: &shadow_nodes,
+                    names: &local_inputs.names,
+                    cascade_indices: &cascade_indices,
+                    cache,
+                    light_vps: &self.shadow_map.light_vps,
+                    splits: self.shadow_map.cascade_splits,
+                    map_size: crate::shadows::cascade_map_size(),
+                    view: self.current_view_matrix,
+                    camera_pos: self.current_camera_pos,
+                    light_size: self.lighting_uniforms.light_color[3],
+                    tent4: self.lighting_uniforms.dir_light_count[3] > 0.5,
+                    portrait: self.weather_params[3] > 0.0,
+                    tiles: self.shadow_map.character.as_ref().and(sun_tiles.as_deref()),
+                    tiles_active: self.character_shadows.active,
+                    tile_range: self.character_shadows.range,
+                });
+            }
             // Cache bookkeeping — next frame skips every cascade whose VP
             // and caster content stay put.
             self.shadow_caster_tf = caster_ids_now;
@@ -1594,6 +1630,7 @@ impl Renderer {
 
 #[path = "shadow_cascades.rs"]
 mod cascades;
+use super::local_light_shadows::face_log::sun_log;
 #[path = "shadow_virtual_casters.rs"]
 pub(crate) mod virtual_casters;
 #[path = "shadow_virtual_pages.rs"]

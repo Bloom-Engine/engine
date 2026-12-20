@@ -1,6 +1,14 @@
 //! `BLOOM_SHADOW_FACELOG="x,y,z[,from,to]"`: a debug log of the shadow cube
 //! faces of the local lights near one point.
 //!
+//! `BLOOM_SHADOW_FACELOG="node:<handle>[,from,to]"` (a scene node) or
+//! `"model:<handle>[,from,to]"` (a model drawn with `drawModel`, every mesh of
+//! it) follows one caster instead: the faces of the lights whose reach meets
+//! its shadow bounds this frame, and the sun's shadow where it stands (see
+//! [`sun_log`]): the cascade that covers it, the texel there, the receiver
+//! offset and bias, whether the cascade's cache was redrawn, and the character
+//! tile over it if there is one.
+//!
 //! For each shadowed light within [`RADIUS`] metres of `x,y,z`, on frames
 //! `from` to `to` (inclusive; the local-light shadow pass's own frame count,
 //! which starts at 1; all frames when left out), every cube face prints which
@@ -21,41 +29,80 @@
 
 use super::{same_place, CasterNames, CasterOrigin, FacePlan, PassInputs, ShadowDrawEntry, Slot};
 
+#[path = "sun_log.rs"]
+pub(crate) mod sun_log;
+
 /// Lights within this distance of the point are logged, in metres.
 const RADIUS: f32 = 2.5;
 /// Lines printed per run before the log goes quiet.
 const MAX_LINES: u32 = 10_000;
 
+/// What the log follows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Target {
+    /// The lights within [`RADIUS`] of a point.
+    Point([f32; 3]),
+    /// A scene node, by its handle's bits, as [`CasterOrigin::Node`].
+    Node(u64),
+    /// Every mesh of a cached model, as [`CasterOrigin::Model`].
+    Model(u64),
+}
+
+impl Target {
+    /// The caster is (part of) the node or model followed.
+    fn is(self, origin: CasterOrigin) -> bool {
+        match (self, origin) {
+            (Target::Node(bits), CasterOrigin::Node(other)) => bits == other,
+            (Target::Model(handle), CasterOrigin::Model { model, .. }) => handle == model,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Config {
-    at: [f32; 3],
+    target: Target,
     from: u64,
     to: u64,
     /// Print the moving casters, not only their count.
     moving: bool,
 }
 
-/// `"x,y,z"` or `"x,y,z,from,to"`. Anything else (a field that does not
-/// parse, four fields, `from > to`) is rejected rather than half used.
+/// `"x,y,z"`, `"node:<handle>"` or `"model:<handle>"`, each with `",from,to"`
+/// or without. Anything else (a field that does not parse, four fields,
+/// `from > to`) is rejected rather than half used.
 fn parse(value: &str) -> Option<Config> {
     let fields: Vec<&str> = value.split(',').map(str::trim).collect();
-    if fields.len() != 3 && fields.len() != 5 {
-        return None;
-    }
-    let mut at = [0.0f32; 3];
-    for (axis, field) in at.iter_mut().zip(&fields) {
-        *axis = field
-            .parse::<f32>()
+    let (target, rest) = if let Some(handle) = fields[0].strip_prefix("node:") {
+        // (a node's handle is the number the game holds, an f64)
+        let handle = handle
+            .trim()
+            .parse::<f64>()
             .ok()
-            .filter(|value| value.is_finite())?;
-    }
-    let (from, to) = if fields.len() == 5 {
-        (fields[3].parse().ok()?, fields[4].parse().ok()?)
+            .filter(|h| h.is_finite())?;
+        (Target::Node(handle.to_bits()), &fields[1..])
+    } else if let Some(handle) = fields[0].strip_prefix("model:") {
+        (Target::Model(handle.trim().parse().ok()?), &fields[1..])
     } else {
-        (0, u64::MAX)
+        if fields.len() < 3 {
+            return None;
+        }
+        let mut at = [0.0f32; 3];
+        for (axis, field) in at.iter_mut().zip(&fields) {
+            *axis = field
+                .parse::<f32>()
+                .ok()
+                .filter(|value| value.is_finite())?;
+        }
+        (Target::Point(at), &fields[3..])
+    };
+    let (from, to) = match rest {
+        [] => (0, u64::MAX),
+        [from, to] => (from.parse().ok()?, to.parse().ok()?),
+        _ => return None,
     };
     (from <= to).then_some(Config {
-        at,
+        target,
         from,
         to,
         moving: true,
@@ -68,7 +115,7 @@ fn config() -> Option<Config> {
         let value = std::env::var("BLOOM_SHADOW_FACELOG").ok()?;
         let Some(mut config) = parse(&value) else {
             eprintln!(
-                "bloom: BLOOM_SHADOW_FACELOG={value:?} ignored, expected \"x,y,z\" or \"x,y,z,from,to\""
+                "bloom: BLOOM_SHADOW_FACELOG={value:?} ignored, expected \"x,y,z\", \"node:<handle>\" or \"model:<handle>\", each with an optional \",from,to\""
             );
             return None;
         };
@@ -136,6 +183,9 @@ struct Logged {
 
 pub(super) struct FaceLog {
     config: Config,
+    /// With a node or model followed: its casters' bounds this frame (none
+    /// when it casts nothing this frame).
+    bounds: Option<([f32; 3], [f32; 3])>,
     logged: Vec<Logged>,
     statics: Vec<Static>,
     moving: Vec<Moving>,
@@ -203,6 +253,7 @@ impl FaceLog {
     pub(super) fn from_env() -> Option<Self> {
         config().map(|config| Self {
             config,
+            bounds: None,
             logged: Vec::new(),
             statics: Vec::new(),
             moving: Vec::new(),
@@ -210,15 +261,27 @@ impl FaceLog {
         })
     }
 
-    /// The light at `position` is logged on `frame`.
-    pub(super) fn watches(&self, position: [f32; 3], frame: u64) -> bool {
-        let at = self.config.at;
+    /// Find the node or model followed among the frame's casters.
+    pub(super) fn locate(&mut self, nodes: &[ShadowDrawEntry]) {
+        self.bounds = caster_bounds(self.config.target, nodes);
+    }
+
+    /// The light at `position`, reaching `range` metres, is logged on `frame`.
+    pub(super) fn watches(&self, position: [f32; 3], range: f32, frame: u64) -> bool {
+        let (near, radius) = match (self.config.target, self.bounds) {
+            (Target::Point(at), _) => (at, RADIUS),
+            (_, Some((lo, hi))) => (
+                std::array::from_fn(|axis| position[axis].clamp(lo[axis], hi[axis])),
+                range,
+            ),
+            (_, None) => return false,
+        };
         let distance_sq = (0..3)
-            .map(|axis| (position[axis] - at[axis]).powi(2))
+            .map(|axis| (position[axis] - near[axis]).powi(2))
             .sum::<f32>();
         self.lines < MAX_LINES
             && (self.config.from..=self.config.to).contains(&frame)
-            && distance_sq < RADIUS * RADIUS
+            && distance_sq < radius * radius
     }
 
     /// One line, for a draw into a face of a watched light.
@@ -237,7 +300,7 @@ impl FaceLog {
         plan: &FacePlan,
         inputs: &PassInputs<'_>,
     ) {
-        if !self.watches(slot.position, frame) {
+        if !self.watches(slot.position, slot.range, frame) {
             return;
         }
         let nodes = inputs.nodes;
@@ -382,13 +445,27 @@ impl FaceLog {
     }
 }
 
+/// The union of the bounds of the frame's casters that are `target`.
+fn caster_bounds(target: Target, nodes: &[ShadowDrawEntry]) -> Option<([f32; 3], [f32; 3])> {
+    nodes
+        .iter()
+        .filter(|entry| target.is(entry.origin) && entry.wmin[0] <= entry.wmax[0])
+        .fold(None, |bounds, entry| {
+            let (lo, hi) = bounds.unwrap_or((entry.wmin, entry.wmax));
+            Some((
+                std::array::from_fn(|a| lo[a].min(entry.wmin[a])),
+                std::array::from_fn(|a| hi[a].max(entry.wmax[a])),
+            ))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn at(at: [f32; 3], from: u64, to: u64) -> Option<Config> {
         Some(Config {
-            at,
+            target: Target::Point(at),
             from,
             to,
             moving: true,
@@ -407,9 +484,44 @@ mod tests {
     }
 
     #[test]
+    fn a_node_or_a_model_by_handle() {
+        let node = |handle: f64, from, to| {
+            Some(Config {
+                target: Target::Node(handle.to_bits()),
+                from,
+                to,
+                moving: true,
+            })
+        };
+        assert_eq!(parse("node:42"), node(42.0, 0, u64::MAX));
+        assert_eq!(parse(" node: 7 ,10,20"), node(7.0, 10, 20));
+        assert_eq!(
+            parse("model:3,5,5"),
+            Some(Config {
+                target: Target::Model(3),
+                from: 5,
+                to: 5,
+                moving: true,
+            })
+        );
+        assert!(Target::Node(42f64.to_bits()).is(CasterOrigin::Node(42f64.to_bits())));
+        assert!(!Target::Node(42f64.to_bits()).is(CasterOrigin::Node(41f64.to_bits())));
+        assert!(Target::Model(3).is(CasterOrigin::Model { model: 3, mesh: 9 }));
+        assert!(!Target::Model(3).is(CasterOrigin::Proxy { model: 3, mesh: 9 }));
+    }
+
+    #[test]
     fn anything_else_is_rejected_whole() {
         for value in [
             "",
+            "node:",
+            "node:x",
+            "node:nan",
+            "node:1,2",
+            "node:1,2,3,4",
+            "model:-1",
+            "model:1.5",
+            "model:1,9,3",
             "1,2",
             "1,2,3,4",
             "1,2,3,4,5,6",

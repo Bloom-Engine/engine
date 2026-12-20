@@ -42,7 +42,7 @@ use super::shadow_pass::{CasterOrigin, ShadowDrawEntry};
 use super::*;
 use crate::gpu;
 
-mod face_log;
+pub(crate) mod face_log;
 
 /// Lights that can hold a shadow cube at once.
 pub const MAX_LIGHTS: usize = 8;
@@ -998,10 +998,11 @@ impl LocalLightShadows {
         inputs: &PassInputs<'_>,
         mut virtual_geometry: VirtualCasters<'_>,
     ) {
+        // (counted without the maps too: the sun's face log goes by it)
+        self.frame += 1;
         if self.gpu.is_none() {
             return;
         }
-        self.frame += 1;
         self.stats = FrameStats {
             requested: self.requests.len() as u32,
             ..FrameStats::default()
@@ -1064,14 +1065,19 @@ impl LocalLightShadows {
         }
     }
 
+    /// The pass's own frame count (`BLOOM_SHADOW_FACELOG`'s `from` and `to`).
+    pub(crate) fn frame(&self) -> u64 {
+        self.frame
+    }
+
     /// For a frame without a shadow pass (sun shadows switched off): no light
     /// is shadowed, and the shaders are told so rather than left with the
     /// last frame's slots.
     pub(crate) fn skip_frame(&mut self, queue: &gpu::Queue) {
+        self.frame += 1;
         if self.gpu.is_none() {
             return;
         }
-        self.frame += 1;
         self.stats = FrameStats::default();
         self.upload_params(queue, 1);
     }
@@ -1084,6 +1090,9 @@ impl LocalLightShadows {
         virtual_geometry: &mut VirtualCasters<'_>,
     ) {
         let frame = self.frame;
+        if let Some(log) = self.face_log.as_mut() {
+            log.locate(inputs.nodes);
+        }
         let gpu = self.gpu.as_ref().expect("checked by record");
         let stride = crate::shadows::SHADOW_UNIFORM_STRIDE as usize;
         // What virtual geometry reaches each face of each lit cube (worked
@@ -1387,7 +1396,7 @@ impl LocalLightShadows {
             let mut log = self
                 .face_log
                 .as_mut()
-                .filter(|log| log.watches(slot.position, frame));
+                .filter(|log| log.watches(slot.position, slot.range, frame));
             match work {
                 StaticWork::Build
                     if (build_budget > 0 || slot.moving)

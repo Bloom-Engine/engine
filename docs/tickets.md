@@ -2522,6 +2522,17 @@ named by its handle (scene node, model and mesh, immediate draw, ray proxy) and 
 name where it has one. A caster that is listed but casts no shadow points at the cache; one that is
 not listed, at its bounds or `local_cast`. `BLOOM_SHADOW_FACELOG_MOVING=0` leaves out the moving
 casters: a face prints only when its cached ones change. At most 10,000 lines a run; unset, it costs nothing.
+`BLOOM_SHADOW_FACELOG="node:<handle>[,from,to]"` (a scene node) or `"model:<handle>[,from,to]"` (a
+model drawn with `drawModel`, all its meshes) follows one caster instead: the cube faces of the
+lights whose reach meets its shadow bounds that frame, and, once a shadow pass, a `sun on` line
+whenever it changes: the cascade the shader picks for the middle of its bounds (by view depth, the
+range over the bounds, the dither band to the next), that cascade's texel there, the receiver's
+normal offset and depth bias as the shader sizes them (from the split), the filter, whether the
+cascade's static cache was redrawn, kept or held by the stagger, what the caster itself puts into
+it (draws, triangles, moving), and the character tile whose receiver bounds hold it (texel,
+half-width, casters, seed cascade; tiles are drawn every frame) or why there is none (none
+reserved or in use, no skinned draw, a character under 0.7 m across, out of range, not among the
+nearest). The same 10,000-line cap; following a point, the sun line is not printed.
 
 **Receiver bias.** The receiver is moved along its normal and toward the light by about one
 map texel of world size at its distance before the lookup (more at grazing angles), and the
