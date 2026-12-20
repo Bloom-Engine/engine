@@ -48,6 +48,17 @@ struct InfoUniforms {
     splats: [SplatData; MAX_SPLATS_PER_FRAME],
 }
 
+/// Whether the field can hold anything but zero (`ImpulseField::advance`). A field that nothing
+/// presses stays zero, so a game that never splats or sets an interactor runs no pass for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Still {
+    /// All four textures hold zero, and the tiles say no body: no pass changes them.
+    #[default]
+    Zero,
+    /// Pressed: `quiet` seconds since the last splat or body, `memory` whether a body trampled.
+    Moving { quiet: f32, memory: bool },
+}
+
 pub struct ImpulseField {
     pipeline: LazyComputePipeline,
     /// By the velocity texture the pass reads: 0 reads `velocity[0]`.
@@ -69,6 +80,11 @@ pub struct ImpulseField {
     /// Where the field may still be moving (impulse_activity.rs).
     pub(super) activity: super::impulse_activity::Activity,
     initialized: bool,
+    /// What may be left in the textures since they were last all zero: nothing, or the
+    /// seconds since anything last pressed the field (`Still`).
+    still: Still,
+    /// Passes recorded since the field was made.
+    passes: u64,
     pub(super) rect: [f32; 4],
     pub(super) prev_rect: [f32; 4],
     last_rect: [f32; 4],
@@ -274,6 +290,8 @@ impl ImpulseField {
             interactors: Interactors::default(),
             activity: Default::default(),
             initialized: false,
+            still: Still::default(),
+            passes: 0,
             rect,
             prev_rect: rect,
             last_rect: rect,
@@ -323,29 +341,33 @@ impl ImpulseField {
         dt: f32,
         timestamps: Option<gpu::ComputePassTimestampWrites<'_>>,
     ) {
+        let dt = dt.clamp(0.0, 0.25);
+        // Nothing presses the field and it holds only zero (or what is left fades below
+        // a millionth first, and is then cleared): the pass would write zero again.
+        let zero = self.settle(queue, dt);
+        if self.initialized && zero {
+            self.activity.tick(dt);
+            if let Some(uniforms) = self.interactors.frame([self.rect, self.prev_rect]) {
+                queue.write_buffer(
+                    &self.bindings.interactors,
+                    0,
+                    bytemuck::bytes_of::<InteractorUniforms>(&uniforms),
+                );
+            }
+            self.last_rect = self.rect;
+            return;
+        }
         let size = self.current.size();
         let previous = self.previous.as_image_copy();
         if self.initialized {
             encoder.copy_texture_to_texture(self.current.as_image_copy(), previous, size);
         } else {
-            // Native heaps can contain old pixels on the first frame.
-            let zeros = vec![0; (self.size * self.size * TEXEL_BYTES) as usize];
-            for texture in [&self.previous, &self.velocity[0], &self.velocity[1]] {
-                queue.write_texture(
-                    texture.as_image_copy(),
-                    &zeros,
-                    gpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(self.size * TEXEL_BYTES),
-                        rows_per_image: Some(self.size),
-                    },
-                    size,
-                );
-            }
+            // Native heaps can contain old pixels on the first frame. The pass still runs
+            // once, so the tiles say no body.
+            self.zero(queue);
             self.initialized = true;
         }
         let n = self.size as f32;
-        let dt = dt.clamp(0.0, 0.25);
         let mut info = InfoUniforms {
             world_min: [self.rect[0], self.rect[1]],
             world_size: [self.extent; 2],
@@ -391,7 +413,64 @@ impl ImpulseField {
         self.splats.clear();
         self.last_rect = self.rect;
         self.dispatch(encoder, timestamps);
+        self.passes += 1;
         self.parity ^= 1;
+    }
+
+    /// Whether this frame can go without the pass: nothing presses the field and it holds
+    /// only zero. A field left alone fades to a millionth of what it held within three times
+    /// its slowest fade (the splats, the spring's settling, and the trample memory where a body
+    /// trampled), and is then cleared to zero once.
+    fn settle(&mut self, queue: &gpu::Queue, dt: f32) -> bool {
+        let pressed = !self.splats.is_empty() || self.interactors.busy();
+        let trampled = self.interactors.trampling();
+        self.still = match self.still {
+            _ if pressed => Still::Moving {
+                quiet: 0.0,
+                memory: trampled || matches!(self.still, Still::Moving { memory: true, .. }),
+            },
+            Still::Zero => Still::Zero,
+            Still::Moving { quiet, memory } => {
+                let settle =
+                    super::impulse_activity::settle_seconds(self.spring.hz, self.spring.damping);
+                let mut fade = self.decay_seconds.max(settle);
+                if memory {
+                    fade = fade.max(self.memory_seconds);
+                }
+                if quiet + dt >= 3.0 * fade {
+                    self.zero(queue);
+                    Still::Zero
+                } else {
+                    Still::Moving {
+                        quiet: quiet + dt,
+                        memory,
+                    }
+                }
+            }
+        };
+        self.still == Still::Zero
+    }
+
+    /// Every texel of the field, last frame's and the spring's velocity to zero.
+    fn zero(&self, queue: &gpu::Queue) {
+        let zeros = vec![0; (self.size * self.size * TEXEL_BYTES) as usize];
+        for texture in [
+            &self.current,
+            &self.previous,
+            &self.velocity[0],
+            &self.velocity[1],
+        ] {
+            queue.write_texture(
+                texture.as_image_copy(),
+                &zeros,
+                gpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.size * TEXEL_BYTES),
+                    rows_per_image: Some(self.size),
+                },
+                texture.size(),
+            );
+        }
     }
 
     fn dispatch(
@@ -961,6 +1040,52 @@ mod tests {
         // Nothing moves on the far side of the window.
         let far = run(&device, &queue, &mut field, 0, (20.25, 0.25));
         assert_eq!(far[2..4], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_field_nothing_presses_runs_no_pass_and_one_left_alone_clears_and_stops() {
+        let Some((device, queue)) = try_create_device() else {
+            return;
+        };
+        let mut field = ImpulseField::with_size(&device, IMPULSE_SIZE, 128.0);
+        // The first frame clears the textures and writes the tiles; then nothing.
+        run(&device, &queue, &mut field, 120, (0.25, 0.25));
+        assert_eq!(field.passes, 1);
+        // A splat runs the pass until it has faded: three times the slowest of its 2 s
+        // fade and the spring's settling, here 6 s.
+        field.submit_splat(0.25, 0.25, 2.0, 1.0);
+        let pressed = run(&device, &queue, &mut field, 1, (0.25, 0.25));
+        assert!(pressed[0] > 0.9, "{pressed:?}");
+        let faded = run(&device, &queue, &mut field, 350, (0.25, 0.25));
+        assert_eq!(field.passes, 2 + 350, "every frame within 6 s runs");
+        assert!(faded[0] > 0.0 && faded[0] < 2e-5, "{faded:?}");
+        run(&device, &queue, &mut field, 60, (0.25, 0.25));
+        let stopped = field.passes;
+        assert!(stopped <= 2 + 360, "then no pass: {stopped}");
+        let cleared = run(&device, &queue, &mut field, 60, (0.25, 0.25));
+        assert_eq!(field.passes, stopped);
+        assert!(
+            read_texels(&device, &queue, &field.current)
+                .iter()
+                .chain(&read_texels(&device, &queue, &field.previous))
+                .all(|t| *t == [0.0; 4]),
+            "and the field is all zero: {cleared:?}"
+        );
+        // A body brings it back, and its trample keeps it running past the splats' fade.
+        assert!(field
+            .interactors
+            .set(0, [0.25, 0.0, 0.25], [0.25, 0.1, 0.25], 0.5, 0.5));
+        assert!(field.interactors.set_count(1));
+        let trodden = run(&device, &queue, &mut field, 30, (0.25, 0.25));
+        assert!(trodden[1] > 0.0, "{trodden:?}");
+        assert!(field.interactors.set_count(0));
+        let passes = field.passes;
+        run(&device, &queue, &mut field, 600, (0.25, 0.25));
+        assert_eq!(
+            field.passes,
+            passes + 600,
+            "the memory fades over 30 s, not 6"
+        );
     }
 
     #[test]

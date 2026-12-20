@@ -198,7 +198,7 @@ mod tests {
             "    return ramp * s * s * s * (1.0 - 0.5 * s);",
             "        let fog_d0 = max(u.fog_start.x, 0.0);",
             "        let fog_ramp = max(u.fog_start.y, 0.0);",
-            "        if (dist > fog_d0) {",
+            "        } else if (dist > fog_d0) {",
             "        let step_size = (dist - fog_d0) / f32(n_steps);",
             "            let t = fog_d0 + (f32(i) + 0.5) * step_size;",
             "            let a = fog_d0 + f32(i) * step_size;",
