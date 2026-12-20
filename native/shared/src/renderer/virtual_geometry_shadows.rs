@@ -24,6 +24,40 @@ use std::collections::HashMap;
 /// Shadow-texel error below which a coarser cluster stands in (see
 /// `Renderer::set_virtual_geometry_shadow_error`).
 const DEFAULT_SHADOW_ERROR_TEXELS: f32 = 1.0;
+/// The same for a local light's cube (the device class sets it; see
+/// `VirtualGeometryBudget::shadow_cube_error_texels`).
+const DEFAULT_CUBE_SHADOW_ERROR_TEXELS: f32 = 2.0;
+
+/// What the game itself chose for virtual-geometry shadows (`None`: what its
+/// device class sets). Kept on the renderer, so a choice made before virtual
+/// geometry is enabled holds when it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ShadowChoices {
+    /// (cascades, cubes) request pages.
+    pub requests: Option<(bool, bool)>,
+    /// (cascades, cubes) error in texels.
+    pub errors: Option<(f32, f32)>,
+}
+
+/// The shadow settings in force: the game's choice where it made one (its
+/// knob is pinned), else its device class's (`budget`). Returns (cascades
+/// request, cubes request, cascades' error, cubes' error).
+pub(crate) fn resolve_shadow_settings(
+    budget: &crate::device_class::VirtualGeometryBudget,
+    pins: &crate::quality_pins::Pins,
+    game: &ShadowChoices,
+) -> (bool, bool, f32, f32) {
+    use crate::quality_pins::Knob;
+    let (cascades, cubes) = game
+        .requests
+        .filter(|_| pins.is_pinned(Knob::VirtualGeometryShadowRequests))
+        .unwrap_or((budget.shadow_cascade_requests, false));
+    let (sun, cube) = game
+        .errors
+        .filter(|_| pins.is_pinned(Knob::VirtualGeometryShadowError))
+        .unwrap_or((DEFAULT_SHADOW_ERROR_TEXELS, budget.shadow_cube_error_texels));
+    (cascades, cubes, sun, cube)
+}
 
 type Bounds = ([f32; 3], [f32; 3]);
 
@@ -31,13 +65,20 @@ pub(crate) struct VirtualShadowState {
     raster: Option<GpuVirtualShadowRaster>,
     raster_failed: bool,
     enabled: bool,
+    /// The sun's cascades' error, in shadow texels.
     error_texels: f32,
+    /// The local lights' cubes' error, in cube texels.
+    cube_error_texels: f32,
     /// Object-space bounds of (mesh, source mesh filter), from the archive.
     local_bounds: HashMap<(u32, u32), Option<Bounds>>,
     /// World bounds of each instance of this frame's submission that casts.
     world_bounds: Vec<Option<Bounds>>,
     active: bool,
     last_failure: Option<String>,
+    /// Shadow views that request the pages they want and protect those they
+    /// draw (`Renderer::set_virtual_geometry_shadow_requests`).
+    request_cascades: bool,
+    request_cubes: bool,
 }
 
 impl Default for VirtualShadowState {
@@ -47,10 +88,13 @@ impl Default for VirtualShadowState {
             raster_failed: false,
             enabled: true,
             error_texels: DEFAULT_SHADOW_ERROR_TEXELS,
+            cube_error_texels: DEFAULT_CUBE_SHADOW_ERROR_TEXELS,
             local_bounds: HashMap::new(),
             world_bounds: Vec::new(),
             active: false,
             last_failure: None,
+            request_cascades: true,
+            request_cubes: false,
         }
     }
 }
@@ -254,6 +298,7 @@ impl RendererVirtualGeometry {
                 view,
                 slot,
                 casters,
+                self.shadows.request_cascades,
                 Some(&mut *profiler),
             )
             .map_err(|error| error.to_string())
@@ -315,6 +360,7 @@ impl RendererVirtualGeometry {
                 view,
                 slot,
                 casters,
+                self.shadows.request_cubes,
                 Some(&mut *profiler),
             )
             .map_err(|error| error.to_string())
@@ -376,14 +422,22 @@ impl RendererVirtualGeometry {
         self.shadows.enabled = enabled;
     }
 
-    pub(crate) fn set_shadow_error_texels(&mut self, texels: f32) {
-        if texels.is_finite() && texels >= 0.0 {
-            self.shadows.error_texels = texels;
+    pub(crate) fn apply_shadow_settings(
+        &mut self,
+        (cascades, cubes, sun, cube): (bool, bool, f32, f32),
+    ) {
+        self.shadows.request_cascades = cascades;
+        self.shadows.request_cubes = cubes;
+        if sun.is_finite() && sun >= 0.0 {
+            self.shadows.error_texels = sun;
+        }
+        if cube.is_finite() && cube >= 0.0 {
+            self.shadows.cube_error_texels = cube;
         }
     }
 
-    pub(crate) fn shadow_error_texels(&self) -> f32 {
-        self.shadows.error_texels
+    pub(crate) fn cube_shadow_error_texels(&self) -> f32 {
+        self.shadows.cube_error_texels
     }
 
     pub(crate) fn shadows_active(&self) -> bool {
@@ -404,15 +458,120 @@ impl super::Renderer {
         true
     }
 
+    /// Whether shadow views ask for the pages they want (and protect the
+    /// pages they draw from eviction), so they can refine past what the
+    /// camera has loaded: the sun's cascades and the local lights' cubes.
+    /// The device class decides unless the game calls this (the setting is
+    /// then pinned, for the rest of the process): cascades on desktop and
+    /// high, off on mid and low; cubes off everywhere (on the 10M stress
+    /// scene a lamp moving every frame whose cube requested filled the page
+    /// pool and cost 18 ms a frame at a 1-texel error). Shadow requests come
+    /// out of a fixed share of each frame's feedback, ahead of the camera's.
+    /// Holds from now, or from when virtual geometry is enabled; true when
+    /// it is enabled already.
+    pub fn set_virtual_geometry_shadow_requests(&mut self, cascades: bool, cubes: bool) -> bool {
+        crate::quality_pins::pin(crate::quality_pins::Knob::VirtualGeometryShadowRequests);
+        self.virtual_models.shadow_choices.requests = Some((cascades, cubes));
+        self.apply_virtual_shadow_settings()
+    }
+
     /// The error, in shadow-map texels, at which a shadow view takes a
-    /// coarser cluster (default 1). Returns false while virtual geometry is
-    /// not enabled.
+    /// coarser cluster, the same for the sun's cascades and the local
+    /// lights' cubes. See [`Self::set_virtual_geometry_shadow_errors`].
     pub fn set_virtual_geometry_shadow_error(&mut self, texels: f32) -> bool {
+        self.set_virtual_geometry_shadow_errors(texels, texels)
+    }
+
+    /// The error, in texels, at which the sun's cascades and the local
+    /// lights' cubes take coarser clusters. The device class decides unless
+    /// the game calls this (then pinned): 1 for the cascades and 2 for the
+    /// cubes on every class. Holds from now, or from when virtual geometry
+    /// is enabled; true when it is enabled already.
+    pub fn set_virtual_geometry_shadow_errors(&mut self, cascades: f32, cubes: f32) -> bool {
+        crate::quality_pins::pin(crate::quality_pins::Knob::VirtualGeometryShadowError);
+        self.virtual_models.shadow_choices.errors = Some((cascades, cubes));
+        self.apply_virtual_shadow_settings()
+    }
+
+    /// Put the shadow settings in force (the game's choices over its
+    /// class's) on the enabled virtual geometry; false when it is not.
+    pub(crate) fn apply_virtual_shadow_settings(&mut self) -> bool {
+        let settings = resolve_shadow_settings(
+            &crate::device_class::decided_virtual_geometry_budget(),
+            crate::quality_pins::pins(),
+            &self.virtual_models.shadow_choices,
+        );
         let Some(state) = self.virtual_geometry.as_mut() else {
             return false;
         };
-        state.set_shadow_error_texels(texels);
+        state.apply_shadow_settings(settings);
         self.shadow_map.dirty = true;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device_class::{virtual_geometry_budget, DeviceClass};
+    use crate::quality_pins::{Knob, Pins};
+
+    #[test]
+    fn each_class_sets_its_shadow_requests_and_errors() {
+        let unset = ShadowChoices::default();
+        let pins = Pins::new();
+        for (class, cascades) in [
+            (DeviceClass::Desktop, true),
+            (DeviceClass::MobileHigh, true),
+            (DeviceClass::MobileMid, false),
+            (DeviceClass::MobileLow, false),
+        ] {
+            assert_eq!(
+                resolve_shadow_settings(&virtual_geometry_budget(class), &pins, &unset),
+                (cascades, false, 1.0, 2.0),
+                "{class:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_game_set_shadow_choice_wins_over_the_class_and_only_that_one() {
+        let low = virtual_geometry_budget(DeviceClass::MobileLow);
+        let desktop = virtual_geometry_budget(DeviceClass::Desktop);
+        let game = ShadowChoices {
+            requests: Some((true, true)),
+            errors: Some((0.5, 0.5)),
+        };
+        // Chosen but not pinned (not through the setter): the class's.
+        assert_eq!(
+            resolve_shadow_settings(&low, &Pins::new(), &game),
+            (false, false, 1.0, 2.0)
+        );
+        // The requests pinned: the game's requests, the class's errors.
+        let pins = Pins::new();
+        pins.pin(Knob::VirtualGeometryShadowRequests);
+        assert_eq!(
+            resolve_shadow_settings(&low, &pins, &game),
+            (true, true, 1.0, 2.0)
+        );
+        // Both pinned: the game's everywhere, whatever the class.
+        pins.pin(Knob::VirtualGeometryShadowError);
+        for budget in [low, desktop] {
+            assert_eq!(
+                resolve_shadow_settings(&budget, &pins, &game),
+                (true, true, 0.5, 0.5)
+            );
+        }
+        // A game that turns requests off on desktop keeps them off.
+        let off = ShadowChoices {
+            requests: Some((false, false)),
+            errors: None,
+        };
+        let pins = Pins::new();
+        pins.pin(Knob::VirtualGeometryShadowRequests);
+        assert_eq!(
+            resolve_shadow_settings(&desktop, &pins, &off),
+            (false, false, 1.0, 2.0)
+        );
     }
 }

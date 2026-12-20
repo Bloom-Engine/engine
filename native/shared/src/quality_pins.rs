@@ -30,10 +30,14 @@ pub enum Knob {
     VirtualGeometryPool = 17,
     /// The virtual geometry projected-error threshold (`setVirtualGeometryErrorPixels`).
     VirtualGeometryError = 18,
+    /// Which shadow views request pages (`set_virtual_geometry_shadow_requests`).
+    VirtualGeometryShadowRequests = 19,
+    /// The shadow views' error thresholds (`set_virtual_geometry_shadow_error`).
+    VirtualGeometryShadowError = 20,
 }
 
 impl Knob {
-    pub const ALL: [Knob; 19] = [
+    pub const ALL: [Knob; 21] = [
         Knob::OutputScale,
         Knob::RenderScale,
         Knob::QualityPreset,
@@ -53,6 +57,8 @@ impl Knob {
         Knob::FramePacing,
         Knob::VirtualGeometryPool,
         Knob::VirtualGeometryError,
+        Knob::VirtualGeometryShadowRequests,
+        Knob::VirtualGeometryShadowError,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -76,6 +82,8 @@ impl Knob {
             Knob::FramePacing => "frame-pacing",
             Knob::VirtualGeometryPool => "virtual-geometry-pool",
             Knob::VirtualGeometryError => "virtual-geometry-error",
+            Knob::VirtualGeometryShadowRequests => "virtual-geometry-shadow-requests",
+            Knob::VirtualGeometryShadowError => "virtual-geometry-shadow-error",
         }
     }
 

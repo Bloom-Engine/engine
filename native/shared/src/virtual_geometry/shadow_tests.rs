@@ -72,6 +72,7 @@ fn run_shadow_traversal(
             view,
             2,
             VirtualShadowCasters::All,
+            true,
             None,
         )
         .unwrap();
@@ -236,6 +237,7 @@ fn shadow_and_camera_views_select_in_command_order_within_one_encoder() {
                 sun_view(resolution),
                 slot,
                 VirtualShadowCasters::All,
+                true,
                 None,
             )
             .unwrap();
@@ -280,6 +282,7 @@ fn shadow_and_camera_views_select_in_command_order_within_one_encoder() {
             sun_view(128),
             3,
             VirtualShadowCasters::All,
+            true,
             None,
         )
         .unwrap();
@@ -299,6 +302,7 @@ fn shadow_and_camera_views_select_in_command_order_within_one_encoder() {
             sun_view(128),
             VIRTUAL_SHADOW_VIEW_SLOTS,
             VirtualShadowCasters::All,
+            true,
             None,
         ),
         Err(VirtualGeometryTraversalError::ShadowViewSlotOutOfRange { .. })
@@ -336,6 +340,7 @@ fn shadow_views_split_moving_instances_from_those_that_hold_still() {
                 sun_view(128),
                 0,
                 casters,
+                true,
                 None,
             )
             .unwrap();
@@ -380,6 +385,7 @@ fn a_cube_view_selects_once_for_six_faces_and_tags_the_faces_each_cluster_reache
                 VirtualGeometryView::for_shadow_cube(position, 20.0, 0.1, 0.99, resolution, 50.0),
                 4,
                 VirtualShadowCasters::All,
+                true,
                 None,
             )
             .unwrap();
@@ -410,4 +416,149 @@ fn a_cube_view_selects_once_for_six_faces_and_tags_the_faces_each_cluster_reache
     );
     // Out of reach: nothing.
     assert!(select([60.0, 0.5, 0.5], 2048).is_empty());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_requests(
+    device: &gpu::Device,
+    queue: &gpu::Queue,
+    selector: &GpuVirtualHierarchySelector,
+    count: u32,
+) -> Vec<GpuVirtualPageRequest> {
+    let bytes = read_gpu_buffer(
+        device,
+        queue,
+        selector.page_request_buffer(),
+        selector.page_request_buffer().size(),
+    );
+    decode_records(
+        &bytes,
+        count.min(selector.config().max_page_requests) as usize,
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn shadow_views_request_pages_within_their_budget_ahead_of_the_camera() {
+    let Some((device, queue)) = try_traversal_device() else {
+        eprintln!("no eight-storage-buffer GPU adapter — skipping shadow requests");
+        return;
+    };
+    // Only the coarse roots are resident: a fine shadow view wants more.
+    let mut pool = GpuVirtualGeometryPool::new(&device, gpu_config(5)).unwrap();
+    let mesh = pool
+        .register_mesh(&queue, hierarchy_asset(hierarchy_archive()))
+        .unwrap();
+    bind_test_materials(&mut pool, &queue, mesh);
+    let mut selector =
+        GpuVirtualHierarchySelector::new(&device, &pool, traversal_config()).unwrap();
+    let instances = [GpuVirtualInstance::identity(mesh, 6)];
+    let frame = |selector: &GpuVirtualHierarchySelector, camera_error: f32| {
+        selector.begin_feedback_frame();
+        let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+            label: Some("virtual_geometry_shadow_request_encoder"),
+        });
+        selector
+            .record_shadow_view(
+                &queue,
+                &mut encoder,
+                &pool,
+                &instances,
+                sun_view(2048),
+                0,
+                VirtualShadowCasters::All,
+                true,
+                None,
+            )
+            .unwrap();
+        selector
+            .record(
+                &queue,
+                &mut encoder,
+                &pool,
+                &instances,
+                traversal_view(camera_error),
+            )
+            .unwrap();
+        queue.submit(std::iter::once(encoder.finish()));
+        let (_, counters) = read_selection(&device, &queue, selector);
+        let requests = read_requests(&device, &queue, selector, counters.page_request_count);
+        (counters, requests)
+    };
+
+    // Off (the default): the camera, content with the roots, asks for nothing.
+    assert_eq!(selector.shadow_feedback_budget(), 0);
+    let (counters, requests) = frame(&selector, 250.0);
+    assert_eq!(counters.page_request_count, 0);
+    assert!(requests.is_empty());
+
+    // On: the shadow view's requests reach the table the camera's feedback
+    // is read back from, though the camera selected after it.
+    selector.set_shadow_feedback_budget(8);
+    let (counters, requests) = frame(&selector, 250.0);
+    let shadow: Vec<_> = requests.iter().filter(|r| r.mesh_id != 0).collect();
+    assert!(
+        !shadow.is_empty(),
+        "the shadow view asked for its finer pages"
+    );
+    assert!(shadow
+        .iter()
+        .all(|r| r.mesh_id == mesh.raw() && r.priority_bits > 0));
+    assert_eq!(counters.request_overflow, 0);
+    // One request per missing group.
+    let mut groups: Vec<_> = shadow.iter().map(|r| r.source_cluster).collect();
+    groups.sort_unstable();
+    groups.dedup();
+    assert_eq!(groups.len(), shadow.len());
+
+    // A view that is told not to request writes nothing, budget or not.
+    selector.begin_feedback_frame();
+    let mut encoder = device.create_command_encoder(&gpu::CommandEncoderDescriptor {
+        label: Some("virtual_geometry_shadow_no_request_encoder"),
+    });
+    selector
+        .record_shadow_view(
+            &queue,
+            &mut encoder,
+            &pool,
+            &instances,
+            sun_view(2048),
+            0,
+            VirtualShadowCasters::All,
+            false,
+            None,
+        )
+        .unwrap();
+    queue.submit(std::iter::once(encoder.finish()));
+    let (_, counters) = read_selection(&device, &queue, &selector);
+    assert_eq!(counters.page_request_count, 0);
+    assert_eq!(counters.page_use_count, 0);
+
+    // A budget of one: one shadow request at most, never overflow; the
+    // camera's own requests follow it, exactly as it makes them alone.
+    selector.set_shadow_feedback_budget(1);
+    let (counters, requests) = frame(&selector, 50.0);
+    let camera_alone = super::traversal::select_cpu_reference(
+        &pool,
+        selector.config(),
+        &instances,
+        traversal_view(50.0),
+    )
+    .unwrap();
+    assert!(!camera_alone.requests.is_empty());
+    assert_eq!(counters.request_overflow, 0);
+    let shadow_count = requests.len() - camera_alone.requests.len();
+    assert!(shadow_count >= 1);
+    assert!(
+        requests[..shadow_count]
+            .iter()
+            .filter(|r| r.mesh_id != 0)
+            .count()
+            <= 1
+    );
+    let mut camera = requests[shadow_count..].to_vec();
+    let mut expected = camera_alone.requests.clone();
+    camera.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(camera, expected);
 }
