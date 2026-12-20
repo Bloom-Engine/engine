@@ -255,10 +255,11 @@ pub fn plan(old: Option<&WindowSnapshot>, new: &WindowSnapshot) -> Plan {
     } else if was.nodes.is_empty() || was.modal != new.modal {
         p.screen_changed = Some(destination());
     } else if p.order_changed
-        || !p.updated.is_empty() && p.updated.iter().any(|k| moved(was, new, *k))
+        || p.updated.iter().any(|k| moved(was, new, *k))
+        || requested.is_some()
     {
-        p.layout_changed = Some(requested);
-    } else if requested.is_some() {
+        // The elements changed (added, removed, reordered, scrolled in or
+        // out), or the game moved the focus: one layout change.
         p.layout_changed = Some(requested);
     }
     p

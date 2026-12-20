@@ -481,8 +481,8 @@ impl AxPublisher {
         let live = || drawn.iter().filter_map(|&h| uis.get(h).map(|u| (h, u)));
         // A modal in the last drawn context that has one hides every other context.
         let top = live()
-            .filter(|(_, u)| u.front.modal != 0)
-            .last()
+            .rev()
+            .find(|(_, u)| u.front.modal != 0)
             .map(|(h, _)| h);
         let shown = || live().filter(|(h, _)| top.is_none_or(|t| t == *h));
         let mut hasher = std::collections::hash_map::DefaultHasher::new();

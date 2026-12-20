@@ -436,8 +436,9 @@ impl Interaction {
             // Escape both report the same press.
             let back = match r.event {
                 Event::Key(27, true) | Event::Remote(27, true) | Event::Back => Some(false),
-                Event::Semantic(a) => Some(true)
-                    .filter(|_| a.operation == crate::accessibility::SemanticOperation::Escape),
+                Event::Semantic(a) => {
+                    (a.operation == crate::accessibility::SemanticOperation::Escape).then_some(true)
+                }
                 _ => None,
             };
             self.no_back = back.is_some_and(|s| self.ax.duplicate_back(r.seconds, s));
