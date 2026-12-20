@@ -100,6 +100,8 @@ pub struct FoliageCrowd {
     /// Whether the walkers press the grass.
     splats: bool,
     frame: u32,
+    /// `--figure-at D`: one figure alone, D metres ahead of a still camera, by the lamps.
+    pub figure_at: Option<f32>,
 }
 
 /// A patch of blades, each a 7-vertex tapered strip, scattered over half a metre.
@@ -246,6 +248,7 @@ pub fn setup(engine: &mut EngineState, grass: bool, fog: Fog) -> Result<FoliageC
         figure,
         splats: grass,
         frame: 0,
+        figure_at: None,
     })
 }
 
@@ -304,8 +307,11 @@ pub fn draw(engine: &mut EngineState, scene: &mut FoliageCrowd) {
     scene.frame += 1;
     let renderer = &mut engine.renderer;
     renderer.set_clear_color(120.0, 160.0, 220.0, 255.0);
-    // A walker's eye, turning slowly over the field.
-    let (s, c) = (0.15 * t).sin_cos();
+    // A walker's eye, turning slowly over the field; or still, on the one figure.
+    let (s, c) = match scene.figure_at {
+        Some(_) => (0.0, 1.0),
+        None => (0.15 * t).sin_cos(),
+    };
     renderer.begin_mode_3d(
         0.0,
         1.7,
@@ -351,11 +357,16 @@ pub fn draw(engine: &mut EngineState, scene: &mut FoliageCrowd) {
     }
     let figure = scene.figure;
     let handle_bits = figure.to_bits();
-    for i in 0..FIGURES {
-        // Walkers on circles round the eye, pressing the grass where they go.
+    let figures = if scene.figure_at.is_some() { 1 } else { FIGURES };
+    for i in 0..figures {
+        // Walkers on circles round the eye, pressing the grass where they go; or the one figure
+        // ahead, walking on the spot across the view.
         let radius = 3.0 + (i % 8) as f32 * 1.5;
         let a = i as f32 * 2.4 + 0.25 * t * (1.0 + (i % 3) as f32 * 0.2);
-        let position = [radius * a.cos(), 0.0, radius * a.sin()];
+        let (position, a) = match scene.figure_at {
+            Some(d) => ([0.0, 0.0, -d], std::f32::consts::FRAC_PI_2),
+            None => ([radius * a.cos(), 0.0, radius * a.sin()], a),
+        };
         let EngineState {
             ref mut models,
             ref mut renderer,

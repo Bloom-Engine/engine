@@ -80,6 +80,8 @@ struct Config {
     /// renderer exists and use them for the characters within RANGE metres
     /// (`setCharacterShadowCapacity`, `setCharacterShadows`).
     character_tiles: Option<(u32, f32)>,
+    /// `--figure-at D` (crowd workloads): one figure alone, D metres ahead of a still camera.
+    figure_at: Option<f32>,
     output: PathBuf,
     /// Gets one more frame after the measured ones, as raw pixels.
     capture: Option<PathBuf>,
@@ -203,6 +205,7 @@ fn config() -> Result<Config, String> {
     let mut fog = foliage_crowd::Fog::default();
     let mut workload = Workload::StaticUltra;
     let mut character_tiles = None;
+    let mut figure_at = None;
     let mut output = None;
     let mut capture: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
@@ -246,6 +249,7 @@ fn config() -> Result<Config, String> {
                     range.trim().parse::<f32>().map_err(|_| bad())?,
                 ));
             }
+            "--figure-at" => figure_at = Some(parse_f32(args.next(), "--figure-at")?),
             "--fog-falloff" => fog.falloff = parse_f32(args.next(), "--fog-falloff")?,
             "--workload" => {
                 workload = Workload::parse(
@@ -290,6 +294,7 @@ fn config() -> Result<Config, String> {
         fog,
         workload,
         character_tiles,
+        figure_at,
         output: output.ok_or_else(|| "--out is required".to_owned())?,
         capture,
     })
@@ -818,7 +823,9 @@ fn run() -> Result<(), String> {
         Workload::MaterialDraws => scene.material = setup_material_draws(&mut engine)?,
         Workload::FoliageCrowd | Workload::Crowd => {
             let grass = config.workload == Workload::FoliageCrowd;
-            scene.foliage_crowd = Some(foliage_crowd::setup(&mut engine, grass, config.fog)?);
+            let mut crowd = foliage_crowd::setup(&mut engine, grass, config.fog)?;
+            crowd.figure_at = config.figure_at;
+            scene.foliage_crowd = Some(crowd);
         }
         _ => {}
     }
