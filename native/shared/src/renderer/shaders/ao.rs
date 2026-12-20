@@ -21,32 +21,34 @@ const HIZ_SKY_Z: f32 = 10000.0;
 @group(0) @binding(2) var depth_samp: sampler;
 @group(0) @binding(3) var hiz_out: texture_storage_2d<r32float, write>;
 
+// Sky = the cleared depth (exactly 1.0; one-ulp slack for driver rounding). The previous 0.9999
+// threshold was calibrated for a reversed-Z mindset: with this forward-Z projection, depth crams
+// toward 1.0 so fast that 0.9999 already fires at ~35 m — every mid/far surface was written as
+// 'sky' (10000).
+// Otherwise view_z = p32 / (d + p22), stored as |view_z|. For this projection (p22 =
+// far/(near-far), p32 = near*far/(near-far), both negative) the numerator and denominator are
+// BOTH negative for geometry, so the quotient is the positive view depth. (A leading minus once
+// flipped every geometry pixel negative, and the max() then clamped the whole pyramid to 0.0001.)
+fn linear_depth(d: f32) -> f32 {
+    if (d >= 0.99999994) { return HIZ_SKY_Z; }
+    return max(u.params.w / (d + u.params.z), 0.0001);
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = gid.xy;
     if (px.x >= u.size.x || px.y >= u.size.y) { return; }
     let uv = (vec2<f32>(px) + vec2<f32>(0.5)) * u.params.xy;
-    let d = textureSampleLevel(depth_tex, depth_samp, uv, 0);
-    var linear_z: f32;
-    // Sky = the cleared depth (exactly 1.0; one-ulp slack for driver
-    // rounding). The previous 0.9999 threshold was calibrated for a
-    // reversed-Z mindset: with this forward-Z projection, depth crams
-    // toward 1.0 so fast that 0.9999 already fires at ~35 m — every
-    // mid/far surface was written as 'sky' (10000).
-    if (d >= 0.99999994) {
-        linear_z = HIZ_SKY_Z;
-    } else {
-        // view_z = p32 / (d + p22); store |view_z|. For this projection
-        // (p22 = far/(near-far), p32 = near*far/(near-far), both negative)
-        // the numerator and denominator are BOTH negative for geometry, so
-        // the quotient is the positive view depth. The previous leading
-        // minus flipped every geometry pixel negative, and the max() then
-        // clamped the whole depth pyramid to 0.0001 — GTAO's horizon scan
-        // and the occlusion grid have been reading a flat 0.0001/10000
-        // two-value field instead of real depth.
-        linear_z = u.params.w / (d + u.params.z);
-        linear_z = max(linear_z, 0.0001);
-    }
+    // The nearest of the four depths around the texel's centre (as the coarser levels take the
+    // nearest of theirs). A gather there takes the same 2x2 in every row and column; a nearest
+    // read at that exact corner took either row by rounding, differently from row to row, so
+    // some rows held depth a pixel's slope off (issue 859: the contact march drew that as lines
+    // along screen rows on a face up close).
+    let quad = textureGather(depth_tex, depth_samp, uv);
+    let linear_z = min(
+        min(linear_depth(quad.x), linear_depth(quad.y)),
+        min(linear_depth(quad.z), linear_depth(quad.w)),
+    );
     textureStore(hiz_out, vec2<i32>(px), vec4<f32>(linear_z, 0.0, 0.0, 0.0));
 }
 ";
