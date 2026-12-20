@@ -256,6 +256,23 @@ The stand-in meshes cast nothing into the tiles or the pages while virtual
 shadows are on (as in the cascades and cubes): a stand-in is in no tile's
 caster list and in no page's.
 
+Measured on the 10M stress scene (M1 Max, Metal, a busy machine; paired,
+alternated runs of `BLOOM_VIRTUAL_STRESS_SHADOWS=virtual` against `empty`,
+sun only, `BLOOM_VIRTUAL_STRESS_LOW=1`: the camera 12 m over the field and
+moving, so the cascades are redrawn every frame; GPU frame mean):
+
+| Case | virtual | empty | Cost |
+|---|---|---|---|
+| Cascades only | 5.52, 5.57, 5.72, 5.54 ms | 4.58, 4.61, 4.50, 4.45 ms | about 1.0 ms |
+| With the shadow pages (`BLOOM_VSM=1`, `..._GROUND=1`), 4 page views a frame | 8.32, 7.60, 8.09, 8.12 ms | 4.89, 4.86, 4.44, 4.57 ms | about 3.4 ms, 2.4 over the cascades |
+| With a character tile (`..._CHARACTER=1`), 1 tile view a frame | 6.28, 6.99, 8.27, 6.43 ms | 4.96, 4.98, 4.96, 4.79 ms | about 1.7 ms, 0.7 over the cascades |
+
+The tile's pass goes from 0.05 to about 1.0 ms with its clusters drawn, the
+pages' from 0.03 to 0.4 ms; a page's selection is about 0.1 ms. That the
+tile's raster costs that much for the few clusters near one figure is not
+explained yet, and is the next thing to look at, with a selection shared by
+the pages of a level that render in the same frame.
+
 ### Backends
 
 What virtual geometry needs, and what runs where (#821, step 2):

@@ -465,6 +465,14 @@ fn virtual_geometry_renders_ten_million_source_triangles_with_fixed_residency() 
             optional_mean("virtual_geometry_shadow_emission"),
             resident_pages,
         );
+        // With the virtual shadow pages (`BLOOM_VSM=1`): their state.
+        let pages = &runtime["runtime_support"]["virtual_shadows"];
+        if !pages.is_null() {
+            eprintln!(
+                "virtual stress shadow pages: {pages}; cache redraws {:?}",
+                engine.renderer.shadow_cache_redraws(),
+            );
+        }
         // Every timed pass, for finding where shadow time goes.
         if std::env::var_os("BLOOM_VIRTUAL_STRESS_PASSES").is_some() {
             if let Some(passes) = profile["passes"].as_array() {
@@ -841,22 +849,33 @@ fn stress_shadows() -> StressShadows {
     }
 }
 
-fn warmup_camera(frame: u32, frames: u32) -> [f32; 3] {
+/// `BLOOM_VIRTUAL_STRESS_LOW=1`: the camera 12 m over the field, 30 m from
+/// its middle, instead of 95 m up and 92 m back (the shadow pages' finest
+/// levels and a character's tile then fall on the field).
+fn stress_low_camera() -> bool {
+    std::env::var("BLOOM_VIRTUAL_STRESS_LOW").is_ok_and(|value| value == "1")
+}
+
+fn orbit_camera(frame: u32, frames: u32, radius: f32) -> [f32; 3] {
     let phase = frame as f32 / frames.max(1) as f32 * std::f32::consts::TAU;
+    let (height, back) = if stress_low_camera() {
+        (12.0, 30.0)
+    } else {
+        (95.0, 92.0)
+    };
     [
-        CAMERA_CENTER[0] + phase.sin() * 18.0,
-        95.0,
-        CAMERA_CENTER[2] + 92.0 + phase.cos() * 18.0,
+        CAMERA_CENTER[0] + phase.sin() * radius,
+        height,
+        CAMERA_CENTER[2] + back + phase.cos() * radius,
     ]
 }
 
+fn warmup_camera(frame: u32, frames: u32) -> [f32; 3] {
+    orbit_camera(frame, frames, 18.0)
+}
+
 fn measured_camera(frame: u32, frames: u32) -> [f32; 3] {
-    let phase = frame as f32 / frames.max(1) as f32 * std::f32::consts::TAU;
-    [
-        CAMERA_CENTER[0] + phase.sin() * 3.0,
-        95.0,
-        CAMERA_CENTER[2] + 92.0 + phase.cos() * 3.0,
-    ]
+    orbit_camera(frame, frames, 3.0)
 }
 
 /// One pixel, the renderer's default. `BLOOM_VIRTUAL_STRESS_TARGET_ERROR`
@@ -1046,6 +1065,23 @@ fn render_frame(
             0.9,
             0.7,
             200.0,
+        );
+    }
+    // `BLOOM_VIRTUAL_STRESS_GROUND=1`: an ordinary plane under the whole
+    // field. The virtual shadow pages render where receivers ask for them,
+    // and the field's virtual instances are not receivers of the pages'
+    // demand: without it the pages follow the camera, away from the field.
+    if std::env::var("BLOOM_VIRTUAL_STRESS_GROUND").is_ok_and(|value| value == "1") {
+        engine.renderer.draw_plane(
+            f64::from(CAMERA_CENTER[0]),
+            -1.0,
+            f64::from(CAMERA_CENTER[2]),
+            130.0,
+            130.0,
+            0.4,
+            0.4,
+            0.4,
+            1.0,
         );
     }
     if stress_character() {
