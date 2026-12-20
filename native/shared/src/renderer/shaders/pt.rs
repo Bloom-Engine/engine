@@ -178,10 +178,10 @@ fn compute_reproj(p0: vec3<f32>, px_full: vec2<i32>, depth_cur: f32) {
 }
 
 // Approximate linear view distance from the raw depth-buffer value
-// (GL-convention matrix, near 0.01: z_view ~= 2n / (1 - d)). Only used
+// (0..1 projection, near 0.01, far >> near: z_view ~= n / (1 - d)). Only used
 // for RELATIVE history-validation comparisons.
 fn lin_depth(d: f32) -> f32 {
-    return 0.02 / max(1.0 - d, 1e-6);
+    return 0.01 / max(1.0 - d, 1e-6);
 }
 // PT-2: geometry megabuffers. geo_v holds raw Vertex3D words (stride 24
 // f32: position +0, normal +3, color +6, uv +10, ...); geo_i holds the

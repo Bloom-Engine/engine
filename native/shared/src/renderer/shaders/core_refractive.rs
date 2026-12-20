@@ -192,7 +192,8 @@ struct TransmissionFactors {{
         candidate_pixel,
         0,
     );
-    if (candidate_depth + 0.0005 < in.clip_position.z) {
+    // (0.00025 of 0..1 depth: the 0.0005 the -1..1 matrix had, which spread depth twice as wide)
+    if (candidate_depth + 0.00025 < in.clip_position.z) {
         refracted_uv = current_uv;
     }
 

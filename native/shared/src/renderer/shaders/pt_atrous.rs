@@ -36,8 +36,9 @@ struct AtrousParams {
 // Kernel moments buffer: (mu1, mu2, history length, raw depth).
 @group(0) @binding(6) var<storage, read> geo: array<vec4<f32>>;
 
+// As pt.rs `lin_depth`: z_view ~= n / (1 - d) for the 0..1 projection at near 0.01.
 fn lin_depth_a(d: f32) -> f32 {
-    return 0.02 / max(1.0 - d, 1e-6);
+    return 0.01 / max(1.0 - d, 1e-6);
 }
 
 fn luma_of(c: vec3<f32>) -> f32 {
