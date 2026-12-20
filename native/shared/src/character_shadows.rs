@@ -396,6 +396,8 @@ pub(crate) struct CharacterShadowGpu {
     pub(crate) caster_bind_group: gpu::BindGroup,
     /// The seed pass: the cascades' static depth, reprojected into a tile.
     pub(crate) seed_pipeline: gpu::RenderPipeline,
+    /// The same seed drawn as one quad a cascade texel, depth only (`vs_cells`).
+    pub(crate) seed_cells_pipeline: gpu::RenderPipeline,
     /// One [`SeedParams`] per tile, `SEED_STRIDE` apart.
     pub(crate) seed_uniforms: gpu::Buffer,
     /// Per cascade: its static depth and the seed uniforms (dynamic offset).
@@ -411,6 +413,39 @@ pub(crate) struct CharacterShadowGpu {
 pub struct SeedParams {
     pub tile_to_cascade: [[f32; 4]; 4],
     pub misc: [f32; 4],
+    /// The inverse: the cascade's NDC to the tile's (x and y; the seed by cells).
+    pub cascade_to_tile: [[f32; 4]; 4],
+    /// The cascade texels the tile covers: first x, first y, columns, rows.
+    pub cells: [u32; 4],
+}
+
+/// The seed by cells ([`SEED_SHADER`]'s `vs_cells`) once a cascade texel covers at least this
+/// many tile texels: below it, the full-tile triangle loads fewer texels.
+pub const SEED_CELL_TEXELS: u32 = 16;
+
+static SEED_BY_CELLS: AtomicBool = AtomicBool::new(true);
+
+/// Seed the tiles by cells where that is cheaper (the default), or always with the full-tile
+/// triangle (`false`: for comparisons; the picture is the same).
+pub fn set_seed_by_cells(on: bool) {
+    SEED_BY_CELLS.store(on, Ordering::Relaxed);
+}
+
+impl SeedParams {
+    /// Instances of the seed by cells, or 0 where the full-tile triangle seeds the tile of `res`
+    /// texels a side: one quad a cascade texel, which costs its vertices' 9 loads each
+    /// instead of 9 loads for every tile texel.
+    pub fn cell_instances(&self, res: u32) -> u32 {
+        let cells = self.cells[2] * self.cells[3];
+        if SEED_BY_CELLS.load(Ordering::Relaxed)
+            && cells > 0
+            && u64::from(res) * u64::from(res) >= u64::from(SEED_CELL_TEXELS) * u64::from(cells)
+        {
+            cells
+        } else {
+            0
+        }
+    }
 }
 
 /// Bytes between two tiles' [`SeedParams`] (the dynamic-offset alignment).
@@ -427,6 +462,8 @@ pub const SEED_SHADER: &str = "
 struct Seed {
     tile_to_cascade: mat4x4<f32>,
     misc: vec4<f32>,
+    cascade_to_tile: mat4x4<f32>,
+    cells: vec4<u32>,
 };
 @group(0) @binding(0) var static_depth: texture_depth_2d;
 @group(0) @binding(1) var<uniform> seed: Seed;
@@ -435,6 +472,31 @@ struct Seed {
 fn vs_seed(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
     return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// The same depth drawn as geometry: one quad a cascade texel (instance), at the depth fs_seed
+// gives every tile texel whose centre falls in that cascade texel, and no fragment stage. Its
+// depth is affine across the quad (both projections orthographic along one direction), so the
+// rasteriser reproduces fs_seed's. A cascade texel with nothing in it draws nothing.
+@vertex
+fn vs_cells(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> @builtin(position) vec4<f32> {
+    let cell = vec2<i32>(seed.cells.xy + vec2<u32>(n % seed.cells.z, n / seed.cells.z));
+    let size = vec2<i32>(textureDimensions(static_depth));
+    var d = 0.0;
+    for (var i = 0; i < 9; i = i + 1) {
+        let c = clamp(cell + vec2<i32>(i % 3 - 1, i / 3 - 1), vec2<i32>(0), size - vec2<i32>(1));
+        d = max(d, textureLoad(static_depth, c, 0));
+    }
+    if (d >= 1.0) {
+        return vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    }
+    // corners (0,0) (1,0) (0,1), (1,0) (1,1) (0,1)
+    let k = array<vec2<f32>, 6>(vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0));
+    let uv = (vec2<f32>(cell) + k[v]) / seed.misc.y;
+    let tile = (seed.cascade_to_tile * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0)).xy;
+    let at = seed.tile_to_cascade * vec4<f32>(tile, 0.0, 1.0);
+    return vec4<f32>(tile, clamp((d - at.z) / seed.tile_to_cascade[2][2] + seed.misc.z, 0.0, 1.0), 1.0);
 }
 
 @fragment
@@ -518,13 +580,21 @@ pub fn seed_params(
     cascade_size: u32,
 ) -> Option<SeedParams> {
     let m = crate::renderer::mat4_multiply(*cascade_vp, invert(tile_vp)?);
+    // (the cascade texels under the tile's corners, in texels from the cascade's top left)
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
     for (x, y) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
         let cx = m[0][0] * x + m[1][0] * y + m[3][0];
         let cy = m[0][1] * x + m[1][1] * y + m[3][1];
         if cx.abs() > 0.98 || cy.abs() > 0.98 {
             return None;
         }
+        for (a, t) in [(0, 0.5 * cx + 0.5), (1, 0.5 - 0.5 * cy)] {
+            lo[a] = lo[a].min(t * cascade_size as f32);
+            hi[a] = hi[a].max(t * cascade_size as f32);
+        }
     }
+    let first = lo.map(|t| (t.floor() as u32).min(cascade_size - 1));
+    let last = hi.map(|t| (t.floor() as u32).min(cascade_size - 1));
     let row_len = |v: [f32; 3]| dot3(v, v).sqrt();
     let cascade_texel =
         2.0 / row_len([cascade_vp[0][0], cascade_vp[1][0], cascade_vp[2][0]]) / cascade_size as f32;
@@ -536,6 +606,13 @@ pub fn seed_params(
             cascade_size as f32,
             2.0 * cascade_texel * tile_ndc_per_m,
             0.0,
+        ],
+        cascade_to_tile: invert(&m)?,
+        cells: [
+            first[0],
+            first[1],
+            last[0] - first[0] + 1,
+            last[1] - first[1] + 1,
         ],
     })
 }
@@ -570,6 +647,11 @@ pub(crate) struct CharacterShadows {
     pub(crate) assigned: u32,
     /// The texels a side of each tile drawn this frame (`TileFit::res`).
     pub(crate) drawn_sizes: Vec<u32>,
+    /// Each tile's draws this frame: [moving casters, their triangles, still casters, theirs].
+    pub(crate) drawn_load: Vec<[u32; 4]>,
+    /// The cascade texels drawn as each tile's seed by cells this frame (0: the full-tile
+    /// triangle, or no seed).
+    pub(crate) seed_cells: Vec<u32>,
     /// Characters farther than this from the camera, in metres, get none.
     pub(crate) range: f32,
     /// Last frame's fits, by character (the joint-buffer offset of its pose).
@@ -837,7 +919,7 @@ impl CharacterShadowGpu {
             entries: &[
                 gpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: gpu::ShaderStages::FRAGMENT,
+                    visibility: gpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: gpu::BindingType::Texture {
                         sample_type: gpu::TextureSampleType::Depth,
                         view_dimension: gpu::TextureViewDimension::D2,
@@ -847,7 +929,7 @@ impl CharacterShadowGpu {
                 },
                 gpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: gpu::ShaderStages::FRAGMENT,
+                    visibility: gpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: gpu::BindingType::Buffer {
                         ty: gpu::BufferBindingType::Uniform,
                         has_dynamic_offset: true,
@@ -920,12 +1002,35 @@ impl CharacterShadowGpu {
             multiview_mask: None,
             cache: None,
         });
+        let seed_cells_pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+            label: Some("character_shadow_seed_cells_pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: gpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_cells"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: None,
+            primitive: gpu::PrimitiveState::default(),
+            depth_stencil: Some(gpu::DepthStencilState {
+                format: gpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(gpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: gpu::DepthBiasState::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         Self {
             tile_views,
             params_buffer,
             caster_uniforms,
             caster_bind_group,
             seed_pipeline,
+            seed_cells_pipeline,
             seed_uniforms,
             seed_bind_groups,
         }
@@ -1127,6 +1232,49 @@ mod tests {
             None,
         );
         assert!(seed_params(&far.vp, 2048, &cascade.vp, 2048).is_none());
+    }
+
+    #[test]
+    fn a_seed_by_cells_covers_the_tile_with_its_cascade_texels() {
+        let sun = [0.4f32, 0.8, 0.3];
+        let cascade = fit_tile(sun, [-20.0, -2.0, -20.0], [20.0, 6.0, 20.0], 2048, None);
+        let tile = fit_tile(
+            light_dir_of(&cascade.vp),
+            [-0.3, 0.0, -0.2],
+            [0.3, 1.75, 0.2],
+            2048,
+            None,
+        );
+        let seed = seed_params(&tile.vp, 2048, &cascade.vp, 2048).expect("inside");
+        let [x0, y0, w, h] = seed.cells;
+        // the inverse takes the cascade's NDC back to the tile's
+        for t in [[-1.0f32, -1.0, 0.0], [1.0, 0.3, 0.0], [0.2, 1.0, 0.0]] {
+            let back = apply(&seed.cascade_to_tile, apply(&seed.tile_to_cascade, t));
+            assert!((back[0] - t[0]).abs() < 1e-3 && (back[1] - t[1]).abs() < 1e-3);
+        }
+        // every tile texel's cascade texel (fs_seed's `centre`) is one of the cells
+        for (x, y) in [
+            (0.5f32, 0.5f32),
+            (2047.5, 0.5),
+            (0.5, 2047.5),
+            (2047.5, 2047.5),
+            (1024.0, 700.0),
+        ] {
+            let ndc = [x / 2048.0 * 2.0 - 1.0, 1.0 - y / 2048.0 * 2.0, 0.0];
+            let at = apply(&seed.tile_to_cascade, ndc);
+            let cx = ((at[0] * 0.5 + 0.5) * 2048.0).floor() as u32;
+            let cy = ((0.5 - at[1] * 0.5) * 2048.0).floor() as u32;
+            assert!(
+                (x0..x0 + w).contains(&cx) && (y0..y0 + h).contains(&cy),
+                "{cx},{cy} {:?}",
+                seed.cells
+            );
+        }
+        // a 1.4 m tile in a 40 m cascade: about 70 cells a side, far fewer than its texels
+        assert!(w < 120 && h < 120, "{:?}", seed.cells);
+        assert_eq!(seed.cell_instances(2048), w * h);
+        // texels about the size of the cells: the full-tile triangle
+        assert_eq!(seed.cell_instances(w.max(h) * 2), 0);
     }
 
     #[test]

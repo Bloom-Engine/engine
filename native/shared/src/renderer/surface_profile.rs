@@ -169,4 +169,16 @@ impl Renderer {
     pub fn character_shadow_tile_sizes(&self) -> &[u32] {
         &self.character_shadows.drawn_sizes
     }
+
+    /// What each tile the last frame drew holds: [moving casters, their triangles, still
+    /// casters, their triangles] (ordinary casters; virtual clusters are not counted).
+    pub fn character_shadow_tile_load(&self) -> &[[u32; 4]] {
+        &self.character_shadows.drawn_load
+    }
+
+    /// The cascade texels each tile the last frame drew was seeded with, one quad each
+    /// (`character_shadows::SeedParams::cell_instances`); 0 where the full-tile triangle seeded it.
+    pub fn character_shadow_seed_cells(&self) -> &[u32] {
+        &self.character_shadows.seed_cells
+    }
 }
