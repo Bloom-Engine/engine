@@ -69,6 +69,7 @@ mod draw2d;
 mod env_prefilter;
 mod env_source;
 mod final_pass;
+mod fog_start;
 mod frame_graph_runtime;
 mod frame_resource_stats;
 mod froxel;
@@ -997,6 +998,10 @@ pub struct Renderer {
     /// Fog falloff rate in world-space Y units — how quickly fog
     /// thins out with altitude above `fog_height_ref`.
     pub fog_height_falloff: f32,
+    /// Distance (m) before which the fog has no density (fog_start.rs); 0 = from the camera.
+    pub fog_start: f32,
+    /// Metres over which the fog rises from nothing at `fog_start` to its full density.
+    pub fog_start_ramp: f32,
     /// Sun shaft (god rays) strength — additive contribution
     /// where the depth buffer says the sun is visible. 0 = off
     /// (default — keeps validation parity).
@@ -8089,6 +8094,8 @@ impl Renderer {
             fog_density: 0.0,
             fog_height_ref: 0.0,
             fog_height_falloff: 0.25,
+            fog_start: 0.0,
+            fog_start_ramp: 0.0,
             sun_shaft_strength: 0.0,
             sun_shaft_decay: 0.96,
             sun_shaft_color: [1.0, 0.92, 0.78],

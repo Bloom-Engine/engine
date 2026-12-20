@@ -278,6 +278,15 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_fog_start: no fog before d0 metres, full density ramp metres
+        // later (renderer/fog_start.rs).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_fog_start(d0: f64, ramp: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_fog_start", move || {
+                engine().renderer.set_fog_start(d0 as f32, ramp as f32);
+            })
+        }
+
         // bloom_set_volumetric_fog: the lit fog (renderer/volumetric_fog.rs).
         #[no_mangle]
         pub extern "C" fn bloom_set_volumetric_fog(

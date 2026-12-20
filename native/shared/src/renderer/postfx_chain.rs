@@ -628,6 +628,7 @@ impl Renderer {
                 self.sun_shaft_color[2],
                 0.0,
             ],
+            fog_start: [self.fog_start, self.fog_start_ramp, 0.0, 0.0],
         };
         self.scene_compose_uniform_buffer.write(&self.queue, &cp);
         {

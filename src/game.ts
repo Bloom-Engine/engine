@@ -163,3 +163,5 @@ export {
   setImpulseSpring, setImpulseMemorySeconds,
 } from './core/impulse';
 export { setModelImpulseBend } from './models/impulse_bend';
+// Where the height fog begins (core/fog_start.ts).
+export { setFogStart } from './core/fog_start';
