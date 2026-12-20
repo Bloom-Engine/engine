@@ -1689,6 +1689,13 @@
 #[no_mangle] pub extern "C" fn bloom_ui_label(_p0: f64, _p1: f64) -> i64 {
     0
 }
+#[no_mangle] pub extern "C" fn bloom_ui_accessibility(_p0: f64, _p1: f64, _p2: i64, _p3: i64, _p4: i64, _p5: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_ui_announce(_p0: f64, _p1: i64) {
+}
+#[no_mangle] pub extern "C" fn bloom_get_accessibility_preference(_p0: f64) -> f64 {
+    if _p0 == 2.0 { 1.0 } else { 0.0 }
+}
 #[no_mangle] pub extern "C" fn bloom_draw_text_wrapped(_font: f64, _text: i64, _x: f64, _y: f64, _size: f64, _spacing: f64, _max_width: f64, _line_height: f64, _r: f64, _g: f64, _b: f64, _a: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_measure_text_wrapped(_font: f64, _text: i64, _size: f64, _spacing: f64, _max_width: f64) -> f64 { 0.0 }
 

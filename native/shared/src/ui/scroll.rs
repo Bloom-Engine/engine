@@ -137,8 +137,8 @@ impl Interaction {
             let n = &f.nodes[f.index(p.capture)];
             if n.role == SLIDER && n.focusable() {
                 let track = n.track();
-                self.outcome(n.id).drag =
-                    Some(((at[0] - track.pos[0]) / track.size[0].max(1.)).clamp(0., 1.) as f64);
+                let t = ((at[0] - track.pos[0]) / track.size[0].max(1.)).clamp(0., 1.) as f64;
+                self.slide(f, n.id, super::semantics::Slide::Drag(t));
             } else if touch && p.scroll != 0 && phase != Phase::Down {
                 p.dragging |= (p.start - y).abs() > 6.;
                 if p.dragging {

@@ -101,8 +101,8 @@ impl Seat {
 pub(super) struct Outcome {
     pub id: u32,
     pub clicks: u32,
-    pub adjust: f64,
-    pub drag: Option<f64>,
+    /// The slider value after this frame's drags and steps, in arrival order.
+    pub slider: Option<f64>,
     pub selection: Option<f64>,
 }
 
@@ -135,6 +135,8 @@ pub(super) struct Interaction {
     remote_confirm: bool,
     mouse: Option<[f32; 2]>,
     pub modal_active: bool,
+    pub ax: super::semantics::AxState,
+    no_back: bool,
 }
 
 impl std::ops::Deref for Interaction {
@@ -244,7 +246,10 @@ impl Interaction {
         }
     }
 
-    fn go_back(&mut self, f: &Frame, scope: u32) {
+    pub(super) fn go_back(&mut self, f: &Frame, scope: u32) {
+        if self.no_back {
+            return;
+        }
         if self.binding != 0 {
             self.binding = 0;
             return;
@@ -268,7 +273,11 @@ impl Interaction {
         }
         let n = &f.nodes[f.index(id)];
         if d >= 2 && n.role == SLIDER {
-            self.outcome(id).adjust += if d == 2 { -1. } else { 1. };
+            self.slide(
+                f,
+                id,
+                super::semantics::Slide::Step(if d == 2 { -1. } else { 1. }),
+            );
         } else {
             let next = if seat.scope == 0 {
                 f.neighbour(id, d)
@@ -423,6 +432,15 @@ impl Interaction {
         self.advance_scroll(f, dt);
         for r in q.records() {
             let before = self.focus;
+            // One Back when a key or the remote's Menu and a screen reader's
+            // Escape both report the same press.
+            let back = match r.event {
+                Event::Key(27, true) | Event::Remote(27, true) | Event::Back => Some(false),
+                Event::Semantic(a) => Some(true)
+                    .filter(|_| a.operation == crate::accessibility::SemanticOperation::Escape),
+                _ => None,
+            };
+            self.no_back = back.is_some_and(|s| self.ax.duplicate_back(r.seconds, s));
             match r.event {
                 Event::Key(k, down) => self.key_event(f, k, down),
                 Event::Remote(k, down) => {
@@ -479,8 +497,10 @@ impl Interaction {
                     }
                 }
                 Event::FocusLost => self.cancel(),
+                Event::Semantic(a) => self.semantic(f, a),
                 _ => {}
             }
+            self.no_back = false;
             if self.debug & 4 != 0 {
                 let (target, handled) = match r.event {
                     Event::Pointer(id, _, point) if id < 18 => {

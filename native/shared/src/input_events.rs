@@ -33,6 +33,8 @@ pub enum Event {
     Remote(usize, bool),
     Back,
     FocusLost,
+    /// A screen reader's action on one UI node (`crate::accessibility`).
+    Semantic(crate::accessibility::SemanticAction),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

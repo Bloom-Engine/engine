@@ -23,7 +23,6 @@ static mut UI_WINDOW: Option<Retained<AnyObject>> = None;
 static mut UI_VIEW: Option<Retained<AnyObject>> = None;
 static TOUCHES: LazyLock<TouchQueue> = LazyLock::new(TouchQueue::default);
 static mut BUNDLE_PATH: Option<String> = None;
-static mut SCREEN_SCALE: f64 = 1.0;
 /// UIInterfaceOrientationMask for the root view controller.
 /// Default: all (0x1E). Set to landscape (0x18) from bloom_init_window when width > height.
 static mut ORIENTATION_MASK: u64 = 0x1E; // UIInterfaceOrientationMaskAll
@@ -288,6 +287,8 @@ fn register_metal_view_class() {
             bloom_hover as *const c_void,
             b"v24@0:8@16\0".as_ptr(),
         );
+        // Size, display scale and safe area, published from the main thread.
+        bloom_shared::apple_ui::add_view_metrics_methods(cls);
 
         objc_registerClassPair(cls);
     }
@@ -444,8 +445,6 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     let pixel_width = (bounds.size.width * pixel_scale) as u32;
     let pixel_height = (bounds.size.height * pixel_scale) as u32;
 
-    // Store scale for touch coordinate conversion (points → pixels)
-    SCREEN_SCALE = scale;
     bloom_shared::display::set_display_scale(pixel_scale);
 
     // Create UIWindow — attached to scene if available, otherwise plain
@@ -505,6 +504,9 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     UI_WINDOW = Some(window);
     bloom_shared::app_services::apple::install_uikit_lifecycle();
     create_haptics();
+    bloom_shared::apple_ui::publish_view_metrics(&view);
+    // VoiceOver: the runtime UI's elements inside the game view.
+    bloom_shared::apple_accessibility::install(&view, None);
 
     // Create wgpu surface and engine
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
@@ -794,6 +796,8 @@ pub extern "C" fn bloom_attach_hwnd(_hwnd_bits: f64, _width: f64, _height: f64) 
 
 #[no_mangle]
 pub extern "C" fn bloom_close_window() {
+    bloom_shared::apple_accessibility::detach();
+    bloom_shared::view_metrics::clear();
     unsafe {
         UI_VIEW = None;
         UI_WINDOW = None;
@@ -906,48 +910,24 @@ pub extern "C" fn bloom_begin_drawing() {
     poll_device_gravity();
     poll_haptics();
 
-    // Update drawable size to match actual view bounds (handles orientation changes)
-    unsafe {
-        if let Some(view) = &UI_VIEW {
-            let view_ptr = Retained::as_ptr(view);
-            let layer: Retained<AnyObject> = msg_send![&*view_ptr, layer];
-            let view_bounds: CGRect = msg_send![&*view_ptr, bounds];
-            // The view's own display scale and safe area, not UIScreen.mainScreen's:
-            // on a device with two displays (iPhone Duo) the main screen is
-            // ambiguous, and the safe area follows rotation, split view and the
-            // device opening or closing. Published for getDisplayScale() /
-            // getSafeAreaInset(), in the pixels getScreenWidth() reports.
-            let traits: *const AnyObject = msg_send![&*view_ptr, traitCollection];
-            if !traits.is_null() {
-                let display_scale: f64 = msg_send![&*traits, displayScale];
-                if display_scale.is_finite() && display_scale > 0.0 {
-                    SCREEN_SCALE = display_scale;
-                }
-            }
-            let insets: UIEdgeInsets = msg_send![&*view_ptr, safeAreaInsets];
-            // (opt-in, setSurfaceScale: a drawable smaller than the display, scaled up by the system)
-            let scale = SCREEN_SCALE * bloom_shared::display::surface_scale();
-            bloom_shared::display::set_display_scale(scale);
-            bloom_shared::display::set_safe_area_insets(
-                insets.top * scale,
-                insets.right * scale,
-                insets.bottom * scale,
-                insets.left * scale,
-            );
-            let pw = (view_bounds.size.width * scale) as u32;
-            let ph = (view_bounds.size.height * scale) as u32;
-            let eng = engine();
-            if pw > 0 && ph > 0 && (pw != eng.renderer.width() || ph != eng.renderer.height()) {
-                let ds = CGSize {
-                    width: pw as f64,
-                    height: ph as f64,
-                };
-                let _: () = msg_send![&*layer, setDrawableSize: ds];
-                eng.renderer.resize(pw, ph, pw, ph);
-            } else {
-                eng.begin_frame();
-                return;
-            }
+    // The view's size, display scale and safe area, as the main thread last
+    // published them (layout, safe-area and trait changes: apple_ui). The
+    // game thread no longer messages the view. On a device with two displays
+    // the view's own display scale is the right one, and the safe area
+    // follows rotation and split view; published for getDisplayScale() /
+    // getSafeAreaInset() in the pixels getScreenWidth() reports, with the
+    // opt-in surface scale (setSurfaceScale) applied.
+    if let Some(s) = bloom_shared::view_metrics::current()
+        .and_then(|m| m.surface(bloom_shared::display::surface_scale()))
+    {
+        let [top, right, bottom, left] = s.insets;
+        bloom_shared::display::set_display_scale(s.scale);
+        bloom_shared::display::set_safe_area_insets(top, right, bottom, left);
+        let [pw, ph] = s.pixels;
+        let eng = engine();
+        // Configuring the surface sets the layer's drawable size.
+        if pw != eng.renderer.width() || ph != eng.renderer.height() {
+            eng.renderer.resize(pw, ph, pw, ph);
         }
     }
     engine().begin_frame();

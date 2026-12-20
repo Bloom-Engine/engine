@@ -179,7 +179,78 @@ fn hud_100_menu_500() {
     measure(500, icon);
     measure_list(55);
     measure_list(10000);
+    measure_accessibility(500);
     ENGINE.with(|c| c.set(std::ptr::null_mut()));
+}
+
+/// The screen-reader projection at the end of a frame for a 500-widget
+/// menu: no bridge, a bridge with nothing changed (hashed, nothing built)
+/// and a bridge with one progress value changing every frame (a snapshot).
+fn measure_accessibility(count: usize) {
+    use bloom_shared::accessibility::MAILBOX;
+    let u = bloom_ui_create(count as f64, 0.);
+    let labels: Vec<_> = (0..count)
+        .map(|i| Label::new(&format!("Slot {i:03}")))
+        .collect();
+    let style = bloom_ui_style(u, 0., 0., 0.);
+    bloom_ui_style(u, style, 2., 2.);
+    for (mode, name) in ["detached", "unchanged", "changing"].iter().enumerate() {
+        let epoch = (mode > 0).then(|| MAILBOX.attach(None));
+        let mut total = Vec::with_capacity(2000);
+        let mut allocations = 0;
+        let mut published = 0;
+        for frame in 0..2200 {
+            bloom_ui_begin(u, 1. / 60.);
+            for (i, label) in labels.iter().enumerate() {
+                let (role, value) = if i == 0 && mode == 2 {
+                    (10., (frame % 100) as f64 / 100.)
+                } else {
+                    (7., 0.)
+                };
+                bloom_ui_widget(
+                    u,
+                    (i + 1) as f64,
+                    role,
+                    label.ptr(),
+                    style,
+                    0.,
+                    value,
+                    0.,
+                    1.,
+                    0.,
+                );
+            }
+            bloom_ui_end(u);
+            bloom_ui_draw(u);
+            ALLOCS.with(|c| c.set(0));
+            let start = Instant::now();
+            let did = engine().ui_publish_accessibility();
+            let ns = start.elapsed().as_nanos();
+            if let Some(e) = epoch {
+                black_box(MAILBOX.take(e));
+            }
+            if frame >= 200 {
+                total.push(ns);
+                allocations += ALLOCS.with(Cell::get);
+                published += did as usize;
+            }
+            engine().text.end_frame();
+        }
+        if let Some(e) = epoch {
+            MAILBOX.detach(e);
+        }
+        total.sort_unstable();
+        eprintln!(
+            "Accessibility {count} {name}: p50/p95/p99 {} / {} / {} ns, {published} publications, {allocations} allocations in 2000 measured frames",
+            total[999], total[1899], total[1979]
+        );
+        if mode < 2 {
+            assert_eq!((published, allocations), (0, 0));
+        } else {
+            assert_eq!(published, 2000);
+        }
+    }
+    bloom_ui_destroy(u);
 }
 
 fn measure_list(count: usize) {

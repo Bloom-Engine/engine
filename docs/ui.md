@@ -206,9 +206,66 @@ ACTIONS, X, Y, WIDTH, HEIGHT, SCROLL and SCROLL_MAX. Decode roles with
 `UiRole`, flags with `UiState` and the action mask with `UiAction`.
 Label queries copy strings and belong outside a per-frame drawing loop.
 
-Platform accessibility bridges, semantic action dispatch, editable fields,
-IME and font fallback chains remain future work. The separate watchOS
-renderer has ABI stubs only.
+Editable fields, IME and font fallback chains remain future work. The
+separate watchOS renderer has ABI stubs only.
+
+## Screen readers
+
+On iOS, tvOS and macOS the UI is exposed to VoiceOver. Nothing needs to be
+switched on: the controls, texts with a label and images with a label are
+read in declaration order with their widget labels, and sliders and progress
+bars say their number. Add what a label alone does not say:
+
+```ts
+uiText(ui, 43, strings.settings, heading);
+uiAccessibility(ui, 43, "", "", "", UiAccessibility.HEADER);
+music = uiSlider(ui, 45, strings.music, music, 0, 100, 5, button);
+uiAccessibility(ui, 45, "", music.toString() + "%");
+subtitles = uiToggle(ui, 48, strings.subtitles, subtitles, button);
+uiAccessibility(ui, 48, "", "", strings.subtitleHint);
+```
+
+`uiAccessibility(ui, id, label, value, hint, flags)` applies to a node
+declared this frame, after it and before `uiEnd`. Empty strings keep the
+defaults. `UiAccessibility.HEADER` marks a heading, `DECORATIVE` hides a node
+from screen readers and `CHECKBOX` presents a toggle as a checkbox. Texture
+handles, key codes and dropdown indices are never spoken: give a binding or
+dropdown its current choice as the value. VoiceOver reads the contents of
+rows, columns and scroll views flat; a scroll view with something to scroll
+pages with VoiceOver's scroll gesture on iOS and tvOS. Rows of a virtual list
+are exposed only while they are declared.
+
+VoiceOver's actions arrive in the ordered input queue and act on the node
+they name, whatever has the controller focus: activate, increment and
+decrement, scroll a page, and Escape (one Back, never two when the remote's
+Menu reports the same press). A node removed or replaced by another under
+the same id refuses an action that was meant for the old one:
+`UiField.GENERATION` changes when an id is reused.
+
+VoiceOver has its own focus. It never moves the controller ring or a seat.
+`uiAccessibilityFocused(ui)` is the id it is on (`uiFocused(ui)` stays the
+controller's), and `uiAccessibilityFocus(ui, id)` moves it at the next
+`uiEnd`. Opening a modal moves it into the modal; closing it returns it to
+where it was. When its node goes away it moves to the next one. A
+VoiceOver-focused node that is scrolled out of view is scrolled in.
+
+`uiAnnounce(ui, message)` speaks a short message; the newest 16 wait while
+VoiceOver is busy. Value changes update in place without moving VoiceOver.
+
+On tvOS, while VoiceOver runs and accessible UI is on screen, the Siri
+Remote's directions and Select belong to VoiceOver: Bloom's own remote
+navigation stops, anything held is released, and it resumes once the remote
+has been let go. A full gamepad keeps Bloom's navigation. Menu works as
+before (`setMenuButtonExits`).
+
+`getAccessibilityPreference(AccessibilityPreference.SCREEN_READER_RUNNING)`
+tells whether VoiceOver runs, and `SUPPORTED` (`AccessibilityCapability`
+bits) whether this platform has a bridge and can tell. `REVISION` changes
+when either does. Text scale, contrast and reduced motion report their
+defaults until they are read from the system.
+
+Not yet: the web, Android, Windows and Linux report no bridge, and a UIKit
+or AppKit view supplied by a host (`bloom_attach_native`) gets no elements.
 
 ## Ordered input
 

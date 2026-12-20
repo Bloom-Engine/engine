@@ -10,6 +10,9 @@ declare function bloom_ui_neighbours(h: number, up: number, down: number, left: 
 declare function bloom_ui_widget(h: number, id: number, role: number, label: string, style: number, flags: number, value: number, min: number, max: number, step: number): number;
 declare function bloom_ui_query(h: number, field: number, index: number, button: number): number;
 declare function bloom_ui_label(h: number, index: number): string;
+declare function bloom_ui_accessibility(h: number, id: number, label: string, value: string, hint: string, flags: number): void;
+declare function bloom_ui_announce(h: number, message: string): void;
+declare function bloom_get_accessibility_preference(field: number): number;
 
 export const UiRole = {
   COLUMN: 1, ROW: 2, OVERLAY: 3, SCROLL: 4, TEXT: 5, IMAGE: 6,
@@ -22,6 +25,10 @@ export const UiAction = { FOCUS: 1, ACTIVATE: 2, TOGGLE: 4, DECREMENT: 8, INCREM
 export const UiField = {
   ID: 30, PARENT: 31, ROLE: 32, VALUE: 33, MIN: 34, MAX: 35, STEP: 36, STATE: 37, ACTIONS: 38,
   X: 39, Y: 40, WIDTH: 41, HEIGHT: 42, SCROLL: 43, SCROLL_MAX: 44,
+  /** Changes when the id is reused for another node (new, reappearing or another role). */
+  GENERATION: 48,
+  /** 1 on the node a screen reader has focused (not the controller focus). */
+  ACCESSIBILITY_FOCUSED: 49,
 } as const;
 export const UiMetric = {
   REVISION: 10, WIDTH: 11, HEIGHT: 12, OUTPUT_WIDTH: 13, OUTPUT_HEIGHT: 14,
@@ -192,3 +199,33 @@ export function uiDropdownPopup(ui: number, id: number, popup: number, selected:
   uiPop(ui);
   uiPop(ui);
 }
+
+/** uiAccessibility flags. CHECKBOX makes a toggle a checkbox to a screen reader. */
+export const UiAccessibility = { HEADER: 1, DECORATIVE: 2, CHECKBOX: 4 } as const;
+
+/**
+ * Screen-reader text for a node declared this frame (after it, before uiEnd). Empty strings keep
+ * the defaults: the widget's label, no hint, and a number for sliders and progress. DECORATIVE
+ * hides the node from screen readers.
+ */
+export function uiAccessibility(ui: number, id: number, label: string = "", value: string = "", hint: string = "",
+  flags: number = 0): void {
+  bloom_ui_accessibility(ui, id, label, value, hint, flags);
+}
+/** Spoken in order by the screen reader, when one is attached. */
+export function uiAnnounce(ui: number, message: string): void { bloom_ui_announce(ui, message); }
+/** Move the screen reader's focus to a node at the next uiEnd. The controller focus stays. */
+export function uiAccessibilityFocus(ui: number, id: number): void { bloom_ui_command(ui, 5, id, 0); }
+/** The id a screen reader has focused, or 0. uiFocused() is the controller/keyboard focus. */
+export function uiAccessibilityFocused(ui: number): number { return bloom_ui_query(ui, 50, 0, 0); }
+
+export const AccessibilityPreference = {
+  REVISION: 0, SUPPORTED: 1, TEXT_SCALE: 2, HIGH_CONTRAST: 3, REDUCED_MOTION: 4,
+  SCREEN_READER_RUNNING: 5, BRIDGE_ATTACHED: 6,
+} as const;
+/** Bits of getAccessibilityPreference(AccessibilityPreference.SUPPORTED). */
+export const AccessibilityCapability = {
+  TEXT_SCALE: 1, HIGH_CONTRAST: 2, REDUCED_MOTION: 4, SCREEN_READER: 8, SEMANTIC_BRIDGE: 16,
+} as const;
+/** One accessibility fact; REVISION changes when any of them does. Unsupported reads as the default. */
+export function getAccessibilityPreference(field: number): number { return bloom_get_accessibility_preference(field); }

@@ -29,6 +29,8 @@ pub struct EngineState {
     pub renderer: Renderer,
     pub text: TextRenderer,
     pub(crate) uis: crate::handles::HandleRegistry<crate::ui::Ui>,
+    /// The runtime UI's screen-reader projection (published at end_frame).
+    pub(crate) ax: crate::ui::AxPublisher,
     pub input: InputState,
     pub audio: AudioMixer,
     pub textures: TextureManager,
@@ -136,6 +138,7 @@ impl EngineState {
             renderer,
             text: TextRenderer::new(),
             uis: Default::default(),
+            ax: Default::default(),
             input: InputState::new(),
             audio: AudioMixer::new(),
             textures: TextureManager::new(),
@@ -387,6 +390,8 @@ impl EngineState {
             rows.map(|(label, _, gpu_us)| (label, gpu_us.map(|us| us / 1000.0)))
                 .collect()
         });
+        // what a screen reader sees: the UIs drawn this frame, once
+        self.ax.end_frame(&self.uis, &crate::accessibility::MAILBOX);
         self.input.end_frame();
         // after the frame was drawn: the glyph atlas grows if this frame filled it
         self.text.end_frame();

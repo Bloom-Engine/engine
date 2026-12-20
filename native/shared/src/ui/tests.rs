@@ -405,3 +405,6 @@ fn tab_slider_adjust_and_back() {
 
 #[path = "phase_two_tests.rs"]
 mod phase_two;
+
+#[path = "accessibility_tests.rs"]
+mod accessibility;

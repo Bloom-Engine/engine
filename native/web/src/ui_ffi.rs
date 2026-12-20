@@ -76,3 +76,19 @@ pub fn bloom_ui_label(h: f64, index: f64) -> String {
 pub fn bloom_ui_command(h: f64, op: f64, id: f64, arg: f64) {
     engine().ui_command(h, op, id, arg)
 }
+
+#[wasm_bindgen]
+pub fn bloom_ui_accessibility(h: f64, id: f64, label: &str, value: &str, hint: &str, flags: f64) {
+    engine().ui_accessibility(h, id, label, value, hint, flags)
+}
+
+#[wasm_bindgen]
+pub fn bloom_ui_announce(h: f64, message: &str) {
+    engine().ui_announce(h, message)
+}
+
+/// No screen-reader bridge on the web yet: defaults, capability clear.
+#[wasm_bindgen]
+pub fn bloom_get_accessibility_preference(field: f64) -> f64 {
+    bloom_shared::accessibility::preference(field as u32)
+}

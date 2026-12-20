@@ -18,6 +18,8 @@ files named in any script, or with `%`, `#` or `?`, load; glTF external URIs are
 
 [Runtime UI](ui.md) adds the optional `/ui` module, root and `/core` exports and scalar FFI functions. Existing signatures are unchanged. Clear the game’s `.perry-cache/` before compiling against the new manifest.
 
+[Screen readers](ui.md#screen-readers): the runtime UI adds `bloom_ui_accessibility`, `bloom_ui_announce` and `bloom_get_accessibility_preference`, query fields 48–50 and command 5; nothing is renumbered. Slider steps and drags in one frame now apply in arrival order.
+
 [Octahedral impostors](imposters.md) are opt-in.
 The core module now exports the impostor API, including [`setImposterAtmosphere`](imposters.md#custom-atmosphere) for matching a custom material’s haze.
 

@@ -273,6 +273,9 @@ function buildFfiImports() {
   // --- Text: string params route to the _str variants ---
   imports.bloom_ui_widget = (h, id, role, label, style, flags, value, min, max, step) =>
     bloom.bloom_ui_widget(h, id, role, String(label), style, flags, value, min, max, step);
+  imports.bloom_ui_accessibility = (h, id, label, value, hint, flags) =>
+    bloom.bloom_ui_accessibility(h, id, String(label), String(value), String(hint), flags);
+  imports.bloom_ui_announce = (h, message) => bloom.bloom_ui_announce(h, String(message));
   imports.bloom_draw_text = (text, x, y, size, r, g, b, a) =>
     bloom.bloom_draw_text_str(String(text), x, y, size, r, g, b, a);
   imports.bloom_draw_text_ex = (font, text, x, y, size, spacing, r, g, b, a) =>

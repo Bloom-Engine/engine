@@ -10,15 +10,23 @@ pub(crate) use std::time::Instant;
 #[cfg(feature = "web")]
 pub(crate) use web_time::Instant;
 
+/// The runtime UI's screen-reader snapshot and its platform hand-over.
+pub mod accessibility;
 #[cfg(any(feature = "image-extras", feature = "models3d"))]
 mod adapter_profile;
 pub mod app_services;
+/// VoiceOver for the runtime UI in a UIKit game view.
+#[cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))]
+pub mod apple_accessibility;
 /// Rumble on GameController pads' own haptics.
 #[cfg(target_vendor = "apple")]
 pub mod apple_pad_haptics;
 /// Every pad from GameController.
 #[cfg(target_vendor = "apple")]
 pub mod apple_pads;
+/// UIKit types and main-thread view geometry shared by the UIKit crates.
+#[cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))]
+pub mod apple_ui;
 pub mod text_file;
 // Built on macOS too, where nothing calls it, so that its tests run there.
 #[cfg(target_vendor = "apple")]
@@ -60,6 +68,8 @@ pub mod quality_pins;
 pub mod renderer;
 pub mod string_header;
 pub mod ui;
+/// A UIKit view's geometry, published on the main thread for the frame loop.
+pub mod view_metrics;
 #[cfg(test)]
 use bgpu::test_device;
 pub mod text_breaks;

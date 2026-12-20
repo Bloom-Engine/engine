@@ -54,7 +54,6 @@ static mut UI_VIEW: Option<Retained<AnyObject>> = None;
 // outside the touch (0-9) and mouse (10-17) ids.
 static TOUCHES: LazyLock<TouchQueue> = LazyLock::new(|| TouchQueue::indirect(18));
 static mut BUNDLE_PATH: Option<String> = None;
-static mut SCREEN_SCALE: f64 = 1.0;
 /// The Menu tap recognizer that keeps Menu from leaving the app, and the root view controller:
 /// both switch over when the game lets Menu leave (setMenuButtonExits).
 static mut MENU_TAP: Option<Retained<AnyObject>> = None;
@@ -63,8 +62,11 @@ static MENU_EXITS_APPLIED: std::sync::atomic::AtomicBool = std::sync::atomic::At
 
 /// On the main thread: Menu leaves the app (recognizer off, controller events to UIKit, as a
 /// GCEventViewController does at a game's top level) or reaches the game.
+/// While VoiceOver owns the remote, controller events go to UIKit too, so VoiceOver can move
+/// through the UI; the Menu recognizer still keeps Menu in the app unless the game lets it leave.
 extern "C" fn apply_menu_exits(_ctx: *mut c_void) {
     let exits = bloom_shared::display::menu_exits();
+    let uikit = exits || bloom_shared::accessibility::owns_remote();
     unsafe {
         if let Some(tap) = MENU_TAP.as_ref() {
             let _: () = msg_send![&**tap, setEnabled: Bool::new(!exits)];
@@ -72,9 +74,44 @@ extern "C" fn apply_menu_exits(_ctx: *mut c_void) {
         if let Some(vc) = ROOT_VC.as_ref() {
             let responds: Bool = msg_send![&**vc, respondsToSelector: sel!(setControllerUserInteractionEnabled:)];
             if responds.as_bool() {
-                let _: () = msg_send![&**vc, setControllerUserInteractionEnabled: Bool::new(exits)];
+                let _: () = msg_send![&**vc, setControllerUserInteractionEnabled: Bool::new(uikit)];
             }
         }
+    }
+}
+
+/// Main thread, when VoiceOver takes the remote or gives it back: nothing held stays held.
+/// Directions, Select and its Space mirror are released, the UI cancels repeat and confirm
+/// (FocusLost), and the pad poll waits for a neutral remote (accessibility::RemoteGate).
+fn remote_owner_changed(_owns: bool) {
+    use bloom_shared::input_events::{post, Event};
+    for k in [256, 257, 258, 259, 265] {
+        post(Event::Remote(k, false));
+        pending_key_up(k);
+    }
+    pending_key_up(32);
+    post(Event::FocusLost);
+    apply_menu_exits(std::ptr::null_mut());
+}
+
+/// Main thread, on every start path: the game view stays the focus engine's only target and
+/// holds the UI's accessibility elements; its geometry is published for the frame loop.
+unsafe fn install_game_view(view: &AnyObject) {
+    bloom_shared::apple_ui::publish_view_metrics(view);
+    bloom_shared::apple_accessibility::install(view, Some(remote_owner_changed));
+    apply_menu_exits(std::ptr::null_mut());
+}
+
+/// Directions (UIPressType 0-3) and Select (4): VoiceOver's while it owns the remote.
+unsafe fn has_navigation_press(presses: *const AnyObject) -> bool {
+    if presses.is_null() { return false; }
+    let enumerator: Retained<AnyObject> = msg_send![&*presses, objectEnumerator];
+    loop {
+        let press: *const AnyObject = msg_send![&*enumerator, nextObject];
+        if press.is_null() { return false; }
+        let send_i64: unsafe extern "C" fn(*const AnyObject, Sel) -> i64 =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        if (0..=4).contains(&send_i64(press, Sel::register(c"type"))) { return true; }
     }
 }
 
@@ -235,20 +272,6 @@ unsafe impl RefEncode for CGRect {
     const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
 }
 
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct UIEdgeInsets { top: f64, left: f64, bottom: f64, right: f64 }
-
-unsafe impl Encode for UIEdgeInsets {
-    const ENCODING: Encoding = Encoding::Struct(
-        "UIEdgeInsets",
-        &[Encoding::Double, Encoding::Double, Encoding::Double, Encoding::Double],
-    );
-}
-unsafe impl RefEncode for UIEdgeInsets {
-    const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
-}
-
 /// Whether a set of presses holds the Menu button (UIPressType 5).
 unsafe fn has_menu_press(presses: *const AnyObject) -> bool {
     if presses.is_null() { return false; }
@@ -332,7 +355,10 @@ unsafe extern "C" fn bloom_can_become_focused(_this: *mut c_void, _sel: Sel) -> 
 // (keys: bloom_shared::pad_maps::uikit_press_key)
 unsafe extern "C" fn bloom_presses_began(_this: *mut c_void, _sel: Sel, presses: *const AnyObject, _event: *const AnyObject) {
     // At the game's top level Menu goes to UIKit, which leaves the app (Apple requires it).
-    if bloom_shared::display::menu_exits() && has_menu_press(presses) {
+    // VoiceOver's directions and Select go to UIKit before Bloom sees them.
+    if (bloom_shared::display::menu_exits() && has_menu_press(presses))
+        || (bloom_shared::accessibility::owns_remote() && has_navigation_press(presses))
+    {
         presses_to_super(_this, _sel, presses, _event);
         return;
     }
@@ -340,7 +366,9 @@ unsafe extern "C" fn bloom_presses_began(_this: *mut c_void, _sel: Sel, presses:
 }
 
 unsafe extern "C" fn bloom_presses_ended(_this: *mut c_void, _sel: Sel, presses: *const AnyObject, _event: *const AnyObject) {
-    if bloom_shared::display::menu_exits() && has_menu_press(presses) {
+    if (bloom_shared::display::menu_exits() && has_menu_press(presses))
+        || (bloom_shared::accessibility::owns_remote() && has_navigation_press(presses))
+    {
         presses_to_super(_this, _sel, presses, _event);
         return;
     }
@@ -445,6 +473,16 @@ unsafe extern "C" fn bloom_window_send_event(this: *mut c_void, sel: Sel, event:
                 format!("[bloom-tvos] window sendEvent type={}\n", event_type).as_bytes()).ok();
         }
 
+        // While VoiceOver owns the remote its directions and Select go to UIKit before any
+        // Event::Remote or pending key bit is made.
+        if event_type == 3 && bloom_shared::accessibility::owns_remote() && {
+            let all: *const AnyObject = msg_send![&*event, allPresses];
+            has_navigation_press(all)
+        } {
+            let window = AnyClass::get(c"UIWindow").unwrap();
+            let _: () = msg_send![super(&*(this as *const AnyObject), window), sendEvent: event];
+            return;
+        }
         // For press events, extract key info
         if event_type == 3 {
             let all_presses: *const AnyObject = msg_send![&*event, allPresses];
@@ -612,6 +650,8 @@ fn register_metal_view_class() {
         let press_types = b"v32@0:8@16@24\0".as_ptr();
         class_addMethod(cls, sel!(pressesBegan:withEvent:), bloom_presses_began as *const c_void, press_types);
         class_addMethod(cls, sel!(pressesEnded:withEvent:), bloom_presses_ended as *const c_void, press_types);
+        // Size, display scale and safe area, published from the main thread.
+        bloom_shared::apple_ui::add_view_metrics_methods(cls);
 
         objc_registerClassPair(cls);
     }
@@ -642,7 +682,6 @@ unsafe extern "C" fn scene_will_connect(
     let pixel_scale = scale * bloom_shared::display::surface_scale();
     let pixel_width = (bounds.size.width * pixel_scale) as u32;
     let pixel_height = (bounds.size.height * pixel_scale) as u32;
-    SCREEN_SCALE = scale;
     bloom_shared::display::set_display_scale(pixel_scale);
 
     // Create BloomWindow (captures press events) attached to the scene
@@ -700,6 +739,7 @@ unsafe extern "C" fn scene_will_connect(
     UI_VIEW = Some(view.clone());
     UI_WINDOW = Some(window);
     bloom_shared::app_services::apple::install_uikit_lifecycle();
+    install_game_view(&view);
 
     // Create wgpu surface and engine on the main thread (like iOS)
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
@@ -888,7 +928,6 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
     let pixel_scale = scale * bloom_shared::display::surface_scale();
     let pixel_width = (bounds.size.width * pixel_scale) as u32;
     let pixel_height = (bounds.size.height * pixel_scale) as u32;
-    SCREEN_SCALE = scale;
     bloom_shared::display::set_display_scale(pixel_scale);
 
     // Create window WITH the scene (required on tvOS for visibility)
@@ -938,6 +977,7 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
     UI_VIEW = Some(view.clone());
     UI_WINDOW = Some(window.clone());
     bloom_shared::app_services::apple::install_uikit_lifecycle();
+    install_game_view(&view);
 
     // Verify window state
     let is_key: Bool = msg_send![&*window, isKeyWindow];
@@ -1048,8 +1088,6 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     let pixel_width = (bounds.size.width * pixel_scale) as u32;
     let pixel_height = (bounds.size.height * pixel_scale) as u32;
 
-    // Store scale for touch coordinate conversion (points → pixels)
-    SCREEN_SCALE = scale;
     bloom_shared::display::set_display_scale(pixel_scale);
 
     // Create BloomWindow — attached to scene if available, otherwise plain
@@ -1112,6 +1150,9 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     let btn: Retained<AnyObject> = msg_send![btn_cls, buttonWithType: 0i64]; // UIButtonTypeCustom
     let _: () = msg_send![&*btn, setFrame: bounds];
     let _: () = msg_send![&*btn, setAlpha: 0.0f64]; // fully transparent
+    // Never a VoiceOver element: the UI's elements are the game view's.
+    let _: () = msg_send![&*btn, setIsAccessibilityElement: Bool::NO];
+    let _: () = msg_send![&*btn, setAccessibilityElementsHidden: Bool::YES];
     let _: () = msg_send![&*view, addSubview: &*btn];
 
     // Add a menu gesture recognizer to prevent the system from dismissing on Menu press
@@ -1127,6 +1168,7 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     let _: () = msg_send![&*view, addGestureRecognizer: &*menu_tap];
     MENU_TAP = Some(menu_tap.clone());
     ROOT_VC = Some(vc.clone());
+    install_game_view(&view);
 
     // Trigger focus
     let _: () = msg_send![&*vc, setNeedsFocusUpdate];
@@ -1422,6 +1464,8 @@ pub extern "C" fn bloom_attach_hwnd(_hwnd_bits: f64, _width: f64, _height: f64) 
 
 #[no_mangle]
 pub extern "C" fn bloom_close_window() {
+    bloom_shared::apple_accessibility::detach();
+    bloom_shared::view_metrics::clear();
     unsafe { UI_VIEW = None; UI_WINDOW = None; }
 }
 
@@ -1454,34 +1498,24 @@ pub extern "C" fn bloom_begin_drawing() {
         bloom_shared::apple_pads::Pad0Rule::FirstExtendedElseMicro,
     );
     // The view's display scale and safe area (on a TV: the overscan-safe region), for
-    // getDisplayScale() / getSafeAreaInset(), in the pixels getScreenWidth() reports.
-    unsafe {
-        if let Some(view) = UI_VIEW.as_ref() {
-            let traits: *const AnyObject = msg_send![&**view, traitCollection];
-            if !traits.is_null() {
-                let s: f64 = msg_send![&*traits, displayScale];
-                if s.is_finite() && s > 0.0 { SCREEN_SCALE = s; }
-            }
-            // (opt-in, setSurfaceScale: a drawable smaller than the display, scaled up by the
-            // system; as on iOS)
-            let s = SCREEN_SCALE * bloom_shared::display::surface_scale();
-            bloom_shared::display::set_display_scale(s);
-            let insets: UIEdgeInsets = msg_send![&**view, safeAreaInsets];
-            bloom_shared::display::set_safe_area_insets(insets.top * s, insets.right * s, insets.bottom * s, insets.left * s);
-            let view_bounds: CGRect = msg_send![&**view, bounds];
-            let pw = (view_bounds.size.width * s) as u32;
-            let ph = (view_bounds.size.height * s) as u32;
-            let eng = engine();
-            if pw > 0 && ph > 0 && (pw != eng.renderer.width() || ph != eng.renderer.height()) {
-                let layer: Retained<AnyObject> = msg_send![&**view, layer];
-                let _: () = msg_send![&*layer, setDrawableSize: CGSize { width: pw as f64, height: ph as f64 }];
-                eng.renderer.resize(pw, ph, pw, ph);
-                let display_scale = SCREEN_SCALE;
-                eprintln!(
-                    "[bloom-tvos] drawable {pw}x{ph} (display scale {display_scale}, surface scale {:.3})",
-                    bloom_shared::display::surface_scale()
-                );
-            }
+    // getDisplayScale() / getSafeAreaInset(), in the pixels getScreenWidth() reports, with the
+    // opt-in surface scale (setSurfaceScale). Published by the main thread (apple_ui); the game
+    // thread no longer messages the view. Configuring the surface sets the layer's drawable size.
+    if let Some(s) = bloom_shared::view_metrics::current()
+        .and_then(|m| m.surface(bloom_shared::display::surface_scale()))
+    {
+        let [top, right, bottom, left] = s.insets;
+        bloom_shared::display::set_display_scale(s.scale);
+        bloom_shared::display::set_safe_area_insets(top, right, bottom, left);
+        let [pw, ph] = s.pixels;
+        let eng = engine();
+        if pw != eng.renderer.width() || ph != eng.renderer.height() {
+            eng.renderer.resize(pw, ph, pw, ph);
+            eprintln!(
+                "[bloom-tvos] drawable {pw}x{ph} (pixel scale {:.3}, surface scale {:.3})",
+                s.scale,
+                bloom_shared::display::surface_scale()
+            );
         }
     }
     sync_menu_exits();
