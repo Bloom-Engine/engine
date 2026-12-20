@@ -380,7 +380,7 @@ fn vs_main_scene(in: VertexInputScene) -> VertexOutputScene {
         prev_local = foliage_wind_local(in.position, u.model, w_prev, u.misc.z, is_leaf);
     }
     // The impulse field's bend, this frame and last (setModelImpulseBend: u.fade.zw).
-    if (u.fade.z > 0.0) {
+    if (BLOOM_BEND && u.fade.z > 0.0) {
         let bent = impulse_bend_local(local, prev_local, u.model, u.fade.zw);
         local = bent[0]; prev_local = bent[1];
     }

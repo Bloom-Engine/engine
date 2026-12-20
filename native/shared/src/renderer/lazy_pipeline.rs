@@ -49,7 +49,34 @@ struct Inner<P> {
     label: String,
     cell: OnceLock<P>,
     init: Builder<P>,
+    /// A scene pipeline's twin with the impulse bend in its vertex stage (`BLOOM_BEND`), used
+    /// in its place once a game bends a model (`bend_in_use`).
+    bent: Option<Box<Bent<P>>>,
 }
+
+struct Bent<P> {
+    init: Mutex<Option<Init<P>>>,
+    cell: OnceLock<P>,
+}
+
+/// Whether a model has been bent in the impulse field in this process (`setModelImpulseBend`).
+/// Until then the scene pipelines are built without the bend (`override BLOOM_BEND` in
+/// shaders/common/impulse_bend.wgsl), so a game that bends nothing pays nothing in its vertex
+/// stages; from then on every scene pipeline is its bent twin, built on first use.
+static BEND_IN_USE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn bend_in_use() -> bool {
+    BEND_IN_USE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// From now on, the scene pipelines bend: the prewarm and the fabrics' warm-up see the change
+/// and compile the twins.
+pub(crate) fn use_bend() {
+    BEND_IN_USE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The vertex entry point of the scene shader: the pipelines that have a bent twin.
+const BENDABLE_ENTRY: &str = "vs_main_scene";
 
 /// A pipeline built on first use. Derefs to the wgpu pipeline; cloning shares it.
 pub struct Lazy<P>(Arc<Inner<P>>);
@@ -69,6 +96,7 @@ impl<P> Lazy<P> {
             label,
             cell: OnceLock::new(),
             init: Builder::Once(Mutex::new(Some(init))),
+            bent: None,
         }))
     }
 
@@ -80,11 +108,29 @@ impl<P> Lazy<P> {
             label: String::new(),
             cell,
             init: Builder::Once(Mutex::new(None)),
+            bent: None,
         }))
     }
 
-    /// The pipeline, compiling it on this thread unless it is built or being built.
+    /// The pipeline, compiling it on this thread unless it is built or being built: once a
+    /// model is bent (`bend_in_use`), a scene pipeline's bent twin.
     pub fn get(&self) -> &P {
+        match &self.0.bent {
+            Some(bent) if bend_in_use() => bent.cell.get_or_init(|| {
+                let build = bent
+                    .init
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .expect("bent pipeline initializer already taken");
+                self.compile(build)
+            }),
+            _ => self.plain(),
+        }
+    }
+
+    /// The pipeline without the bend, whatever `bend_in_use` says.
+    fn plain(&self) -> &P {
         self.0.cell.get_or_init(|| match &self.0.init {
             Builder::Skin(skin) => {
                 let build = skin.build.lock().unwrap_or_else(|e| e.into_inner());
@@ -122,7 +168,16 @@ impl<P> Lazy<P> {
     }
 
     pub fn is_built(&self) -> bool {
-        self.0.cell.get().is_some()
+        match &self.0.bent {
+            Some(bent) if bend_in_use() => bent.cell.get().is_some(),
+            _ => self.0.cell.get().is_some(),
+        }
+    }
+
+    /// Whether this pipeline has a bent twin (a scene pipeline).
+    #[cfg(test)]
+    pub(super) fn bendable(&self) -> bool {
+        self.0.bent.is_some()
     }
 
     pub fn label(&self) -> &str {
@@ -210,6 +265,7 @@ fn resolved(future: impl std::future::Future<Output = Option<gpu::Error>>) -> Op
 
 // ------------------------------------------------------------ owned descriptors
 
+#[derive(Clone)]
 struct OwnedCompilation {
     constants: Vec<(String, f64)>,
     zero_initialize_workgroup_memory: bool,
@@ -228,12 +284,14 @@ impl OwnedCompilation {
     }
 }
 
+#[derive(Clone)]
 struct OwnedVertexBuffer {
     array_stride: gpu::BufferAddress,
     step_mode: gpu::VertexStepMode,
     attributes: Vec<gpu::VertexAttribute>,
 }
 
+#[derive(Clone)]
 struct OwnedFragment {
     module: gpu::ShaderModule,
     entry_point: Option<String>,
@@ -270,7 +328,7 @@ impl LazyRenderPipeline {
 
     pub(crate) fn for_skin(&self, cor: bool) -> &gpu::RenderPipeline {
         if cor {
-            self.specialized(self.get(), None)
+            self.specialized(self.plain(), None)
         } else {
             self.get()
         }
@@ -323,7 +381,8 @@ impl LazyRenderPipeline {
         let multiview_mask = desc.multiview_mask;
         let cache = desc.cache.cloned();
         let name = label.clone().unwrap_or_else(|| "(unlabeled)".to_owned());
-        let build = move |variant: Option<Override<'_>>| {
+        let bendable = vs_entry.as_deref() == Some(BENDABLE_ENTRY);
+        let build = move |variant: Option<Override<'_>>, bend: bool| {
             let extended;
             let generated;
             let (vs_module, layout) = if let Some((plain, material)) = variant {
@@ -339,11 +398,14 @@ impl LazyRenderPipeline {
             } else {
                 (&vs_module, layout.as_ref())
             };
-            let vs_constants: Vec<(&str, f64)> = vs_compilation
+            let mut vs_constants: Vec<(&str, f64)> = vs_compilation
                 .constants
                 .iter()
                 .map(|(k, v)| (k.as_str(), *v))
                 .collect();
+            if bend {
+                vs_constants.push(("BLOOM_BEND", 1.0));
+            }
             let mut vertex_buffers: Vec<gpu::VertexBufferLayout<'_>> = buffers
                 .iter()
                 .map(|b| gpu::VertexBufferLayout {
@@ -405,18 +467,30 @@ impl LazyRenderPipeline {
                 })
             })
         };
-        if skin.is_none() {
-            return Lazy::from_init(name, Box::new(move || build(None)));
-        }
-        #[cfg(test)]
-        super::cor_skin::count(4);
+        let bent = bendable.then(|| {
+            let build = build.clone();
+            Box::new(Bent {
+                init: Mutex::new(Some(Box::new(move || build(None, true)) as Init<_>)),
+                cell: OnceLock::new(),
+            })
+        });
+        let init = if skin.is_none() {
+            Builder::Once(Mutex::new(Some(
+                Box::new(move || build(None, false)) as Init<_>
+            )))
+        } else {
+            #[cfg(test)]
+            super::cor_skin::count(4);
+            Builder::Skin(Box::new(SkinBuilder {
+                build: Mutex::new(Box::new(move |variant| build(variant, false))),
+                pipeline: OnceLock::new(),
+            }))
+        };
         Lazy(Arc::new(Inner {
             label: name,
             cell: OnceLock::new(),
-            init: Builder::Skin(Box::new(SkinBuilder {
-                build: Mutex::new(Box::new(build)),
-                pipeline: OnceLock::new(),
-            })),
+            init,
+            bent,
         }))
     }
 }
@@ -711,6 +785,8 @@ impl super::Renderer {
             self.motion_blur_enabled,
             self.sss_enabled,
             self.pt_kernel_wanted(),
+            // the first bend: the scene pipelines become their bent twins
+            bend_in_use(),
         ];
         let signature = flags
             .iter()

@@ -135,6 +135,9 @@ pub(super) struct FabricLayer {
     fine: Vec<f32>,
     /// They were made since the last frame, and nothing has started compiling them.
     cold: bool,
+    /// Whether the scene pipelines were their bent twins when the fabrics were last warmed
+    /// (lazy_pipeline.rs, `bend_in_use`): the first bend makes them cold again.
+    warmed_bent: bool,
     /// `set_fabric_facet_shading(false)`.
     facets_unshaded: bool,
     /// How far below the whole the light on the yarns is worked out (`set_fabric_detail`).
@@ -165,7 +168,10 @@ impl FabricLayer {
     /// Once after the fabrics' shaders changed: whether to start compiling them in the background,
     /// so that neither the first garment nor the first lamp near one waits for it.
     fn take_cold(&mut self) -> bool {
-        std::mem::take(&mut self.cold)
+        let bent = super::lazy_pipeline::bend_in_use();
+        let flipped = self.pipelines.is_some() && bent != self.warmed_bent;
+        self.warmed_bent = bent;
+        std::mem::take(&mut self.cold) || flipped
     }
 }
 
