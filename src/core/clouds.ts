@@ -5,6 +5,7 @@ declare function bloom_set_volumetric_cloud_light(ambient: number, sun: number, 
 declare function bloom_set_volumetric_cloud_quality(quality: number): number;
 declare function bloom_set_volumetric_cloud_reflections(on: number): number;
 declare function bloom_set_volumetric_cloud_shape(size: number, detailSize: number, detailStrength: number, softness: number): number;
+declare function bloom_set_volumetric_cloud_base(flatness: number, softness: number): number;
 
 /**
  * Volumetric clouds: a layer of cumulus from `base` to `top` metres, marched at a quarter of the
@@ -49,9 +50,18 @@ export function setVolumetricCloudQuality(quality: number): boolean {
  * in, 0 (smooth) to 1 (ragged). `softness` is how gradually a cloud thickens from its edge: 0.06
  * cuts it out hard, 1.4 (the default) gives the soft edge of a cumulus in a photograph; 0.02 to 3.
  * A size of 0 follows the layer's thickness: 4 and 0.25 times it. Defaults: 0, 0, 0.7, 1.4.
+ *
+ * `baseFlatness` (0 to 1, default 0) flattens the clouds' undersides: fair-weather cumulus share
+ * one condensation level, so their bases are flat and shaded under heaped tops. Over the lowest
+ * quarter of the layer the body noise is sampled at one height (so it no longer rounds the
+ * bottom), the detail fades out and the edge ramp sharpens; the tops are unchanged. At 0 the
+ * clouds are drawn exactly as without it. `baseSoftness` (0.02 to 3) is the edge softness at the
+ * base, while the top keeps its smaller share of `softness`; left out (or 0 or less) it equals
+ * `softness`, which is the clouds as before.
  */
-export function setVolumetricCloudShape(size: number = 0, detailSize: number = 0, detailStrength: number = 0.7, softness: number = 1.4): boolean {
-  return bloom_set_volumetric_cloud_shape(size, detailSize, detailStrength, softness) !== 0;
+export function setVolumetricCloudShape(size: number = 0, detailSize: number = 0, detailStrength: number = 0.7, softness: number = 1.4, baseFlatness: number = 0, baseSoftness: number = -1): boolean {
+  const base = bloom_set_volumetric_cloud_base(baseFlatness, baseSoftness) !== 0;
+  return bloom_set_volumetric_cloud_shape(size, detailSize, detailStrength, softness) !== 0 && base;
 }
 
 /**

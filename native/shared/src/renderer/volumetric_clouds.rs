@@ -72,6 +72,13 @@ pub(super) struct Settings {
     /// Over how much of the shaped noise a cloud's density rises from its skin: 0.06 a cutout's
     /// hard edge, 1.4 (the default) the soft one of a cumulus in a photograph.
     pub edge_softness: f32,
+    /// How flat the clouds' undersides are, 0 (as the noise carves them, the default) to 1: over
+    /// the lowest quarter of the layer the body noise is sampled at one fixed height, so the
+    /// noise no longer rounds the bottom, and the detail and the soft ramp fade out there.
+    pub base_flatness: f32,
+    /// The edge softness at a cloud's base (the top keeps its share of `edge_softness`); negative:
+    /// the same as `edge_softness`.
+    pub base_softness: f32,
 }
 
 /// The clouds' work per frame. `High`: a march target of half the render resolution each way, one
@@ -135,6 +142,8 @@ impl Default for Settings {
             detail_size: 0.0,
             detail_strength: 0.7,
             edge_softness: 1.4,
+            base_flatness: 0.0,
+            base_softness: -1.0,
         }
     }
 }
@@ -171,6 +180,8 @@ struct CloudParams {
     /// lights reach the clouds (`lights`), z = the share of the edge softness over a cloud's upper
     /// part, w = the transmittance a ray ends at.
     fringe: [f32; 4],
+    /// x = base flatness, y = the base's edge softness as a multiple of the edge softness.
+    base: [f32; 4],
     /// Up to `MAX_CLOUD_LIGHTS` point lights that reach the layer: position and range, then
     /// colour times intensity.
     lights: [[f32; 4]; 2 * MAX_CLOUD_LIGHTS],
@@ -196,6 +207,7 @@ struct CloudParams {
     lin: vec4<f32>,
     tier: vec4<f32>,
     fringe: vec4<f32>,
+    base: vec4<f32>,
     lights: array<vec4<f32>, 8>,
 };
 @group(0) @binding(0) var<uniform> p: CloudParams;
@@ -277,14 +289,24 @@ fn density_at(pos: vec3<f32>, cov: f32, fine: bool) -> f32 {
     }
     // A flat base and tops that rise with the cover: thin cloud stays low, a dense one towers.
     let top = mix(0.3, 1.0, cov);
-    let profile = smoothstep(0.0, 0.07, h) * (1.0 - smoothstep(top * 0.55, top, h));
+    // `flat_k` (baseFlatness over the lowest tenth of the layer, gone by a quarter) opens the
+    // profile faster, fades the detail and sharpens the ramp.
+    let flat_k = p.base.x * (1.0 - smoothstep(0.10, 0.25, h));
+    let open = mix(0.07, 0.02, flat_k);
+    let profile = smoothstep(0.0, open, h) * (1.0 - smoothstep(top * 0.55, top, h));
     let c = cov * profile;
     if (c <= 0.0) {
         return 0.0;
     }
     // The noise rides with the deck's drift, so the clouds keep their shape as they travel.
     let drift = cloud_drift(p.wind.xy, p.wind.w, p.deck.w);
-    let q = pos - vec3<f32>(drift.x, 0.0, drift.y);
+    var q = pos - vec3<f32>(drift.x, 0.0, drift.y);
+    // Fair-weather cumulus share one condensation level: the same noise slice at every height
+    // of the base makes a column footprint with a flat bottom.
+    // (Held below a quarter of the layer, unchanged above: the noise is continuous across it.)
+    if (p.base.x > 0.0) {
+        q.y = mix(q.y, max(q.y, p.slab.x + 0.25 * (p.slab.y - p.slab.x)), p.base.x);
+    }
     let n = textureSampleLevel(noise_tex, noise_samp, q * p.shape.y, 0.0).r;
     // The cover decides where there is cloud, not how thin it is: inside, a cumulus is as dense
     // as any (it was scaled by the cover, so at 0.4 every cloud was a mist the sun lit through:
@@ -295,7 +317,7 @@ fn density_at(pos: vec3<f32>, cov: f32, fine: bool) -> f32 {
         let detail = d4.g * 0.625 + d4.b * 0.25 + d4.a * 0.125;
         // Wisps at the base, billows higher up.
         let erode = mix(detail, 1.0 - detail, clamp(h * 4.0, 0.0, 1.0));
-        s = remap(s, erode * p.shape.w, 1.0);
+        s = remap(s, erode * p.shape.w * (1.0 - flat_k), 1.0);
     }
     // Density rises from a cloud's skin over `lin.w` of the remapped noise (the edge softness),
     // as a power 0.7 of a smoothstep: soft at the fringe, most of the density soon inside. At
@@ -303,7 +325,10 @@ fn density_at(pos: vec3<f32>, cov: f32, fine: bool) -> f32 {
     // a photograph's is tens. Over a cloud's upper part the softness falls to `fringe.z` of
     // itself: the tops stay a cumulus' heaped, sunlit skin (soft throughout, a top seen from
     // above was a fifth darker than a white surface in the same sun, its base as bright as it).
-    let soft = p.lin.w * mix(1.0, p.fringe.z, smoothstep(0.35, 0.8, h / top));
+    // `base.y`: the softness at the base as a multiple of the same (1 unless baseSoftness is set);
+    // a flat base also gets a crisper ramp.
+    let soft = p.lin.w * mix(p.base.y, p.fringe.z, smoothstep(0.35, 0.8, h / top))
+        * (1.0 - 0.6 * flat_k);
     return pow(smoothstep(0.0, soft, s), 0.7) * p.slab.z;
 }
 
@@ -1502,6 +1527,23 @@ impl Renderer {
         };
     }
 
+    /// How flat the clouds' undersides are: `flatness` 0 (as the noise carves them; the default)
+    /// to 1 (a flat, shaded base at one height, the heaped tops unchanged), and `softness` the
+    /// edge softness at the base (0.02 to 3; negative or not finite: the same as the shape's).
+    pub fn set_volumetric_cloud_base(&mut self, flatness: f32, softness: f32) {
+        let s = &mut self.volumetric_clouds.settings;
+        s.base_flatness = if flatness.is_finite() {
+            flatness.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        s.base_softness = if softness.is_finite() && softness > 0.0 {
+            softness.clamp(0.02, 3.0)
+        } else {
+            -1.0
+        };
+    }
+
     /// How much work the clouds do a frame (`Quality`): 0 low (phones, the TV, the web by
     /// default), 1 high (the desktop's default). Anything else: the device's own.
     pub fn set_volumetric_cloud_quality(&mut self, quality: u32) {
@@ -1665,6 +1707,16 @@ impl Renderer {
             ],
             tier: [block_bits as f32, step_share, sun_steps, divisor as f32],
             fringe: [thin_steps, light_count as f32, 0.4, 0.02],
+            base: [
+                s.base_flatness,
+                if s.base_softness > 0.0 {
+                    s.base_softness / s.edge_softness
+                } else {
+                    1.0
+                },
+                0.0,
+                0.0,
+            ],
             lights,
         };
         clouds.prev_view_proj = super::util::mat4_multiply(proj, view);
@@ -1757,8 +1809,8 @@ mod tests {
 
     #[test]
     fn params_match_the_wgsl_layout() {
-        // 3 mat4 + 11 vec4.
-        assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 20 * 16);
+        // 3 mat4 + 13 vec4 + 8 vec4 of lights.
+        assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 21 * 16);
     }
 
     #[test]
