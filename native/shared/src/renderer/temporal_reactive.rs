@@ -212,8 +212,10 @@ pub(super) fn taa_reactive_shader_source() -> String {
     );
     let source = source.replacen(
         "    let reactive = 0.0;",
-        "    // Union current coverage with the prior footprint. The encoded\n\
-         // bit clears after this frame, so it cannot extend a trail.\n\
+        "    // Union current coverage with the prior footprint, both as\n\
+         // fractions: a still 20% layer rejects 20% of the history each\n\
+         // frame, not all of it. The footprint is rewritten from current\n\
+         // coverage every frame, so it cannot extend a trail.\n\
          let reactive = max(current_reactive, history_reactive);",
         1,
     );
