@@ -57,6 +57,14 @@ pub const NEAR_STATIC_REACH: f32 = 0.6;
 /// Most triangles of such static casters drawn into one tile a frame; past it the rest stay
 /// seeded only. (Drawing every static house into every tile cost 17 M triangles a frame.)
 pub const NEAR_STATIC_TRIANGLES: u32 = 200_000;
+/// Another figure in a tile is drawn from its proxy (a mesh named `renderer::RAY_PROXY_MATERIAL`),
+/// a few thousand triangles for some hundred thousand. Not the nearest one within this many metres
+/// of the part in view: there the sun's penumbra is narrower than a proxy's error (2 mm at 0.25 m),
+/// so a hand by a face or a shoulder it leans on casts its full meshes.
+pub const NEAR_FIGURE: f32 = 0.25;
+/// The near figure keeps its full meshes until it is this much farther than [`NEAR_FIGURE`], or
+/// another is this much nearer: neither line flickers as the figures breathe.
+pub const NEAR_FIGURE_HOLD: f32 = 0.1;
 /// The least largest extent of a skinned draw's bounds that gets a tile, in metres.
 pub const MIN_CHARACTER: f32 = 0.7;
 /// Extra half-width around a character's light-space extent, in metres: room for
@@ -431,6 +439,14 @@ pub fn set_seed_by_cells(on: bool) {
     SEED_BY_CELLS.store(on, Ordering::Relaxed);
 }
 
+static FULL_TILES: AtomicBool = AtomicBool::new(false);
+
+/// `true` draws the tiles without their two savings, for comparisons (tests, benches): every
+/// figure from its full meshes, and a tile for a figure the camera does not see too.
+pub fn set_full_tiles(on: bool) {
+    FULL_TILES.store(on, Ordering::Relaxed);
+}
+
 impl SeedParams {
     /// Instances of the seed by cells, or 0 where the full-tile triangle seeds the tile of `res`
     /// texels a side: one quad a cascade texel, which costs its vertices' 9 loads each
@@ -649,6 +665,8 @@ pub(crate) struct CharacterShadows {
     pub(crate) drawn_sizes: Vec<u32>,
     /// Each tile's draws this frame: [moving casters, their triangles, still casters, theirs].
     pub(crate) drawn_load: Vec<[u32; 4]>,
+    /// Each tile's figures this frame: triangles of [its own, others' full meshes, others' proxies].
+    pub(crate) drawn_figures: Vec<[u32; 3]>,
     /// The cascade texels drawn as each tile's seed by cells this frame (0: the full-tile
     /// triangle, or no seed).
     pub(crate) seed_cells: Vec<u32>,
@@ -656,6 +674,8 @@ pub(crate) struct CharacterShadows {
     pub(crate) range: f32,
     /// Last frame's fits, by character (the joint-buffer offset of its pose).
     pub(crate) fits: Vec<(u32, TileFit)>,
+    /// The other figure each character's tile drew in full last frame: (character, figure).
+    pub(crate) near: Vec<(u32, u32)>,
     /// The parameters last written to binding 7.
     pub(crate) written: Option<Params>,
     /// Characters whose tile has been dropped for too many casters (logged once each).
@@ -671,6 +691,10 @@ pub(crate) struct Caster {
     pub(crate) wmax: [f32; 3],
     /// The character it belongs to (a skinned draw's pose offset), if any.
     pub(crate) character: Option<u32>,
+    /// The figure's model it is a mesh of: the pose's offset (as `character`) and the model.
+    pub(crate) figure: Option<(u32, u64)>,
+    /// The figure's proxy, drawn in place of its other meshes or not at all.
+    pub(crate) stand_in: bool,
     /// Drawn again every frame (characters, moving props). The rest is in the
     /// cascades' static cache, which seeds the tiles.
     pub(crate) dynamic: bool,
@@ -685,6 +709,8 @@ impl Caster {
         wmin: [1.0; 3],
         wmax: [-1.0; 3],
         character: None,
+        figure: None,
+        stand_in: false,
         dynamic: false,
         triangles: 0,
     };
@@ -697,6 +723,39 @@ pub(crate) struct TilePlan {
     pub(crate) res: u32,
     pub(crate) params: TileParams,
     pub(crate) casters: Vec<usize>,
+    /// Triangles of [its own figure, other figures' full meshes, other figures' proxies].
+    pub(crate) figures: [u32; 3],
+}
+
+/// How far two boxes are apart (0 where they meet).
+fn box_gap(a: ([f32; 3], [f32; 3]), b: ([f32; 3], [f32; 3])) -> f32 {
+    (0..3)
+        .map(|k| (a.0[k] - b.1[k]).max(b.0[k] - a.1[k]).max(0.0).powi(2))
+        .sum::<f32>()
+        .sqrt()
+}
+
+/// The figures' models a proxy stands in for this frame: those with a proxy, casting, and with more
+/// triangles than it. (A figure that casts no sun shadow has none here, and its proxy is not drawn.)
+fn proxied_figures(casters: &[Caster]) -> Vec<(u32, u64)> {
+    let mut load: Vec<((u32, u64), u64, u64)> = Vec::new();
+    for c in casters.iter().filter(|c| c.stand_in) {
+        let Some(figure) = c.figure else { continue };
+        match load.iter_mut().find(|(k, _, _)| *k == figure) {
+            Some((_, _, proxy)) => *proxy += u64::from(c.triangles),
+            None => load.push((figure, 0, u64::from(c.triangles))),
+        }
+    }
+    if load.is_empty() {
+        return Vec::new();
+    }
+    for c in casters.iter().filter(|c| !c.stand_in) {
+        if let Some((_, full, _)) = load.iter_mut().find(|(k, _, _)| c.figure == Some(*k)) {
+            *full += u64::from(c.triangles);
+        }
+    }
+    load.retain(|&(_, full, proxy)| full > proxy);
+    load.into_iter().map(|(figure, _, _)| figure).collect()
 }
 
 impl CharacterShadows {
@@ -705,6 +764,10 @@ impl CharacterShadows {
     /// meet the tile's volume, taken from the whole frame's list (before the
     /// cascades' culling, which may have dropped a hood or a prop from the near
     /// cascade). A tile whose casters overflow `TILE_MAX_CASTERS` is left out.
+    ///
+    /// A character the camera does not see gets no tile: its own surfaces are a tile's only
+    /// receivers. It still casts into the others'. In a tile every other figure with a proxy is
+    /// drawn from it, but for the nearest one by the part in view ([`NEAR_FIGURE`]).
     pub(crate) fn plan(
         &mut self,
         casters: &[Caster],
@@ -716,8 +779,10 @@ impl CharacterShadows {
     ) -> Vec<TilePlan> {
         if self.active == 0 {
             self.fits.clear();
+            self.near.clear();
             return Vec::new();
         }
+        let full_tiles = FULL_TILES.load(Ordering::Relaxed);
         let mut characters: Vec<(u32, [f32; 3], [f32; 3])> = Vec::new();
         for c in casters {
             let Some(key) = c.character else { continue };
@@ -734,6 +799,16 @@ impl CharacterShadows {
                 None => characters.push((key, c.wmin, c.wmax)),
             }
         }
+        let proxied = match full_tiles {
+            true => Vec::new(),
+            false => proxied_figures(casters),
+        };
+        // (the figures that can be a tile's near one: any size, in range or not)
+        let others: Vec<_> = characters
+            .iter()
+            .filter(|(key, _, _)| proxied.iter().any(|(figure, _)| figure == key))
+            .copied()
+            .collect();
         let distance2 = |lo: &[f32; 3], hi: &[f32; 3]| {
             (0..3)
                 .map(|a| {
@@ -750,22 +825,27 @@ impl CharacterShadows {
                 && (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::max) >= MIN_CHARACTER
         });
         characters.sort_by(|a, b| distance2(&a.1, &a.2).total_cmp(&distance2(&b.1, &b.2)));
-        characters.truncate(self.active as usize);
         let mut fits = Vec::with_capacity(characters.len());
-        let mut plans = Vec::with_capacity(characters.len());
+        let mut near_figures = Vec::new();
+        let mut plans = Vec::with_capacity(self.active as usize);
+        let mut taken = 0;
         for (key, lo, hi) in characters {
             let previous = self.fits.iter().find(|(k, _)| *k == key).map(|(_, f)| f);
-            // Fitted to the part of the character the camera sees; to all of it where it sees none.
-            let seen = camera_vp
-                .map(|vp| visible_corners(lo, hi, vp))
-                .unwrap_or_default();
-            let fit_at = |res: u32| {
-                if seen.is_empty() {
-                    fit_tile(light_dir, lo, hi, res, previous)
-                } else {
-                    fit_points(light_dir, &seen, res, previous)
-                }
+            // Fitted to the part of the character the camera sees.
+            let mut seen = match camera_vp {
+                Some(vp) if taken < self.active => visible_corners(lo, hi, vp),
+                _ => Vec::new(),
             };
+            if seen.is_empty() && (camera_vp.is_none() || full_tiles) {
+                seen.extend(box_corners(lo, hi));
+            }
+            if seen.is_empty() || taken == self.active {
+                // (its fit is kept: it takes up the same texels when it is back)
+                fits.extend(previous.map(|&fit| (key, fit)));
+                continue;
+            }
+            taken += 1;
+            let fit_at = |res: u32| fit_points(light_dir, &seen, res, previous);
             let mut fit = fit_at(size);
             // The tile's texels for the pixels its width spans at the character's nearest point.
             if let Some(at_1m) = pixels_per_m_at_1m {
@@ -777,12 +857,7 @@ impl CharacterShadows {
             }
             let planes = crate::scene::extract_frustum_planes(&fit.vp);
             // (static casters near the character, nearest first, within the triangle budget)
-            let gap = |c: &Caster| {
-                (0..3)
-                    .map(|a| (lo[a] - c.wmax[a]).max(c.wmin[a] - hi[a]).max(0.0).powi(2))
-                    .sum::<f32>()
-                    .sqrt()
-            };
+            let gap = |c: &Caster| box_gap((lo, hi), (c.wmin, c.wmax));
             let mut near_static: Vec<(f32, usize)> = casters
                 .iter()
                 .enumerate()
@@ -795,12 +870,43 @@ impl CharacterShadows {
                 .map(|(i, c)| (gap(c), i))
                 .collect();
             near_static.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // The one other figure drawn in full though it has a proxy.
+            let seen_box = seen
+                .iter()
+                .fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
+                    (
+                        std::array::from_fn(|a| lo[a].min(p[a])),
+                        std::array::from_fn(|a| hi[a].max(p[a])),
+                    )
+                });
+            let near = others
+                .iter()
+                .filter(|(k, lo, hi)| {
+                    *k != key && !crate::scene::aabb_outside_frustum(&planes, *lo, *hi)
+                })
+                .map(|&(k, lo, hi)| {
+                    let held = self.near.contains(&(key, k));
+                    let hold = if held { NEAR_FIGURE_HOLD } else { 0.0 };
+                    (box_gap(seen_box, (lo, hi)) - hold, k)
+                })
+                .filter(|(gap, _)| *gap <= NEAR_FIGURE)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, k)| k);
+            near_figures.extend(near.map(|k| (key, k)));
+            // Full meshes or proxy, never both; its own figure never by proxy.
+            let as_drawn = |c: &Caster| {
+                let by_proxy = c.figure.is_some_and(|figure| {
+                    figure.0 != key && near != Some(figure.0) && proxied.contains(&figure)
+                });
+                c.stand_in == by_proxy
+            };
             let mut budget = NEAR_STATIC_TRIANGLES;
             let mut tile_casters: Vec<usize> = casters
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| {
                     c.dynamic
+                        && as_drawn(c)
                         && (c.wmin[0] > c.wmax[0]
                             || !crate::scene::aabb_outside_frustum(&planes, c.wmin, c.wmax))
                 })
@@ -812,12 +918,24 @@ impl CharacterShadows {
                     tile_casters.push(i);
                 }
             }
+            let mut figures = [0u32; 3];
+            for c in tile_casters.iter().map(|&i| &casters[i]) {
+                if let Some((figure, _)) = c.figure {
+                    let kind = match (figure == key, c.stand_in) {
+                        (true, _) => 0,
+                        (false, false) => 1,
+                        (false, true) => 2,
+                    };
+                    figures[kind] = figures[kind].saturating_add(c.triangles);
+                }
+            }
             fits.push((key, fit));
             if tile_casters.len() <= TILE_MAX_CASTERS {
                 plans.push(TilePlan {
                     res: fit.res,
                     params: tile_params(&fit, lo, hi),
                     casters: tile_casters,
+                    figures,
                 });
             } else if !self.overflow_logged.contains(&key) {
                 // its receivers fall back to the cascades: say why, once per character
@@ -830,6 +948,7 @@ impl CharacterShadows {
             }
         }
         self.fits = fits;
+        self.near = near_figures;
         plans
     }
 }
@@ -1072,6 +1191,10 @@ pub(crate) fn scene_shader(source: &str) -> String {
         1,
     )
 }
+
+#[cfg(test)]
+#[path = "character_shadow_plan_tests.rs"]
+mod plan_tests;
 
 #[cfg(test)]
 mod tests {

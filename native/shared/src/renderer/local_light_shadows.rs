@@ -690,8 +690,8 @@ pub(crate) struct PassInputs<'a> {
     pub camera_pos: [f32; 3],
     pub camera_planes: [[f32; 4]; 6],
     pub wind: [f32; 4],
-    /// Casters for the cubes alone: figures' ray proxies (`Renderer::lamp_proxies`).
-    pub proxies: &'a LampProxies<'a>,
+    /// Figures' proxies, not among `nodes` (`Renderer::proxy_casters`).
+    pub proxies: &'a ProxyCasters<'a>,
     /// Where the face log looks up casters' names.
     pub names: CasterNames<'a>,
 }
@@ -703,12 +703,27 @@ pub(crate) struct CasterNames<'a> {
     pub(super) models: &'a std::collections::HashMap<u64, Option<Vec<super::GpuMesh>>>,
 }
 
-/// The frame's ray proxies as lamp-only casters: entries indexing their own buffer lists.
+/// One mesh of a figure's proxy (`RAY_PROXY_MATERIAL`) drawn this frame, as a shadow caster.
+pub(crate) struct ProxyDraw {
+    pub(super) draw: super::PtDynamicDraw,
+    /// Whether the figure casts into the lamps' cubes (`Renderer::set_immediate_local_cast`).
+    pub(super) lamps: bool,
+}
+
+/// The frame's figure proxies as casters for the lamps' cubes and the character shadow tiles:
+/// entries indexing their own buffer lists.
 #[derive(Default)]
-pub(crate) struct LampProxies<'a> {
-    nodes: Vec<ShadowDrawEntry>,
-    vbs: Vec<&'a gpu::Buffer>,
-    ibs: Vec<&'a super::IndexBuffer>,
+pub(crate) struct ProxyCasters<'a> {
+    pub(super) nodes: Vec<ShadowDrawEntry>,
+    pub(super) vbs: Vec<&'a gpu::Buffer>,
+    pub(super) ibs: Vec<&'a super::IndexBuffer>,
+}
+
+impl ProxyCasters<'_> {
+    /// Those whose figures cast into the lamps' cubes.
+    fn for_lamps(&self) -> impl Iterator<Item = &ShadowDrawEntry> {
+        self.nodes.iter().filter(|entry| entry.local_cast)
+    }
 }
 
 /// `inputs`' casters with the proxies after them (their buffer indices moved past the others').
@@ -723,7 +738,7 @@ fn with_proxies<'a>(
     let offset = inputs.vbs.len();
     all.0.extend(inputs.nodes.iter().cloned());
     all.0
-        .extend(inputs.proxies.nodes.iter().cloned().map(|mut entry| {
+        .extend(inputs.proxies.for_lamps().cloned().map(|mut entry| {
             entry.vb_idx += offset;
             entry.ib_idx += offset;
             entry
@@ -1064,7 +1079,7 @@ impl LocalLightShadows {
         if !selected.is_empty() {
             profiler.begin("local_light_shadows");
             self.assign_slots(&selected, resolution);
-            if inputs.proxies.nodes.is_empty() {
+            if inputs.proxies.for_lamps().next().is_none() {
                 self.draw_faces(encoder, profiler, inputs, &mut virtual_geometry);
             } else {
                 let mut all = Default::default();
@@ -1709,17 +1724,17 @@ impl Renderer {
     /// `resolution` texels per cube face (0 = 512; 128 to 1024). False when
     /// this build or device does not carry the feature: nothing changes then.
     /// This frame's ray proxies (`RAY_PROXY_MATERIAL`, `model_draw.rs`) as skinned casters for the
-    /// lamps' cubes, in their figures' stead: a few thousand triangles instead of tens of thousands
+    /// lamps' cubes and other figures' shadow tiles, in their figures' stead: a few thousand triangles instead of tens of thousands
     /// in every face a figure stands in.
     // (a free function of the fields it reads: the cubes' pass borrows the rest of the renderer)
-    pub(super) fn lamp_proxies<'a>(
+    pub(super) fn proxy_casters<'a>(
         morph: &'a super::morph_pass::MorphPass,
-        draws: &[super::PtDynamicDraw],
+        draws: &[ProxyDraw],
         cache: &'a std::collections::HashMap<u64, Option<Vec<super::GpuMesh>>>,
         gpu_driven: &'a super::gpu_driven::GpuDrivenRenderer,
-    ) -> LampProxies<'a> {
-        let mut proxies = LampProxies::default();
-        for draw in draws {
+    ) -> ProxyCasters<'a> {
+        let mut proxies = ProxyCasters::default();
+        for ProxyDraw { draw, lamps } in draws {
             let Some(Some(meshes)) = cache.get(&draw.cache_handle) else {
                 continue;
             };
@@ -1758,7 +1773,7 @@ impl Renderer {
                 gpu_index_start: geometry.first_index,
                 gpu_base_vertex: geometry.base_vertex,
                 key: 0,
-                local_cast: true,
+                local_cast: *lamps,
                 origin: CasterOrigin::Proxy {
                     model: draw.cache_handle,
                     mesh: draw.mesh_idx as u32,

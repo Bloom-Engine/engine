@@ -1239,8 +1239,8 @@ pub struct Renderer {
     pt_resv_buffers: [Option<gpu::Buffer>; 2],
     /// Skinned draws awaiting dynamic TLAS instance construction.
     pt_dynamic_draws: Vec<PtDynamicDraw>,
-    /// This frame's ray proxies, cast into the lamps' cubes in their figures' stead.
-    lamp_proxy_draws: Vec<PtDynamicDraw>,
+    /// This frame's figure proxies: casters in their figures' stead (`proxy_casters`).
+    proxy_draws: Vec<local_light_shadows::ProxyDraw>,
     /// Skinned meshes kept unchanged in the ray scene, and their palettes (`pt_dyn_still.rs`).
     pt_dyn_still: pt_dyn_still::Still,
     /// Dynamic windows last uploaded to the PT megabuffers, in order:
@@ -8249,7 +8249,7 @@ impl Renderer {
             pt_restir,
             pt_resv_buffers: [None, None],
             pt_dynamic_draws: Vec::new(),
-            lamp_proxy_draws: Vec::new(),
+            proxy_draws: Vec::new(),
             pt_dyn_still: Default::default(),
             pt_dyn_uploaded_layout: Vec::new(),
             pt_static_uploaded_key: None,

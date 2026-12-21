@@ -76,11 +76,21 @@ pub(crate) enum CasterOrigin {
     Immediate(u32),
     /// Mesh `mesh` of the cached model `model` (`drawModel`, material commands).
     Model { model: u64, mesh: u32 },
-    /// A figure's ray proxy, drawn into the lamps' cubes only.
+    /// A figure's proxy, drawn into the lamps' cubes and other figures' shadow tiles only.
     Proxy { model: u64, mesh: u32 },
 }
 
 impl ShadowDrawEntry {
+    /// The figure's model this is a moving mesh (or the proxy) of, for the character shadow tiles:
+    /// its pose's offset and the model. None without bounds: such a mesh is always drawn itself.
+    fn figure(&self) -> Option<(u32, u64)> {
+        let (CasterOrigin::Model { model, .. } | CasterOrigin::Proxy { model, .. }) = self.origin
+        else {
+            return None;
+        };
+        (self.dynamic && self.wmin[0] <= self.wmax[0]).then(|| (self.joint_offset.to_bits(), model))
+    }
+
     pub(super) fn cached_skin(
         cmd: &CachedModelDraw,
         mesh: &GpuMesh,
@@ -1456,10 +1466,28 @@ impl Renderer {
                 profiler,
                 page_virtual,
             );
+            // The figures' proxies: casters for the tiles and the lamps' cubes below.
+            let proxies = Self::proxy_casters(
+                &self.morph,
+                &self.proxy_draws,
+                &self.model_gpu_cache,
+                &self.gpu_driven,
+            );
             // Character shadow tiles (crate::character_shadows): every frame,
             // after joint_flush (this frame's poses), from the whole caster list.
             if let Some(tiles) = self.shadow_map.character.as_ref() {
                 profiler.begin("character_shadow_tiles");
+                // A tile's caster by its index in the plan's list: the frame's, then the proxies.
+                let caster_at = |i: usize| match i.checked_sub(shadow_nodes.len()) {
+                    None => {
+                        let e = &shadow_nodes[i];
+                        (e, shadow_vbs[e.vb_idx], shadow_ibs[e.ib_idx])
+                    }
+                    Some(i) => {
+                        let e = &proxies.nodes[i];
+                        (e, proxies.vbs[e.vb_idx], proxies.ibs[e.ib_idx])
+                    }
+                };
                 let mut casters = std::mem::take(&mut self.character_shadows.casters);
                 casters.clear();
                 // (with no tile in use the plan is empty: nothing to list)
@@ -1474,7 +1502,20 @@ impl Renderer {
                             wmax: e.wmax,
                             character: (e.skinned && e.wmin[0] <= e.wmax[0])
                                 .then(|| e.joint_offset.to_bits()),
+                            figure: e.figure(),
+                            stand_in: false,
                             dynamic: e.dynamic,
+                            triangles: e.index_count / 3,
+                        }
+                    }));
+                    casters.extend(proxies.nodes.iter().map(|e| {
+                        crate::character_shadows::Caster {
+                            wmin: e.wmin,
+                            wmax: e.wmax,
+                            character: None,
+                            figure: e.figure(),
+                            stand_in: true,
+                            dynamic: true,
                             triangles: e.index_count / 3,
                         }
                     }));
@@ -1536,7 +1577,7 @@ impl Renderer {
                     })
                     .collect();
                 if sun_log.is_some() {
-                    sun_tiles = Some(sun_log::tiles(&plans, &seeds, &shadow_nodes));
+                    sun_tiles = Some(sun_log::tiles(&plans, &seeds, |i| caster_at(i).0));
                 }
                 let mut uniform_data = std::mem::take(&mut self.character_shadows.uniform_data);
                 // Virtual geometry in a tile, as ordinary casters are: still
@@ -1578,7 +1619,7 @@ impl Renderer {
                     uniform_data.clear();
                     uniform_data.resize(stride * plan.casters.len().max(1), 0);
                     for (slot, &ei) in plan.casters.iter().enumerate() {
-                        let entry = &shadow_nodes[ei];
+                        let entry = caster_at(ei).0;
                         let uniforms = crate::shadows::ShadowUniforms {
                             light_vp: plan.params.vp,
                             model: entry.transform,
@@ -1636,7 +1677,7 @@ impl Renderer {
                     }
                     let mut current_kind: Option<(u8, VertexLayout)> = None;
                     for (slot, &ei) in plan.casters.iter().enumerate() {
-                        let entry = &shadow_nodes[ei];
+                        let (entry, vertices, indices) = caster_at(ei);
                         let kind = entry.kind();
                         if current_kind != Some((kind, entry.layout)) {
                             tile_pass.set_pipeline(caster_pipeline(
@@ -1659,17 +1700,14 @@ impl Renderer {
                             },
                             &cutout_bgs,
                         );
-                        tile_pass.set_vertex_buffer(0, shadow_vbs[entry.vb_idx].slice(..));
+                        tile_pass.set_vertex_buffer(0, vertices.slice(..));
                         bind_skin_zero(
                             &mut tile_pass,
                             entry.layout,
                             1,
                             self.gpu_driven.skin_zero(),
                         );
-                        tile_pass.set_index_buffer(
-                            shadow_ibs[entry.ib_idx].slice(..),
-                            shadow_ibs[entry.ib_idx].format(),
-                        );
+                        tile_pass.set_index_buffer(indices.slice(..), indices.format());
                         tile_pass.draw_indexed(
                             entry.index_start..entry.index_start + entry.index_count,
                             entry.base_vertex,
@@ -1725,13 +1763,15 @@ impl Renderer {
                     .drawn_load
                     .extend(plans.iter().map(|plan| {
                         plan.casters.iter().fold([0u32; 4], |mut load, &i| {
-                            let e = &shadow_nodes[i];
+                            let e = caster_at(i).0;
                             let k = if e.dynamic { 0 } else { 2 };
                             load[k] += 1;
                             load[k + 1] = load[k + 1].saturating_add(e.index_count / 3);
                             load
                         })
                     }));
+                self.character_shadows.drawn_figures.clear();
+                (self.character_shadows.drawn_figures).extend(plans.iter().map(|p| p.figures));
                 let params =
                     crate::character_shadows::params_for(&plans, self.taa_enabled, tile_size);
                 if self.character_shadows.written != Some(params) {
@@ -1743,12 +1783,6 @@ impl Renderer {
             }
             // Shadow cubes of the few local lights a game asked for, drawn
             // from the same caster lists (renderer/local_light_shadows.rs).
-            let proxies = Self::lamp_proxies(
-                &self.morph,
-                &self.lamp_proxy_draws,
-                &self.model_gpu_cache,
-                &self.gpu_driven,
-            );
             let local_inputs = local_light_shadows::PassInputs {
                 queue: &self.queue,
                 nodes: &shadow_nodes,

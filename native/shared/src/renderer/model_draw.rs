@@ -115,7 +115,7 @@ impl Renderer {
 
     pub(super) fn begin_cached_model_frame(&mut self) {
         self.model_draw_commands.clear();
-        self.lamp_proxy_draws.clear();
+        self.proxy_draws.clear();
         std::mem::swap(
             &mut self.cached_model_motion.previous,
             &mut self.cached_model_motion.current,
@@ -1051,21 +1051,28 @@ impl Renderer {
                     morphed: morph_bases.get(mesh_idx).copied().unwrap_or(0.0) > 0.0,
                 });
             }
-            // (and the lamps' cubes, which then take it in its figure's stead)
+            // (and the lamps' cubes, which then take it in its figure's stead, as the shadow tiles
+            // of other figures do)
             // (not once the game has dissolved the figure away)
-            if is_proxy && self.immediate_local_cast && self.immediate_dissolve.abs() < 1.0 {
+            let casts = self.immediate_local_cast
+                || self.immediate_cast_shadows && self.character_shadows.active > 0;
+            if is_proxy && casts && self.immediate_dissolve.abs() < 1.0 {
                 let (wmin, wmax) = bounds_override.unwrap_or(([0.0; 3], [-1.0; 3]));
-                self.lamp_proxy_draws.push(super::PtDynamicDraw {
-                    cache_handle: handle_bits,
-                    mesh_idx,
-                    joint_offset,
-                    model: model_matrix,
-                    wmin,
-                    wmax,
-                    pose,
-                    cor: false,
-                    morphed: false,
-                });
+                self.proxy_draws
+                    .push(super::local_light_shadows::ProxyDraw {
+                        lamps: self.immediate_local_cast,
+                        draw: super::PtDynamicDraw {
+                            cache_handle: handle_bits,
+                            mesh_idx,
+                            joint_offset,
+                            model: model_matrix,
+                            wmin,
+                            wmax,
+                            pose,
+                            cor: false,
+                            morphed: false,
+                        },
+                    });
             }
             if is_proxy {
                 continue;
