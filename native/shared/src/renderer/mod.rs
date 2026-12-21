@@ -124,6 +124,7 @@ pub mod fabric_layer;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod hiz_rows_tests;
 mod material_reactive;
+mod material_reactive_mask;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -381,6 +382,9 @@ struct GpuMesh {
     /// its lifetime matches (bind groups reference buffers internally
     /// via Arc, but we also want the strong ref for future updates).
     _material_uniform: gpu::Buffer,
+    /// The platform upscaler's reactive mask value of this opaque or alpha-cut
+    /// mesh (`set_material_reactive_value`); 0, drawn into no mask, by default.
+    reactive_value: f32,
     /// Alpha-tested shadow bind group (base-colour tex + sampler + cutoff),
     /// built only for cutout materials (alpha_cutoff > 0). When present, the
     /// shadow pass renders this mesh with the cutout pipeline so foliage casts
@@ -1889,6 +1893,10 @@ pub struct Renderer {
     leaf_profiles: Vec<(String, Option<[f32; 3]>)>,
     /// Temporal-reactive coverage scale by material name suffix (`material_reactive.rs`).
     reactive_profiles: material_reactive::ReactiveProfiles,
+    /// Platform-upscaler reactive mask values by material name suffix (`material_reactive.rs`).
+    reactive_values: material_reactive::ReactiveValues,
+    /// The pass that draws them into the mask (`material_reactive_mask.rs`).
+    material_reactive_mask: material_reactive_mask::MaskPass,
     skin_profiles: skin_profile::SkinProfiles,
     fabric_layer: fabric_layer::FabricLayer,
     skin_scattering: skin_scattering::SkinScattering,
@@ -8586,6 +8594,8 @@ impl Renderer {
             surface_profiles: Default::default(),
             leaf_profiles: Vec::new(),
             reactive_profiles: Default::default(),
+            reactive_values: Default::default(),
+            material_reactive_mask: Default::default(),
             skin_profiles: Default::default(),
             fabric_layer: Default::default(),
             skin_scattering,
@@ -14164,10 +14174,16 @@ impl Renderer {
                 } else {
                     None
                 };
+                let mut reactive_value = 0.0;
                 if let Some(name) = mesh.material_name.as_deref() {
                     if !self.reactive_profiles.is_empty() {
                         self.reactive_profiles
                             .write(&self.queue, &material_uniform, name);
+                    }
+                    if !self.reactive_values.is_empty() {
+                        reactive_value =
+                            self.reactive_values
+                                .write(&self.queue, &material_uniform, name);
                     }
                 }
                 if let Some(name) = profile_name.as_deref() {
@@ -14233,6 +14249,7 @@ impl Renderer {
                         |geometry| geometry.uv_density,
                     ),
                     _material_uniform: material_uniform,
+                    reactive_value,
                     shadow_cutout_bg,
                     // PT-6 — bind-pose geometry retained for the dynamic
                     // TLAS path (skinned only), the morph base and a skin

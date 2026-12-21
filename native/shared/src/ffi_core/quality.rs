@@ -135,5 +135,16 @@ macro_rules! __bloom_ffi_quality {
                 f64::from(u8::from(applied))
             })
         }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_material_reactive_value(name: *const u8, value: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_material_reactive_value", move || {
+                let applied = engine().renderer.set_material_reactive_value(
+                    $crate::string_header::str_from_header(name),
+                    value as f32,
+                );
+                f64::from(u8::from(applied))
+            })
+        }
     };
 }

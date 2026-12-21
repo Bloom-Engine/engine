@@ -372,6 +372,13 @@ pub fn bloom_set_material_reactive_profile(name: String, scale: f64) -> f64 {
         .renderer
         .set_material_reactive_profile(&name, scale as f32) as u8 as f64
 }
+/// Platform-upscaler reactive mask value of opaque and cut-out materials by name suffix.
+#[wasm_bindgen]
+pub fn bloom_set_material_reactive_value(name: String, value: f64) -> f64 {
+    engine()
+        .renderer
+        .set_material_reactive_value(&name, value as f32) as u8 as f64
+}
 #[wasm_bindgen]
 pub fn bloom_set_portrait_shadow_range(value: f64) -> f64 {
     engine().renderer.set_portrait_shadow_range(value as f32);
