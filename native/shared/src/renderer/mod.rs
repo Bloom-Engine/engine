@@ -11579,9 +11579,11 @@ impl Renderer {
         self.current_camera_pos
     }
 
-    /// Get the inverse VP matrix for unprojecting screen coords to world rays.
+    /// The inverse view-projection matrix in the layout `mat4_mul_vec4` takes, for unprojecting
+    /// screen coordinates to world rays. (`current_inv_vp_matrix` is `mat4_invert`'s own result,
+    /// which is transposed for `mat4_mul_vec4`; the shader uploads transpose it themselves.)
     pub fn inverse_vp_matrix(&self) -> [[f32; 4]; 4] {
-        self.current_inv_vp_matrix
+        mat4_transpose(self.current_inv_vp_matrix)
     }
 
     /// Get the 3D uniform bind group layout (for creating per-node uniform bind groups).
