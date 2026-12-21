@@ -379,6 +379,18 @@ pub fn bloom_set_material_reactive_value(name: String, value: f64) -> f64 {
         .renderer
         .set_material_reactive_value(&name, value as f32) as u8 as f64
 }
+/// Micro-shadowing strength of imported materials by name suffix (a negative strength removes the rule).
+#[wasm_bindgen]
+pub fn bloom_set_material_micro_shadow(name: String, strength: f64) -> f64 {
+    engine()
+        .renderer
+        .set_material_micro_shadow(&name, strength as f32) as u8 as f64
+}
+/// Micro-shadowing strength of every material no rule names.
+#[wasm_bindgen]
+pub fn bloom_set_micro_shadow_default(strength: f64) -> f64 {
+    engine().renderer.set_micro_shadow_default(strength as f32) as u8 as f64
+}
 #[wasm_bindgen]
 pub fn bloom_set_portrait_shadow_range(value: f64) -> f64 {
     engine().renderer.set_portrait_shadow_range(value as f32);

@@ -127,6 +127,7 @@ pub mod fabric_layer;
 mod hiz_rows_tests;
 mod material_reactive;
 mod material_reactive_mask;
+mod micro_shadow;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -1899,6 +1900,8 @@ pub struct Renderer {
     reactive_profiles: material_reactive::ReactiveProfiles,
     /// Platform-upscaler reactive mask values by material name suffix (`material_reactive.rs`).
     reactive_values: material_reactive::ReactiveValues,
+    /// Micro-shadowing strength by material name suffix and the global default (`micro_shadow.rs`).
+    micro_shadow: micro_shadow::MicroShadowRules,
     /// The pass that draws them into the mask (`material_reactive_mask.rs`).
     material_reactive_mask: material_reactive_mask::MaskPass,
     skin_profiles: skin_profile::SkinProfiles,
@@ -8600,6 +8603,7 @@ impl Renderer {
             leaf_profiles: Vec::new(),
             reactive_profiles: Default::default(),
             reactive_values: Default::default(),
+            micro_shadow: Default::default(),
             material_reactive_mask: Default::default(),
             skin_profiles: Default::default(),
             fabric_layer: Default::default(),
@@ -14195,6 +14199,10 @@ impl Renderer {
                     if !self.reactive_profiles.is_empty() {
                         self.reactive_profiles
                             .write(&self.queue, &material_uniform, name);
+                    }
+                    if !self.micro_shadow.is_empty() {
+                        self.micro_shadow
+                            .write(&self.queue, &material_uniform, Some(name));
                     }
                     if !self.reactive_values.is_empty() {
                         reactive_value =

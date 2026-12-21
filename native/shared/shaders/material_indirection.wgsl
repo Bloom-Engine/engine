@@ -26,6 +26,8 @@ struct GlobalMaterialRecord {
   sampler_ids_0:   vec4<u32>,
   sampler_ids_1:   vec4<u32>,
   uv_transforms:   array<vec4<f32>, 10>,
+  // x = micro-shadow strength, y = 1 when a rule set it (else the global default).
+  micro_shadow:    vec4<f32>,
 };
 
 struct GlobalMaterialTable {
