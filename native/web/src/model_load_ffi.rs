@@ -89,6 +89,14 @@ pub fn bloom_set_streaming_budget(_megabytes: f64) -> f64 {
 pub fn bloom_streaming_resident_mb() -> f64 {
     0.0
 }
+#[wasm_bindgen]
+pub fn bloom_texture_streaming_resident_mb() -> f64 {
+    0.0
+}
+#[wasm_bindgen]
+pub fn bloom_texture_streaming_whole_mb() -> f64 {
+    0.0
+}
 
 // Virtual geometry in the browser: shade mode for virtual geometry alone (the
 // browser has no primitive index; the virtual raster takes the triangle from

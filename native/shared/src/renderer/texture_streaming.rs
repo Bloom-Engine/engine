@@ -43,6 +43,10 @@
 //! transmission or layered-PBR extensions have further bind groups; their
 //! textures are made whole and not streamed (`pin_special_material_textures`).
 
+pub(super) mod draws;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+pub(super) mod draws_tests;
+
 use super::texture_streaming_plan as plan;
 use crate::gpu;
 use std::collections::HashMap;
@@ -1059,6 +1063,7 @@ impl Renderer {
                 meshes[at].material_bg = bg;
             }
         }
+        self.rebind_fabrics(Some(idx));
     }
 
     /// A material with transmission or layered-PBR extensions binds its
@@ -1168,11 +1173,7 @@ impl Renderer {
                     Some(geometry) => geometry.uv_density,
                     None => uv_density(&node.vertices(), node.indices()),
                 });
-            let world = node.world_transform();
-            let scale = (0..3)
-                .map(|c| (world[c][0].powi(2) + world[c][1].powi(2) + world[c][2].powi(2)).sqrt())
-                .fold(0.0f32, f32::max)
-                .max(1e-4);
+            let scale = draws::largest_stretch(&node.world_transform());
             let distance = if orthographic {
                 1.0
             } else if node.world_bounds_min[0] <= node.world_bounds_max[0] {
@@ -1181,73 +1182,6 @@ impl Renderer {
                 0.0
             };
             self.want_textures(slots, local / scale, distance, pixel_metres);
-        }
-    }
-
-    /// A cached model drawn at `position` and `scale` asks for its textures.
-    pub(super) fn texture_streaming_observe_model(
-        &mut self,
-        handle_bits: u64,
-        position: [f32; 3],
-        scale: f32,
-        selection: &super::skin_lod::Selection,
-    ) {
-        if self.texture_streaming.entries.is_empty() {
-            return;
-        }
-        let camera = self.current_camera_pos;
-        let (pixel_metres, orthographic) = self.streaming_pixel_metres();
-        let asks: Vec<([u32; 5], f32, f32)> = match self.model_gpu_cache.get(&handle_bits) {
-            Some(Some(meshes)) => meshes
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| selection.needed(*i))
-                .map(|(_, mesh)| {
-                    // The mesh is drawn through translate(position) * scale *
-                    // its own source transform: bounds and density follow it.
-                    let t = &mesh.source_transform;
-                    let s = scale.abs().max(1e-4);
-                    let source_scale = (0..3)
-                        .map(|c| (t[c][0].powi(2) + t[c][1].powi(2) + t[c][2].powi(2)).sqrt())
-                        .fold(0.0f32, f32::max)
-                        .max(1e-4);
-                    let distance = if orthographic {
-                        1.0
-                    } else if mesh.local_min[0] <= mesh.local_max[0] {
-                        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-                        for corner in 0..8 {
-                            let p = [0, 1, 2].map(|a| {
-                                if corner >> a & 1 == 0 {
-                                    mesh.local_min[a]
-                                } else {
-                                    mesh.local_max[a]
-                                }
-                            });
-                            for a in 0..3 {
-                                let w = position[a]
-                                    + s * (t[0][a] * p[0]
-                                        + t[1][a] * p[1]
-                                        + t[2][a] * p[2]
-                                        + t[3][a]);
-                                lo[a] = lo[a].min(w);
-                                hi[a] = hi[a].max(w);
-                            }
-                        }
-                        distance_to_box(camera, lo, hi)
-                    } else {
-                        0.0
-                    };
-                    (
-                        mesh.material_textures,
-                        mesh.uv_density / (s * source_scale),
-                        distance,
-                    )
-                })
-                .collect(),
-            _ => return,
-        };
-        for (slots, density, distance) in asks {
-            self.want_textures(slots, density, distance, pixel_metres);
         }
     }
 

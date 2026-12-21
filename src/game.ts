@@ -60,7 +60,10 @@ export {
 
 export { setTextureArrayDetail } from './models/texture_array_detail';
 export { setModelBuildBudget } from './models/build_budget';
-export { setModelLoadPriority, setStreamingBudget, getStreamingResidentMb } from './models/streaming';
+export {
+  setModelLoadPriority, setStreamingBudget, getStreamingResidentMb,
+  getTextureStreamingResidentMb, getTextureStreamingWholeMb,
+} from './models/streaming';
 export {
   setMaterialReactive, setMaterialReactiveProfile, setMaterialReactiveValue,
   MATERIAL_REACTIVE_OFF, MATERIAL_REACTIVE_DEFAULT,
