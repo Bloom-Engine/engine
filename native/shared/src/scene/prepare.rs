@@ -42,6 +42,8 @@ impl SceneGraph {
         gpu_driven: &mut crate::renderer::gpu_driven::GpuDrivenRenderer,
         imported_refraction_enabled: bool,
     ) {
+        // over the streaming budget: hidden nodes give their geometry back first
+        self.evict_over_budget();
         self.imported_refraction_enabled = imported_refraction_enabled;
         let frustum = extract_frustum_planes(vp_matrix);
         let order_safe =
@@ -83,6 +85,7 @@ impl SceneGraph {
         let shared_mesh_cache = &mut self.shared_mesh_cache;
         let gpu_driven_scene_active = self.gpu_driven_scene_active;
         let hidden_residency = self.residency.hidden_frames;
+        let counting_hidden = self.residency.budget != 0;
         let mut reshow = residency::Reshow::for_frame(&self.residency);
         let load_hold_budget = &mut self.load_hold;
         load_hold_budget.begin_prepare();
@@ -110,7 +113,7 @@ impl SceneGraph {
                 }
                 node.gpu_geometry = None;
             }
-            if residency::hidden_and_due(node, hidden_residency) {
+            if residency::hidden_and_due(node, hidden_residency, counting_hidden) {
                 residency::release(node, shared_gpu_resources);
             }
             if !(node.visible || node.warm) || node.index_count() == 0 {

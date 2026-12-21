@@ -1397,7 +1397,8 @@ export function modelLoadProgress(model: Model): number {
 }
 
 /** Megabytes of texture uploads loadModelAsync makes a frame, at most (default 64); one texture is made every
- *  frame, however large. Lower spreads a load over more frames, higher finishes it sooner. False where nothing loads over frames
+ *  frame, however large. The frame's time share (setModelBuildBudget) also ends a frame's uploads, whichever comes
+ *  first. Lower spreads a load over more frames, higher finishes it sooner. False where nothing loads over frames
  *  (the web). */
 export function setModelUploadBudget(megabytes: number): boolean {
   return bloom_set_model_upload_budget(megabytes) !== 0;

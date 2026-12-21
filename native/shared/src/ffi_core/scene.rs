@@ -38,6 +38,45 @@ macro_rules! __bloom_ffi_scene {
             })
         }
 
+        // bloom_set_model_load_priority: where a loadModelAsync load goes among the others,
+        // lower first (models_async.rs, set_priority); 0 when the model is not loading
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_load_priority(handle: f64, priority: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_model_load_priority", move || {
+                f64::from(engine().async_models.set_priority(handle, priority) as u8)
+            })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_load_priority(_handle: f64, _priority: f64) -> f64 {
+            0.0
+        }
+
+        // bloom_set_streaming_budget: megabytes of scene node geometry kept on the GPU at most,
+        // hidden nodes evicted over it (scene/residency.rs); 0 no limit
+        #[no_mangle]
+        pub extern "C" fn bloom_set_streaming_budget(megabytes: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_streaming_budget", move || {
+                if !(megabytes >= 0.0) {
+                    return 0.0;
+                }
+                engine()
+                    .scene
+                    .set_streaming_budget((megabytes * 1048576.0).min(u64::MAX as f64) as u64);
+                1.0
+            })
+        }
+
+        // bloom_streaming_resident_mb: scene node geometry on the GPU at the last frame, when a
+        // streaming budget is set
+        #[no_mangle]
+        pub extern "C" fn bloom_streaming_resident_mb() -> f64 {
+            $crate::ffi::guard("bloom_streaming_resident_mb", move || {
+                engine().scene.streaming_resident_bytes() as f64 / 1048576.0
+            })
+        }
+
         // bloom_scene_set_visible  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_scene_set_visible(handle: f64, visible: f64) -> f64 {

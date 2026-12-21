@@ -938,7 +938,7 @@ fn cor_external_cache_and_late_follower_verify_on_loader() {
         .done
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
-    let Loaded::Model(Some((source, model, textures, keys))) = done.result else {
+    let Loaded::Model(Some((source, model, textures, geometry))) = done.result else {
         panic!()
     };
     assert!(textures.is_empty());
@@ -954,7 +954,8 @@ fn cor_external_cache_and_late_follower_verify_on_loader() {
         total: 0,
         made: 0,
         waiting: false,
-        keys,
+        geometry,
+        built: 0,
     };
     let view = doc["accessors"][3]["bufferView"].as_u64().unwrap() as usize;
     let offset = doc["bufferViews"][view]["byteOffset"].as_u64().unwrap() as usize + 12;
@@ -1072,4 +1073,155 @@ fn held_nodes_go_up_within_the_build_budget_and_show_together() {
     }
     assert_eq!(eng.async_models.progress(&eng.models, handle), 1.0);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_loader_takes_the_lowest_priority_first_and_a_cancelled_job_at_once() {
+    let jobs = Jobs::default();
+    let job = |priority: f64| {
+        let progress = Arc::new(Progress::default());
+        progress
+            .priority
+            .store(priority.to_bits(), Ordering::Relaxed);
+        Job {
+            handle: priority.to_bits(),
+            path: PathBuf::new(),
+            streaming: false,
+            features: gpu::Features::empty(),
+            progress,
+            work: Work::Model {
+                shared: Arc::new(HashSet::new()),
+            },
+        }
+    };
+    let progresses: Vec<Arc<Progress>> = [5.0, 1.0, 3.0, 1.0, 9.0]
+        .into_iter()
+        .map(|p| {
+            let j = job(p);
+            let progress = j.progress.clone();
+            jobs.push(j);
+            progress
+        })
+        .collect();
+    // changed while queued: 9 becomes 2
+    progresses[4]
+        .priority
+        .store(2.0f64.to_bits(), Ordering::Relaxed);
+    // cancelled: taken first, so it ends at once
+    progresses[0].cancelled.store(true, Ordering::Relaxed);
+    let order: Vec<f64> = (0..5)
+        .map(|_| jobs.take().unwrap().progress.priority())
+        .collect();
+    assert_eq!(order, [5.0, 1.0, 1.0, 2.0, 3.0]);
+    jobs.close();
+    assert!(jobs.take().is_none(), "a closed loader ends its threads");
+}
+
+#[test]
+fn loads_go_by_priority_then_in_the_order_asked() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("priority");
+    let paths: Vec<PathBuf> = (0..4)
+        .map(|i| write_model(&dir, &format!("p{i}.glb"), &[], &[r#"{}"#]))
+        .collect();
+    let handles: Vec<f64> = paths.iter().map(|p| request(&mut eng, p)).collect();
+    assert!(eng.async_models.set_priority(handles[2], -1.0));
+    assert!(eng.async_models.set_priority(handles[0], 10.0));
+    assert!(!eng.async_models.set_priority(12345.0, 1.0), "not loading");
+    let bits: Vec<u64> = [2, 1, 3, 0].iter().map(|&i| handles[i].to_bits()).collect();
+    assert_eq!(eng.async_models.by_priority(), bits);
+    for &h in &handles {
+        wait(&mut eng, h);
+    }
+    assert!(
+        !eng.async_models.set_priority(handles[0], 1.0),
+        "in: nothing to order"
+    );
+}
+
+/// `set_streaming_budget`: over it, hidden nodes give their geometry back, the
+/// longest hidden first, until it fits; visible and warm nodes never do.
+#[test]
+fn the_streaming_budget_evicts_hidden_nodes_only() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    use crate::renderer::Vertex3D;
+    // a distinct grid a node: no node shares another's buffers
+    let grid = |seed: f32| {
+        let mut vertices = Vec::new();
+        for i in 0..32 * 32 {
+            vertices.push(Vertex3D {
+                position: [(i % 32) as f32 * 0.1, seed, (i / 32) as f32 * 0.1],
+                normal: [0.0, 1.0, 0.0],
+                ..Default::default()
+            });
+        }
+        let indices: Vec<u32> = (0..31u32)
+            .flat_map(|r| {
+                (0..31u32).flat_map(move |c| {
+                    let a = r * 32 + c;
+                    [a, a + 32, a + 1, a + 1, a + 32, a + 33]
+                })
+            })
+            .collect();
+        (vertices, indices)
+    };
+    let nodes: Vec<f64> = (0..6)
+        .map(|i| {
+            let node = eng.scene.create_node();
+            let (v, ix) = grid(i as f32 * 0.01);
+            eng.scene.update_geometry(node, v, ix);
+            node
+        })
+        .collect();
+    let frame = |eng: &mut EngineState| {
+        eng.begin_frame();
+        eng.renderer
+            .begin_mode_3d(0.0, 4.0, 5.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 50.0, 0.0);
+        eng.end_frame();
+    };
+    frame(&mut eng);
+    let on_gpu = |eng: &EngineState| -> Vec<bool> {
+        nodes
+            .iter()
+            .map(|&n| eng.scene.nodes.get(n).unwrap().gpu_vb.is_some())
+            .collect()
+    };
+    assert_eq!(on_gpu(&eng), [true; 6], "all uploaded while shown");
+    eng.scene.set_streaming_budget(u64::MAX);
+    // 2, 1, 0 hidden in that order (2 longest), 3 warm and hidden, 4 and 5 shown
+    eng.scene.set_visible(nodes[2], false);
+    frame(&mut eng);
+    eng.scene.set_visible(nodes[1], false);
+    frame(&mut eng);
+    eng.scene.set_visible(nodes[0], false);
+    eng.scene.set_visible(nodes[3], false);
+    eng.scene.set_warm(nodes[3], true);
+    frame(&mut eng);
+    frame(&mut eng);
+    let all = eng.scene.streaming_resident_bytes();
+    assert!(all > 0);
+    assert_eq!(on_gpu(&eng), [true; 6], "under the budget nothing goes");
+    // room for five of six: the longest hidden goes
+    eng.scene.set_streaming_budget(all * 5 / 6 + 1);
+    frame(&mut eng);
+    assert_eq!(on_gpu(&eng), [true, true, false, true, true, true]);
+    // room for one: every hidden node goes, the warm and shown ones stay
+    eng.scene.set_streaming_budget(1);
+    frame(&mut eng);
+    assert_eq!(on_gpu(&eng), [false, false, false, true, true, true]);
+    assert!(eng.scene.streaming_resident_bytes() < all);
+    // shown again: uploaded before the frame draws it
+    eng.scene.set_visible(nodes[0], true);
+    frame(&mut eng);
+    assert!(
+        on_gpu(&eng)[0],
+        "a shown node is never left without geometry"
+    );
+    eng.scene.set_streaming_budget(0);
 }

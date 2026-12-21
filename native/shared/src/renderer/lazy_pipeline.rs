@@ -673,6 +673,15 @@ impl super::Renderer {
     }
 }
 
+/// A model load started (`loadModelAsync`): the GPU-driven pipelines its
+/// first draws use are built from the next frame on, on the prewarm threads,
+/// instead of on first use in the frame the model shows.
+static LOADS_EXPECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn expect_scene_loads() {
+    LOADS_EXPECTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Compile these pipelines in parallel on background threads (a few at a
 /// time: the GPU driver compiles in its own processes). Returns at once.
 /// The threads belong to `owner` and end with it (`Prewarming`).
@@ -759,6 +768,7 @@ impl super::Renderer {
     /// a pipeline-use trace). If they drift, a frame compiles what it misses
     /// on first use: slower, never wrong.
     pub(super) fn prewarm_pipelines(&mut self, scene_3d: bool) {
+        let loads = LOADS_EXPECTED.load(std::sync::atomic::Ordering::Relaxed);
         let cloth = self.fabrics_to_warm();
         if !cloth.is_empty() {
             prewarm(&mut self.prewarming, cloth);
@@ -766,8 +776,9 @@ impl super::Renderer {
         // the previous frame queued GPU-driven draws (meshes that qualify: not
         // skinned-compat, blended, refractive or layered); the first such frame
         // starts these, later ones find them built
-        let gpu_driven_draws =
-            scene_3d && self.gpu_driven.enabled() && !self.gpu_driven.draw_scratch.is_empty();
+        let gpu_driven_draws = scene_3d
+            && self.gpu_driven.enabled()
+            && (loads || !self.gpu_driven.draw_scratch.is_empty());
         let upscale = self.render_scale < 0.999 && !self.taa_enabled;
         let flags = [
             scene_3d,

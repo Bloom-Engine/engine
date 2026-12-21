@@ -31,6 +31,10 @@ pub(crate) struct Held {
 pub(crate) struct Budget {
     ms: f64,
     started: Option<crate::Instant>,
+    /// What the loads took of this frame's budget before the scene's prepare
+    /// (textures, mesh buffers: `AsyncModels::pump`), and what that left.
+    spent_before: f64,
+    spent: f64,
 }
 
 impl Default for Budget {
@@ -38,6 +42,8 @@ impl Default for Budget {
         Budget {
             ms: DEFAULT_BUDGET_MS,
             started: None,
+            spent_before: 0.0,
+            spent: 0.0,
         }
     }
 }
@@ -45,6 +51,7 @@ impl Default for Budget {
 impl Budget {
     pub(super) fn begin_prepare(&mut self) {
         self.started = None;
+        self.spent = std::mem::take(&mut self.spent_before);
     }
 
     /// Whether `node` may be prepared now. True for every node that is not held
@@ -63,7 +70,7 @@ impl Budget {
                 self.started = Some(crate::Instant::now());
                 true
             }
-            Some(started) => started.elapsed().as_secs_f64() * 1000.0 < self.ms,
+            Some(started) => self.spent + started.elapsed().as_secs_f64() * 1000.0 < self.ms,
         }
     }
 }
@@ -76,6 +83,12 @@ impl SceneGraph {
 
     pub fn load_hold_budget_ms(&self) -> f64 {
         self.load_hold.ms
+    }
+
+    /// Milliseconds the loads spent this frame before the scene's prepare: the
+    /// held nodes' uploads get what is left of the budget (one node always).
+    pub(crate) fn load_hold_spent(&mut self, ms: f64) {
+        self.load_hold.spent_before = ms;
     }
 
     /// Hold `handle` hidden and warm until `release_hold`. False for an unknown

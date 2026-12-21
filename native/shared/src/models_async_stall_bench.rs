@@ -510,7 +510,7 @@ fn compare_pictures(
 #[ignore = "renders for timing: run alone, in release, on a GPU"]
 fn stall_bench() {
     let meshes = env_usize("BLOOM_STALL_MESHES", 400);
-    let files = model_files(7);
+    let files = model_files(8);
     let Some(probe) = engine(64, 64) else {
         eprintln!("skipped: no non-CPU GPU adapter");
         return;
@@ -564,6 +564,13 @@ fn stall_bench() {
     }
     if only.is_empty() {
         report("async 16MB", async_run(&files[3], meshes, Some(16)));
+    }
+    if only.is_empty() || only == "gpuonly" {
+        // setModelCpuGeometry(false): the meshes' buffers made a mesh at a time within the budget
+        crate::models::set_cpu_geometry_kept(false);
+        let run = async_run(&files[7], meshes, None);
+        crate::models::set_cpu_geometry_kept(true);
+        report("async, geometry on the GPU alone", run);
     }
 }
 
