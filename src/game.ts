@@ -63,6 +63,7 @@ export {
   setMaterialReactive, setMaterialReactiveProfile, setMaterialReactiveValue,
   MATERIAL_REACTIVE_OFF, MATERIAL_REACTIVE_DEFAULT,
 } from './models/material_reactive';
+export { setMaterialMicroShadow, setMicroShadowDefault } from './models/micro_shadow';
 export type { DrawCubeOpts, ProceduralSkyOptions } from './models/index';
 export type { LineBreak } from './text/index';
 

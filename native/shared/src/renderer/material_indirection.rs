@@ -576,6 +576,9 @@ pub struct GpuMaterialRecord {
     /// Two affine UV rows per standard texture slot. The normal rows' W lanes
     /// carry XY normal scale; the occlusion row-0 W lane carries AO strength.
     pub uv_transforms: [[f32; 4]; 10],
+    /// Micro-shadowing: x = strength, y = 1 when a rule set it (0: the global
+    /// default applies), zw unused. See `micro_shadow.rs`.
+    pub micro_shadow: [f32; 4],
 }
 
 impl Default for GpuMaterialRecord {
@@ -608,6 +611,7 @@ impl Default for GpuMaterialRecord {
             sampler_ids_0: [0; 4],
             sampler_ids_1: [0; 4],
             uv_transforms,
+            micro_shadow: [0.0; 4],
         }
     }
 }
@@ -1551,7 +1555,7 @@ mod tests {
     #[test]
     fn gpu_record_layout_is_storage_buffer_safe() {
         assert_eq!(std::mem::align_of::<GpuMaterialRecord>(), 16);
-        assert_eq!(std::mem::size_of::<GpuMaterialRecord>(), 352);
+        assert_eq!(std::mem::size_of::<GpuMaterialRecord>(), 368);
         let record = GpuMaterialRecord::default();
         assert_eq!(record.base_color, [1.0; 4]);
         assert_eq!(

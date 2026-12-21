@@ -84,6 +84,7 @@ stay root-only. No working root export was removed.
 | `setMaterialCastsShadow` | Choose shadow casting per material. |
 | `setMaterialReactive`, `setMaterialReactiveProfile`, `MATERIAL_REACTIVE_OFF`, `MATERIAL_REACTIVE_DEFAULT` | Keep TAA history under thin overlays that move with the surface below. |
 | `setMaterialReactiveValue` | Mark opaque and cut-out materials (leaf cards) reactive for the platform upscaler. |
+| `setMaterialMicroShadow`, `setMicroShadowDefault` | Let a material's AO map occlude direct light too (micro-shadows in mouths and cloth folds). |
 | `loadModelAnimation`, `instantiateAnimation`, `updateModelAnimation` | Load clips and animate individual characters. |
 | `setAmbientLight`, `setDirectionalLight`, `setProceduralSky`, `setSunDirection` | Light a level and update daylight. |
 | `loadModelAsync`, `isModelReady`, `modelLoadProgress`, `setModelUploadBudget` | Stream models, display progress and limit work per frame. |

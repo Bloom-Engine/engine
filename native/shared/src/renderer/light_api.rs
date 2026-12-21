@@ -540,7 +540,9 @@ impl Renderer {
         let coupling_off = if self.diffuse_coupling_off { 1.0 } else { 0.0 };
         // w: the dissolve phase, the same frame count custom materials get (material_abi.wgsl).
         let phase = (self.taa_frame_index % 64) as f32;
-        self.lighting_uniforms.spot_light_count = [0.0, coupling_off, 0.0, phase];
+        // z: the global micro-shadowing strength (micro_shadow.rs).
+        let micro = self.micro_shadow.default;
+        self.lighting_uniforms.spot_light_count = [0.0, coupling_off, micro, phase];
         self.shadow_map.virtual_map.clear_local_requests();
         self.shadow_map.local_lights.clear_requests();
     }

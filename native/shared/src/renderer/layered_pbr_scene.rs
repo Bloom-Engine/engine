@@ -8,6 +8,16 @@ use super::*;
 use crate::gpu;
 
 const LAYERED_PBR_V3_WGSL: &str = include_str!("../../shaders/layered_pbr_v3.wgsl");
+const LAYERED_MICRO_SHADOW: &str = r#"
+fn shade_layered_pbr(
+    surface: LayeredSurface, n: vec3<f32>, v: vec3<f32>, l_dir: vec3<f32>, light_color: vec3<f32>,
+    intensity: f32, base_color: vec3<f32>, metallic: f32, roughness: f32,
+) -> vec3<f32> {
+    let lit = shade_layered_pbr_lit(surface, n, v, l_dir, light_color, intensity, base_color, metallic, roughness);
+    if (micro_shadow_strength <= 0.0) { return lit; }
+    return lit * micro_shadow(max(dot(n, l_dir), 0.0));
+}
+"#;
 const SHEEN_ALBEDO_LUT_R16F: &[u8] = include_bytes!("../../shaders/sheen_albedo_lut_r16f.bin");
 const SHEEN_ALBEDO_LUT_SIZE: u32 = 128;
 pub(super) const SHEEN_ALBEDO_LUT_BYTES: usize =
@@ -225,6 +235,10 @@ fn layered_secondary_uv(in: VertexOutputScene) -> vec2<f32> {
 }
 "#
     };
+    // The direct lights through micro-shadowing (micro_shadow.rs), as the ordinary BRDF has it.
+    let layered_lights =
+        LAYERED_PBR_V3_WGSL.replacen("fn shade_layered_pbr(", "fn shade_layered_pbr_lit(", 1)
+            + LAYERED_MICRO_SHADOW;
     let declarations = format!(
         r#"{JOINT_DECLARATION}
 @group(2) @binding({clearcoat_factor_texture}) var layered_clearcoat_factor_tex: texture_2d<f32>;
@@ -241,7 +255,7 @@ fn layered_secondary_uv(in: VertexOutputScene) -> vec2<f32> {
 @group(2) @binding({sampler}) var layered_sampler: sampler;
 @group(2) @binding({uniform}) var<uniform> layered_material: LayeredPbrFactors;
 
-{LAYERED_PBR_V3_WGSL}
+{layered_lights}
 {secondary_uv_function}"#,
         clearcoat_factor_texture = first_material_binding,
         clearcoat_roughness_texture = first_material_binding + 1,

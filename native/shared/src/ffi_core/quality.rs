@@ -146,5 +146,25 @@ macro_rules! __bloom_ffi_quality {
                 f64::from(u8::from(applied))
             })
         }
+
+        // Micro-shadowing: a material's AO also occludes direct light (renderer/micro_shadow.rs).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_material_micro_shadow(name: *const u8, strength: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_material_micro_shadow", move || {
+                let applied = engine().renderer.set_material_micro_shadow(
+                    $crate::string_header::str_from_header(name),
+                    strength as f32,
+                );
+                f64::from(u8::from(applied))
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_micro_shadow_default(strength: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_micro_shadow_default", move || {
+                let applied = engine().renderer.set_micro_shadow_default(strength as f32);
+                f64::from(u8::from(applied))
+            })
+        }
     };
 }

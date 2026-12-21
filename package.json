@@ -2925,6 +2925,16 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_material_micro_shadow",
+          "params": ["string","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_micro_shadow_default",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_character_shadow_capacity",
           "params": ["f64"],
           "returns": "f64"
