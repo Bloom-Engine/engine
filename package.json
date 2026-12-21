@@ -1508,6 +1508,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_model_build_budget",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_draw_model",
           "params": [
             "f64",

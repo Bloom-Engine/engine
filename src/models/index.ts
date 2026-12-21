@@ -1625,7 +1625,8 @@ declare function bloom_set_model_upload_budget(megabytes: number): number;
  * - draws of it draw nothing;
  * - getModelBounds reads a box at the origin, mesh and material counts 0, findJoint -1, morph counts 0 (logged
  *   once per model in debug builds or with BLOOM_DEBUG_ASYNC=1): place and cull with it once it is ready;
- * - attachModelToNode and attachModelLodToNode are kept and done when it is ready, in the order asked;
+ * - attachModelToNode and attachModelLodToNode are kept and done when it is in, in the order asked; their nodes then
+ *   stay hidden until all their geometry is up (setModelBuildBudget) and show in the frame isModelReady turns true;
  * - attachVirtualGeometry and attachVirtualModelToNode refuse (false, with a log line): call them once ready;
  * - settings kept by model (setModelFoliageWind and the like) are kept, as for any model;
  * - unloadModel stops the load.

@@ -338,6 +338,7 @@
 #[no_mangle] pub extern "C" fn bloom_release_model_textures(_p0: f64) { }
 #[no_mangle] pub extern "C" fn bloom_model_load_progress(_p0: f64) -> f64 { -1.0 }
 #[no_mangle] pub extern "C" fn bloom_set_model_upload_budget(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_model_build_budget(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_load_model_animation(_p0: i64) -> f64 {
     0.0
 }

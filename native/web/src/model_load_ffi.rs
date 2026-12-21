@@ -67,6 +67,12 @@ pub fn bloom_set_model_upload_budget(_megabytes: f64) -> f64 {
     0.0
 }
 
+/// Nothing loads over frames on the web.
+#[wasm_bindgen]
+pub fn bloom_set_model_build_budget(_ms: f64) -> f64 {
+    0.0
+}
+
 // Virtual geometry in the browser: shade mode for virtual geometry alone (the
 // browser has no primitive index; the virtual raster takes the triangle from
 // the vertex index), the archive fetched as bytes by the glue

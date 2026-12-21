@@ -222,6 +222,8 @@ pub struct SceneNode {
     /// frame it is shown costs nothing. Set by the world streamer for the
     /// nodes of a tile that is coming in; nothing draws a warm node.
     pub(crate) warm: bool,
+    /// Held hidden and warm while its `loadModelAsync` model's geometry goes up (scene/load_hold.rs).
+    pub(crate) load_hold: Option<load_hold::Held>,
     /// Frames hidden and not warm in a row, and whether the node gave its
     /// geometry back and has not had its BLAS since (`residency.rs`).
     hidden_frames: u32,
@@ -451,6 +453,7 @@ impl SceneNode {
             lods: Vec::new(),
             active_lod: -1,
             warm: false,
+            load_hold: None,
             hidden_frames: 0,
             reshown: false,
             no_ray_scene: false,
@@ -594,6 +597,8 @@ pub struct SceneGraph {
     /// this list and submits the builds in its main frame encoder via
     /// `CommandEncoder::build_acceleration_structures`.
     pub pending_blas_builds: Vec<f64>,
+    /// Held nodes' geometry uploads a frame (scene/load_hold.rs).
+    pub(crate) load_hold: load_hold::Budget,
     /// Ticket 013 — node handles waiting for their mesh card to be
     /// rasterised into the shared atlas. Renderer drains this list
     /// at frame start (via a dedicated capture pass) before the
@@ -673,6 +678,7 @@ impl SceneGraph {
             tlas_version: 1,
             geometry_version: 1,
             pending_blas_builds: Vec::new(),
+            load_hold: load_hold::Budget::default(),
             pending_card_captures: Vec::new(),
             next_card_slot: 0,
             free_card_blocks: Vec::new(),
@@ -794,6 +800,9 @@ impl SceneGraph {
 
     /// Prepare a hidden node as if it were visible (see `SceneNode::warm`).
     pub fn set_warm(&mut self, handle: f64, warm: bool) {
+        if load_hold::keep(self.nodes.get_mut(handle), None, Some(warm)) {
+            return;
+        }
         if let Some(node) = self.nodes.get_mut(handle) {
             node.warm = warm;
         }
@@ -1029,6 +1038,9 @@ impl SceneGraph {
     }
 
     pub fn set_visible(&mut self, handle: f64, visible: bool) {
+        if load_hold::keep(self.nodes.get_mut(handle), Some(visible), None) {
+            return;
+        }
         if let Some(node) = self.nodes.get_mut(handle) {
             if node.visible != visible {
                 self.tlas_version = self.tlas_version.wrapping_add(1);
@@ -1587,7 +1599,8 @@ impl SceneGraph {
             .nodes
             .iter()
             .filter(|(_, node)| {
-                node.visible
+                // a held node counts as shown: its GPU-driven geometry goes up while held (load_hold.rs)
+                (node.visible || node.load_hold.is_some_and(|held| held.visible))
                     && !node.gi_only
                     && node.render_layer == 0
                     && node.index_count() != 0
@@ -1620,6 +1633,8 @@ impl SceneGraph {
         let gpu_driven_scene_active = self.gpu_driven_scene_active;
         let hidden_residency = self.residency.hidden_frames;
         let mut reshow = residency::Reshow::for_frame(&self.residency);
+        let load_hold_budget = &mut self.load_hold;
+        load_hold_budget.begin_prepare();
         let mut visible_count: u32 = 0;
         self.has_transparent_nodes = false;
         self.has_layered_transparent_nodes = false;
@@ -1651,6 +1666,9 @@ impl SceneGraph {
                 continue;
             }
             if !reshow.admit_upload(node, device, queue) {
+                continue;
+            }
+            if !load_hold_budget.admit(node) {
                 continue;
             }
             if !node.visible
@@ -2982,6 +3000,7 @@ pub(crate) mod cull_stats;
 mod draw_lists;
 mod helpers;
 mod late_attach;
+pub(crate) mod load_hold;
 mod materials;
 mod node_motion;
 mod node_vertices;

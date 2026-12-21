@@ -86,7 +86,7 @@ stay root-only. No working root export was removed.
 | `setMaterialReactiveValue` | Mark opaque and cut-out materials (leaf cards) reactive for the platform upscaler. |
 | `loadModelAnimation`, `instantiateAnimation`, `updateModelAnimation` | Load clips and animate individual characters. |
 | `setAmbientLight`, `setDirectionalLight`, `setProceduralSky`, `setSunDirection` | Light a level and update daylight. |
-| `loadModelAsync`, `isModelReady`, `modelLoadProgress`, `setModelUploadBudget` | Stream models, display progress and limit work per frame. |
+| `loadModelAsync`, `isModelReady`, `modelLoadProgress`, `setModelUploadBudget`, `setModelBuildBudget` | Stream models, display progress and limit work per frame. |
 | `raiseModelTextures`, `modelTexturesReady`, `releaseModelTextures` | Manage model texture residency. |
 | `stageModels`, `stageModelsSync`, `commitModel` | Prepare model batches with or without workers and commit them. |
 
