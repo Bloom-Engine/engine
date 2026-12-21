@@ -896,6 +896,7 @@ impl WorldStream {
                     .then(|| self.tiles[tile].collision.clone())
                     .flatten(),
                 streaming,
+                texture_cap: crate::models::max_model_texture_size(),
             };
             if loader.submit(job) {
                 self.tiles[tile].levels[level].state = State::Reading;

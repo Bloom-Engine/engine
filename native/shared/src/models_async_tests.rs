@@ -8,6 +8,9 @@ use crate::compressed_texture::{BlockFormat, CompressedImage};
 use crate::engine::EngineState;
 use crate::gpu;
 
+#[path = "models_ktx2_cap_tests.rs"]
+mod ktx2_cap;
+
 fn try_engine() -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
@@ -1087,6 +1090,7 @@ fn the_loader_takes_the_lowest_priority_first_and_a_cancelled_job_at_once() {
             handle: priority.to_bits(),
             path: PathBuf::new(),
             streaming: false,
+            cap: 0,
             features: gpu::Features::empty(),
             progress,
             work: Work::Model {
