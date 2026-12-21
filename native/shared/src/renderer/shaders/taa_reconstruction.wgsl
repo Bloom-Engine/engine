@@ -66,8 +66,14 @@ struct FractionalSample {
 // Rg16Float provenance has one half-float beside depth. Non-reactive history
 // keeps the established normalized 0..1 confidence value byte-for-byte when
 // no structural lock is present. A binary detail lock occupies the disjoint
-// 2..3 range. Reactive history negates the complete payload after adding one,
-// preserving both values even when confidence is zero.
+// 2..3 range. Reactive history keeps its coverage as one of
+// TAA_REACTIVE_LEVELS levels (rounded up, so the stored footprint never
+// understates it): level q in 1..15 stores -(1 + encoded + 4 (q - 1)). The
+// 0..3 payload and each level's slot of four never overlap, so half-float
+// rounding (1/32 at the top level) cannot move a value into the next level.
+// Level 1 is the former one-bit encoding exactly.
+const TAA_REACTIVE_LEVELS: f32 = 15.0;
+
 struct TemporalHistory {
     confidence: f32,
     reactive: f32,
@@ -75,17 +81,28 @@ struct TemporalHistory {
 };
 
 fn unpack_temporal_history(payload: f32) -> TemporalHistory {
-    let reactive = select(0.0, 1.0, payload < 0.0);
-    let encoded = select(payload, -payload - 1.0, payload < 0.0);
+    let is_reactive = payload < 0.0;
+    let magnitude = max(-payload - 1.0, 0.0);
+    let slot = select(0.0, floor(magnitude / 4.0), is_reactive);
+    let reactive = select(0.0, (slot + 1.0) / TAA_REACTIVE_LEVELS, is_reactive);
+    let encoded = select(payload, magnitude - slot * 4.0, is_reactive);
     let feature_lock = select(0.0, 1.0, encoded >= 2.0);
     let confidence = encoded - feature_lock * 2.0;
-    return TemporalHistory(clamp(confidence, 0.0, 1.0), reactive, feature_lock);
+    return TemporalHistory(clamp(confidence, 0.0, 1.0), min(reactive, 1.0), feature_lock);
+}
+
+// The level a coverage is stored at, as a coverage: 0 at or below 0.01, else
+// rounded up to the next fifteenth.
+fn quantize_temporal_reactive(reactive: f32) -> f32 {
+    let level = clamp(ceil(reactive * TAA_REACTIVE_LEVELS - 0.001), 1.0, TAA_REACTIVE_LEVELS);
+    return select(0.0, level / TAA_REACTIVE_LEVELS, reactive > 0.01);
 }
 
 fn pack_temporal_history(confidence: f32, reactive: f32, feature_lock: f32) -> f32 {
     let encoded = clamp(confidence, 0.0, 1.0) +
         select(0.0, 2.0, feature_lock > 0.01);
-    return select(encoded, -encoded - 1.0, reactive > 0.01);
+    let level = quantize_temporal_reactive(reactive) * TAA_REACTIVE_LEVELS;
+    return select(encoded, -encoded - 1.0 - 4.0 * (level - 1.0), reactive > 0.01);
 }
 
 fn sample_fractional_lanczos2(

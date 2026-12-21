@@ -429,7 +429,7 @@ fn fs_main(in: VsOut) -> TaaOut {
         // resets its confidence and detail lock, consuming current color if the
         // last reactive contributor disappeared with its lazy topology.
         let history_payload_usable = select(
-            1.0 - temporal_history.reactive,
+            select(1.0, 0.0, temporal_history.reactive > 0.0),
             1.0,
             preserve_reactive_history,
         );

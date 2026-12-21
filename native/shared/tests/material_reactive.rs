@@ -1,9 +1,9 @@
 //! Per-material temporal-reactive coverage (docs/temporal-reactive-coverage.md).
 //!
 //! A thin, still overlay at alpha 0.2 lies over a slanted hard edge under TAA for 60 frames. By
-//! default its coverage rejects the edge's history: TAA keeps the reactive footprint of the last
-//! frame as one bit, so a still overlay of any alpha over 0.01 rejects all of it, every frame, and
-//! the edge shows its whole render-pixel stair. With the overlay's coverage turned off
+//! default its coverage rejects a fifth of the edge's history every frame (tests/
+//! taa_reactive_fraction.rs), so the edge is smoothed over a shorter window than without it. With
+//! the overlay's coverage turned off
 //! (`set_material_reactive_profile(suffix, 0)`) the edge is as smooth as with no overlay at all,
 //! at native resolution and at half (TSR).
 //! Smoothness is the step energy between neighbouring rows across the edge, over the edge's
@@ -283,9 +283,10 @@ fn a_still_overlay_without_reactive_coverage_keeps_the_edge_smooth() {
         "the scene must show a stair without TAA ({aliased:.4} vs {clean:.4})"
     );
     assert!(
-        default > 1.5 * clean && tsr_default > 1.5 * tsr_clean,
-        "the default overlay coverage no longer costs edge smoothing ({default:.4} vs \
-         {clean:.4}, TSR {tsr_default:.4} vs {tsr_clean:.4}); the test lost its subject"
+        default > off && default <= 2.0 * clean && tsr_default <= 2.0 * tsr_clean,
+        "the default overlay coverage must cost some edge smoothing, in proportion to its alpha \
+         ({default:.4} vs {clean:.4} without it and {off:.4} with it off, TSR {tsr_default:.4} \
+         vs {tsr_clean:.4})"
     );
     for (label, off, clean) in [("native", off, clean), ("TSR", tsr_off, tsr_clean)] {
         assert!(
@@ -294,11 +295,11 @@ fn a_still_overlay_without_reactive_coverage_keeps_the_edge_smooth() {
              ({off:.4} vs {clean:.4})"
         );
     }
-    // Any coverage over 0.01 sets the one-bit history footprint, so a still half-scaled
-    // overlay is still rejected in full: the scale matters for moving overlays only.
+    // The history footprint keeps the coverage as a fraction, so a half scale lies between.
     assert!(
-        half >= off,
-        "a half scale is not smoother than none ({half:.4} vs {off:.4})"
+        off <= half && half <= default,
+        "a half scale must lie between none and the full coverage ({off:.4}, {half:.4}, \
+         {default:.4})"
     );
 }
 

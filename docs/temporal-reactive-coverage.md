@@ -34,7 +34,22 @@ history_alpha = max(motion_alpha, disocclusion_alpha, reactive_coverage)
 ```
 
 A 20% transparent contribution therefore rejects at least 20% stale history,
-while fully refractive pixels consume the current result immediately. Linear
+while fully refractive pixels consume the current result immediately.
+
+The history also keeps last frame's coverage, so a layer that has just moved
+away still rejects what it left in the history:
+
+```text
+reactive_coverage = max(current_coverage, previous_coverage)
+```
+
+The previous coverage is stored as a fraction, in fifteen levels rounded up,
+in the sign and spare range of the existing provenance channel (no new
+target, no extra read). A still 20% layer therefore rejects 20% of the history
+each frame, not all of it, and the edges under a thin still overlay (an eye
+shell, a tear film, light glass) keep most of their smoothing. Full coverage
+rejects everything, as before. Until issue #889 the previous coverage was one
+bit, so any layer above 0.01 rejected the whole history every frame. Linear
 mask filtering preserves sub-pixel edge coverage at native and upscaled output
 resolutions.
 
@@ -142,8 +157,14 @@ render-pixel stair):
 
 | | No TAA | No overlay | Overlay, default | Overlay, scale 0.5 | Overlay, off |
 | --- | --- | --- | --- | --- | --- |
-| Native (TAA) | 0.1111 | 0.0298 | 0.1111 | 0.1111 | 0.0294 |
-| Render scale 0.5 (TSR) | | 0.0143 | 0.0712 | | 0.0152 |
+| Native (TAA) | 0.1111 | 0.0298 | 0.0540 | 0.0376 | 0.0294 |
+| Render scale 0.5 (TSR) | | 0.0143 | 0.0096 | | 0.0152 |
+
+With the one-bit previous coverage (before #889) the default and scale 0.5
+columns were 0.1111 at native and 0.0712 with TSR: the whole stair.
+`native/shared/tests/taa_reactive_fraction.rs` covers a 0.06 film (0.0325), a
+0.3 glass pane in a slow pan (0.0311 against 0.0235 without; 0.0769 before)
+and a moving graded particle, which leaves no trail.
 
 With its coverage off the overlay's edge matches the edge without it (within
 15%, the test's bound). A scale of 1 and a suffix that names nothing produce
@@ -183,8 +204,10 @@ fn fs_reactive_mask(in: VsOut) -> @location(0) f32 { return 0.8; }
   blend), else into an R8 mask of its own at the render size.
 - glTF values live in the padding lane `uv_transforms[9].w` (beside the
   occlusion texture transform), which no other shader reads.
-- Engine TAA does not read it: TAA keeps its reactive footprint as one bit
-  (below), so a fractional value would act as full rejection there.
+- Engine TAA does not read it yet. Its footprint is now fractional (above), so
+  a value would act in proportion there too; reading the mask needs one more
+  binding in the reactive TAA variant and a lazy mask on frames without
+  blended draws, and is left to its own change.
 
 Measured (`native/shared/tests/material_reactive.rs`, MetalFX on an M1 Max,
 128 x 128 output at render scale 0.75):
@@ -202,17 +225,15 @@ Measured (`native/shared/tests/material_reactive.rs`, MetalFX on an M1 Max,
   triangles), alternating blocks: the pass takes 0.166 ms GPU (median of 10;
   0.088 to 0.204). Unused, there is no pass and no allocation.
 
-### Why a still overlay of any alpha loses all history
+### Why a still overlay of any alpha lost all history (fixed, #889)
 
-The coverage contract above makes 20% coverage reject at least 20% of history.
-For a still overlay it rejects all of it: the TAA history keeps the previous
-frame's reactive footprint as one bit (the sign of the provenance payload,
-`pack_temporal_history`), set by any coverage over 0.01, and unions it with the
-current coverage as `max(current, history)`. The bit is there so that a moving
-transparent layer also rejects the pixels it has just left; on pixels it has not
-left, it turns every coverage into 1. That is why the default and the half
-scale above measure the same as no TAA at all, and why a scale only matters for
-moving overlays today.
+The TAA history kept the previous frame's reactive footprint as one bit (the
+sign of the provenance payload, `pack_temporal_history`), set by any coverage
+over 0.01, and unioned it with the current coverage as `max(current, history)`.
+The bit was there so that a moving transparent layer also rejects the pixels it
+has just left; on pixels it had not left, it turned every coverage into 1, so
+the default and the half scale measured the same as no TAA at all. The payload
+now keeps the coverage in fifteen levels, and the union is proportional.
 
 ### Default rule considered, not adopted
 
@@ -231,8 +252,6 @@ implemented, because the engine cannot tell those overlays apart safely:
   in the blend pass, which widens every translucent pipeline it was meant to
   leave alone.
 
-The narrower engine-side improvement is the one-bit footprint above: keeping
-the previous footprint only where the layer actually moved (or storing the
-fractional coverage) would let a still 20% overlay reject 20% rather than all
-of it, as documented. That changes the default TAA behaviour for every blended
-draw and is left to its own change with its own qualification.
+The narrower engine-side improvement, a fractional previous footprint, is in
+(#889): a still 20% overlay rejects 20% of the history rather than all of it.
+A profile of 0 remains the way to give such a shell no coverage at all.
