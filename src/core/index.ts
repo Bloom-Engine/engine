@@ -1103,19 +1103,13 @@ export function farShadowStat(which: number): number {
 }
 
 /**
- * The largest edge, in pixels, a model texture keeps (0 = no cap, the
- * default). A PNG / JPEG / DDS texture in a glTF model that is larger is
- * downscaled by a power of two when it is decoded, which is the same as
- * dropping its top mip levels: 4096 px RGBA with mips is 85 MB, 2048 is 21 MB,
- * 1024 is 5 MB. A KTX2 block-compressed texture is read from its first mip
- * level that fits; the larger ones are never uploaded, nor brought in later by
- * `setTextureStreaming`. One with too few levels keeps its smallest, and one
- * whose level that fits is not whole blocks keeps the next larger that is.
- *
- * Call it BEFORE loading models; it applies to models loaded afterwards. A
- * file that is still loaded keeps the textures it has, also for a second
- * `loadModel` of it. For machines with little video memory, or integrated GPUs
- * sharing system memory.
+ * The largest edge, in pixels, a model texture keeps (0 = no cap, the default). A larger PNG / JPEG /
+ * DDS texture is halved until it fits as it is decoded: 4096 px RGBA with mips is 85 MB, 2048 is
+ * 21 MB, 1024 is 5 MB. A KTX2 block-compressed one loads from its first mip level that fits, and
+ * `setTextureStreaming` never brings in a larger one; it keeps a larger level only where the file has
+ * none that fits, or that level is not whole blocks. Call it BEFORE loading models: it applies to
+ * models loaded afterwards, and a file still loaded keeps its textures. For machines with little
+ * video memory, or integrated GPUs sharing system memory.
  */
 export function setMaxTextureSize(px: number): boolean {
   return bloom_set_max_texture_size(px) !== 0;
@@ -1133,7 +1127,6 @@ export function setMaxTextureSize(px: number): boolean {
  * Meant for large worlds on phones, tablets and TV, where everything that is
  * loaded does not fit in memory at full size. Returns false where it is not
  * available (the web, where models have no file to read levels from later).
- * `setMaxTextureSize` limits the largest level a streamed texture is raised to.
  */
 export function setTextureStreaming(budgetMb: number): boolean {
   return bloom_set_texture_streaming(budgetMb) !== 0;
