@@ -13,7 +13,7 @@
 //!    multiple-scattering approximation of a second, slower extinction) and by the sky's ambient.
 //!    The ray stops at the scene's farthest depth in its 2x2 block, so clouds behind a hill are not
 //!    marched. Each frame one of these pixels in sixteen is marched, in turn (Bayer order over
-//!    4x4 blocks); a marched pixel is blended with last frame's value looked up where its cloud
+//!    4x4 blocks, each block starting at its own turn); a marched pixel is blended with last frame's value looked up where its cloud
 //!    was then (0.75 history), the others carry that value over, and those new on screen (or
 //!    whose cloud was within half a pixel of the edge) are marched at once. That hides the per-frame offset and cuts the cost sixteenfold.
 //! 2. **apply** (fullscreen, blended into the composed HDR image): where the scene lies beyond the
@@ -463,9 +463,14 @@ fn block_mask() -> u32 {
 // lies far from the last few frames'): the frame's index within the block, its bits reversed,
 // de-interleaved into x ^ y (even bits) and y (odd bits). For 4x4 it gives the table
 // (0,0) (2,2) (2,0) (0,2) (1,1) ... (`bayer_offset` in Rust, tested against it).
-fn turn_offset() -> vec2<u32> {
+// Each block starts the order at its own turn (`block_phase`): with one phase for all, a column of
+// every block was marched in the same frames, so each column of the picture had its own age. While
+// the camera turns, the carry's resampling smooths a carried pixel's noise more the longer it is
+// carried, which a fresh march then puts back: the columns came out as faint vertical bars with
+// the turn's 4-pixel period, seen in the ambient-lit clouds at night (and hidden by the sun by day).
+fn turn_offset(block: vec2<u32>) -> vec2<u32> {
     let bits = u32(p.tier.x);
-    let k = u32(p.misc.x) % (1u << (2u * bits));
+    let k = (u32(p.misc.x) + block_phase(block)) % (1u << (2u * bits));
     let r = reverseBits(k) >> (32u - 2u * bits);
     var a = 0u;
     var y = 0u;
@@ -476,6 +481,19 @@ fn turn_offset() -> vec2<u32> {
     return vec2<u32>(a ^ y, y);
 }
 
+// The turn block `block` starts its order at (0 .. turns - 1), from interleaved gradient noise, so
+// neighbouring blocks, along a column as well as a row, are at different turns.
+fn block_phase(block: vec2<u32>) -> u32 {
+    let turns = 1u << (2u * u32(p.tier.x));
+    return min(u32(ign(vec2<f32>(block)) * f32(turns)), turns - 1u);
+}
+
+// How many times the pixels of `block` have been marched (their turns through the order so far).
+fn block_turns(block: vec2<u32>) -> f32 {
+    let turns = 1u << (2u * u32(p.tier.x));
+    return floor((p.misc.x + f32(block_phase(block))) / f32(turns));
+}
+
 // One pixel in sixteen is marched each frame, in turn (4x4); `cs_carry` gives the others last
 // frame's value, looked up where their cloud was then, and marches those that have none (new on
 // screen). (Two dispatches rather than one with a
@@ -483,7 +501,7 @@ fn turn_offset() -> vec2<u32> {
 @compute @workgroup_size(8, 8, 1)
 fn cs_carry(@builtin(global_invocation_id) gid: vec3<u32>) {
     let size = vec2<u32>(p.misc.zw);
-    if (gid.x >= size.x || gid.y >= size.y || all((gid.xy & vec2<u32>(block_mask())) == turn_offset())) {
+    if (gid.x >= size.x || gid.y >= size.y || all((gid.xy & vec2<u32>(block_mask())) == turn_offset(gid.xy >> vec2<u32>(u32(p.tier.x))))) {
         return;
     }
     let r = pixel_ray(gid.xy);
@@ -686,12 +704,12 @@ fn cs_march(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = vec2<u32>(p.misc.zw);
     var px = id.xy;
     if (p.misc.y > 0.0) {
-        px = id.xy * (block_mask() + 1u) + turn_offset();
+        px = id.xy * (block_mask() + 1u) + turn_offset(id.xy);
     }
     if (px.x >= size.x || px.y >= size.y) {
         return;
     }
-    march_pixel(px, floor(p.misc.x / f32((block_mask() + 1u) * (block_mask() + 1u))));
+    march_pixel(px, block_turns(px >> vec2<u32>(u32(p.tier.x))));
 }
 ";
 
