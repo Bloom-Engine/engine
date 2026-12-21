@@ -67,6 +67,10 @@ pub(super) struct State {
     urgent: usize,
     /// Warm nodes whose buffers or BLAS were not ready at the last prepare.
     warm_pending: u32,
+    /// `set_streaming_budget`: bytes of node geometry kept on the GPU at most; 0 = no budget.
+    pub(super) budget: u64,
+    /// Node geometry on the GPU at the last prepare, counted once per shared buffer.
+    resident: u64,
 }
 
 impl Default for State {
@@ -76,6 +80,8 @@ impl Default for State {
             warm_triangles: DEFAULT_WARM_TRIANGLES,
             urgent: 0,
             warm_pending: 0,
+            budget: 0,
+            resident: 0,
         }
     }
 }
@@ -110,6 +116,61 @@ impl SceneGraph {
     pub fn warm_pending(&self) -> u32 {
         self.residency.warm_pending
     }
+
+    /// Bytes of node geometry (vertex and index buffers) the scene keeps on the
+    /// GPU at most; 0 (the default) no limit. Over it, at the start of a
+    /// prepare, hidden nodes (not visible, not warm, not held by a load) give
+    /// their geometry back, the longest hidden first, until it fits: as with
+    /// `set_hidden_residency`, a node shown again is uploaded from its CPU
+    /// copy before the frame draws it. A visible or warm node is never
+    /// evicted, so a budget smaller than what shows is exceeded, not obeyed.
+    pub fn set_streaming_budget(&mut self, bytes: u64) {
+        self.residency.budget = bytes;
+    }
+
+    /// Node geometry on the GPU at the last prepare, in bytes (a shared buffer once).
+    pub fn streaming_resident_bytes(&self) -> u64 {
+        self.residency.resident
+    }
+
+    /// Over the streaming budget: let go of hidden nodes' geometry, the longest
+    /// hidden first, until it fits. Runs before the prepare's node pass.
+    pub(super) fn evict_over_budget(&mut self) {
+        let budget = self.residency.budget;
+        if budget == 0 {
+            return;
+        }
+        let mut counted = HashSet::new();
+        let mut resident = 0u64;
+        let mut hidden: Vec<(u32, f64)> = Vec::new();
+        for (handle, node) in self.nodes.iter() {
+            if node.gpu_vb.is_none() {
+                continue;
+            }
+            if node.gpu_resource_key.is_none_or(|key| counted.insert(key)) {
+                resident += geometry_bytes(node);
+            }
+            if !node.visible && !node.warm && node.load_hold.is_none() {
+                hidden.push((node.hidden_frames, handle));
+            }
+        }
+        if resident > budget {
+            hidden.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)));
+            for (_, handle) in hidden {
+                if resident <= budget {
+                    break;
+                }
+                let Some(node) = self.nodes.get_mut(handle) else {
+                    continue;
+                };
+                let bytes = geometry_bytes(node);
+                if release(node, &mut self.shared_gpu_resources) {
+                    resident = resident.saturating_sub(bytes);
+                }
+            }
+        }
+        self.residency.resident = resident;
+    }
 }
 
 fn due(hidden_frames: u32, limit: u32) -> bool {
@@ -118,8 +179,10 @@ fn due(hidden_frames: u32, limit: u32) -> bool {
 
 /// Count the node's hidden frames; true when it should give its geometry
 /// back now.
-pub(super) fn hidden_and_due(node: &mut SceneNode, limit: u32) -> bool {
-    if node.visible || node.warm || limit == 0 {
+/// `counting`: a streaming budget is set, so hidden frames are counted (the
+/// longest hidden go first) even without a residency limit.
+pub(super) fn hidden_and_due(node: &mut SceneNode, limit: u32, counting: bool) -> bool {
+    if node.visible || node.warm || (limit == 0 && !counting) {
         node.hidden_frames = 0;
         return false;
     }
@@ -141,14 +204,17 @@ fn geometry_bytes(node: &SceneNode) -> u64 {
 
 /// Let go of the node's buffers and BLAS (the shared ones go with their
 /// last holder).
+/// True when the buffers went (no other node holds them).
 pub(super) fn release(
     node: &mut SceneNode,
     shared: &mut HashMap<SceneGeometryKey, SharedSceneGpuResources>,
-) {
+) -> bool {
     let bytes = geometry_bytes(node);
+    let mut freed = node.gpu_resource_key.is_none();
     if let Some(key) = node.gpu_resource_key.take() {
         if release_scene_gpu_resources(shared, key) {
             COUNTERS[0].fetch_add(bytes, Relaxed);
+            freed = true;
         }
     }
     node.gpu_vb = None;
@@ -161,6 +227,7 @@ pub(super) fn release(
     node.mesh_hash = None;
     node.hidden_frames = 0;
     node.reshown = true;
+    freed
 }
 
 /// The node was just given buffers again (`reused`: from another holder,

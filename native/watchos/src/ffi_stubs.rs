@@ -339,6 +339,9 @@
 #[no_mangle] pub extern "C" fn bloom_model_load_progress(_p0: f64) -> f64 { -1.0 }
 #[no_mangle] pub extern "C" fn bloom_set_model_upload_budget(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_model_build_budget(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_model_load_priority(_p0: f64, _p1: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_streaming_budget(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_streaming_resident_mb() -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_load_model_animation(_p0: i64) -> f64 {
     0.0
 }

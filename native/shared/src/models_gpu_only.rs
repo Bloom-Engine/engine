@@ -83,36 +83,69 @@ impl MeshData {
     }
 
     pub(crate) fn upload_rigid(&mut self, renderer: &Renderer) {
-        let (device, queue) = (&renderer.device, &renderer.queue);
-        crate::upload_gate::relieve(device, queue);
-        // Every use a scene node's own buffers have (`SceneGraph::prepare`).
-        let mut usage = BufferUsages::STORAGE;
-        if renderer.hw_rt_enabled {
-            usage |= BufferUsages::BLAS_INPUT;
-        }
+        let prepared = self.prepare_rigid();
+        self.upload_prepared(renderer, prepared);
+    }
+
+    /// The CPU half of `upload_rigid`: the encoded vertices, the geometry key
+    /// and the sums the scene reads. Runs anywhere (a loader thread), so the
+    /// frame that makes the buffers only copies bytes (`upload_prepared`).
+    pub(crate) fn prepare_rigid(&self) -> PreparedRigid {
         let whole = self.vertices.to_vertices();
         let layout = VertexLayout::for_store(&self.vertices);
-        let geometry = GpuOnlyGeometry {
-            vertex: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                label: Some("model_gpu_only_vb"),
-                contents: &layout.encode(&whole),
-                usage: usage | BufferUsages::VERTEX,
-            }),
-            index: IndexBuffer::new(device, "model_gpu_only_ib", &self.indices, usage),
+        PreparedRigid {
+            bytes: layout.encode(&whole).into_owned(),
             layout,
             key: crate::scene::SceneGraph::geometry_key_of(&whole, &self.indices),
             vertex_count: whole.len(),
-            index_count: self.indices.len(),
             bounds: self.vertices.bounds(),
             normal_sum: self.vertices.normal_sum(),
             color_sum: self.vertices.color_sum(),
             uv_density: crate::renderer::texture_streaming::uv_density(&whole, &self.indices),
+        }
+    }
+
+    /// Make the buffers of `prepare_rigid` and drop the CPU geometry.
+    pub(crate) fn upload_prepared(&mut self, renderer: &Renderer, prepared: PreparedRigid) {
+        let (device, queue) = (&renderer.device, &renderer.queue);
+        crate::upload_gate::relieve(device, queue);
+        let mut usage = BufferUsages::STORAGE;
+        if renderer.hw_rt_enabled {
+            usage |= BufferUsages::BLAS_INPUT;
+        }
+        let geometry = GpuOnlyGeometry {
+            vertex: device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+                label: Some("model_gpu_only_vb"),
+                contents: &prepared.bytes,
+                usage: usage | BufferUsages::VERTEX,
+            }),
+            index: IndexBuffer::new(device, "model_gpu_only_ib", &self.indices, usage),
+            layout: prepared.layout,
+            key: prepared.key,
+            vertex_count: prepared.vertex_count,
+            index_count: self.indices.len(),
+            bounds: prepared.bounds,
+            normal_sum: prepared.normal_sum,
+            color_sum: prepared.color_sum,
+            uv_density: prepared.uv_density,
         };
         let external = self.vertices.external_buffers.take();
         self.vertices = super::VertexStore::on_gpu(Arc::new(geometry));
         self.vertices.external_buffers = external;
         self.indices = Vec::new();
     }
+}
+
+/// A static mesh's GPU-only geometry, made ready off the frame (`prepare_rigid`).
+pub(crate) struct PreparedRigid {
+    bytes: Vec<u8>,
+    layout: VertexLayout,
+    pub(crate) key: SceneGeometryKey,
+    vertex_count: usize,
+    bounds: ([f32; 3], [f32; 3]),
+    normal_sum: [f32; 3],
+    color_sum: ([f32; 3], f32),
+    uv_density: f32,
 }
 
 impl ModelData {
