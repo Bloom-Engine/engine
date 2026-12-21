@@ -275,6 +275,23 @@ impl CompressedImage {
         })
     }
 
+    /// As [`Self::from_ktx2`], without the levels a model texture size cap of
+    /// `cap` leaves out (0: all of it; `crate::models::capped_ktx2_level`).
+    /// Those are not copied.
+    pub fn from_ktx2_capped(bytes: &[u8], cap: u32) -> Option<Self> {
+        let shape = Self::from_ktx2_from(bytes, u32::MAX)?;
+        Self::from_ktx2_from(bytes, crate::models::capped_ktx2_level(&shape, cap))
+    }
+
+    /// The image without its `count` largest levels (its last one stays).
+    pub(crate) fn without_top_levels(mut self, count: u32) -> Self {
+        let count = (count as usize).min(self.levels.len().saturating_sub(1));
+        self.levels.drain(..count);
+        self.width = (self.width >> count).max(1);
+        self.height = (self.height >> count).max(1);
+        self
+    }
+
     /// Serialise as KTX2 (no supercompression, smallest level stored first as
     /// the format requires). Inverse of [`Self::from_ktx2`].
     pub fn to_ktx2(&self) -> Option<Vec<u8>> {

@@ -24,15 +24,16 @@ pub(super) fn register_compressed_image(
 }
 
 /// Staged (no renderer yet) counterpart of [`decode_texture_bytes`]: a KTX2
-/// image stays compressed, with no texels, unless it feeds an alpha-MASK
-/// material. Whether it uploads as blocks is decided at commit.
+/// image stays compressed (from its first level under the model texture size
+/// cap), with no texels, unless it feeds an alpha-MASK material. Whether it uploads as blocks is decided at commit.
 pub(super) fn stage_texture_bytes(
     bytes: &[u8],
     uri: &str,
     feeds_alpha_mask: bool,
 ) -> Option<(Vec<u8>, u32, u32, Option<CompressedImage>)> {
     if !feeds_alpha_mask {
-        if let Some(image) = CompressedImage::from_ktx2(bytes) {
+        let cap = crate::models::max_model_texture_size();
+        if let Some(image) = CompressedImage::from_ktx2_capped(bytes, cap) {
             return Some((Vec::new(), image.width, image.height, Some(image)));
         }
     }
@@ -59,15 +60,22 @@ pub(super) fn swap_extension(uri: &str, new_ext: &str) -> String {
 /// Lumberyard Bistro that ship BC-compressed textures), falling back
 /// to the `image` crate for PNG/JPEG/etc. Returns None on failure.
 pub(super) fn decode_texture_bytes(bytes: &[u8], uri: &str) -> Option<(Vec<u8>, u32, u32)> {
-    decode_texture_bytes_uncapped(bytes, uri).map(|(rgba, w, h)| cap_rgba(rgba, w, h))
+    decode_texture_bytes_capped(bytes, uri, crate::models::max_model_texture_size())
 }
 
-/// Downscale decoded texels to `crate::models::max_model_texture_size()`
-/// (see there). Triangle filtering widens with the ratio, so a 4:1 step
+/// [`decode_texture_bytes`] under a cap taken earlier (when the load was asked).
+pub(super) fn decode_texture_bytes_capped(
+    bytes: &[u8],
+    uri: &str,
+    cap: u32,
+) -> Option<(Vec<u8>, u32, u32)> {
+    decode_texture_bytes_uncapped(bytes, uri).map(|(rgba, w, h)| cap_rgba(rgba, w, h, cap))
+}
+
+/// Downscale decoded texels to `cap` (`crate::models::max_model_texture_size()`). Triangle filtering widens with the ratio, so a 4:1 step
 /// averages the texels it drops instead of skipping them.
-fn cap_rgba(rgba: Vec<u8>, w: u32, h: u32) -> (Vec<u8>, u32, u32) {
-    let (tw, th) =
-        crate::models::capped_texture_size(w, h, crate::models::max_model_texture_size());
+fn cap_rgba(rgba: Vec<u8>, w: u32, h: u32, cap: u32) -> (Vec<u8>, u32, u32) {
+    let (tw, th) = crate::models::capped_texture_size(w, h, cap);
     if (tw, th) == (w, h) {
         return (rgba, w, h);
     }

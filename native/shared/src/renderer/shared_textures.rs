@@ -15,8 +15,10 @@ use std::collections::HashMap;
 
 use super::Renderer;
 
-/// Content hash (128 bits), normal map, sRGB.
-pub(crate) type SharedTextureKey = (u128, bool, bool);
+/// Content hash (128 bits), normal map, sRGB, and the model texture size cap
+/// it was loaded under (`setMaxTextureSize`): under another cap the same image
+/// is another texture.
+pub(crate) type SharedTextureKey = (u128, bool, bool, u32);
 
 #[derive(Default)]
 pub(crate) struct SharedTextures {
@@ -33,18 +35,19 @@ pub(crate) struct SharedTextures {
 #[derive(Default)]
 pub(crate) struct ModelShares(HashMap<SharedTextureKey, u32>);
 
-/// The key an image is shared by: its content hash and use. `None` without a
+/// The key an image is shared by: its content hash, use and size cap. `None` without a
 /// hash, and for an image that feeds an alpha mask (it takes the RGBA path).
 pub(crate) fn image_key(
     extras: Option<&str>,
     is_normal: bool,
     srgb: bool,
     feeds_alpha_mask: bool,
+    cap: u32,
 ) -> Option<SharedTextureKey> {
     if feeds_alpha_mask {
         return None;
     }
-    content_hash(extras).map(|hash| (hash, is_normal, srgb))
+    content_hash(extras).map(|hash| (hash, is_normal, srgb, cap))
 }
 
 /// The top-level `bloomContentHash` of an image's `extras` object (32 hex

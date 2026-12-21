@@ -1103,13 +1103,13 @@ export function farShadowStat(which: number): number {
 }
 
 /**
- * The largest edge, in pixels, a model texture keeps (0 = no cap, the
- * default). A PNG / JPEG / DDS texture in a glTF model that is larger is
- * downscaled by a power of two when it is decoded, which is the same as
- * dropping its top mip levels: 4096 px RGBA with mips is 85 MB, 2048 is 21 MB,
- * 1024 is 5 MB. Call it BEFORE loading models; it applies to models loaded
- * afterwards. KTX2 block-compressed textures are left alone. For machines
- * with little video memory, or integrated GPUs sharing system memory.
+ * The largest edge, in pixels, a model texture keeps (0 = no cap, the default). A larger PNG / JPEG /
+ * DDS texture is halved until it fits as it is decoded: 4096 px RGBA with mips is 85 MB, 2048 is
+ * 21 MB, 1024 is 5 MB. A KTX2 block-compressed one loads from its first mip level that fits, and
+ * `setTextureStreaming` never brings in a larger one; it keeps a larger level only where the file has
+ * none that fits, or that level is not whole blocks. Call it BEFORE loading models: it applies to
+ * models loaded afterwards, and a file still loaded keeps its textures. For machines with little
+ * video memory, or integrated GPUs sharing system memory.
  */
 export function setMaxTextureSize(px: number): boolean {
   return bloom_set_max_texture_size(px) !== 0;
