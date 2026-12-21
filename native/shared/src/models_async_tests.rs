@@ -438,6 +438,8 @@ fn textures_are_made_within_the_budget_over_frames() {
     let one = BlockFormat::Bc7.level_bytes(1024, 1024) * 4 / 3; // about a chain's bytes
                                                                 // two textures a frame: a third would pass the budget
     eng.async_models.set_upload_budget(2 * one + one / 2);
+    // no time limit here: the bytes alone end a frame, however slow the machine is
+    eng.scene.set_load_hold_budget_ms(f64::INFINITY);
     let handle = {
         let EngineState {
             ref mut async_models,
@@ -485,6 +487,53 @@ fn textures_are_made_within_the_budget_over_frames() {
     }
     assert_eq!(frames, N as u32 / 2, "N textures, two a frame");
     assert_eq!(eng.async_models.progress(&eng.models, handle), 1.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_frame_time_limit_alone_ends_a_frame_after_one_texture() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("timelimit");
+    const N: usize = 4;
+    let images: Vec<_> = (0..N)
+        .map(|i| (Ok(bc7(1024, 30 + i as u8)), "image/ktx2", ""))
+        .collect();
+    let materials: Vec<String> = (0..N)
+        .map(|i| format!(r#"{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":{i}}}}}}}"#))
+        .collect();
+    let materials: Vec<&str> = materials.iter().map(String::as_str).collect();
+    let path = write_model(&dir, "timed.glb", &images, &materials);
+    // bytes for every texture at once, and a 0 ms frame: the first texture of a
+    // frame always goes, the clock is out for the next
+    eng.async_models.set_upload_budget(usize::MAX / 2);
+    eng.scene.set_load_hold_budget_ms(0.0);
+    let handle = request(&mut eng, &path);
+    let started = std::time::Instant::now();
+    let none = eng.renderer.texture_count();
+    while eng.renderer.texture_count() == none {
+        assert!(started.elapsed().as_secs() < 30, "the threads finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        pump(&mut eng);
+    }
+    assert_eq!(eng.renderer.texture_count() - none, 1, "one in the first");
+    let mut frames = 1;
+    while !eng.async_models.is_ready(&eng.models, handle) {
+        let before = eng.renderer.texture_count();
+        pump(&mut eng);
+        frames += 1;
+        if !eng.async_models.is_ready(&eng.models, handle) {
+            assert_eq!(
+                eng.renderer.texture_count() - before,
+                1,
+                "one texture a frame"
+            );
+        }
+        assert!(frames <= N as u32 + 1, "the load ends");
+    }
+    assert!(frames >= N as u32, "a frame a texture, not all at once");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
