@@ -1509,7 +1509,8 @@ impl Renderer {
                 // not the far layer (drawn with an older projection), not one
                 // whose static cache holds only the clear.
                 let tile_size = crate::shadows::cascade_map_size();
-                let seeds: Vec<Option<usize>> = plans
+                // (cascade, and the instances of a seed by cells: 0 for the full-tile triangle)
+                let seeds: Vec<Option<(usize, u32)>> = plans
                     .iter()
                     .enumerate()
                     .map(|(tile, plan)| {
@@ -1530,7 +1531,7 @@ impl Renderer {
                                 tile as u64 * crate::character_shadows::SEED_STRIDE,
                                 bytemuck::bytes_of(&seed),
                             );
-                            Some(c)
+                            Some((c, seed.cell_instances(plan.res)))
                         })
                     })
                     .collect();
@@ -1616,14 +1617,22 @@ impl Renderer {
                     // (the tile's corner of the layer: its size follows the character's on screen)
                     let res = plans[tile].res as f32;
                     tile_pass.set_viewport(0.0, 0.0, res, res, 0.0, 1.0);
-                    if let Some(cascade) = seeds[tile] {
-                        tile_pass.set_pipeline(&tiles.seed_pipeline);
+                    if let Some((cascade, cells)) = seeds[tile] {
+                        tile_pass.set_pipeline(if cells > 0 {
+                            &tiles.seed_cells_pipeline
+                        } else {
+                            &tiles.seed_pipeline
+                        });
                         tile_pass.set_bind_group(
                             0,
                             &tiles.seed_bind_groups[cascade],
                             &[(tile as u64 * crate::character_shadows::SEED_STRIDE) as u32],
                         );
-                        tile_pass.draw(0..3, 0..1);
+                        // (one quad a cascade texel, or the full-tile triangle)
+                        match cells {
+                            0 => tile_pass.draw(0..3, 0..1),
+                            n => tile_pass.draw(0..6, 0..n),
+                        }
                     }
                     let mut current_kind: Option<(u8, VertexLayout)> = None;
                     for (slot, &ei) in plan.casters.iter().enumerate() {
@@ -1708,6 +1717,21 @@ impl Renderer {
                 self.character_shadows
                     .drawn_sizes
                     .extend(plans.iter().map(|plan| plan.res));
+                self.character_shadows.seed_cells.clear();
+                (self.character_shadows.seed_cells)
+                    .extend(seeds.iter().map(|seed| seed.map_or(0, |(_, cells)| cells)));
+                self.character_shadows.drawn_load.clear();
+                self.character_shadows
+                    .drawn_load
+                    .extend(plans.iter().map(|plan| {
+                        plan.casters.iter().fold([0u32; 4], |mut load, &i| {
+                            let e = &shadow_nodes[i];
+                            let k = if e.dynamic { 0 } else { 2 };
+                            load[k] += 1;
+                            load[k + 1] = load[k + 1].saturating_add(e.index_count / 3);
+                            load
+                        })
+                    }));
                 let params =
                     crate::character_shadows::params_for(&plans, self.taa_enabled, tile_size);
                 if self.character_shadows.written != Some(params) {

@@ -6,7 +6,7 @@
 //! bloom: shadow facelog: frame 812 sun on node 42: bounds [..] - [..], view depth 0.61-0.95 m;
 //!   cascade 0 (split 6.3 m, texel 6.1 mm, receiver offset 9.2 mm, bias 6.1 mm, filter penumbra,
 //!   cache kept; casts 3 draws, 21040 triangles, moving); tile 0 (texel 0.9 mm, half-width 0.38 m,
-//!   212 casters, seed cascade 0, drawn every frame)
+//!   212 casters, 14 of them its own, 160214 triangles, seed cascade 0, drawn every frame)
 //! ```
 //!
 //! What it reports is the shader's own choice (shaders/core.rs `sample_shadow`,
@@ -36,6 +36,8 @@ pub(crate) struct Tile {
     pub own: usize,
     /// The cascade whose static depth seeded it.
     pub seed: Option<usize>,
+    /// The triangles of its casters (ordinary ones; virtual clusters are not counted).
+    pub triangles: u64,
 }
 
 /// What the cascade's static cache did this frame.
@@ -148,7 +150,7 @@ thread_local! {
 /// casters, which the tiles' caster lists index.
 pub(crate) fn tiles(
     plans: &[crate::character_shadows::TilePlan],
-    seeds: &[Option<usize>],
+    seeds: &[Option<(usize, u32)>],
     nodes: &[ShadowDrawEntry],
 ) -> Vec<Tile> {
     let target = config().map(|config| config.target);
@@ -163,7 +165,12 @@ pub(crate) fn tiles(
                 .iter()
                 .filter(|&&index| target.is_some_and(|t| t.is(nodes[index].origin)))
                 .count(),
-            seed,
+            seed: seed.map(|(cascade, _)| cascade),
+            triangles: plan
+                .casters
+                .iter()
+                .map(|&index| u64::from(nodes[index].index_count / 3))
+                .sum(),
         })
         .collect()
 }
@@ -302,10 +309,11 @@ fn tile_part(target: Target, sun: &SunFrame<'_>, mid: [f32; 3]) -> String {
             .seed
             .map_or("none".to_string(), |cascade| format!("cascade {cascade}"));
         return format!(
-            "; tile {index} (texel {}, half-width {half:.3} m, {} casters, {} of them its own, seed {seed}, drawn every frame)",
+            "; tile {index} (texel {}, half-width {half:.3} m, {} casters, {} of them its own, {} triangles, seed {seed}, drawn every frame)",
             mm(tile.params.lo[3]),
             tile.casters,
             tile.own,
+            tile.triangles,
         );
     }
     if sun.tiles_active == 0 {

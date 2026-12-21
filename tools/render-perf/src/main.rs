@@ -82,6 +82,12 @@ struct Config {
     character_tiles: Option<(u32, f32)>,
     /// `--figure-at D` (crowd workloads): one figure alone, D metres ahead of a still camera.
     figure_at: Option<f32>,
+    /// `--figures N`: N figures together at `--figure-at`.
+    figures: u32,
+    /// `--wall PIECES`: a 1.2 M-triangle town block beside the figure, in PIECES meshes.
+    wall: u32,
+    /// `--figure-detail N`: the figure's triangles cut into N² each.
+    figure_detail: u32,
     output: PathBuf,
     /// Gets one more frame after the measured ones, as raw pixels.
     capture: Option<PathBuf>,
@@ -206,6 +212,9 @@ fn config() -> Result<Config, String> {
     let mut workload = Workload::StaticUltra;
     let mut character_tiles = None;
     let mut figure_at = None;
+    let mut figures = 1;
+    let mut wall = 0;
+    let mut figure_detail = 0;
     let mut output = None;
     let mut capture: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
@@ -250,6 +259,11 @@ fn config() -> Result<Config, String> {
                 ));
             }
             "--figure-at" => figure_at = Some(parse_f32(args.next(), "--figure-at")?),
+            "--figures" => figures = parse_u32(args.next(), "--figures")?,
+            "--wall" => wall = parse_u32(args.next(), "--wall")?,
+            "--figure-detail" => figure_detail = parse_u32(args.next(), "--figure-detail")?,
+            // the tiles' seed as before the seed by cells: the full-tile triangle
+            "--tile-seed-triangle" => bloom_shared::character_shadows::set_seed_by_cells(false),
             "--fog-falloff" => fog.falloff = parse_f32(args.next(), "--fog-falloff")?,
             "--workload" => {
                 workload = Workload::parse(
@@ -295,6 +309,9 @@ fn config() -> Result<Config, String> {
         workload,
         character_tiles,
         figure_at,
+        figures,
+        wall,
+        figure_detail,
         output: output.ok_or_else(|| "--out is required".to_owned())?,
         capture,
     })
@@ -825,6 +842,13 @@ fn run() -> Result<(), String> {
             let grass = config.workload == Workload::FoliageCrowd;
             let mut crowd = foliage_crowd::setup(&mut engine, grass, config.fog)?;
             crowd.figure_at = config.figure_at;
+            crowd.figures = config.figures;
+            if config.figure_detail > 1 {
+                foliage_crowd::detail_figure(&mut engine, &crowd, config.figure_detail);
+            }
+            if config.wall > 0 {
+                foliage_crowd::add_wall(&mut engine, &mut crowd, config.wall)?;
+            }
             scene.foliage_crowd = Some(crowd);
         }
         _ => {}
@@ -859,9 +883,12 @@ fn run() -> Result<(), String> {
     let measurement_wall_ms = measurement_start.elapsed().as_secs_f64() * 1000.0;
     if config.character_tiles.is_some() {
         println!(
-            "character tiles drawn {}, texels a side {:?}",
+            "character tiles drawn {}, texels a side {:?}, load [moving, triangles, still, \
+             triangles] {:?}, seed cells {:?}",
             engine.renderer.character_shadow_tiles_drawn(),
-            engine.renderer.character_shadow_tile_sizes()
+            engine.renderer.character_shadow_tile_sizes(),
+            engine.renderer.character_shadow_tile_load(),
+            engine.renderer.character_shadow_seed_cells()
         );
     }
     let _ = engine.renderer.device.poll(gpu::PollType::Wait {

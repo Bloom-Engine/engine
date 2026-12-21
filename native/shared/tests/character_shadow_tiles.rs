@@ -892,4 +892,45 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
         hat < 0.8,
         "the hat out of view does not shadow the face: {hat:.2}"
     );
+
+    seed_by_cells_is_the_same_picture(&mut eng);
+}
+
+/// The seed drawn as one quad a cascade texel gives the picture the full-tile triangle gives,
+/// with the far plank (seeded) and the near wall (drawn) shading the slab.
+fn seed_by_cells_is_the_same_picture(eng: &mut EngineState) {
+    use bloom_shared::character_shadows::set_seed_by_cells;
+    assert!(eng.renderer.set_character_shadows(2, 10.0));
+    set_seed_by_cells(false);
+    let triangle = render_with(eng, 4, true, true);
+    assert_eq!(eng.renderer.character_shadow_seed_cells(), &[0]);
+    set_seed_by_cells(true);
+    let cells = render_with(eng, 4, true, true);
+    let drawn = eng.renderer.character_shadow_seed_cells().to_vec();
+    if let Some(directory) = std::env::var_os("BLOOM_KEEP_CHARACTER_TILES") {
+        for (name, rgba) in [("seed-triangle", &triangle), ("seed-cells", &cells)] {
+            let path = std::path::Path::new(&directory).join(format!("character-tiles-{name}.png"));
+            image::save_buffer(&path, rgba, W, H, image::ColorType::Rgba8).unwrap();
+        }
+    }
+    let (mut sum, mut over) = (0.0f64, 0usize);
+    for (a, b) in triangle.chunks_exact(4).zip(cells.chunks_exact(4)) {
+        let d = (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0);
+        sum += f64::from(d);
+        over += usize::from(d > 24);
+    }
+    let pixels = (W * H) as usize;
+    let mean = sum / pixels as f64;
+    eprintln!(
+        "seed by cells ({drawn:?} cells): mean {mean:.4}, {:.3} % over 24",
+        100.0 * over as f64 / pixels as f64
+    );
+    assert!(
+        drawn.len() == 1 && drawn[0] > 0,
+        "no seed by cells: {drawn:?}"
+    );
+    assert!(
+        mean < 0.5 && (over as f64) < 0.005 * pixels as f64,
+        "the seed by cells changes the picture: mean {mean:.4}, {over} pixels over 24"
+    );
 }
