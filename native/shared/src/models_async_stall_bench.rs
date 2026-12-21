@@ -394,6 +394,7 @@ fn breakdown(path: &Path, meshes: usize) -> Option<()> {
                 tex,
                 path,
                 streaming,
+                0,
                 features,
                 &HashSet::new(),
                 &mut decoded,

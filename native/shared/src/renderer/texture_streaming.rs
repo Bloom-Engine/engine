@@ -164,6 +164,11 @@ pub(crate) struct StreamSource {
     pub path: PathBuf,
     pub offset: u64,
     pub length: u64,
+    /// The file's level that is level 0 of the texture: the levels above it
+    /// are over the model texture size cap the texture was loaded under
+    /// (`setMaxTextureSize`). Every level number, size and byte count the
+    /// streamer works with starts there, so nothing it does brings them in.
+    pub top_level: u32,
 }
 
 pub(super) struct StreamedTexture {
@@ -323,23 +328,25 @@ fn load_levels(source: &StreamSource, level: u32) -> Option<(u32, CompressedImag
     let count = u32::from_le_bytes(bytes.get(40..44)?.try_into().ok()?).max(1) as usize;
     let index_end = 80usize.checked_add(count.checked_mul(24)?)?;
     read_at(&mut file, &mut bytes, 80, index_end)?;
-    let shape = CompressedImage::from_ktx2_from(&bytes, u32::MAX)?;
+    let shape =
+        CompressedImage::from_ktx2_from(&bytes, u32::MAX)?.without_top_levels(source.top_level);
     let level = block_aligned_level(&shape, level)?;
+    let first = source.top_level + level; // in the file
     let range = |at: usize| -> Option<usize> {
         usize::try_from(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?)).ok()
     };
     let (mut from, mut to) = (usize::MAX, 0usize);
-    for l in level as usize..count {
+    for l in first as usize..count {
         let (offset, len) = (range(80 + l * 24)?, range(88 + l * 24)?);
         from = from.min(offset);
         to = to.max(offset.checked_add(len)?);
     }
     read_at(&mut file, &mut bytes, from, to)?;
-    Some((level, CompressedImage::from_ktx2_from(&bytes, level)?))
+    Some((level, CompressedImage::from_ktx2_from(&bytes, first)?))
 }
 
-/// The shape of the image at `source` (one empty level per level): its
-/// header and level index are read, nothing else.
+/// The shape of the whole image at `source` (one empty level per level, those
+/// above `top_level` too): its header and level index are read, nothing else.
 fn read_shape(source: &StreamSource) -> Option<CompressedImage> {
     let mut file = std::fs::File::open(&source.path).ok()?;
     let length = usize::try_from(source.length).ok()?;
@@ -503,14 +510,21 @@ impl PreparedCompressed {
 }
 
 /// Read the KTX2 image at `source` for registration: with `streaming` only
-/// its small levels (`FLOOR_DIM` and below), else all of it. `None` when the
+/// its small levels (`FLOOR_DIM` and below), else all of it; either way
+/// nothing above the model texture size cap `cap` (0: none). `None` when the
 /// bytes are not a KTX2 image the engine uploads as blocks (the caller then
 /// decodes it). Touches no renderer: the world streamer calls it on a worker.
 pub(crate) fn prepare_compressed(
     source: &StreamSource,
     streaming: bool,
+    cap: u32,
 ) -> Option<PreparedCompressed> {
     let shape = read_shape(source)?;
+    let source = &StreamSource {
+        top_level: crate::models::capped_ktx2_level(&shape, cap),
+        ..source.clone()
+    };
+    let shape = shape.without_top_levels(source.top_level);
     let level = block_aligned_level(
         &shape,
         floor_level(
@@ -578,7 +592,8 @@ impl Renderer {
     /// of the file being imported. With streaming on and the image larger
     /// than the floor, only its small levels are uploaded and the rest stays
     /// on disk: only those levels are copied out of `ktx2` (the larger ones
-    /// were copied and thrown away, most of a model's bytes).
+    /// were copied and thrown away, most of a model's bytes). Levels above
+    /// the model texture size cap are left out, streaming or not.
     pub(crate) fn register_compressed_streamed(
         &mut self,
         ktx2: &[u8],
@@ -587,7 +602,10 @@ impl Renderer {
         file_range: Option<(u64, u64)>,
     ) -> Option<u32> {
         // the shape only (one empty level per level): no level is copied yet
-        let image = &CompressedImage::from_ktx2_from(ktx2, u32::MAX)?;
+        let file = CompressedImage::from_ktx2_from(ktx2, u32::MAX)?;
+        let cap = crate::models::max_model_texture_size();
+        let top_level = crate::models::capped_ktx2_level(&file, cap);
+        let image = &file.without_top_levels(top_level);
         let source = if self
             .texture_streaming
             .enabled
@@ -599,6 +617,7 @@ impl Renderer {
                     path,
                     offset,
                     length,
+                    top_level,
                 })
         } else {
             None
@@ -615,10 +634,10 @@ impl Renderer {
         .unwrap_or(0);
         let streamable = level > 0 && every_level_is_whole_blocks(image, level);
         let Some(source) = source.filter(|_| streamable) else {
-            let whole = CompressedImage::from_ktx2(ktx2)?;
+            let whole = CompressedImage::from_ktx2_from(ktx2, top_level)?;
             return self.register_texture_compressed(&whole, is_normal, srgb);
         };
-        let resident = CompressedImage::from_ktx2_from(ktx2, level)?;
+        let resident = CompressedImage::from_ktx2_from(ktx2, top_level + level)?;
         let index = self.register_texture_compressed(&resident, is_normal, srgb)?;
         self.texture_streaming.entries.insert(
             index,
@@ -1468,10 +1487,21 @@ mod tests {
             path: path.clone(),
             offset: 37,
             length: ktx2.len() as u64,
+            top_level: 0,
         };
         let (level, tail) = load_levels(&source, 2).unwrap();
         assert_eq!((level, tail.width, tail.height), (2, 256, 256));
         assert_eq!(tail.levels[0], whole.levels[2]);
+        // under a size cap level 0 is the first level that fits
+        let capped = StreamSource {
+            top_level: 1,
+            ..source.clone()
+        };
+        for (asked, dim) in [(0, 512), (2, 128)] {
+            let (level, tail) = load_levels(&capped, asked).unwrap();
+            assert_eq!((level, tail.width), (asked, dim));
+            assert_eq!(tail.levels[..], whole.levels[1 + asked as usize..]);
+        }
 
         let reader = LevelReader::start().expect("threads on native targets");
         reader.requests.send((9, source.clone(), 1)).unwrap();
@@ -1560,6 +1590,7 @@ impl StreamedTexture {
                 path: PathBuf::new(),
                 offset: 0,
                 length: 0,
+                top_level: 0,
             },
             resident_level: 3,
             floor_level: 3,

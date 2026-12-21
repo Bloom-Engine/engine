@@ -106,6 +106,10 @@ How the table is used:
   (`setVolumetricCloudQuality`). The low class also keeps them out of the environment
   (`setVolumetricCloudReflections`): reflections, rough reflections and the sky's light show the
   clear sky. A game that calls `setVolumetricCloudReflections` keeps its choice.
+- **Texture cap.** The largest edge a model's texture keeps, whatever its file: a PNG, JPEG or DDS
+  is downscaled as it is decoded, a KTX2 texture loads from its first mip level that fits, and
+  texture streaming raises it no further. A game that calls `setMaxTextureSize` keeps its choice
+  (0: no cap).
 - **Texture arrays.** A material's texture arrays get the texture cap too, and the low class drops
   one more top mip level (issue #836): a 4096 array keeps 1024 on a low device under 4.5 GiB,
   2048 on one above, 2048 on mid. A cooked array (`loadTextureArray`) keeps its cooked chain from
