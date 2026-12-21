@@ -14,12 +14,24 @@
 //! is the old coverage exactly. Only the reactive sorted-blend shader reads it.
 //! Custom compiled materials with an authored `fs_reactive` are turned off or on
 //! by handle.
+//!
+//! Opaque and alpha-cut materials can instead write a fixed value into the
+//! platform upscaler's reactive mask (`set_material_reactive_value`), for thin
+//! cut-out detail such as leaf cards that the upscaler would otherwise keep old
+//! frames on. The value sits in the padding lane of the occlusion transform's
+//! second row (`REACTIVE_VALUE_ROW`), 0 by default; the pass that writes it is
+//! `material_reactive_mask.rs`.
 
 use super::*;
 
 /// The `uv_transforms` row whose `w` holds the reactive cut (the emissive
 /// texture's second transform row; its `w` was unused padding).
 pub(super) const REACTIVE_CUT_ROW: usize = 7;
+
+/// The `uv_transforms` row whose `w` holds the reactive mask value of an opaque
+/// or alpha-cut material (the occlusion texture's second transform row; its `w`
+/// was unused padding).
+pub(super) const REACTIVE_VALUE_ROW: usize = 9;
 
 /// Suffix rules: (suffix, cut). The longest matching suffix decides.
 #[derive(Default)]
@@ -49,7 +61,72 @@ impl ReactiveProfiles {
     }
 }
 
+/// Reactive mask values of opaque and alpha-cut materials by name suffix:
+/// (suffix, value). The longest matching suffix decides; none is 0.
+#[derive(Default)]
+pub(super) struct ReactiveValues(Vec<(String, f32)>);
+
+impl ReactiveValues {
+    pub(super) fn value(&self, name: &str) -> f32 {
+        self.0
+            .iter()
+            .filter(|(suffix, _)| name.ends_with(suffix.as_str()))
+            .max_by_key(|(suffix, _)| suffix.len())
+            .map_or(0.0, |(_, value)| *value)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Write a mesh's value into its material uniform; returns it.
+    pub(super) fn write(&self, queue: &gpu::Queue, uniform: &gpu::Buffer, name: &str) -> f32 {
+        let value = self.value(name);
+        let offset = std::mem::offset_of!(SceneMaterialUniforms, uv_transforms)
+            + 16 * REACTIVE_VALUE_ROW
+            + 12;
+        queue.write_buffer(uniform, offset as u64, bytemuck::bytes_of(&value));
+        value
+    }
+}
+
 impl Renderer {
+    /// Mark opaque and alpha-cut (MASK) glTF materials whose name ends with
+    /// `suffix` (case-sensitive; the longest matching suffix wins) as reactive
+    /// for the platform upscaler: their visible pixels, after the alpha cut,
+    /// write `value` into its reactive mask, so it keeps that much less of its
+    /// history there. 0 (the default) clears the rule. It holds for models
+    /// loaded before and after. BLEND materials are left to
+    /// `set_material_reactive_profile`. Only the platform upscaler reads it;
+    /// with none in use it costs nothing. False for an empty suffix or a value
+    /// outside [0, 1].
+    pub fn set_material_reactive_value(&mut self, suffix: &str, value: f32) -> bool {
+        if suffix.is_empty() || !(0.0..=1.0).contains(&value) {
+            return false;
+        }
+        let rules = &mut self.reactive_values.0;
+        rules.retain(|(s, _)| s != suffix);
+        if value > 0.0 {
+            rules.push((suffix.to_owned(), value));
+        }
+        let rules = &self.reactive_values;
+        for mesh in self.model_gpu_cache.values_mut().flatten().flatten() {
+            if let Some(name) = mesh
+                .material_name
+                .as_deref()
+                .filter(|n| n.ends_with(suffix))
+            {
+                mesh.reactive_value = rules.write(&self.queue, &mesh._material_uniform, name);
+            }
+        }
+        true
+    }
+
+    /// The reactive mask value a mesh of this material name gets.
+    pub fn material_reactive_value(&self, name: &str) -> f32 {
+        self.reactive_values.value(name)
+    }
+
     /// Scale the temporal-reactive coverage of imported glTF materials whose name
     /// ends with `suffix` (case-sensitive): `scale` 1 is the default (coverage =
     /// alpha), 0 writes none, between scales it. It holds for models loaded
@@ -136,5 +213,17 @@ mod tests {
             None,
         );
         assert_eq!(defaults.uv_transforms[REACTIVE_CUT_ROW][3], 0.0);
+        assert_eq!(defaults.uv_transforms[REACTIVE_VALUE_ROW][3], 0.0);
+    }
+
+    #[test]
+    fn the_value_lane_is_padding_no_scene_shader_reads() {
+        let lane = format!("uv_transforms[{REACTIVE_VALUE_ROW}].w");
+        assert!(!SCENE_SHADER.contains(&lane));
+        assert!(!temporal_reactive::scene_transparent_reactive_shader_source("").contains(&lane));
+        let values = ReactiveValues(vec![("_leaf".into(), 0.8), ("oak_leaf".into(), 0.5)]);
+        assert_eq!(values.value("bark"), 0.0);
+        assert_eq!(values.value("pine_leaf"), 0.8);
+        assert_eq!(values.value("old_oak_leaf"), 0.5);
     }
 }

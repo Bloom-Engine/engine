@@ -60,7 +60,7 @@ export {
 
 export { setTextureArrayDetail } from './models/texture_array_detail';
 export {
-  setMaterialReactive, setMaterialReactiveProfile,
+  setMaterialReactive, setMaterialReactiveProfile, setMaterialReactiveValue,
   MATERIAL_REACTIVE_OFF, MATERIAL_REACTIVE_DEFAULT,
 } from './models/material_reactive';
 export type { DrawCubeOpts, ProceduralSkyOptions } from './models/index';

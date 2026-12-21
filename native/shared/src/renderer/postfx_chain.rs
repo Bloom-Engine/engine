@@ -807,7 +807,7 @@ impl Renderer {
         // The platform upscaler, where one is in use, in place of the TAA
         // pass and the upscale pass (platform_upscale.rs): it writes
         // upscale_rt, which the stages below then read.
-        let platform = self.taa_enabled && self.record_platform_upscale(encoder);
+        let platform = self.taa_enabled && self.record_platform_upscale(encoder, profiler);
         if platform {
             // It writes alpha 1; the composite weighs AO by the scene's
             // indirect weight in alpha, so that is carried around it.

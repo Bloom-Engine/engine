@@ -2920,6 +2920,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_material_reactive_value",
+          "params": ["string","f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_character_shadow_capacity",
           "params": ["f64"],
           "returns": "f64"

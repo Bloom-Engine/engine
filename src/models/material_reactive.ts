@@ -3,6 +3,7 @@
 
 declare function bloom_set_material_reactive(material: number, mode: number): number;
 declare function bloom_set_material_reactive_profile(suffix: string, scale: number): number;
+declare function bloom_set_material_reactive_value(suffix: string, value: number): number;
 
 /** `setMaterialReactive` mode: the material writes no temporal-reactive coverage. */
 export const MATERIAL_REACTIVE_OFF = 0;
@@ -32,4 +33,21 @@ export function setMaterialReactive(material: number, mode: number): boolean {
  */
 export function setMaterialReactiveProfile(suffix: string, scale: number): boolean {
   return bloom_set_material_reactive_profile(suffix, scale) !== 0;
+}
+
+/**
+ * Mark opaque and alpha-cut (MASK) glTF materials whose name ends with `suffix`
+ * (case-sensitive; the longest matching suffix wins) for the platform upscaler
+ * (MetalFX, `setPlatformUpscaler`): the pixels they cover after the alpha cut write
+ * `value` into its reactive mask, so it keeps that much less of its old frames there.
+ * For thin cut-out detail, such as leaf cards, that smears while the camera moves.
+ * 0 is the default (and clears the rule); it holds for models loaded before and after.
+ * BLEND materials use `setMaterialReactiveProfile`. Costs nothing while no material
+ * has a value or no platform upscaler is in use; TAA does not read it.
+ * Custom opaque materials write their own value from an authored
+ * `@fragment fn fs_reactive_mask(...) -> @location(0) f32`.
+ * False for an empty suffix or a value outside 0..1.
+ */
+export function setMaterialReactiveValue(suffix: string, value: number): boolean {
+  return bloom_set_material_reactive_value(suffix, value) !== 0;
 }

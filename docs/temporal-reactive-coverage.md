@@ -149,6 +149,59 @@ With its coverage off the overlay's edge matches the edge without it (within
 15%, the test's bound). A scale of 1 and a suffix that names nothing produce
 byte-identical frames.
 
+## Opaque and cut-out materials
+
+The opposite case: thin alpha-cut detail such as leaf cards, which a platform
+temporal upscaler (MetalFX) keeps old frames on, so it smears while the camera
+moves, even with correct motion vectors. Such materials can write a value into
+the platform upscaler's reactive mask:
+
+```ts
+import { setMaterialReactiveValue } from '@bloomengine/engine';
+
+// Opaque and MASK glTF materials, by case-sensitive name suffix (longest
+// wins), for models loaded before and after.
+setMaterialReactiveValue('_leaf', 0.8); // 0..1; 0, the default, clears it
+```
+
+A custom opaque material writes its own value from an authored entry beside
+`fs_main`, which may `discard` the cut parts as `fs_main` does:
+
+```wgsl
+@fragment
+fn fs_reactive_mask(in: VsOut) -> @location(0) f32 { return 0.8; }
+```
+
+- The pass (`material_reactive_mask.rs`) runs only with the platform upscaler in
+  use on a device that takes a mask, and only on frames with a marked draw.
+  With no value set anywhere it is not recorded and nothing is allocated.
+- It draws the marked draws again after the translucent pass, through the main
+  vertex stage and the depth prepass's alpha cut, with a `LessEqual` test
+  against the finished depth and no depth write. The value lands only on the
+  visible texels that survive the cut.
+- It writes into the translucent pass's mask when the frame has one (max
+  blend), else into an R8 mask of its own at the render size.
+- glTF values live in the padding lane `uv_transforms[9].w` (beside the
+  occlusion texture transform), which no other shader reads.
+- Engine TAA does not read it: TAA keeps its reactive footprint as one bit
+  (below), so a fractional value would act as full rejection there.
+
+Measured (`native/shared/tests/material_reactive.rs`, MetalFX on an M1 Max,
+128 x 128 output at render scale 0.75):
+
+- A cut-out card with value 0.8 writes 0.800 where it survives the cut and 0
+  in its cut-away half and on the unmarked board behind; an authored
+  `fs_reactive_mask` returning 0.6 writes 0.600 likewise. With no value, a
+  rule that names nothing, or a rule cleared again, the frame is
+  byte-identical and the pass is not recorded.
+- A comb of twelve thin cut-out strips (1.5 render pixels wide) sweeping two
+  render pixels a frame, against a still, converged reference at its last
+  place: mean luminance error on the comb 0.0300 without the mask, 0.0131 at
+  0.5, 0.0114 at 0.8, 0.0109 at 1. The trail behind it is already clean (0).
+- Cost, 1920 x 1080 at render scale 0.67, 400 combs (19 200 cut-out
+  triangles), alternating blocks: the pass takes 0.166 ms GPU (median of 10;
+  0.088 to 0.204). Unused, there is no pass and no allocation.
+
 ### Why a still overlay of any alpha loses all history
 
 The coverage contract above makes 20% coverage reject at least 20% of history.
