@@ -25,6 +25,19 @@ macro_rules! __bloom_ffi_scene {
             })
         }
 
+        // bloom_set_model_build_budget: milliseconds a frame of the geometry of nodes held while
+        // their loadModelAsync model goes up (scene/load_hold.rs)
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_build_budget(ms: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_model_build_budget", move || {
+                if !(ms >= 0.0) {
+                    return 0.0;
+                }
+                engine().scene.set_load_hold_budget_ms(ms);
+                1.0
+            })
+        }
+
         // bloom_scene_set_visible  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_scene_set_visible(handle: f64, visible: f64) -> f64 {

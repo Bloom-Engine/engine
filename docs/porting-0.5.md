@@ -177,7 +177,7 @@ Each of these is off by default:
 - **Text:** `lineBreaks` (Unicode line breaking; Thai by word), `drawTextWrapped`,
   `drawTextWrappedEx`, `measureTextWrapped`, `measureTextWrappedEx`.
 - **Models:**
-  - loading: `isModelReady`, `modelLoadProgress`, `setModelUploadBudget`, `prefetchModel`;
+  - loading: `isModelReady`, `modelLoadProgress`, `setModelUploadBudget`, `setModelBuildBudget`, `prefetchModel`;
   - textures: `raiseModelTextures`, `modelTexturesReady`, `releaseModelTextures`,
     `loadTextureArray`;
   - virtual geometry: `requestVirtualGeometry`, `attachVirtualGeometry`, `drawModelVirtual`;

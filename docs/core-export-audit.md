@@ -87,7 +87,7 @@ stay root-only. No working root export was removed.
 | `setMaterialMicroShadow`, `setMicroShadowDefault` | Let a material's AO map occlude direct light too (micro-shadows in mouths and cloth folds). |
 | `loadModelAnimation`, `instantiateAnimation`, `updateModelAnimation` | Load clips and animate individual characters. |
 | `setAmbientLight`, `setDirectionalLight`, `setProceduralSky`, `setSunDirection` | Light a level and update daylight. |
-| `loadModelAsync`, `isModelReady`, `modelLoadProgress`, `setModelUploadBudget` | Stream models, display progress and limit work per frame. |
+| `loadModelAsync`, `isModelReady`, `modelLoadProgress`, `setModelUploadBudget`, `setModelBuildBudget` | Stream models, display progress and limit work per frame. |
 | `raiseModelTextures`, `modelTexturesReady`, `releaseModelTextures` | Manage model texture residency. |
 | `stageModels`, `stageModelsSync`, `commitModel` | Prepare model batches with or without workers and commit them. |
 

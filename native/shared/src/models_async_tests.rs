@@ -246,6 +246,12 @@ fn load_async(eng: &mut EngineState, path: &Path) -> (f64, u32) {
 }
 
 fn pump(eng: &mut EngineState) {
+    // held nodes are prepared by a whole frame's scene prepare
+    if !eng.async_models.holding.is_empty() {
+        eng.begin_frame();
+        eng.end_frame();
+        return;
+    }
     let EngineState {
         ref mut async_models,
         ref mut models,
@@ -932,7 +938,7 @@ fn cor_external_cache_and_late_follower_verify_on_loader() {
         .done
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
-    let Loaded::Model(Some((source, model, textures))) = done.result else {
+    let Loaded::Model(Some((source, model, textures, keys))) = done.result else {
         panic!()
     };
     assert!(textures.is_empty());
@@ -948,6 +954,7 @@ fn cor_external_cache_and_late_follower_verify_on_loader() {
         total: 0,
         made: 0,
         waiting: false,
+        keys,
     };
     let view = doc["accessors"][3]["bufferView"].as_u64().unwrap() as usize;
     let offset = doc["bufferViews"][view]["byteOffset"].as_u64().unwrap() as usize + 12;
@@ -983,4 +990,86 @@ fn cor_external_cache_and_late_follower_verify_on_loader() {
     }
     wait(&mut eng, blocker);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn held_nodes_go_up_within_the_build_budget_and_show_together() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("hold");
+    const N: usize = 4;
+    let materials: Vec<String> = (0..N)
+        .map(|i| {
+            format!(
+                r#"{{"pbrMetallicRoughness":{{"baseColorFactor":[{}, 0.5, 0.5, 1]}}}}"#,
+                i as f32 / N as f32
+            )
+        })
+        .collect();
+    let materials: Vec<&str> = materials.iter().map(String::as_str).collect();
+    let path = write_model(&dir, "held.glb", &[], &materials);
+    // 0 ms: one mesh a frame, the first of a frame always goes
+    eng.scene.set_load_hold_budget_ms(0.0);
+    let handle = request(&mut eng, &path);
+    let nodes: Vec<f64> = (0..N).map(|_| eng.scene.create_node()).collect();
+    for (mesh, &node) in nodes.iter().enumerate() {
+        defer_attach(&mut eng, handle, node, mesh);
+    }
+    // the game hides one while it loads: kept for when the hold ends
+    eng.scene.set_visible(nodes[1], false);
+    let started = std::time::Instant::now();
+    while !eng.async_models.is_holding(handle) {
+        assert!(started.elapsed().as_secs() < 30, "the textures come in");
+        assert!(!eng.async_models.is_ready(&eng.models, handle));
+        eng.begin_frame();
+        eng.end_frame();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let prepared = |eng: &EngineState| {
+        nodes
+            .iter()
+            .filter(|&&n| eng.scene.nodes.get(n).unwrap().gpu_vb.is_some())
+            .count()
+    };
+    assert!(
+        prepared(&eng) <= 1,
+        "one mesh at most in the frame the model comes in"
+    );
+    for &n in &nodes {
+        let node = eng.scene.nodes.get(n).unwrap();
+        assert!(node.load_hold.is_some() && !node.visible, "held hidden");
+    }
+    eng.scene.set_visible(nodes[2], false);
+    eng.scene.set_visible(nodes[2], true);
+    let mut frames = 0;
+    while !eng.async_models.is_ready(&eng.models, handle) {
+        let before = prepared(&eng);
+        eng.begin_frame();
+        if !eng.async_models.is_ready(&eng.models, handle) {
+            for &n in &nodes {
+                assert!(
+                    !eng.scene.nodes.get(n).unwrap().visible,
+                    "no node shows before the rest"
+                );
+            }
+        }
+        eng.end_frame();
+        assert!(
+            prepared(&eng) - before <= 1,
+            "one mesh a frame within a 0 ms budget"
+        );
+        frames += 1;
+        assert!(frames < 100, "the holds end");
+    }
+    assert!(frames >= N, "{frames} frames for {N} meshes, one a frame");
+    for (i, &n) in nodes.iter().enumerate() {
+        let node = eng.scene.nodes.get(n).unwrap();
+        assert!(node.load_hold.is_none());
+        assert_eq!(node.visible, i != 1, "what the game set meanwhile holds");
+        assert!(!node.warm);
+    }
+    assert_eq!(eng.async_models.progress(&eng.models, handle), 1.0);
+    let _ = std::fs::remove_dir_all(&dir);
 }
