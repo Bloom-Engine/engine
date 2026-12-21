@@ -342,6 +342,8 @@
 #[no_mangle] pub extern "C" fn bloom_set_model_load_priority(_p0: f64, _p1: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_streaming_budget(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_streaming_resident_mb() -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_texture_streaming_resident_mb() -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_texture_streaming_whole_mb() -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_load_model_animation(_p0: i64) -> f64 {
     0.0
 }

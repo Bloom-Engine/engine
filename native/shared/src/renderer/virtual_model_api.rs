@@ -7,6 +7,7 @@
 //! each model into virtual and compatibility primitives, and the frame's
 //! instance list (with last frame's transforms for the velocity buffer).
 
+use super::texture_streaming::draws::StreamedMesh;
 use super::Renderer;
 use crate::models::{MeshData, ModelData, ModelVirtualGeometryRoute};
 use crate::scene::{SceneGraph, VirtualNodeLink};
@@ -58,6 +59,8 @@ struct VirtualModelBinding {
     /// One per model mesh, in the model's own mesh order.
     roles: Vec<MeshRole>,
     proxy_triangles: u64,
+    /// The virtual meshes with streamed textures: what a placement asks for.
+    streamed: Arc<[StreamedMesh]>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -235,6 +238,12 @@ impl Renderer {
             self.retire_virtual_mesh(mesh);
             return Err(error.to_string());
         }
+        let streamed = roles
+            .iter()
+            .enumerate()
+            .filter(|(_, role)| matches!(role, MeshRole::Virtual { .. }))
+            .filter_map(|(index, _)| self.streamed_mesh(model, index))
+            .collect();
         let compatibility_handle = handle_bits ^ COMPATIBILITY_HANDLE_SALT;
         let draws_compatibility = !route.compatibility_placements.is_empty();
         if draws_compatibility
@@ -255,6 +264,7 @@ impl Renderer {
                 draws_compatibility,
                 roles,
                 proxy_triangles,
+                streamed,
             },
         );
         Ok(())
@@ -318,6 +328,7 @@ impl Renderer {
         let draws_compatibility = binding.draws_compatibility;
         let compatibility_handle = binding.compatibility_handle;
         let route = binding.route.clone();
+        let streamed = Arc::clone(&binding.streamed);
 
         // Same call order and same model as last frame: that placement's
         // previous transform. Anything else has no history and is still.
@@ -337,6 +348,7 @@ impl Renderer {
             return false;
         };
         self.virtual_models.instances.extend(instances);
+        self.texture_streaming_observe_placement(&streamed, &model_matrix);
         self.virtual_models.placements.push(PlacementKey {
             handle_bits,
             model: model_matrix,
@@ -590,6 +602,43 @@ mod tests {
     use crate::device_class::{virtual_geometry_budget, DeviceClass};
 
     const MIB: u64 = 1024 * 1024;
+
+    /// The clusters show the model's own textures, so a placement asks for them.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_virtual_placement_asks_for_its_textures() {
+        use crate::renderer::texture_streaming::draws_tests::{
+            at, model, renderer, settle, square, texture, MODEL,
+        };
+        let Some(mut r) = renderer() else { return };
+        r.set_texture_streaming(256.0);
+        r.set_texture_streaming_trim(1);
+        let t = texture(&mut r, "virtual");
+        let model = model(square(t.slot, false));
+        let streamed: Arc<[StreamedMesh]> = r.streamed_mesh(&model, 0).into_iter().collect();
+        assert_eq!(streamed.len(), 1);
+        r.virtual_models.bindings.insert(
+            MODEL,
+            VirtualModelBinding {
+                mesh: VirtualMeshId::FALLBACK,
+                route: ModelVirtualGeometryRoute {
+                    virtual_placements: Vec::new(),
+                    compatibility_placements: Vec::new(),
+                },
+                compatibility_handle: 0,
+                draws_compatibility: false,
+                roles: Vec::new(),
+                proxy_triangles: 0,
+                streamed,
+            },
+        );
+        for (z, level) in [(-0.6, 1), (-60.0, 3)] {
+            let settled = settle(&mut r, t.slot, &mut |r| {
+                assert!(r.draw_model_virtual(MODEL, at(z), [1.0; 4]));
+            });
+            assert_eq!(settled, level, "{z}");
+        }
+    }
 
     #[test]
     fn desktop_configs_are_the_ones_used_before_device_classes() {

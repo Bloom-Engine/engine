@@ -1,6 +1,8 @@
 declare function bloom_set_model_load_priority(handle: number, priority: number): number;
 declare function bloom_set_streaming_budget(megabytes: number): number;
 declare function bloom_streaming_resident_mb(): number;
+declare function bloom_texture_streaming_resident_mb(): number;
+declare function bloom_texture_streaming_whole_mb(): number;
 
 import { Model } from '../core/types';
 
@@ -27,4 +29,24 @@ export function setStreamingBudget(megabytes: number): boolean {
 /** Scene node geometry on the GPU at the last frame, in megabytes, while a streaming budget is set (else 0). */
 export function getStreamingResidentMb(): number {
   return bloom_streaming_resident_mb();
+}
+
+/**
+ * Megabytes (1048576 bytes) of the streamed textures' mip levels on the GPU now: what setTextureStreaming's budget
+ * limits. It needs no open world; an open world's streamed textures count too, each shared texture once. 0 when
+ * nothing streams and on the web.
+ *
+ * It counts, for every texture setTextureStreaming made streamable and that is still loaded, the levels in place,
+ * the small ones that always stay included. It leaves out every texture that is whole from the start (PNG and JPEG,
+ * KTX2 files outside a .glb or too small to stream, those of transmission and layered materials, texture arrays,
+ * render targets), levels still being read or uploaded, and mesh memory. For all GPU memory: getGpuMemoryMb.
+ */
+export function getTextureStreamingResidentMb(): number {
+  return bloom_texture_streaming_resident_mb();
+}
+
+/** What the textures of getTextureStreamingResidentMb would take with every level in place; the difference is what
+ *  streaming saves now. */
+export function getTextureStreamingWholeMb(): number {
+  return bloom_texture_streaming_whole_mb();
 }
