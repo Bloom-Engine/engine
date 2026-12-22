@@ -485,6 +485,11 @@ impl AndroidPads {
         }
     }
 
+    /// The device id behind each pad number.
+    pub fn ids(&self) -> [Option<i32>; MAX_GAMEPADS] {
+        *self.slots.owners()
+    }
+
     /// Android can deliver multiple transitions between polls. Sample
     /// each change before applying the legacy one-frame tap extension.
     pub fn poll_events(
