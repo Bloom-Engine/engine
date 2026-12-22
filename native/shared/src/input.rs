@@ -47,6 +47,8 @@ const MAX_TOUCH_POINTS: usize = 10;
 #[cfg(any(target_vendor = "apple", test))]
 pub mod apple_touches;
 
+use crate::pad_extras::PadExtras;
+
 /// Pads after the first (local multiplayer). Pad 0 stays the legacy single-pad
 /// state on `InputState` itself, so every id-less call means exactly what it did.
 pub const MAX_EXTRA_GAMEPADS: usize = 3;
@@ -302,6 +304,9 @@ pub struct InputState {
     pub rumble: [f32; 3],
     /// Pads 1..=MAX_EXTRA_GAMEPADS (pad 0 is the fields above).
     pub extra_pads: [ExtraGamepad; MAX_EXTRA_GAMEPADS],
+    /// Lights, trigger effects, motion and touchpad, by pad number (`pad_extras`). A pad that leaves takes
+    /// its requests along.
+    pub pad_extras: [PadExtras; MAX_GAMEPADS],
     /// Radial stick dead zone applied when axes 0..=3 are read (0 = raw).
     pub gamepad_deadzone: f32,
     /// Pad availability at the last begin_frame, and the edges it produced.
@@ -374,6 +379,7 @@ impl InputState {
             gamepad_kind: GAMEPAD_KIND_UNKNOWN,
             rumble: [0.0; 3],
             extra_pads: [ExtraGamepad::EMPTY; MAX_EXTRA_GAMEPADS],
+            pad_extras: [PadExtras::default(); MAX_GAMEPADS],
             gamepad_deadzone: 0.0,
             prev_pad_available: [false; MAX_GAMEPADS],
             pad_connected: [false; MAX_GAMEPADS],
@@ -749,6 +755,12 @@ impl InputState {
     /// pad 0 never touches the injected state.
     pub fn set_pad(&mut self, pad: usize, frame: Option<&PadFrame>) {
         let now = timestamp();
+        // Extras end with their pad: when it goes, and when one of another kind takes its place. (Not
+        // while there is none, which would wipe injected ones.)
+        let other = frame.is_none_or(|f| f.kind != self.gamepad_kind_at(pad));
+        if self.is_gamepad_available_at(pad) && other {
+            self.pad_extras[pad] = PadExtras::default();
+        }
         match (pad, frame) {
             (0, Some(f)) => {
                 self.reset_gamepad();
@@ -802,6 +814,11 @@ impl InputState {
         for (i, button) in buttons.iter_mut().enumerate() {
             *button |= tapped & (1 << i) != 0;
         }
+    }
+
+    /// The extras of pad `pad` for the game; those of no pad for a number out of range.
+    pub fn pad_extras_at(&self, pad: usize) -> PadExtras {
+        self.pad_extras.get(pad).copied().unwrap_or_default()
     }
 
     /// The rumble request (low, high, seconds left) of pad `pad`, for the
@@ -999,6 +1016,35 @@ mod pad_contract_tests {
         assert!(inp.gamepad_disconnected_at(0));
         assert!(inp.gamepad_disconnected_at(2));
         assert!(!inp.is_gamepad_available_at(2));
+    }
+
+    #[test]
+    fn extras_end_with_their_pad_and_injected_ones_stay() {
+        use crate::pad_extras::{ExtrasFrame, PadOutputs, FEATURE_LIGHT};
+        let lit = ExtrasFrame {
+            features: FEATURE_LIGHT,
+            ..Default::default()
+        };
+        for pad in [0, 2] {
+            let mut inp = InputState::new();
+            inp.set_pad(pad, Some(&frame(0, 0.0)));
+            inp.pad_extras[pad].report(&lit, 0.0);
+            inp.pad_extras[pad].set_light(1.0, 2.0, 3.0);
+            inp.set_pad(pad, Some(&frame(1, 0.5)));
+            assert_eq!(inp.pad_extras[pad].outputs().light, Some([1, 2, 3]));
+            inp.set_pad(pad, None);
+            assert_eq!(*inp.pad_extras[pad].outputs(), PadOutputs::default());
+            assert_eq!(inp.pad_extras_at(pad).features(), 0);
+            // reconnected: nothing is inherited
+            inp.set_pad(pad, Some(&frame(0, 0.0)));
+            inp.pad_extras[pad].report(&lit, 0.0);
+            assert_eq!(inp.pad_extras[pad].outputs().light, None);
+        }
+        let mut inp = InputState::new();
+        inp.pad_extras[0].inject_touch(0, 0.5, 0.5, true);
+        inp.set_pad(0, None);
+        assert_eq!(inp.pad_extras_at(0).touch_count(), 1);
+        assert_eq!(inp.pad_extras_at(usize::MAX).touch_count(), 0);
     }
 
     #[test]

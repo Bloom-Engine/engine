@@ -771,3 +771,50 @@ fn web_a_lost_pad_is_reported_even_when_replaced_at_its_index() {
     web.disconnected(7);
     assert_eq!(poll(&mut web, &[7], 0), [true, true, false, false]);
 }
+
+#[test]
+fn apple_home_and_touchpad_click() {
+    let home = AppleExtended {
+        button_home: 1.0,
+        ..Default::default()
+    };
+    let click = AppleExtended {
+        touchpad_button: 1.0,
+        ..Default::default()
+    };
+    for (raw, button) in [(home, BUTTON_GUIDE), (click, BUTTON_MISC)] {
+        let frame = apple_extended_frame(GAMEPAD_KIND_PLAYSTATION, &raw);
+        assert_eq!(frame.buttons, 1 << button);
+    }
+}
+
+/// `src/core/pads.ts` has the numbers of `pad_extras`.
+#[test]
+fn the_script_names_the_extras_as_the_engine_does() {
+    use crate::pad_extras::*;
+    let ts = include_str!("../../../src/core/pads.ts");
+    for (name, bit) in [
+        ("LIGHT", FEATURE_LIGHT),
+        ("PLAYER_LIGHTS", FEATURE_PLAYER_LIGHTS),
+        ("TRIGGER_EFFECTS", FEATURE_TRIGGER_EFFECTS),
+        ("MOTION", FEATURE_MOTION),
+        ("TOUCHPAD", FEATURE_TOUCHPAD),
+        ("HAPTICS", FEATURE_HAPTICS),
+    ] {
+        assert!(ts.contains(&format!(" {name}: {bit},")), "{name}: {bit}");
+    }
+    for (mode, number) in [
+        (TriggerMode::Off, 0),
+        (TriggerMode::Resistance, 1),
+        (TriggerMode::Weapon, 2),
+        (TriggerMode::Vibration, 3),
+    ] {
+        let effect = TriggerEffect::new(f64::from(number), 0.5, 1.0, 1.0, 1.0);
+        assert_eq!(effect.mode, mode);
+        let name = format!("{mode:?}").to_uppercase();
+        assert!(
+            ts.contains(&format!(" {name}: {number},")),
+            "{name}: {number}"
+        );
+    }
+}

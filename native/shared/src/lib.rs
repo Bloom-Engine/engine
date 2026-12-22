@@ -15,6 +15,8 @@ mod adapter_profile;
 pub mod app_services;
 /// Rumble on GameController pads' own haptics.
 #[cfg(target_vendor = "apple")]
+pub mod apple_pad_extras;
+#[cfg(target_vendor = "apple")]
 pub mod apple_pad_haptics;
 /// Every pad from GameController.
 #[cfg(target_vendor = "apple")]
@@ -94,6 +96,7 @@ pub mod models_async;
 pub mod models_cor;
 pub mod morph_targets;
 /// Each platform's raw pad values as the one `PadFrame` (mapping only, no I/O).
+pub mod pad_extras;
 pub mod pad_maps;
 pub mod pad_maps_hid;
 pub mod particles;

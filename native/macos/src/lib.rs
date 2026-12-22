@@ -969,9 +969,9 @@ pub extern "C" fn bloom_begin_drawing() {
             bloom_shared::apple_pads::Pad0Rule::FirstExtended,
             hid_pads::poll,
         );
-        // Rumble for the PlayStation pads read over HID.
+        // Rumble, lights and trigger effects for the PlayStation pads read over HID.
         let dt = engine().delta_time as f32;
-        hid_pads::rumble(&mut engine().input, &numbered, dt);
+        hid_pads::outputs(&mut engine().input, &numbered, dt);
     }
 
     engine().begin_frame();

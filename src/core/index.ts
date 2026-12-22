@@ -27,7 +27,7 @@ export {
 export {
   getGamepadCount, getGamepadKindAt, getGamepadAxisAt, isGamepadButtonDownAt, isGamepadButtonPressedAt,
   isGamepadButtonReleasedAt, gamepadRumbleAt, GamepadButton, GamepadAxis, getGamepadButtonLabel,
-  setGamepadDeadzone, isGamepadJustConnected, isGamepadJustDisconnected,
+  setGamepadDeadzone, isGamepadJustConnected, isGamepadJustDisconnected, GamepadFeature, GamepadTrigger, GamepadTriggerEffect, GamepadMotionAxis, GamepadTilt, GamepadTouchPart, getGamepadFeatures, setGamepadLight, setGamepadPlayerLights, setGamepadTriggerEffect, setGamepadMotionEnabled, getGamepadTilt, getGamepadGyro, getGamepadAccel, getGamepadTouchCount, getGamepadTouch, injectGamepadMotion, injectGamepadTouch,
 } from './pads';
 export { setRaySkinCut, setRaySkinTurns } from './ray_skin';
 export { setSkinCorMinPixelsPerMetre, setSkinLodBias, setSkinLodForce, setSkinLodFirst } from './skin_lod';

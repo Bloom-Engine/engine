@@ -28,6 +28,10 @@ pub struct AppleExtended {
     pub button_menu: f32,
     pub left_thumbstick_button: f32,
     pub right_thumbstick_button: f32,
+    /// Xbox / PS / Home, on systems that pass it on.
+    pub button_home: f32,
+    /// The click of a DualShock 4's or DualSense's touchpad.
+    pub touchpad_button: f32,
 }
 
 /// A full pad (Xbox, PlayStation, Nintendo, MFi) as GameController reports it.
@@ -55,6 +59,8 @@ pub fn apple_extended_frame(kind: u8, r: &AppleExtended) -> PadFrame {
         (BUTTON_START, r.button_menu),
         (BUTTON_LEFT_STICK, r.left_thumbstick_button),
         (BUTTON_RIGHT_STICK, r.right_thumbstick_button),
+        (BUTTON_GUIDE, r.button_home),
+        (BUTTON_MISC, r.touchpad_button),
         (BUTTON_DPAD_UP, r.dpad.1),
         (BUTTON_DPAD_DOWN, -r.dpad.1),
         (BUTTON_DPAD_LEFT, -r.dpad.0),
