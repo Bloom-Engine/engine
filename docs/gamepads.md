@@ -124,7 +124,8 @@ const steer = -getGamepadTilt(0, GamepadTilt.ROLL);  // radians, right = positiv
 |---|---|
 | macOS, iOS, tvOS, visionOS | all of them through GameController, as far as pad and system have them. **Not run with a real pad yet** |
 | macOS, PlayStation pads read over HID | all of them from the pad's own reports. **Not run with a real pad yet** |
-| Windows, Linux, Android | not yet: `getGamepadFeatures` is 0, also for a pad that rumbles |
+| Linux | what the kernel's driver and the player's access rights allow (below): rumble, motion and touch as a rule, light, player lights and trigger effects often not. **Not run with a real pad yet** |
+| Windows, Android | not yet: `getGamepadFeatures` is 0, also for a pad that rumbles |
 | Web | none (the Gamepad API has none) |
 
 - **Apple**: trigger effects are the DualSense's. Whether a pad can show a player number is not something
@@ -178,7 +179,7 @@ and trigger effects together (`HidOutput::next`, `output_report`), with no I/O, 
 | macOS | GameController + HID (pads it leaves out, below) | 4 | yes | pads with haptics, and PlayStation pads read over HID (below) |
 | iOS | GameController | 4 | yes | pads with haptics; else pad 0 as taps of the phone |
 | tvOS / visionOS | GameController, remotes too | 4 | yes | pads with haptics (below) |
-| Linux | `/dev/input/js0` | 1 | from its name | no |
+| Linux | evdev (`/dev/input/event*`); `/dev/input/js0` where that may not be read | 4 (js0: 1) | from its name | pads whose driver has force feedback |
 | Web | Gamepad API, pads with the "standard" mapping | 4 | from the id | no |
 | Android | key and motion events, once the game's Activity passes them on (below) | 4 | from the vendor id | no |
 
@@ -221,6 +222,21 @@ and trigger effects together (`HidOutput::next`, `output_report`), with no I/O, 
   read, but the system comes first: it may open its own overlay or launcher and pass nothing on, and then GUIDE never
   reads as held. Don't put anything a player needs on it. Neither has run with a real pad yet. Until December 2026 the d-pad was
   12–15 there; a game that uses those numbers must switch to the names.
+- **Linux, what a pad needs** (`native/linux/src/pads.rs`, `pad_writer.rs`; not run with a real pad yet):
+
+  | | From | Access |
+  |---|---|---|
+  | sticks, buttons | the pad's evdev node | systems with logind give it to whoever sits at the machine |
+  | rumble | force feedback of the same node; ends by itself if the game crashes | the same, for writing |
+  | motion, touchpad, touchpad click (MISC) | the driver's other nodes: hid-playstation, hid-sony (DualShock 4), hid-nintendo (motion), hid-steam (Steam Deck's motion) | the same |
+  | light, player lights | `/sys/class/leds`; the player lights of hid-nintendo too | root as a rule: needs a udev rule |
+  | trigger effects, and lights without such a rule | `/dev/hidraw*` of a DualSense or DualShock 4 | needs a udev rule; Steam's package brings one |
+
+  `getGamepadFeatures` says what is there; lights and hidraw are looked for until five seconds after the pad appeared. The
+  desktop may use the touchpad as a mouse at the same time. Pads are looked for once a second, on a thread of its own, and written to
+  on another, so no frame waits. Effects end while another window has the keyboard (X11's focus) and when
+  the game exits. Under Steam Input the pads Steam passes on as virtual ones are left out
+  (`SDL_GAMECONTROLLER_IGNORE_DEVICES`).
 - **Linux** maps by the kernel's button and axis codes, not by the driver's
   order. A device that reports joystick codes (`BTN_TRIGGER` and up) instead of
   gamepad codes has no known layout: its buttons are ignored. A pad without a

@@ -420,9 +420,35 @@ pub fn light_setup_report(model: HidPadModel, bluetooth: bool, seq: u8) -> Optio
 /// The output report that sets everything in `out`. `seq` counts Bluetooth DualSense reports (any
 /// value, increment per report).
 pub fn output_report(model: HidPadModel, bluetooth: bool, seq: u8, out: &HidOutput) -> Vec<u8> {
+    build_output(model, bluetooth, seq, out, true)
+}
+
+/// `output_report` without a word about the motors, for a pad whose rumble a system driver plays: this
+/// report would stop it.
+pub fn output_report_beside_driver(
+    model: HidPadModel,
+    bluetooth: bool,
+    seq: u8,
+    out: &HidOutput,
+) -> Vec<u8> {
+    let out = HidOutput {
+        low: 0,
+        high: 0,
+        ..*out
+    };
+    build_output(model, bluetooth, seq, &out, false)
+}
+
+fn build_output(
+    model: HidPadModel,
+    bluetooth: bool,
+    seq: u8,
+    out: &HidOutput,
+    motors: bool,
+) -> Vec<u8> {
     if model == HidPadModel::DualSense {
         let mut c = [0u8; 47];
-        c[0] = 0x03; // compatible vibration + haptics select
+        c[0] = if motors { 0x03 } else { 0 }; // compatible vibration + haptics select
         c[2] = out.high;
         c[3] = out.low;
         if let Some([left, right]) = &out.triggers {
@@ -450,7 +476,7 @@ pub fn output_report(model: HidPadModel, bluetooth: bool, seq: u8, out: &HidOutp
         r[0] = 0x05;
         (r, 1)
     };
-    r[at] = 0x01; // motors
+    r[at] = u8::from(motors);
     r[at + 3] = out.high;
     r[at + 4] = out.low;
     if let Some(light) = out.light {
@@ -588,6 +614,22 @@ mod tests {
         assert_eq!((r.len(), r[0], r[1], r[5], r[6]), (78, 0x31, 0x30, 50, 200));
         let crc = u32::from_le_bytes([r[74], r[75], r[76], r[77]]);
         assert_eq!(crc, bt_crc(&r[..74]));
+    }
+
+    #[test]
+    fn a_report_beside_a_driver_leaves_the_motors_alone() {
+        let out = HidOutput {
+            low: 200,
+            high: 50,
+            light: Some([1, 2, 3]),
+            ..HidOutput::default()
+        };
+        let r = output_report_beside_driver(HidPadModel::DualSense, false, 0, &out);
+        assert_eq!((r[1], r[2], r[3], r[4]), (0, 0x04, 0, 0));
+        assert_eq!(&r[45..48], &[1, 2, 3]);
+        let r = output_report_beside_driver(HidPadModel::DualShock4, false, 0, &out);
+        assert_eq!((r[1], r[4], r[5]), (0x02, 0, 0));
+        assert_eq!(&r[6..9], &[1, 2, 3]);
     }
 
     #[test]

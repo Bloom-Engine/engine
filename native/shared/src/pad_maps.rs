@@ -537,7 +537,7 @@ impl AndroidPads {
 }
 
 // ---------------------------------------------------------------------------
-// Linux: the joystick interface (/dev/input/jsN)
+// Linux: evdev (`linux_pads`), or the joystick interface (/dev/input/jsN)
 // ---------------------------------------------------------------------------
 
 // linux/input-event-codes.h
@@ -646,6 +646,20 @@ impl LinuxPad {
             1 if n < self.held.len() => self.held[n] = value != 0,
             2 if n < self.values.len() => self.values[n] = value,
             _ => {}
+        }
+    }
+
+    /// A key by its code, for evdev, which has no numbers.
+    pub fn set_key(&mut self, code: u16, down: bool) {
+        if let Some(i) = self.button_codes.iter().position(|c| *c == code) {
+            self.held[i] = down;
+        }
+    }
+
+    /// An axis by its code, already on the joystick interface's scale (`linux_pads::AbsRange::scale`).
+    pub fn set_abs(&mut self, code: u8, value: i16) {
+        if let Some(i) = self.axis_codes.iter().position(|c| *c == code) {
+            self.values[i] = value;
         }
     }
 
