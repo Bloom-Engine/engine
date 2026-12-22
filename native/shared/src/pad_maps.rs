@@ -847,6 +847,65 @@ impl WebPads {
             }
         }
     }
+
+    /// The `Gamepad.index` behind each pad number.
+    pub fn indices(&self) -> [Option<u32>; MAX_GAMEPADS] {
+        *self.slots.owners()
+    }
+}
+
+/// What `WebRumble` wants of a pad's `GamepadHapticActuator`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WebRumbleStep {
+    /// `playEffect("dual-rumble")`: strong and weak magnitude, and the milliseconds.
+    Play { low: f32, high: f32, ms: u32 },
+    /// `reset()`.
+    Stop,
+}
+
+/// Turns a rumble request that lasts into the browser's effects, which are played once and are at most five seconds long
+/// (the most the specification recommends to browsers).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WebRumble {
+    playing: (f32, f32),
+    /// Seconds until the effect ends by itself.
+    left: f32,
+}
+
+impl WebRumble {
+    /// Each frame, `dt` seconds after the last: the request of `InputState::pad_rumble_mut`, whose seconds are counted
+    /// down here.
+    pub fn step(&mut self, request: &mut [f32; 3], dt: f32) -> Option<WebRumbleStep> {
+        const LONGEST: f32 = 5.0;
+        const RENEW: f32 = 0.1;
+        self.left -= dt;
+        if self.left <= 0.0 {
+            *self = Self::default();
+        }
+        let [low, high, seconds] = *request;
+        request[2] = (seconds - dt).max(0.0);
+        let want = if seconds > 0.0 {
+            (low, high)
+        } else {
+            (0.0, 0.0)
+        };
+        if want == (0.0, 0.0) {
+            let playing = std::mem::take(self).playing;
+            return (playing != want).then_some(WebRumbleStep::Stop);
+        }
+        // The request outlasts the effect: it was longer than an effect can be, or was made anew.
+        let outlasts = self.left < RENEW && seconds > self.left + RENEW;
+        if want == self.playing && !outlasts {
+            return None;
+        }
+        self.playing = want;
+        self.left = seconds.min(LONGEST);
+        Some(WebRumbleStep::Play {
+            low,
+            high,
+            ms: (self.left * 1000.0).ceil() as u32,
+        })
+    }
 }
 
 #[cfg(test)]

@@ -159,7 +159,7 @@ fn read_range(path: &Path, offset: u64, length: u64) -> Option<Vec<u8>> {
 pub(crate) fn prepare(
     staged: StagedTexture,
     model: &Path,
-    streaming: bool,
+    streaming: Option<u32>,
     cap: u32,
     features: gpu::Features,
     shared: &HashSet<SharedTextureKey>,
@@ -193,7 +193,7 @@ pub(crate) fn prepare(
         };
         // only an image inside the model's own file streams (`loadModel` has no
         // file range for the others); blocks the device does not take are decoded
-        let prepared = prepare_compressed(&stream_source, streaming && own, cap)
+        let prepared = prepare_compressed(&stream_source, streaming.filter(|_| own), cap)
             .filter(|prepared| block_format_supported(features, prepared.format()));
         if let Some(prepared) = prepared {
             return Tex::Compressed {
@@ -238,7 +238,7 @@ pub(crate) fn prepare(
 struct Job {
     handle: u64,
     path: PathBuf,
-    streaming: bool,
+    streaming: Option<u32>,
     /// The model texture size cap when the load was asked (`setMaxTextureSize`).
     cap: u32,
     features: gpu::Features,
@@ -328,7 +328,7 @@ fn run_job(job: Job) -> Done {
 
 fn load_model(
     path: &Path,
-    streaming: bool,
+    streaming: Option<u32>,
     cap: u32,
     features: gpu::Features,
     shared: &HashSet<SharedTextureKey>,
@@ -1027,7 +1027,7 @@ impl AsyncModels {
         let job = Job {
             handle,
             path: path.to_path_buf(),
-            streaming: renderer.texture_streaming_on(),
+            streaming: renderer.texture_streaming_floor(),
             cap: crate::models::max_model_texture_size(),
             features: renderer.device_features(),
             progress: progress.clone(),
@@ -1224,7 +1224,10 @@ impl AsyncModels {
                 // (a texture read again was not in the total)
                 *made = (*made + tex.upload_bytes()).min(*total);
                 match commit(tex, renderer, shares) {
-                    Ok(slot) => slots.push(slot),
+                    Ok(slot) => {
+                        renderer.note_model_texture(slot, Some(&pending.path));
+                        slots.push(slot);
+                    }
                     Err(staged) => {
                         *waiting = true;
                         let (path, progress) = (pending.path.clone(), pending.progress.clone());

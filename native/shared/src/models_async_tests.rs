@@ -359,8 +359,21 @@ fn an_async_load_makes_what_load_model_makes() {
             eng.renderer
                 .set_texture_streaming(if streaming { 256.0 } else { 0.0 });
         }
+        let count = |eng: &mut EngineState| {
+            let [blocks, texels, .., images, _] = eng.renderer.texture_memory().owners;
+            (blocks, texels, images)
+        };
+        let images = [count(&mut sync).2, count(&mut asynchronous).2];
         let a = load_sync(&mut sync, &path);
         let (b, _) = load_async(&mut asynchronous, &path);
+        // both note whose the textures are (`getTextureMemory`): the 64 texel KTX2 never streams
+        for (eng, images) in [&mut sync, &mut asynchronous].into_iter().zip(images) {
+            let (blocks, texels, now) = count(eng);
+            assert_eq!(now, images, "none is an image of the game's");
+            assert!(texels > 0, "the mask's PNG");
+            let bc = gpu::Features::TEXTURE_COMPRESSION_BC;
+            assert!(blocks > 0 || !eng.renderer.device_features().contains(bc));
+        }
         assert_eq!(
             describe(&sync, a),
             describe(&asynchronous, b),
@@ -1152,7 +1165,7 @@ fn the_loader_takes_the_lowest_priority_first_and_a_cancelled_job_at_once() {
         Job {
             handle: priority.to_bits(),
             path: PathBuf::new(),
-            streaming: false,
+            streaming: None,
             cap: 0,
             features: gpu::Features::empty(),
             progress,
