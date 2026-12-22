@@ -124,8 +124,9 @@ const steer = -getGamepadTilt(0, GamepadTilt.ROLL);  // radians, right = positiv
 |---|---|
 | macOS, iOS, tvOS, visionOS | all of them through GameController, as far as pad and system have them. **Not run with a real pad yet** |
 | macOS, PlayStation pads read over HID | all of them from the pad's own reports. **Not run with a real pad yet** |
+| Windows | PlayStation pads: all of them from the pad's own reports, USB and Bluetooth. Xbox-style pads (XInput): `HAPTICS`, nothing else. **Not run with a real pad yet** |
 | Linux | what the kernel's driver and the player's access rights allow (below): rumble, motion and touch as a rule, light, player lights and trigger effects often not. **Not run with a real pad yet** |
-| Windows, Android | not yet: `getGamepadFeatures` is 0, also for a pad that rumbles |
+| Android | rumble (Android 8), light, player lights and motion (Android 12), once the game's Activity has the current `BloomGamepads.kt` (below). **Not run with a real pad yet, and the Kotlin side is not compiled by CI** |
 | Web | `HAPTICS` where the browser can; the Gamepad API has nothing for the others |
 
 - **Apple**: trigger effects are the DualSense's. Whether a pad can show a player number is not something
@@ -169,7 +170,8 @@ PlayStation pads from raw HID reports: `native/shared/src/hid_pads.rs` parses
 DualShock 4 / DualSense input reports (USB and Bluetooth), motion with the pad's
 calibration and touchpad included, and builds one output report for rumble, light, player lights
 and trigger effects together (`HidOutput::next`, `output_report`), with no I/O, for any platform that can read HID
-(`native/windows/src/hid_pads.rs` does the Windows I/O).
+(`native/windows/src/hid_pads.rs` does the Windows I/O). `hid_writer.rs` is what stands between the frame and the
+thread that writes: the latest wish only, and a `rest` at exit that waits until the effects have ended.
 
 ## Platform status
 
@@ -181,13 +183,26 @@ and trigger effects together (`HidOutput::next`, `output_report`), with no I/O, 
 | tvOS / visionOS | GameController, remotes too | 4 | yes | pads with haptics (below) |
 | Linux | evdev (`/dev/input/event*`); `/dev/input/js0` where that may not be read | 4 (js0: 1) | from its name | pads whose driver has force feedback |
 | Web | Gamepad API, pads with the "standard" mapping | 4 | from the id | where the browser has `playEffect("dual-rumble")` |
-| Android | key and motion events, once the game's Activity passes them on (below) | 4 | from the vendor id | no |
+| Android | key and motion events, once the game's Activity passes them on (below) | 4 | from the vendor id | pads whose motors Android drives (below) |
 
+- **Windows**: a PlayStation pad's output reports are written by a thread of its own, so a frame never waits for a
+  slow Bluetooth pad. All effects end, on XInput pads too, while a window of another program is in front, and when
+  the game ends: at the first `windowShouldClose()` that says so, or when the program returns from its main function. A
+  game that calls `process.exit()` without having closed its window, or crashes, may leave a PlayStation
+  pad's last effect running. Buttons and sticks are read in the background too, motion and touch are not.
+  A pad that another program holds exclusively (some pad remappers do that) is not seen.
 - **Android**: the engine side is ready but has never run with a pad. The events
   arrive in the game's own Activity, so each game copies
   `docs/android/BloomGamepads.kt` and follows the two steps at its top. Without
   that no pad is read, and B on a pad acts as Back. MISC is the DualShock 4's
   touchpad click only.
+- **Android, rumble, lights and motion**: the same file does them, with three more functions of the bridge. A
+  shell with an older copy goes on working without them. The engine gives the Activity one number per pad
+  (`nativePadOutput`), which a thread there asks for sixty times a second while the Activity is in front, so everything ends
+  in onPause and comes back in onResume. Motion is reported for PlayStation and Nintendo pads, whose axes the kernel's
+  drivers document. What Android has no way for: trigger effects, the touchpad (it moves the mouse
+  pointer), and giving a light back the colour it had (it goes dark). A DualSense shows a player's number as one of its five
+  lamps, and `setGamepadPlayerLights(pad, 0)` leaves them as they are.
 - **macOS, pads GameController leaves out**: some pads are listed by the system's
   HID layer but never turn up in GameController (an 8BitDo Ultimate 2C Wired on
   macOS 27, though GameController says it supports it). Those are read over HID

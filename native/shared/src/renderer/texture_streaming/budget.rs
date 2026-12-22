@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn what_is_not_a_budget_is_refused() {
-        for megabytes in [-1.0, f64::NAN, f64::NEG_INFINITY] {
+        for megabytes in [-1.0, -0.5, f64::NAN, f64::NEG_INFINITY] {
             assert_eq!(Budget::from_megabytes(megabytes, Budget::Unsaid), None);
         }
         let most = Budget::from_megabytes(f64::INFINITY, Budget::Unsaid);

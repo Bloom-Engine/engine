@@ -12,6 +12,8 @@ pub(crate) use web_time::Instant;
 
 #[cfg(any(feature = "image-extras", feature = "models3d"))]
 mod adapter_profile;
+/// Rumble, lights and motion of Android's pads (no I/O).
+pub mod android_pad_extras;
 pub mod app_services;
 /// Lights, trigger effects, motion and touchpad of GameController pads.
 #[cfg(target_vendor = "apple")]
@@ -51,6 +53,8 @@ mod gpu_interface;
 pub mod handles;
 /// PlayStation pads from raw HID reports (parsing only, no I/O).
 pub mod hid_pads;
+/// Their output reports, written on a thread of their own (no I/O).
+pub mod hid_writer;
 pub mod input;
 pub mod input_events;
 /// Linux evdev nodes: which are pads, and what their events mean (no I/O).

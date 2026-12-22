@@ -122,6 +122,25 @@ How the table is used:
   is set with the rest, and the page pool and its other allocations when the game calls
   `enableVirtualGeometry()` without a size. See the table below.
 
+### Texture budget by memory
+
+`setTextureBudget(TEXTURE_BUDGET_AUTO)` takes a budget for all textures from this table
+(`AUTO_TEXTURE_BUDGET_MOBILE` and `AUTO_TEXTURE_BUDGET_DESKTOP` in `device_class.rs`). No class sets a
+budget by itself: a game that doesn't ask has none. The memory decides, not the class: a low-class
+phone with 6 GB gets the row for 6 GB.
+
+| Memory | Phones, tablets, TVs | Desktops |
+|---|---:|---:|
+| 3 GB and less | 370 MB | 1024 MB |
+| 4 GB | 500 MB | 1024 MB |
+| more than 4 GB | 512 MB | 1024 MB |
+| 8 GB and more | 512 MB | 1536 MB |
+| 16 GB and more | 512 MB | 3072 MB |
+
+**All of these are estimates to start from; none is measured on a range of devices.** Where the
+graphics card may have its own memory (Linux, Windows), which the engine doesn't read, a desktop
+gets 2048 MB at most, and 2048 MB when its memory is unknown. A number the game gives counts instead.
+
 ### Interactive foliage per class
 
 | Class | Foliage interactors | Default impulse field |

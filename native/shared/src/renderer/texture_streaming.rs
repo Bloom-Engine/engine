@@ -54,6 +54,10 @@ pub(super) mod draws_tests;
 pub(super) mod memory;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 mod memory_tests;
+mod pressure;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod shadow_tests;
+mod view;
 
 use super::texture_streaming_plan as plan;
 use crate::gpu;
@@ -284,6 +288,10 @@ pub(crate) struct TextureStreaming {
     uploading: Option<Upload>,
     /// How the budget is shared now (texture_streaming_plan.rs).
     plan_state: plan::State,
+    /// The view the game says comes next (`hintTextureView`).
+    hint: Option<view::Hint>,
+    /// Ticks until a new hint has been asked for by a whole frame.
+    unasked_ticks: u32,
     /// The budget over all textures, and what the others take (texture_streaming/memory.rs).
     pub(super) memory: memory::Memory,
     /// What the game asked to be raised (texture_raise.rs).
@@ -1083,8 +1091,8 @@ impl Renderer {
         std::mem::take(&mut self.texture_streaming.replaced)
     }
 
-    /// Cached models bind their textures through a bind group made when the
-    /// model was first drawn; it holds the old views. Make those again.
+    /// Cached models bind their textures through bind groups made when the
+    /// model was first drawn; they hold the old views. Make those again.
     fn refresh_cached_model_materials(&mut self, idx: u32) {
         let mut rebuilt = Vec::new();
         for (&key, meshes) in &self.model_gpu_cache {
@@ -1099,13 +1107,20 @@ impl Renderer {
                         t[4],
                         &mesh._material_uniform,
                     );
-                    rebuilt.push((key, at, bg));
+                    // (the shadow of an alpha-cut mesh is cut by the base colour's alpha)
+                    let shadow = (mesh.shadow_cutout_uniform.as_ref())
+                        .filter(|_| t[0] == idx)
+                        .map(|uniform| self.shadow_cutout_bind_group(t[0], uniform));
+                    rebuilt.push((key, at, bg, shadow));
                 }
             }
         }
-        for (key, at, bg) in rebuilt {
+        for (key, at, bg, shadow) in rebuilt {
             if let Some(Some(meshes)) = self.model_gpu_cache.get_mut(&key) {
                 meshes[at].material_bg = bg;
+                if shadow.is_some() {
+                    meshes[at].shadow_cutout_bg = shadow;
+                }
             }
         }
         self.rebind_fabrics(Some(idx));
@@ -1157,14 +1172,13 @@ impl Renderer {
 
     /// Something drawn asks for its textures: `slots` are the texture slots
     /// of its material, `density` its texture coordinates per metre in world
-    /// space, `distance` how far it is from the camera, `figure` whether it
-    /// is a skinned figure.
+    /// space, `seen` from how far it is looked at and how closely
+    /// (`sharpest_view`), `figure` whether it is a skinned figure.
     fn want_textures(
         &mut self,
         slots: [u32; 5],
         density: f32,
-        distance: f32,
-        pixel_metres: f32,
+        (distance, pixel_metres): view::Seen,
         figure: bool,
     ) {
         for slot in slots {
@@ -1193,15 +1207,18 @@ impl Renderer {
         )
     }
 
-    /// Every scene node on screen asks for its textures.
+    /// Every scene node on screen asks for its textures, and for a hinted
+    /// view every visible one.
     pub(crate) fn texture_streaming_observe_scene(&mut self, scene: &crate::scene::SceneGraph) {
         if self.texture_streaming.entries.is_empty() {
             return;
         }
         let camera = self.current_camera_pos;
-        let (pixel_metres, orthographic) = self.streaming_pixel_metres();
+        let hinted = self.texture_view_hinted();
         for (_, node) in scene.nodes.iter() {
-            if !node.shown_on_screen() || node.index_count() == 0 {
+            // what is out of this view may be in the hinted one
+            let shown = node.shown_on_screen();
+            if !(shown || hinted && node.visible) || node.index_count() == 0 {
                 continue;
             }
             let material = &node.material;
@@ -1228,14 +1245,11 @@ impl Renderer {
                     None => uv_density(&node.vertices(), node.indices()),
                 });
             let scale = draws::largest_stretch(&node.world_transform());
-            let distance = if orthographic {
-                1.0
-            } else if node.world_bounds_min[0] <= node.world_bounds_max[0] {
-                distance_to_box(camera, node.world_bounds_min, node.world_bounds_max)
-            } else {
-                0.0
-            };
-            self.want_textures(slots, local / scale, distance, pixel_metres, false);
+            let (lo, hi) = (node.world_bounds_min, node.world_bounds_max);
+            let bounds = (lo[0] <= hi[0]).then_some((lo, hi));
+            let distance = bounds.map_or(0.0, |(lo, hi)| distance_to_box(camera, lo, hi));
+            let seen = self.sharpest_view(shown.then_some(distance), bounds);
+            self.want_textures(slots, local / scale, seen, false);
         }
     }
 
@@ -1249,6 +1263,7 @@ impl Renderer {
             UPLOAD_DETAIL[0].fetch_add(self.texture_streaming.uploaded_total - before, Relaxed);
             UPLOAD_DETAIL[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
         }
+        self.count_down_hinted_view();
         let limit = self.streamed_texture_limit();
         if self.texture_streaming.entries.is_empty() {
             // the next ones share the budget from the start
@@ -1289,7 +1304,9 @@ impl Renderer {
             .values()
             .filter_map(|e| e.chain_bytes.get(e.pending? as usize))
             .sum();
-        let most = if self.scene_cover.covered() {
+        // Short of memory, less at once: a lowered texture has both sizes in memory for a moment.
+        let short_of_memory = streaming.memory.pressed();
+        let most = if self.scene_cover.covered() && !short_of_memory {
             COVERED_READ_BYTES_IN_FLIGHT
         } else {
             READ_BYTES_IN_FLIGHT

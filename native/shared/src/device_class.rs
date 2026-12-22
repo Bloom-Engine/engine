@@ -288,6 +288,65 @@ pub fn physical_memory_bytes() -> Option<u64> {
     None
 }
 
+/// The texture budget `setTextureBudget(TEXTURE_BUDGET_AUTO)` gives a device: the megabytes of the
+/// first row whose memory (MiB, the least that counts as that size: the system keeps a part) the
+/// device has. It goes by the memory: the class says only which of the two tables.
+///
+/// Every number here is an ESTIMATE to start from, none is measured on a range of devices. A game that
+/// knows its own needs gives a number instead.
+const AUTO_TEXTURE_BUDGET_MOBILE: [(u64, u32); 3] = [
+    (4_608, 512), // more than 4 GB
+    (3_584, 500), // 4 GB
+    (0, 370),     // 3 GB and less
+];
+const AUTO_TEXTURE_BUDGET_DESKTOP: [(u64, u32); 3] = [
+    (14_336, 3_072), // 16 GB and more
+    (7_168, 1_536),  // 8 GB
+    (0, 1_024),
+];
+/// A desktop whose memory is unknown, and the most where the graphics card may have its own, which the
+/// engine doesn't read.
+const AUTO_TEXTURE_BUDGET_CARD: u32 = 2_048;
+
+/// That table's megabytes; `shared_memory`: the GPU uses the device's memory.
+fn auto_texture_budget_for(class: DeviceClass, memory: Option<u64>, shared_memory: bool) -> u32 {
+    let row = |table: [(u64, u32); 3], memory: u64| {
+        let mib = memory >> 20;
+        let row = table.iter().find(|(least, _)| mib >= *least);
+        row.map_or(table[2].1, |(_, budget)| *budget)
+    };
+    match (class.is_mobile(), memory) {
+        (true, memory) => row(AUTO_TEXTURE_BUDGET_MOBILE, memory.unwrap_or(0)),
+        (false, None) => AUTO_TEXTURE_BUDGET_CARD,
+        (false, Some(memory)) => {
+            let budget = row(AUTO_TEXTURE_BUDGET_DESKTOP, memory);
+            if shared_memory {
+                budget
+            } else {
+                budget.min(AUTO_TEXTURE_BUDGET_CARD)
+            }
+        }
+    }
+}
+
+/// The megabytes for this device, `None` on a system the table is not made for: the game gives a
+/// number there.
+pub fn auto_texture_budget() -> Option<u32> {
+    let known = cfg!(any(
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "linux",
+        target_os = "windows"
+    ));
+    known.then(|| {
+        auto_texture_budget_for(
+            device_class(),
+            physical_memory_bytes(),
+            cfg!(target_vendor = "apple"),
+        )
+    })
+}
+
 /// What a class sets. `None`: left as the engine has it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClassSettings {
@@ -672,6 +731,29 @@ pub fn renderer_built(sink: &mut impl QualitySink) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_texture_budget_goes_by_the_memory() {
+        // what devices of these sizes report: a little less
+        let gib = |gib: f64| Some((gib * 0.93 * (1u64 << 30) as f64) as u64);
+        for (size, mobile, desktop) in [
+            (3.0, 370, 1024),
+            (4.0, 500, 1024),
+            (6.0, 512, 1024),
+            (8.0, 512, 1536),
+            (16.0, 512, 3072),
+            (64.0, 512, 3072),
+        ] {
+            for class in [DeviceClass::MobileLow, DeviceClass::MobileHigh] {
+                assert_eq!(auto_texture_budget_for(class, gib(size), true), mobile);
+            }
+            let of = |shared| auto_texture_budget_for(DeviceClass::Desktop, gib(size), shared);
+            assert_eq!((of(true), of(false)), (desktop, desktop.min(2048)));
+        }
+        let unknown = |class| auto_texture_budget_for(class, None, true);
+        assert_eq!(unknown(DeviceClass::MobileMid), 370);
+        assert_eq!(unknown(DeviceClass::Desktop), 2048);
+    }
 
     fn phone(gpu: &str, gib: f64) -> DeviceFacts {
         DeviceFacts {

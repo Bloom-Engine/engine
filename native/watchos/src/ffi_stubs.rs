@@ -346,6 +346,8 @@
 #[no_mangle] pub extern "C" fn bloom_texture_streaming_whole_mb() -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_texture_budget(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_texture_memory(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_hint_texture_view(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) {}
+#[no_mangle] pub extern "C" fn bloom_textures_settled() -> f64 { 1.0 }
 #[no_mangle] pub extern "C" fn bloom_load_model_animation(_p0: i64) -> f64 {
     0.0
 }

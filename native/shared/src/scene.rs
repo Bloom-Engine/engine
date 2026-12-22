@@ -486,6 +486,11 @@ impl SceneNode {
         self.visible && self.in_view_frustum
     }
 
+    #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+    pub(crate) fn set_in_view_for_test(&mut self, shown: bool) {
+        self.in_view_frustum = shown;
+    }
+
     pub(crate) fn shared_geometry_identity(&self) -> Option<usize> {
         self.shared_model_mesh
             .as_ref()

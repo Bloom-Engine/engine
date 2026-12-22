@@ -147,6 +147,15 @@ Each of these is off by default:
 - `setMaxTextureSize(1024)` and `setTextureStreaming(budgetMb)`. `getTextureStreamingResidentMb()`
   says what the streamed textures hold now and `getTextureStreamingWholeMb()` what they would take
   whole; textures that do not stream are in neither.
+- `setTextureBudget(megabytes)` keeps all textures within one budget, those that can't stream
+  included; `setTextureBudget(TEXTURE_BUDGET_AUTO)` takes an estimate by the device's memory
+  ([quality-presets.md](quality-presets.md#texture-budget-by-memory)). With a budget, the streamed
+  textures give back a quarter of what they hold while the system is short of memory, half when it is
+  critical. With `setTextureStreaming` alone they don't. iOS, tvOS and visionOS tell the engine. On Android the game's Activity has to, from any thread: declare
+  `@JvmStatic external fun nativeOnTrimMemory(level: Int)` in `BloomGameBridge` and call it from
+  `onTrimMemory(level)`, and with 15 (`TRIM_MEMORY_RUNNING_CRITICAL`) from `onLowMemory()`. Only
+  levels 10 to 19 count. Android 14 and later no longer send those; there the Activity can look at
+  `ActivityManager.getMemoryInfo()` every few seconds and pass 10 while its `lowMemory` is true.
 - `setSkinLodFirst(1)` skips the finest level of skinned figures.
 - `setSceneCovered` and the cover budgets behind a loading screen.
 - `BLOOM_MEM_STATS=1` logs where the memory goes: a `bloom mem:` line on stderr about once a
@@ -183,6 +192,7 @@ Each of these is off by default:
   - textures: `raiseModelTextures`, `modelTexturesReady`, `releaseModelTextures`,
     `getTextureStreamingResidentMb`, `getTextureStreamingWholeMb`, `loadTextureArray`;
     `setTextureBudget` and `getTextureMemory` for one budget over all textures;
+    `hintTextureView` and `texturesSettled` before a camera cut;
   - virtual geometry: `requestVirtualGeometry`, `attachVirtualGeometry`, `drawModelVirtual`;
   - draw options: `setDrawShadowCasting`, `setDrawDissolve`.
 - **Animation:**

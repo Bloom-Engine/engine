@@ -345,6 +345,59 @@ fn a_figure_is_sharper_than_the_scene_when_not_both_fit() {
     assert_eq!(r.texture_streaming_bytes().0, WHOLE + FROM_LEVEL_1);
 }
 
+/// A view the game announces raises what it will show, for a drawn model, a figure and a scene node
+/// out of sight, and lets go when it is over.
+#[test]
+fn a_hinted_view_has_its_textures_before_the_camera_is_there() {
+    const FIGURE: u64 = 2;
+    let Some(mut r) = renderer() else { return };
+    streaming(&mut r);
+    let still = texture(&mut r, "hint_still");
+    let figure = texture(&mut r, "hint_figure");
+    assert!(r.cache_model_data(MODEL, &model(square(still.slot, false))));
+    assert!(r.cache_model_data(FIGURE, &model(square(figure.slot, true))));
+    let mut far = |r: &mut Renderer| {
+        r.draw_model_cached_transform(MODEL, at(-60.), WHITE);
+        r.set_joint_matrices(&[at(-60.)]);
+        r.draw_model_cached_skinned(FIGURE, [0., 0., -60.], 1.0, WHITE);
+    };
+    assert_eq!(settle(&mut r, still.slot, &mut far), FLOOR);
+    assert!(r.textures_settled());
+
+    // 0.6 m in front of both
+    r.hint_texture_view([0.5, 0.0, -59.4], 90.0, 100_000);
+    assert!(!r.textures_settled(), "nothing has asked yet");
+    assert_eq!(settle(&mut r, still.slot, &mut far), 1);
+    assert_eq!(settle(&mut r, figure.slot, &mut far), 1);
+    assert!(r.textures_settled());
+
+    r.hint_texture_view([0.5, 0.0, -59.4], 90.0, 2);
+    assert_eq!(settle(&mut r, still.slot, &mut far), FLOOR, "it is over");
+    assert_eq!(settle(&mut r, figure.slot, &mut far), FLOOR);
+    assert!(r.texture_streaming.hint.is_none());
+
+    let mut scene = crate::scene::SceneGraph::new();
+    let node = scene.create_node();
+    let mesh = square(still.slot, false);
+    scene.update_geometry(node, mesh.vertices.to_vertices().to_vec(), mesh.indices);
+    scene.set_material_texture(node, still.slot);
+    let mut asked = |r: &mut Renderer, shown: bool| {
+        scene
+            .nodes
+            .get_mut(node)
+            .unwrap()
+            .set_in_view_for_test(shown);
+        r.texture_streaming_observe_scene(&scene);
+        let entry = r.texture_streaming.entries.get_mut(&still.slot).unwrap();
+        std::mem::replace(&mut entry.wanted, u32::MAX) != u32::MAX
+    };
+    asked(&mut r, false); // (what the last draws asked)
+    assert!(asked(&mut r, true));
+    assert!(!asked(&mut r, false), "out of sight");
+    r.hint_texture_view([0.5, 0.0, 0.6], 90.0, 1);
+    assert!(asked(&mut r, false), "in the view to come");
+}
+
 /// The figures a game reads, with no world open.
 #[test]
 fn the_bytes_are_those_of_the_levels_in_place() {
