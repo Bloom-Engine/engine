@@ -22,7 +22,7 @@ const KEY: u64 = 0x5C1;
 /// The switch is the process's: one test at a time sets it.
 static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Case {
     /// Bounced light from rays the GPU traces, which hit the figure too.
     rays: bool,
@@ -32,6 +32,8 @@ struct Case {
     morph: f32,
     /// A skin profile for the figure's material: before the load, or after it.
     profile: Option<When>,
+    /// The size everything is drawn at: 1 is a figure of 2 m.
+    size: f32,
     /// `set_skin_lod_first`.
     first: u32,
     cpu_morphs: bool,
@@ -95,7 +97,7 @@ fn figure_glb() -> Vec<u8> {
         for column in 0..side {
             let (s, t) = (column as f32 / CELLS as f32, row as f32 / CELLS as f32);
             let (x, y) = (s * 2.0 - 1.0, t * 2.0);
-            // (bumps, so the light finds a highlight on it: a skin profile's differs from the plain one)
+            // (bumps: the light grazes their far sides, where a skin profile carries it around)
             positions.extend([x, y, (x * 5.0).sin() * 0.15 + (y * 4.0).sin() * 0.15]);
             let slope = [-(x * 5.0).cos() * 0.75, -(y * 4.0).cos() * 0.6, 1.0f32];
             let length = slope.iter().map(|v| v * v).sum::<f32>().sqrt();
@@ -232,8 +234,8 @@ fn show(kept: bool, case: Case) -> Result<Shown, &'static str> {
         let node = eng.scene.create_node();
         let mut transform = IDENTITY_MAT4;
         for axis in 0..3 {
-            transform[axis][axis] = scale[axis];
-            transform[3][axis] = at[axis];
+            transform[axis][axis] = scale[axis] * case.size;
+            transform[3][axis] = at[axis] * case.size;
         }
         eng.scene
             .attach_model_mesh(node, Arc::clone(&cube), transform, true);
@@ -249,8 +251,9 @@ fn show(kept: bool, case: Case) -> Result<Shown, &'static str> {
         }
         eng.begin_frame();
         eng.renderer.set_clear_color(20.0, 24.0, 30.0, 255.0);
+        let [x, y, z, look] = [1.2, 1.6, 4.0, 1.0].map(|v: f32| v * case.size);
         eng.renderer
-            .begin_mode_3d(1.2, 1.6, 4.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 50.0, 0.0);
+            .begin_mode_3d(x, y, z, 0.0, look, 0.0, 0.0, 1.0, 0.0, 50.0, 0.0);
         eng.renderer
             .add_directional_light(-0.5, -0.8, -0.6, 1.0, 1.0, 1.0, 2.0);
         // the upper joint leans, a little further every frame
@@ -262,7 +265,7 @@ fn show(kept: bool, case: Case) -> Result<Shown, &'static str> {
         eng.renderer.set_joint_matrices_scaled(
             KEY,
             &[IDENTITY_MAT4, upper],
-            1.0,
+            case.size,
             [0.0; 3],
             0.0,
             1.0,
@@ -272,7 +275,7 @@ fn show(kept: bool, case: Case) -> Result<Shown, &'static str> {
         assert!(eng.renderer.cache_model_data(bits, model));
         assert!(eng.renderer.is_model_skinned(bits));
         eng.renderer
-            .draw_model_cached_skinned(bits, [0.0; 3], 1.0, [1.0; 4]);
+            .draw_model_cached_skinned(bits, [0.0; 3], case.size, [1.0; 4]);
         eng.renderer.screenshot_requested = frame + 1 == FRAMES;
         eng.end_frame();
         in_rays += eng.renderer.ray_scene_skinned_meshes() as usize;
@@ -338,6 +341,7 @@ const MORPHED: Case = Case {
     level: 0,
     morph: 0.8,
     profile: None,
+    size: 1.0,
     first: 0,
     cpu_morphs: false,
 };
@@ -391,26 +395,39 @@ fn rays_hit_a_figure_on_the_gpu_alone_as_before() {
     }
 }
 
+/// A profile carries light around a curve by how tight the curve is, all of its width at a radius of a
+/// centimetre. The sheet's bumps have one of a quarter of a metre and more, so at full size the profile
+/// is there and nobody sees it; at a fiftieth it is as wide as it gets.
 #[test]
 fn a_skin_profile_reaches_a_figure_loaded_after_it() {
+    let small = Case {
+        size: 0.02,
+        ..MORPHED
+    };
     let early = Case {
         profile: Some(When::BeforeLoad),
-        ..MORPHED
+        ..small
+    };
+    let late = Case {
+        profile: Some(When::AfterLoad),
+        ..small
     };
     let Some((profiled, dropped)) = compare(early) else {
         return;
     };
     assert_dropped(dropped.held);
-    let plain = show(false, MORPHED).unwrap();
-    let shaded = difference(&profiled.picture, &plain.picture).1;
-    assert!(shaded > 100, "the profile changes only {shaded} pixels");
-    // After it: the figure is drawn without the profile, as the call's documentation says.
-    let late = Case {
-        profile: Some(When::AfterLoad),
-        ..MORPHED
-    };
-    let late = show(false, late).unwrap();
-    assert!(difference(&late.picture, &plain.picture).0 <= 2);
+    let (plain, _) = compare(small).unwrap();
+    let (worst, shaded) = difference(&profiled.picture, &plain.picture);
+    say(format_args!(
+        "ran: the profile changes {shaded} pixels, by up to {worst}"
+    ));
+    assert!(shaded > 1000, "the profile changes only {shaded} pixels");
+    // After it: a figure with its copy gets the profile all the same, and one without is drawn as if
+    // there were none, as the call's documentation says.
+    let kept = show(true, late).unwrap();
+    assert!(difference(&kept.picture, &profiled.picture).0 <= 2);
+    let dropped = show(false, late).unwrap();
+    assert!(difference(&dropped.picture, &plain.picture).0 <= 2);
 }
 
 #[test]
