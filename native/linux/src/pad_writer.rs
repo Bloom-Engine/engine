@@ -340,14 +340,18 @@ impl Hand {
                 self.rumble(node, want.motors);
             }
         }
-        if want.asked.light != done.asked.light {
+        // The LED files, unless hidraw has set the lights before those files could be written: its
+        // reports go on saying what they said, and would undo what the files say.
+        let light_by_led = ways.light.is_some() && self.raw.light.is_none();
+        let players_by_led = !ways.players.is_empty() && self.raw.player.is_none();
+        if light_by_led && want.asked.light != done.asked.light {
             match (&mut ways.light, want.asked.light) {
                 (Some(light), Some(colour)) => light.set(colour),
                 (Some(light), None) => light.restore(),
                 (None, _) => {}
             }
         }
-        if want.asked.player != done.asked.player {
+        if players_by_led && want.asked.player != done.asked.player {
             match want.asked.player {
                 Some(player) => {
                     let lamps = player_lamps(ways.players.len(), player);
@@ -359,18 +363,17 @@ impl Hand {
             }
         }
         // hidraw for the rest, so that it says nothing about what the driver looks after.
-        let by_driver = (
-            ways.motors.is_some(),
-            ways.light.is_some(),
-            !ways.players.is_empty(),
-        );
+        let motors_by_driver = ways.motors.is_some();
         let Some((file, model, bluetooth)) = &mut ways.raw else {
             return;
         };
         let has_triggers = *model == HidPadModel::DualSense;
         let left = PadOutputs {
-            light: want.asked.light.filter(|_| !by_driver.1),
-            player: want.asked.player.filter(|_| !by_driver.2 && has_triggers),
+            light: want.asked.light.filter(|_| !light_by_led),
+            player: want
+                .asked
+                .player
+                .filter(|_| !players_by_led && has_triggers),
             triggers: if has_triggers {
                 want.asked.triggers
             } else {
@@ -378,7 +381,11 @@ impl Hand {
             },
             motion: false,
         };
-        let motors = if by_driver.0 { (0, 0) } else { want.motors };
+        let motors = if motors_by_driver {
+            (0, 0)
+        } else {
+            want.motors
+        };
         let next = self
             .raw
             .next((motors.0 >> 8) as u8, (motors.1 >> 8) as u8, &left);
@@ -391,7 +398,7 @@ impl Hand {
                 self.seq = self.seq.wrapping_add(1);
             }
         }
-        let report = if by_driver.0 {
+        let report = if motors_by_driver {
             output_report_beside_driver(*model, *bluetooth, self.seq, &next)
         } else {
             output_report(*model, *bluetooth, self.seq, &next)
