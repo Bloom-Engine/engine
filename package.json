@@ -1559,6 +1559,22 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_hint_texture_view",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_textures_settled",
+          "params": [],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_draw_model",
           "params": [
             "f64",

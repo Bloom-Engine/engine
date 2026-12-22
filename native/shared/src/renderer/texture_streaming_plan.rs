@@ -174,6 +174,11 @@ impl State {
         LADDER[self.step]
     }
 
+    /// The last tick found everything with its due, and nothing on its way.
+    pub(crate) fn all_in(&self) -> bool {
+        self.settled > 0
+    }
+
     fn choose_step(&mut self, entries: &[Entry<'_>], budget: u64) {
         let total = |step: usize| -> u64 {
             let due = |e: &Entry<'_>| e.bytes(e.due(e.peak, step));
@@ -295,7 +300,9 @@ pub(crate) fn plan(entries: &[Entry<'_>], limits: Limits, state: &mut State) -> 
             read += e.bytes(*to);
             plan.push((e.slot, *to));
         }
-        state.settled = 0;
+        // Nothing left to give and nothing on its way: this is all there will be.
+        let done = plan.is_empty() && !entries.iter().any(|e| e.busy);
+        state.settled = if done { state.settled + 1 } else { 0 };
         return plan; // the raises come when it is met
     }
 
