@@ -95,13 +95,14 @@ fn what_is_on_screen_gives_only_what_is_above_its_due() {
 
 #[test]
 fn what_was_just_out_of_sight_gives_one_level_and_only_to_an_urgent_raise() {
-    let full = limits(2 * CHAIN[0]);
-    // one level short is not urgent
+    // one level short is not urgent, though there is no room left
+    let full = limits(2 * CHAIN[0] + CHAIN[1]);
     assert_eq!(
         plan(&[unseen(1, 5), unseen(2, 5), entry(3, 1, 0)], full),
         []
     );
     // far below its need: one level from one of them, and the raise stops a level short
+    let full = limits(2 * CHAIN[0] + CHAIN[4]);
     let far = entry(3, 4, 0);
     assert_eq!(
         plan(&[unseen(1, 5), unseen(2, 6), far], full),
@@ -116,6 +117,19 @@ fn what_was_just_out_of_sight_gives_one_level_and_only_to_an_urgent_raise() {
         plan(&[unseen(1, 5), unseen(2, 6), asked], full),
         [(2, 1), (1, 1), (3, 0)]
     );
+}
+
+/// Over the budget by a little (a texture was loaded into a full one) or by a lot.
+#[test]
+fn what_was_just_out_of_sight_gives_no_more_than_the_budget_needs() {
+    let entries = [unseen(1, 5), unseen(2, 6), entry(3, 1, 1)];
+    let over = |budget| plan(&entries, limits(budget));
+    assert_eq!(over(2 * CHAIN[0]), [(2, 1)]);
+    assert_eq!(over(3 * CHAIN[1]), [(2, 1), (1, 1)]);
+    assert_eq!(over(3 * CHAIN[1] - 1), [(2, 4), (1, 4)]);
+    // what is long out of sight goes first
+    let entries = [unseen(1, 5), unseen(2, 500), entry(3, 1, 1)];
+    assert_eq!(plan(&entries, limits(2 * CHAIN[0])), [(2, 4)]);
 }
 
 #[test]
@@ -458,8 +472,8 @@ fn room_is_lent_and_taken_back_for_what_is_due() {
     // the third comes near
     (entries[2].wanted, entries[2].peak) = (0, 0);
     let steps = super::plan(&entries, limits, &mut state);
-    assert_eq!(steps[0], (1, 2));
-    assert!(steps.contains(&(3, 2)), "{steps:?}");
+    // all three fit a level below their need, so the loan alone goes back and makes the room
+    assert_eq!(steps, [(1, 1), (3, 1)]);
 }
 
 #[test]

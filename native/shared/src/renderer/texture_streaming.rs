@@ -1239,6 +1239,8 @@ impl Renderer {
             UPLOAD_DETAIL[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
         }
         if self.texture_streaming.entries.is_empty() {
+            // the next ones share the budget from the start
+            self.texture_streaming.plan_state = plan::State::default();
             return;
         }
         let streaming = &mut self.texture_streaming;

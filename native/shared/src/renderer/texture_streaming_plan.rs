@@ -19,6 +19,10 @@
 //!
 //! Room left over when everything has its due is lent, a level at a time.
 //!
+//! When more is in use than the budget allows (it was made smaller, or textures were loaded), the
+//! same ones give in the same order until it is met, and raises wait for that. Those out of sight
+//! more recently give one level each if that is enough, else all but their smallest levels.
+//!
 //! What keeps textures from flickering between two levels: the budget is shared by the sharpest
 //! level the screen wanted of each in the last `OLD_SURPLUS` ticks (`Peak`), so a camera that sways
 //! across a threshold changes nothing. The ladder is climbed at once and descended only after `CALM`
@@ -265,6 +269,15 @@ pub(crate) fn plan(entries: &[Entry<'_>], limits: Limits, state: &mut State) -> 
 
     // A smaller budget than is in use.
     if resident > limits.budget {
+        // What was in sight a moment ago gives one level, as below, if that is enough.
+        let gives = |e: &Entry<'_>, to: u32| e.bytes(e.level) - e.bytes(to);
+        let others: u64 = old.iter().map(|(e, to)| gives(e, *to)).sum();
+        let one_each: u64 = recent.iter().map(|(e, _)| gives(e, e.level + 1)).sum();
+        if resident - others - one_each <= limits.budget {
+            for (e, to) in &mut recent {
+                *to = e.level + 1;
+            }
+        }
         for (e, to) in old.iter().chain(&recent).chain(&held) {
             if resident <= limits.budget {
                 break;
