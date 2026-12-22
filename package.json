@@ -1535,6 +1535,16 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_texture_streaming_resident_mb",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_texture_streaming_whole_mb",
+          "params": [],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_draw_model",
           "params": [
             "f64",

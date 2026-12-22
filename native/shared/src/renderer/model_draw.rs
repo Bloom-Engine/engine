@@ -347,12 +347,6 @@ impl Renderer {
         scale: f32,
         tint: [f32; 4],
     ) {
-        self.texture_streaming_observe_model(
-            handle_bits,
-            position,
-            scale,
-            &skin_lod::Selection::default(),
-        );
         self.has_blend_model_draws |= self.model_blended.contains(&handle_bits);
         self.has_layered_blend_model_draws |= self.model_layered_blended.contains(&handle_bits);
         self.has_refractive_model_draws |=
@@ -419,7 +413,7 @@ impl Renderer {
                 },
             );
 
-            self.model_draw_commands.push(CachedModelDraw {
+            self.push_model_draw(CachedModelDraw {
                 uniform_slot: slot,
                 cache_handle: handle_bits,
                 mesh_idx,
@@ -655,7 +649,7 @@ impl Renderer {
                     fade: [0.0, 0.0, bend[0], bend[1]],
                 },
             );
-            self.model_draw_commands.push(CachedModelDraw {
+            self.push_model_draw(CachedModelDraw {
                 uniform_slot: slot,
                 cache_handle: handle_bits,
                 mesh_idx,
@@ -761,7 +755,7 @@ impl Renderer {
                 },
             );
 
-            self.model_draw_commands.push(CachedModelDraw {
+            self.push_model_draw(CachedModelDraw {
                 uniform_slot: slot,
                 cache_handle: handle_bits,
                 mesh_idx,
@@ -852,7 +846,7 @@ impl Renderer {
                 },
             );
 
-            self.model_draw_commands.push(CachedModelDraw {
+            self.push_model_draw(CachedModelDraw {
                 uniform_slot: slot,
                 cache_handle: handle_bits,
                 mesh_idx,
@@ -948,7 +942,6 @@ impl Renderer {
         } else {
             self.select_skin_lod(handle_bits, position, pose_key, rays)
         };
-        self.texture_streaming_observe_model(handle_bits, position, scale, &selection);
         let morph_bases = bases
             .unwrap_or_else(|| self.morph_draw(handle_bits, joint_offset, mesh_count, &selection));
 
@@ -1001,6 +994,13 @@ impl Renderer {
         } else {
             None
         };
+        self.texture_streaming_observe_figure(
+            handle_bits,
+            &model_matrix,
+            jstart..end,
+            bounds_override,
+            &selection,
+        );
 
         // PT-6 — the model's palette for the ray scene's pre-skin, kept past the frame's joint
         // upload so a mesh that did not move can keep last frame's geometry (pt_dyn_still.rs).
@@ -1117,7 +1117,7 @@ impl Renderer {
                 },
             );
 
-            self.model_draw_commands.push(CachedModelDraw {
+            self.push_model_draw(CachedModelDraw {
                 uniform_slot: slot,
                 cache_handle: handle_bits,
                 mesh_idx,

@@ -766,7 +766,7 @@ impl Renderer {
             self.fabric_layer.pipelines = Some(Default::default());
             self.fabric_layer.cold = true;
         }
-        self.rebind_fabrics();
+        self.rebind_fabrics(None);
         Ok(())
     }
 
@@ -799,7 +799,7 @@ impl Renderer {
             (false, None) => self.fabric_layer.unshifted.push(suffix.to_owned()),
             _ => return true,
         }
-        self.rebind_fabrics();
+        self.rebind_fabrics(None);
         true
     }
 
@@ -873,11 +873,15 @@ impl Renderer {
         Some(fabric)
     }
 
-    /// Match every cached mesh against the registered fabrics again.
-    fn rebind_fabrics(&mut self) {
+    /// Match every cached mesh against the registered fabrics again; with `showing`, only those
+    /// that show that texture slot (texture streaming gave it another texture).
+    pub(super) fn rebind_fabrics(&mut self, showing: Option<u32>) {
         let mut cache = std::mem::take(&mut self.model_gpu_cache);
         for mesh in cache.values_mut().flatten().flatten() {
-            if let Some(mut fabric) = mesh.fabric.take() {
+            let shows = |fabric: &mut MeshFabric| {
+                showing.is_none_or(|slot| fabric.bound.is_some() && fabric.textures.contains(&slot))
+            };
+            if let Some(mut fabric) = mesh.fabric.take_if(shows) {
                 fabric.bound = self.bind_fabric(
                     &fabric,
                     mesh.profile_name.as_deref(),

@@ -89,6 +89,7 @@ stay root-only. No working root export was removed.
 | `setAmbientLight`, `setDirectionalLight`, `setProceduralSky`, `setSunDirection` | Light a level and update daylight. |
 | `loadModelAsync`, `isModelReady`, `modelLoadProgress`, `setModelUploadBudget`, `setModelBuildBudget`, `setModelLoadPriority`, `setStreamingBudget`, `getStreamingResidentMb` | Stream models, display progress and limit work per frame. |
 | `raiseModelTextures`, `modelTexturesReady`, `releaseModelTextures` | Manage model texture residency. |
+| `getTextureStreamingResidentMb`, `getTextureStreamingWholeMb` | Show what streamed textures hold and what streaming saves. |
 | `stageModels`, `stageModelsSync`, `commitModel` | Prepare model batches with or without workers and commit them. |
 
 ### Math and collision
