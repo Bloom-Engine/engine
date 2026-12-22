@@ -54,6 +54,8 @@ pub(super) mod draws_tests;
 pub(super) mod memory;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 mod memory_tests;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod shadow_tests;
 
 use super::texture_streaming_plan as plan;
 use crate::gpu;
@@ -1083,8 +1085,8 @@ impl Renderer {
         std::mem::take(&mut self.texture_streaming.replaced)
     }
 
-    /// Cached models bind their textures through a bind group made when the
-    /// model was first drawn; it holds the old views. Make those again.
+    /// Cached models bind their textures through bind groups made when the
+    /// model was first drawn; they hold the old views. Make those again.
     fn refresh_cached_model_materials(&mut self, idx: u32) {
         let mut rebuilt = Vec::new();
         for (&key, meshes) in &self.model_gpu_cache {
@@ -1099,13 +1101,20 @@ impl Renderer {
                         t[4],
                         &mesh._material_uniform,
                     );
-                    rebuilt.push((key, at, bg));
+                    // (the shadow of an alpha-cut mesh is cut by the base colour's alpha)
+                    let shadow = (mesh.shadow_cutout_uniform.as_ref())
+                        .filter(|_| t[0] == idx)
+                        .map(|uniform| self.shadow_cutout_bind_group(t[0], uniform));
+                    rebuilt.push((key, at, bg, shadow));
                 }
             }
         }
-        for (key, at, bg) in rebuilt {
+        for (key, at, bg, shadow) in rebuilt {
             if let Some(Some(meshes)) = self.model_gpu_cache.get_mut(&key) {
                 meshes[at].material_bg = bg;
+                if shadow.is_some() {
+                    meshes[at].shadow_cutout_bg = shadow;
+                }
             }
         }
         self.rebind_fabrics(Some(idx));

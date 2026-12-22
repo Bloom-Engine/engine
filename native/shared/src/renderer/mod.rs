@@ -144,6 +144,7 @@ mod scene_cover;
 mod scene_pass;
 mod sdf_clipmap_prep;
 mod shaders;
+mod shadow_cutout;
 mod shadow_pass;
 pub(crate) mod shared_textures;
 mod skin_boundary;
@@ -393,6 +394,8 @@ struct GpuMesh {
     /// shadow pass renders this mesh with the cutout pipeline so foliage casts
     /// its real shape. `None` → opaque caster, uses the plain shadow pipeline.
     shadow_cutout_bg: Option<gpu::BindGroup>,
+    /// What it reads beside the texture: made again with the same one (texture streaming).
+    shadow_cutout_uniform: Option<gpu::Buffer>,
     /// PT-6 — retained CPU geometry for SKINNED meshes only: the
     /// bind-pose vertices/indices are appended into the PT geometry
     /// megabuffer each frame as the window the compute pre-skin pass
@@ -11950,62 +11953,6 @@ impl Renderer {
             })
     }
 
-    /// Alpha-tested shadow-caster bind group (base colour + sampler +
-    /// cutoff) for the shadow pass's cutout pipeline. Same construction the
-    /// cached-model path uses; exposed so scene-graph nodes with MASK
-    /// materials cast dappled shadows instead of solid card silhouettes.
-    /// The cutoff uniform buffer stays alive via the bind group.
-    pub fn create_shadow_cutout_bg(
-        &self,
-        base_color_idx: u32,
-        cutoff: f32,
-        alpha_coverage_mips: bool,
-        uv_transform: crate::models::MaterialTextureAffineTransform,
-    ) -> gpu::BindGroup {
-        use crate::gpu::util::DeviceExt;
-        let cutoff_buf = self
-            .device
-            .create_buffer_init(&gpu::util::BufferInitDescriptor {
-                label: Some("shadow_cutout_cutoff"),
-                contents: bytemuck::cast_slice(&[
-                    [
-                        cutoff,
-                        if alpha_coverage_mips { 1.0 } else { 0.0 },
-                        0.0,
-                        0.0,
-                    ],
-                    uv_transform.row_0,
-                    uv_transform.row_1,
-                ]),
-                usage: gpu::BufferUsages::UNIFORM,
-            });
-        let bi = base_color_idx as usize;
-        let base_tex = if base_color_idx == 0 || bi >= self.textures.len() {
-            &self.textures[0]
-        } else {
-            &self.textures[bi]
-        };
-        let base_view = base_tex.create_view(&gpu::TextureViewDescriptor::default());
-        self.device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("shadow_cutout_bg"),
-            layout: &self.shadow_map.cutout_tex_layout,
-            entries: &[
-                gpu::BindGroupEntry {
-                    binding: 0,
-                    resource: gpu::BindingResource::TextureView(&base_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 1,
-                    resource: gpu::BindingResource::Sampler(&self.sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 2,
-                    resource: cutoff_buf.as_entire_binding(),
-                },
-            ],
-        })
-    }
-
     /// Build a scene-pipeline material bind group.
     ///
     /// Each of the four texture indices can be zero to mean 'not
@@ -14153,20 +14100,17 @@ impl Renderer {
                 } else {
                     None
                 };
-                let shadow_cutout_bg = (mesh.alpha_cutoff > 0.0).then(|| {
+                let shadow_cutout_uniform = (mesh.alpha_cutoff > 0.0).then(|| {
                     // Only opted-in figures use the new transformed cutouts.
                     let uv = if flagged {
                         mesh.texture_params.transforms[0]
                     } else {
                         Default::default()
                     };
-                    self.create_shadow_cutout_bg(
-                        base_color_idx,
-                        mesh.alpha_cutoff,
-                        mesh.alpha_coverage_mips,
-                        uv,
-                    )
+                    self.shadow_cutout_uniform(mesh.alpha_cutoff, mesh.alpha_coverage_mips, uv)
                 });
+                let shadow_cutout_bg = (shadow_cutout_uniform.as_ref())
+                    .map(|uniform| self.shadow_cutout_bind_group(base_color_idx, uniform));
                 let skin_candidate = skin_profile::candidate(mesh, is_skinned);
                 // A skinned mesh's bind-pose copy on the CPU: the ray scene's (only on a device
                 // with ray queries), the morph base's, and a skin profile's registered after the
@@ -14275,6 +14219,7 @@ impl Renderer {
                     _material_uniform: material_uniform,
                     reactive_value,
                     shadow_cutout_bg,
+                    shadow_cutout_uniform,
                     // PT-6 — bind-pose geometry retained for the dynamic
                     // TLAS path (skinned only), the morph base and a skin
                     // profile registered later (`keep_cpu_copy`).
