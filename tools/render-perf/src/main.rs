@@ -88,6 +88,10 @@ struct Config {
     wall: u32,
     /// `--figure-detail N`: the figure's triangles cut into N² each.
     figure_detail: u32,
+    /// `--figure-proxy`: the figure with a coarse proxy for other figures' shadow tiles and the lamps.
+    figure_proxy: bool,
+    /// `--sun X,Y,Z`: the direction toward the sun.
+    sun: Option<[f64; 3]>,
     output: PathBuf,
     /// Gets one more frame after the measured ones, as raw pixels.
     capture: Option<PathBuf>,
@@ -122,7 +126,11 @@ struct FrameTiming {
 }
 
 /// What `thread_instructions` counts on this system.
-const THREAD_COUNTER: &str = if cfg!(windows) { "cycles" } else { "instructions" };
+const THREAD_COUNTER: &str = if cfg!(windows) {
+    "cycles"
+} else {
+    "instructions"
+};
 
 /// Instructions this thread has retired, where the system tells (macOS). Machine load does not
 /// change them, unlike times. On Windows, which tells instructions only to an administrator,
@@ -167,7 +175,10 @@ fn thread_cpu_ns() -> u64 {
         }
         // CLOCK_THREAD_CPUTIME_ID
         let clock = if cfg!(target_vendor = "apple") { 16 } else { 3 };
-        let mut time = Timespec { seconds: 0, nanoseconds: 0 };
+        let mut time = Timespec {
+            seconds: 0,
+            nanoseconds: 0,
+        };
         if unsafe { clock_gettime(clock, &mut time) } == 0 {
             return time.seconds as u64 * 1_000_000_000 + time.nanoseconds as u64;
         }
@@ -215,6 +226,8 @@ fn config() -> Result<Config, String> {
     let mut figures = 1;
     let mut wall = 0;
     let mut figure_detail = 0;
+    let mut figure_proxy = false;
+    let mut sun = None;
     let mut output = None;
     let mut capture: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
@@ -263,6 +276,19 @@ fn config() -> Result<Config, String> {
             "--wall" => wall = parse_u32(args.next(), "--wall")?,
             "--figure-detail" => figure_detail = parse_u32(args.next(), "--figure-detail")?,
             // the tiles' seed as before the seed by cells: the full-tile triangle
+            "--figure-proxy" => figure_proxy = true,
+            "--sun" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--sun requires a value".to_owned())?;
+                let parts: Vec<f64> = value.split(',').filter_map(|v| v.parse().ok()).collect();
+                sun = Some(
+                    <[f64; 3]>::try_from(parts)
+                        .map_err(|_| format!("--sun takes X,Y,Z (got {value})"))?,
+                );
+            }
+            // (every figure whole in every tile, and a tile for a figure out of the picture)
+            "--full-tiles" => bloom_shared::character_shadows::set_full_tiles(true),
             "--tile-seed-triangle" => bloom_shared::character_shadows::set_seed_by_cells(false),
             "--fog-falloff" => fog.falloff = parse_f32(args.next(), "--fog-falloff")?,
             "--workload" => {
@@ -273,9 +299,11 @@ fn config() -> Result<Config, String> {
                 )?;
             }
             "--trace-dir" => {
-                return Err("--trace-dir is gone with wgpu's API trace (issue 402): every report \
+                return Err(
+                    "--trace-dir is gone with wgpu's API trace (issue 402): every report \
                             has its uploads, counted by the backend"
-                    .to_owned());
+                        .to_owned(),
+                );
             }
             "--capture" => {
                 capture = Some(PathBuf::from(
@@ -312,6 +340,8 @@ fn config() -> Result<Config, String> {
         figures,
         wall,
         figure_detail,
+        figure_proxy,
+        sun,
         output: output.ok_or_else(|| "--out is required".to_owned())?,
         capture,
     })
@@ -713,7 +743,11 @@ fn upload_stats(frames: &[[u64; 2]]) -> UploadStats {
         measured_frames: frames.len(),
         buffer_total_bytes: frames.iter().map(|[buffer, _]| buffer).sum(),
         texture_total_bytes: frames.iter().map(|[_, texture]| texture).sum(),
-        per_frame: percentiles(frames.iter().map(|[buffer, texture]| (buffer + texture) as f64)),
+        per_frame: percentiles(
+            frames
+                .iter()
+                .map(|[buffer, texture]| (buffer + texture) as f64),
+        ),
     }
 }
 
@@ -742,23 +776,23 @@ fn write_report(
     });
     let value = measurements.uploads;
     let upload_json = format!(
-            concat!(
-                "{{\"measured_frames\":{},",
-                "\"buffer_total_bytes\":{},\"texture_total_bytes\":{},",
-                "\"total_bytes\":{},\"per_frame_mean_bytes\":{:.3},",
-                "\"per_frame_p50_bytes\":{:.3},\"per_frame_p95_bytes\":{:.3},",
-                "\"per_frame_p99_bytes\":{:.3},\"per_frame_max_bytes\":{:.3}}}"
-            ),
-            value.measured_frames,
-            value.buffer_total_bytes,
-            value.texture_total_bytes,
-            value.buffer_total_bytes + value.texture_total_bytes,
-            value.per_frame.mean,
-            value.per_frame.p50,
-            value.per_frame.p95,
-            value.per_frame.p99,
-            value.per_frame.max,
-        );
+        concat!(
+            "{{\"measured_frames\":{},",
+            "\"buffer_total_bytes\":{},\"texture_total_bytes\":{},",
+            "\"total_bytes\":{},\"per_frame_mean_bytes\":{:.3},",
+            "\"per_frame_p50_bytes\":{:.3},\"per_frame_p95_bytes\":{:.3},",
+            "\"per_frame_p99_bytes\":{:.3},\"per_frame_max_bytes\":{:.3}}}"
+        ),
+        value.measured_frames,
+        value.buffer_total_bytes,
+        value.texture_total_bytes,
+        value.buffer_total_bytes + value.texture_total_bytes,
+        value.per_frame.mean,
+        value.per_frame.p50,
+        value.per_frame.p95,
+        value.per_frame.p99,
+        value.per_frame.max,
+    );
     let pass_profile_json = measurements.pass_profile.as_deref().unwrap_or("null");
     let report = format!(
         concat!(
@@ -843,6 +877,10 @@ fn run() -> Result<(), String> {
             let mut crowd = foliage_crowd::setup(&mut engine, grass, config.fog)?;
             crowd.figure_at = config.figure_at;
             crowd.figures = config.figures;
+            crowd.sun = config.sun.unwrap_or(crowd.sun);
+            if config.figure_proxy {
+                foliage_crowd::proxy_figure(&mut engine, &crowd);
+            }
             if config.figure_detail > 1 {
                 foliage_crowd::detail_figure(&mut engine, &crowd, config.figure_detail);
             }
@@ -884,10 +922,12 @@ fn run() -> Result<(), String> {
     if config.character_tiles.is_some() {
         println!(
             "character tiles drawn {}, texels a side {:?}, load [moving, triangles, still, \
-             triangles] {:?}, seed cells {:?}",
+             triangles] {:?}, triangles [its figure, others in full, others by proxy] {:?}, seed \
+             cells {:?}",
             engine.renderer.character_shadow_tiles_drawn(),
             engine.renderer.character_shadow_tile_sizes(),
             engine.renderer.character_shadow_tile_load(),
+            engine.renderer.character_shadow_tile_figures(),
             engine.renderer.character_shadow_seed_cells()
         );
     }
@@ -924,7 +964,11 @@ fn run() -> Result<(), String> {
         end_frame.p50
     );
     memory.sample();
-    println!("peak memory {} {}", config.workload.label(), memory.report());
+    println!(
+        "peak memory {} {}",
+        config.workload.label(),
+        memory.report()
+    );
     let renderer_paths = engine.renderer.quality_runtime_paths_json();
     let pass_profile = config.profile_passes.then(|| {
         engine.profiler.quality_report_json(
@@ -1012,14 +1056,19 @@ mod memory {
                 use windows::Win32::Graphics::Dxgi::*;
                 let found = (|| {
                     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
-                    (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()).find_map(|a| {
-                        let desc = unsafe { a.GetDesc1() }.ok()?;
-                        let end = desc.Description.iter().position(|c| *c == 0).unwrap_or(128);
-                        let name = String::from_utf16_lossy(&desc.Description[..end]);
-                        (name == adapter).then(|| windows::core::Interface::cast(&a).ok())?
-                    })
+                    (0..)
+                        .map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok())
+                        .find_map(|a| {
+                            let desc = unsafe { a.GetDesc1() }.ok()?;
+                            let end = desc.Description.iter().position(|c| *c == 0).unwrap_or(128);
+                            let name = String::from_utf16_lossy(&desc.Description[..end]);
+                            (name == adapter).then(|| windows::core::Interface::cast(&a).ok())?
+                        })
                 })();
-                Self { adapter: found, gpu: 0 }
+                Self {
+                    adapter: found,
+                    gpu: 0,
+                }
             }
             #[cfg(not(windows))]
             Self { gpu: 0 }
@@ -1031,7 +1080,10 @@ mod memory {
             if let Some(adapter) = &self.adapter {
                 use windows::Win32::Graphics::Dxgi::*;
                 let mut used = 0;
-                for group in [DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL] {
+                for group in [
+                    DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+                    DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+                ] {
                     let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
                     if unsafe { adapter.QueryVideoMemoryInfo(0, group, &mut info) }.is_ok() {
                         used += info.CurrentUsage;

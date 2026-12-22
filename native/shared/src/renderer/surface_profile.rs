@@ -176,6 +176,13 @@ impl Renderer {
         &self.character_shadows.drawn_load
     }
 
+    /// The figures in each tile the last frame drew, in triangles: [its own, other figures' full
+    /// meshes, other figures' proxies]. Another figure without a proxy (`RAY_PROXY_MATERIAL`) is
+    /// drawn whole into every tile it shadows.
+    pub fn character_shadow_tile_figures(&self) -> &[[u32; 3]] {
+        &self.character_shadows.drawn_figures
+    }
+
     /// The cascade texels each tile the last frame drew was seeded with, one quad each
     /// (`character_shadows::SeedParams::cell_instances`); 0 where the full-tile triangle seeded it.
     pub fn character_shadow_seed_cells(&self) -> &[u32] {

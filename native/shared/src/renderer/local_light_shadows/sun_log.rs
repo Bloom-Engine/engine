@@ -6,7 +6,8 @@
 //! bloom: shadow facelog: frame 812 sun on node 42: bounds [..] - [..], view depth 0.61-0.95 m;
 //!   cascade 0 (split 6.3 m, texel 6.1 mm, receiver offset 9.2 mm, bias 6.1 mm, filter penumbra,
 //!   cache kept; casts 3 draws, 21040 triangles, moving); tile 0 (texel 0.9 mm, half-width 0.38 m,
-//!   212 casters, 14 of them its own, 160214 triangles, seed cascade 0, drawn every frame)
+//!   212 casters, 14 of them its own, 160214 triangles (figures: its own 88120, others in full 0,
+//!   others by proxy 15210), seed cascade 0, drawn every frame)
 //! ```
 //!
 //! What it reports is the shader's own choice (shaders/core.rs `sample_shadow`,
@@ -38,6 +39,8 @@ pub(crate) struct Tile {
     pub seed: Option<usize>,
     /// The triangles of its casters (ordinary ones; virtual clusters are not counted).
     pub triangles: u64,
+    /// Those of figures (`TilePlan::figures`).
+    pub figures: [u32; 3],
 }
 
 /// What the cascade's static cache did this frame.
@@ -146,12 +149,12 @@ thread_local! {
     static CAPTURED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The frame's character tiles as the log reads them; `nodes` the frame's
-/// casters, which the tiles' caster lists index.
-pub(crate) fn tiles(
+/// The frame's character tiles as the log reads them; `caster` the caster at an index of the
+/// tiles' lists.
+pub(crate) fn tiles<'a>(
     plans: &[crate::character_shadows::TilePlan],
     seeds: &[Option<(usize, u32)>],
-    nodes: &[ShadowDrawEntry],
+    caster: impl Fn(usize) -> &'a ShadowDrawEntry,
 ) -> Vec<Tile> {
     let target = config().map(|config| config.target);
     plans
@@ -163,14 +166,15 @@ pub(crate) fn tiles(
             own: plan
                 .casters
                 .iter()
-                .filter(|&&index| target.is_some_and(|t| t.is(nodes[index].origin)))
+                .filter(|&&index| target.is_some_and(|t| t.is(caster(index).origin)))
                 .count(),
             seed: seed.map(|(cascade, _)| cascade),
             triangles: plan
                 .casters
                 .iter()
-                .map(|&index| u64::from(nodes[index].index_count / 3))
+                .map(|&index| u64::from(caster(index).index_count / 3))
                 .sum(),
+            figures: plan.figures,
         })
         .collect()
 }
@@ -309,11 +313,14 @@ fn tile_part(target: Target, sun: &SunFrame<'_>, mid: [f32; 3]) -> String {
             .seed
             .map_or("none".to_string(), |cascade| format!("cascade {cascade}"));
         return format!(
-            "; tile {index} (texel {}, half-width {half:.3} m, {} casters, {} of them its own, {} triangles, seed {seed}, drawn every frame)",
+            "; tile {index} (texel {}, half-width {half:.3} m, {} casters, {} of them its own, {} triangles (figures: its own {}, others in full {}, others by proxy {}), seed {seed}, drawn every frame)",
             mm(tile.params.lo[3]),
             tile.casters,
             tile.own,
             tile.triangles,
+            tile.figures[0],
+            tile.figures[1],
+            tile.figures[2],
         );
     }
     if sun.tiles_active == 0 {
@@ -355,7 +362,7 @@ fn tile_part(target: Target, sun: &SunFrame<'_>, mid: [f32; 3]) -> String {
         )
     } else {
         format!(
-            "its character ({extent:.2} m, {distance:.1} m away) is not among the {} nearest, or has too many casters",
+            "its character ({extent:.2} m, {distance:.1} m away) is out of the picture, not among the {} nearest in it, or has too many casters",
             sun.tiles_active
         )
     };
