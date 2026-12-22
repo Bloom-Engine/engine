@@ -382,7 +382,7 @@ fn breakdown(path: &Path, meshes: usize) -> Option<()> {
     let t = Instant::now();
     let staged = crate::models::load_referenced_cancel(&data, path, &AtomicBool::new(false))?;
     let parse = ms(t);
-    let streaming = eng.renderer.texture_streaming_on();
+    let streaming = eng.renderer.texture_streaming_floor();
     let features = eng.renderer.device_features();
     let t = Instant::now();
     let mut decoded = HashMap::new();

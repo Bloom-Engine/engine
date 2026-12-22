@@ -1964,6 +1964,7 @@ pub fn bloom_commit_model(staging_handle: f64) -> f64 {
             tex.alpha_coverage_reference,
         ));
     }
+    eng.renderer.note_model_textures(&tex_map);
     let mut model = staged.model;
     // Remap EVERY texture slot, not just the base colour — dropping the
     // normal/MR/emissive/occlusion references silently strips the character

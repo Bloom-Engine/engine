@@ -2,7 +2,8 @@
 //! size (colour, occlusion, roughness, height, fuzz coverage, normal), packed here into the
 //! three maps the layer reads.
 
-use super::{encode_colour, FabricDesc, FabricError, FabricMaps};
+use super::{encode_colour, FabricDesc, FabricError, FabricLayer, FabricMaps};
+use crate::gpu;
 use crate::renderer::Renderer;
 
 /// The six images, each a whole file's bytes in any format the engine decodes (PNG, JPEG).
@@ -45,6 +46,14 @@ impl FabricDesc {
             sheen_roughness: sheen_roughness as f32,
             sheen_fit: None,
         }
+    }
+}
+
+impl FabricLayer {
+    /// The registered fabrics' maps (`getTextureMemory`).
+    pub(in crate::renderer) fn textures(&self) -> impl Iterator<Item = &gpu::Texture> + '_ {
+        let views = self.fabrics.values().flat_map(|fabric| &fabric.views);
+        views.map(|view| view.texture())
     }
 }
 

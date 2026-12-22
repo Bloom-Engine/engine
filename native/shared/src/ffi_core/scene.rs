@@ -92,6 +92,23 @@ macro_rules! __bloom_ffi_scene {
             })
         }
 
+        // bloom_set_texture_budget: megabytes for all textures that hold a picture
+        // (renderer/texture_streaming/memory.rs); 0 none
+        #[no_mangle]
+        pub extern "C" fn bloom_set_texture_budget(megabytes: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_texture_budget", move || {
+                f64::from(engine().renderer.set_texture_budget(megabytes) as u8)
+            })
+        }
+
+        // bloom_texture_memory: a figure of `TextureMemory` by its number; 0 counts again
+        #[no_mangle]
+        pub extern "C" fn bloom_texture_memory(what: f64) -> f64 {
+            $crate::ffi::guard("bloom_texture_memory", move || {
+                engine().renderer.texture_memory_figure(what as u32)
+            })
+        }
+
         // bloom_scene_set_visible  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_scene_set_visible(handle: f64, visible: f64) -> f64 {

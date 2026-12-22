@@ -15,7 +15,9 @@
 //!   clouds;
 //! - the shares the GPU counters don't split: the figures' vertices and their finest level, the CPU
 //!   copies of geometry, the streamed textures; and how many pipelines were compiled
-//!   (`note_shares`, `shares_line`).
+//!   (`note_shares`, `shares_line`);
+//! - the textures by what they are for, as `getTextureMemory` gives them, the budget over them, and
+//!   the ten largest that don't stream (`Renderer::texture_memory_line`).
 //!
 //! The highest values are looked at once a frame, and before each mesh and picture an import uploads,
 //! which is where a loading game peaks before it has drawn anything.
@@ -112,6 +114,9 @@ pub const FEATURES: [&str; 7] = [
 /// What `note_frame` last found each feature holds, in bytes.
 static FEATURE_BYTES: [AtomicU64; FEATURES.len()] = [const { AtomicU64::new(0) }; FEATURES.len()];
 
+/// The textures' part of the line, from the last `note_frame`.
+static TEXTURES: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 /// `; by feature (MB): shadow cascades 48.0, ...`, from the last `note_frame`.
 fn features_line() -> String {
     let parts: Vec<String> = FEATURES
@@ -154,11 +159,14 @@ fn due(gap_ms: u64) -> bool {
 /// The whole line, as printed.
 pub fn line() -> String {
     format!(
-        "bloom mem: {}{}{}{}",
+        "bloom mem: {}{}{}{}{}",
         process_part(),
         kinds_part(),
         features_line(),
-        shares_line()
+        shares_line(),
+        TEXTURES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     )
 }
 
@@ -191,13 +199,16 @@ const THREAD_GAP_MS: u64 = 1500;
 /// `BLOOM_MEM_STATS`: at the end of each frame (engine.rs `end_frame`), on the game thread. About
 /// once a second it notes what the renderer's features hold and prints the line. Without the
 /// variable it does nothing.
-pub fn note_frame(renderer: &crate::renderer::Renderer) {
+pub fn note_frame(renderer: &mut crate::renderer::Renderer) {
     if !enabled() || !due(FRAME_GAP_MS) {
         return;
     }
     for (at, bytes) in FEATURE_BYTES.iter().zip(renderer.gpu_bytes_by_feature()) {
         at.store(bytes, Relaxed);
     }
+    *TEXTURES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = renderer.texture_memory_line();
     print();
 }
 

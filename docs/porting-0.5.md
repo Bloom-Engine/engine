@@ -182,6 +182,7 @@ Each of these is off by default:
   - loading: `isModelReady`, `modelLoadProgress`, `setModelUploadBudget`, `setModelBuildBudget`, `setModelLoadPriority`, `setStreamingBudget`, `getStreamingResidentMb`, `prefetchModel`;
   - textures: `raiseModelTextures`, `modelTexturesReady`, `releaseModelTextures`,
     `getTextureStreamingResidentMb`, `getTextureStreamingWholeMb`, `loadTextureArray`;
+    `setTextureBudget` and `getTextureMemory` for one budget over all textures;
   - virtual geometry: `requestVirtualGeometry`, `attachVirtualGeometry`, `drawModelVirtual`;
   - draw options: `setDrawShadowCasting`, `setDrawDissolve`.
 - **Animation:**

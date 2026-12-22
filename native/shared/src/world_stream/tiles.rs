@@ -870,7 +870,7 @@ impl WorldStream {
             if self.reading as usize >= self.config.in_flight.max(1) {
                 break;
             }
-            let streaming = renderer.texture_streaming_on();
+            let streaming = renderer.texture_streaming_floor();
             let entry = &mut self.tiles[tile].levels[level];
             if !matches!(entry.state, State::Absent) {
                 continue;
