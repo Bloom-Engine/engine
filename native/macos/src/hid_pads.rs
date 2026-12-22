@@ -3,8 +3,8 @@
 //! Wired on macOS 27, for one.
 //!
 //! What an element means, and which pads are ours, is `bloom_shared::pad_maps_hid`'s. PlayStation pads
-//! are read from their reports instead (`bloom_shared::hid_pads`), and rumble through the reports it builds
-//! (`rumble`); the other pads' rumble is not driven here.
+//! are read from their reports instead (`bloom_shared::hid_pads`), motion and touchpad included, and rumble, light
+//! and trigger effects go out in the reports it builds (`outputs`); the other pads' rumble is not driven here.
 //!
 //! A thread with a run loop of its own looks for pads, opens the ones the game thread asks for, and takes
 //! their values. **Opening a device can make macOS ask the player for "Input Monitoring"**, so no device is
@@ -16,10 +16,14 @@
 //! the output and feature elements it takes: what a pad's rumble would be written to. It opens nothing.
 
 use bloom_shared::apple_pads::OtherPad;
-use bloom_shared::hid_pads::{model_for, parse_report, rumble_report, HidPadModel};
+use bloom_shared::hid_pads::{
+    calibration_request, features, light_setup_report, model_for, output_report, parse_extras,
+    parse_report, Calibration, HidOutput, HidPadModel,
+};
 use bloom_shared::input::{
     InputState, PadFrame, GAMEPAD_KIND_OTHER, GAMEPAD_KIND_PLAYSTATION, GAMEPAD_KIND_UNKNOWN,
 };
+use bloom_shared::pad_extras::{ExtrasFrame, MotionMean, PadOutputs, PadTouch, PAD_FINGERS};
 use bloom_shared::pad_maps_hid::{not_handed_out, HidElement, HidIdentity, HidPadState, HidSeen};
 use objc2::msg_send;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
@@ -44,6 +48,13 @@ extern "C" {
         report_id: isize,
         report: *const u8,
         length: isize,
+    ) -> i32;
+    fn IOHIDDeviceGetReport(
+        device: Ref,
+        report_type: u32,
+        report_id: isize,
+        report: *mut u8,
+        length: *mut isize,
     ) -> i32;
     fn IOHIDDeviceClose(device: Ref, options: u32) -> i32;
     fn IOHIDDeviceScheduleWithRunLoop(device: Ref, run_loop: Ref, mode: Ref);
@@ -134,6 +145,11 @@ enum Reader {
         model: HidPadModel,
         bluetooth: bool,
         frame: Option<PadFrame>,
+        /// Read when the pad is opened.
+        calibration: Calibration,
+        /// The motion reports since the last frame.
+        motion: MotionMean,
+        touches: [PadTouch; PAD_FINGERS],
     },
 }
 
@@ -153,8 +169,8 @@ struct Pad {
     open: bool,
     /// It could not be opened, and is not tried again until it is plugged in anew.
     refused: bool,
-    /// The motors last written (low, high), and the count Bluetooth DualSense reports carry.
-    motors: (u8, u8),
+    /// What was last written, and the count Bluetooth DualSense reports carry.
+    sent: HidOutput,
     seq: u8,
 }
 
@@ -189,6 +205,13 @@ pub fn poll(listed: &[(String, u8)]) -> Vec<OtherPad> {
     for (pad, ours) in pads.iter_mut().zip(ours) {
         pad.wanted = ours;
     }
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let now = Instant::now();
+    let dt = LAST
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .replace(now)
+        .map_or(0.0, |last| now.duration_since(last).as_secs_f32());
     // HID goes on while another app is in front; GameController doesn't, and neither should a game.
     let in_front = app_is_active();
     pads.iter_mut()
@@ -198,8 +221,29 @@ pub fn poll(listed: &[(String, u8)]) -> Vec<OtherPad> {
                 Reader::Elements(state) => state.frame(),
                 Reader::Reports { frame, .. } => frame.unwrap_or_default(),
             };
+            let extras = match &mut pad.reader {
+                Reader::Elements(_) => ExtrasFrame::default(),
+                Reader::Reports {
+                    model,
+                    motion,
+                    touches,
+                    ..
+                } => {
+                    let motion = motion.take(dt);
+                    ExtrasFrame {
+                        features: features(*model),
+                        motion: motion.filter(|_| in_front),
+                        touches: if in_front {
+                            *touches
+                        } else {
+                            Default::default()
+                        },
+                    }
+                }
+            };
             OtherPad {
                 id: pad.id,
+                extras,
                 frame: if in_front {
                     PadFrame {
                         kind: pad.kind,
@@ -216,12 +260,13 @@ pub fn poll(listed: &[(String, u8)]) -> Vec<OtherPad> {
         .collect()
 }
 
-/// Rumble for the PlayStation pads read here, from each one's request (`numbered`: this frame's pads by id
-/// and number, from `poll_pads_and`), counting its seconds down by `dt`. A report is written only when
-/// the motors change, on a thread of its own (a write over Bluetooth can take a while). A pad keeps
-/// its last report, so the motors stop while another app is in front (a request still running
-/// resumes when the game is back), and at exit (`stop_at_exit`).
-pub fn rumble(input: &mut InputState, numbered: &[(u32, usize)], dt: f32) {
+/// Rumble, lights and trigger effects for the PlayStation pads read here, from each one's requests (`numbered`:
+/// this frame's pads by id and number, from `poll_pads_and`), counting the rumble's seconds down by `dt`.
+/// One report carries them all. It is written only when something changes, on a thread of its own (a
+/// write over Bluetooth can take a while). A pad keeps its last report, so everything goes back to rest while
+/// another app is in front (requests still running resume when the game is back), and at exit
+/// (`stop_at_exit`).
+pub fn outputs(input: &mut InputState, numbered: &[(u32, usize)], dt: f32) {
     static AT_EXIT: Once = Once::new();
     AT_EXIT.call_once(|| {
         extern "C" {
@@ -242,6 +287,11 @@ pub fn rumble(input: &mut InputState, numbered: &[(u32, usize)], dt: f32) {
             (0, 0)
         };
         request[2] = (request[2] - dt).max(0.0);
+        let asked = if in_front {
+            *input.pad_extras_at(number).outputs()
+        } else {
+            PadOutputs::default()
+        };
         let mut pads = pad_list();
         let Some(pad) = pads.iter_mut().find(|pad| pad.id == id && pad.open) else {
             continue;
@@ -252,43 +302,62 @@ pub fn rumble(input: &mut InputState, numbered: &[(u32, usize)], dt: f32) {
         else {
             continue;
         };
-        if want == pad.motors {
+        let want = pad.sent.next(want.0, want.1, &asked);
+        if want == pad.sent {
             continue;
         }
-        pad.motors = want;
+        let first_light = want.light.is_some() && pad.sent.light.is_none();
+        pad.sent = want;
         pad.seq = pad.seq.wrapping_add(1);
-        let report = rumble_report(model, bluetooth, pad.seq, want.0, want.1);
-        // (kept until written: the pad may go from the list meanwhile)
-        unsafe { CFRetain(pad.device as Ref) };
-        if let Err(unsent) = writer().send((pad.device, report)) {
-            // no writer thread: nothing will write it or let go of the device
-            unsafe { CFRelease(unsent.0 .0 as Ref) };
+        if first_light {
+            if let Some(report) = light_setup_report(model, bluetooth, pad.seq) {
+                write_later(pad.device, report);
+                pad.seq = pad.seq.wrapping_add(1);
+            }
         }
+        write_later(pad.device, output_report(model, bluetooth, pad.seq, &want));
     }
 }
 
-/// At exit: every pad whose motors run is told to stop, on this thread (the writer's may not run
+/// Hand a report to the writer's thread.
+fn write_later(device: usize, report: Vec<u8>) {
+    // (kept until written: the pad may go from the list meanwhile)
+    unsafe { CFRetain(device as Ref) };
+    if let Err(unsent) = writer().send((device, report)) {
+        // no writer thread: nothing will write it or let go of the device
+        unsafe { CFRelease(unsent.0 .0 as Ref) };
+    }
+}
+
+/// The report that ends everything a pad still shows or does, if anything.
+fn rest_report(pad: &mut Pad) -> Option<Vec<u8>> {
+    let Reader::Reports {
+        model, bluetooth, ..
+    } = pad.reader
+    else {
+        return None;
+    };
+    let rest = pad.sent.next(0, 0, &PadOutputs::default());
+    if rest == pad.sent {
+        return None;
+    }
+    pad.sent = rest;
+    pad.seq = pad.seq.wrapping_add(1);
+    Some(output_report(model, bluetooth, pad.seq, &rest))
+}
+
+/// At exit: every pad with an effect running is told to stop, on this thread (the writer's may not run
 /// again). A pad keeps its last report and would rumble on until it is switched off.
 extern "C" fn stop_at_exit() {
     // (not waiting for a lock another thread may hold while the process ends)
     let Ok(mut pads) = PADS.try_lock() else {
         return;
     };
-    for pad in pads
-        .iter_mut()
-        .filter(|pad| pad.open && pad.motors != (0, 0))
-    {
-        let Reader::Reports {
-            model, bluetooth, ..
-        } = pad.reader
-        else {
-            continue;
-        };
-        pad.motors = (0, 0);
-        pad.seq = pad.seq.wrapping_add(1);
-        let report = rumble_report(model, bluetooth, pad.seq, 0, 0);
-        // SAFETY: the list holds the device until the pad is removed, and the lock is held.
-        unsafe { write_report(pad.device, &report) };
+    for pad in pads.iter_mut().filter(|pad| pad.open) {
+        if let Some(report) = rest_report(pad) {
+            // SAFETY: the list holds the device until the pad is removed, and the lock is held.
+            unsafe { write_report(pad.device, &report) };
+        }
     }
 }
 
@@ -318,13 +387,13 @@ fn writer() -> &'static std::sync::mpsc::Sender<(usize, Vec<u8>)> {
             .spawn(move || {
                 let mut said = false;
                 for (device, report) in receive {
-                    // SAFETY: retained by `rumble` until released just below.
+                    // SAFETY: retained by `write_later` until released just below.
                     let result = unsafe { write_report(device, &report) };
                     unsafe { CFRelease(device as Ref) };
                     if result != 0 && !said {
                         said = true;
                         eprintln!(
-                            "bloom: a pad's rumble could not be written over HID (error {:#x})",
+                            "bloom: a pad's rumble and lights could not be written over HID (error {:#x})",
                             result as u32
                         );
                     }
@@ -505,6 +574,9 @@ unsafe fn describe(device: Ref, next_id: &mut u32) -> Option<Pad> {
                 model,
                 bluetooth: property_text(device, "Transport").starts_with("Bluetooth"),
                 frame: None,
+                calibration: Calibration::default(),
+                motion: MotionMean::default(),
+                touches: Default::default(),
             },
             GAMEPAD_KIND_PLAYSTATION,
         ),
@@ -531,7 +603,7 @@ unsafe fn describe(device: Ref, next_id: &mut u32) -> Option<Pad> {
         wanted: false,
         open: false,
         refused: false,
-        motors: (0, 0),
+        sent: HidOutput::default(),
         seq: 0,
     })
 }
@@ -671,8 +743,20 @@ unsafe fn open_and_close(buffers: &mut Vec<Buffer>) {
     for (id, device, wanted, reports) in changes {
         // Not under the lock: opening can wait for the player's answer.
         let result = if wanted {
-            open(id, device as Ref, reports, buffers)
+            let result = open(id, device as Ref, reports, buffers);
+            if result == 0 {
+                calibrate(id, device as Ref);
+            }
+            result
         } else {
+            // GameController has it now, and finds it at rest.
+            let report = pad_list()
+                .iter_mut()
+                .find(|pad| pad.id == id)
+                .and_then(rest_report);
+            if let Some(report) = report {
+                write_report(device, &report);
+            }
             close(device as Ref, buffers);
             0
         };
@@ -742,6 +826,45 @@ unsafe fn open(id: u32, device: Ref, reports: bool, buffers: &mut Vec<Buffer>) -
     0
 }
 
+/// Read an opened PlayStation pad's sensor calibration, on this thread: it can take a moment. Over Bluetooth
+/// this also makes the pad send motion and touch at all.
+unsafe fn calibrate(id: u32, device: Ref) {
+    const FEATURE: u32 = 2; // kIOHIDReportTypeFeature
+    let reader = pad_list()
+        .iter()
+        .find(|pad| pad.id == id)
+        .and_then(|pad| match pad.reader {
+            Reader::Reports {
+                model, bluetooth, ..
+            } => Some((model, bluetooth)),
+            Reader::Elements(_) => None,
+        });
+    let Some((model, bluetooth)) = reader else {
+        return;
+    };
+    let (report_id, length) = calibration_request(model, bluetooth);
+    let mut report = vec![0u8; length];
+    report[0] = report_id;
+    let mut got = length as isize;
+    let result = IOHIDDeviceGetReport(
+        device,
+        FEATURE,
+        isize::from(report_id),
+        report.as_mut_ptr(),
+        &mut got,
+    );
+    if result != 0 {
+        return; // the nominal scale stays
+    }
+    report.truncate(got.max(0) as usize);
+    let read = Calibration::parse(model, bluetooth, &report);
+    if let Some(pad) = pad_list().iter_mut().find(|pad| pad.id == id) {
+        if let Reader::Reports { calibration, .. } = &mut pad.reader {
+            *calibration = read;
+        }
+    }
+}
+
 unsafe fn close(device: Ref, buffers: &mut Vec<Buffer>) {
     IOHIDDeviceUnscheduleFromRunLoop(device, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
     let at = buffers.iter().position(|b| b.device == device as usize);
@@ -803,10 +926,17 @@ extern "C" fn report_came(
             model,
             bluetooth,
             frame,
+            calibration,
+            motion,
+            touches,
         } = &mut pad.reader
         {
             if let Some(new) = parse_report(*model, *bluetooth, bytes) {
                 *frame = Some(new);
+            }
+            if let Some(extras) = parse_extras(*model, *bluetooth, calibration, bytes) {
+                motion.push(extras.motion);
+                *touches = extras.touches;
             }
         }
     }

@@ -287,7 +287,7 @@ unsafe fn names() -> Option<Names> {
 }
 
 /// Whether `controller` (a GCController's address) has haptics.
-unsafe fn has_haptics(controller: usize) -> bool {
+pub(crate) unsafe fn has_haptics(controller: usize) -> bool {
     let controller = controller as *const AnyObject;
     let answers: Bool = msg_send![controller, respondsToSelector: objc2::sel!(haptics)];
     if !answers.as_bool() {

@@ -1564,6 +1564,36 @@
 #[no_mangle] pub extern "C" fn bloom_gamepad_disconnected_at(_p0: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_features(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_gamepad_light(_p0: f64, _p1: f64, _p2: f64, _p3: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_set_gamepad_player_lights(_p0: f64, _p1: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_set_gamepad_trigger_effect(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_set_gamepad_motion_enabled(_p0: f64, _p1: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_gyro(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_accel(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_tilt(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_touch_count(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_touch(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_inject_gamepad_motion(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_inject_gamepad_touch(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) {
+}
 #[no_mangle] pub extern "C" fn bloom_scene_set_local_shadow(_p0: f64, _p1: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_draw_local_shadow_casting(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_draw_dissolve(_p0: f64) -> f64 { 0.0 }

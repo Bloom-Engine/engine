@@ -317,6 +317,188 @@ macro_rules! __bloom_ffi_input {
             })
         }
 
+        // Pad extras (pad_extras.rs, docs/gamepads.md): lights, trigger effects, motion, touchpad. On a pad
+        // without one a request does nothing and a reading is 0.
+
+        // bloom_get_gamepad_features(pad): the pad's FEATURE_* bits (0: no pad, or none known).
+        #[no_mangle]
+        pub extern "C" fn bloom_get_gamepad_features(pad: f64) -> f64 {
+            $crate::ffi::guard("bloom_get_gamepad_features", move || {
+                engine()
+                    .input
+                    .pad_extras_at($crate::pad_extras::index(pad))
+                    .features() as f64
+            })
+        }
+
+        // bloom_set_gamepad_light(pad, r, g, b): the light bar, 0..255 a channel.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_gamepad_light(pad: f64, r: f64, g: f64, b: f64) {
+            $crate::ffi::guard("bloom_set_gamepad_light", move || {
+                if let Some(extras) = engine()
+                    .input
+                    .pad_extras
+                    .get_mut($crate::pad_extras::index(pad))
+                {
+                    extras.set_light(r, g, b);
+                }
+            })
+        }
+
+        // bloom_set_gamepad_player_lights(pad, player): 0 = none lit, 1..=4.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_gamepad_player_lights(pad: f64, player: f64) {
+            $crate::ffi::guard("bloom_set_gamepad_player_lights", move || {
+                if let Some(extras) = engine()
+                    .input
+                    .pad_extras
+                    .get_mut($crate::pad_extras::index(pad))
+                {
+                    extras.set_player_lights(player);
+                }
+            })
+        }
+
+        // bloom_set_gamepad_trigger_effect(pad, trigger, mode, start, strength, end, frequency): trigger 0 left, 1 right; mode 0 off,
+        // 1 resistance, 2 weapon, 3 vibration; the rest 0..1.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_gamepad_trigger_effect(
+            pad: f64,
+            trigger: f64,
+            mode: f64,
+            start: f64,
+            strength: f64,
+            end: f64,
+            frequency: f64,
+        ) {
+            $crate::ffi::guard("bloom_set_gamepad_trigger_effect", move || {
+                let effect =
+                    $crate::pad_extras::TriggerEffect::new(mode, start, strength, end, frequency);
+                if let Some(extras) = engine()
+                    .input
+                    .pad_extras
+                    .get_mut($crate::pad_extras::index(pad))
+                {
+                    extras.set_trigger_effect($crate::pad_extras::index(trigger), effect);
+                }
+            })
+        }
+
+        // bloom_set_gamepad_motion_enabled(pad, on): the sensors are off until then.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_gamepad_motion_enabled(pad: f64, on: f64) {
+            $crate::ffi::guard("bloom_set_gamepad_motion_enabled", move || {
+                if let Some(extras) = engine()
+                    .input
+                    .pad_extras
+                    .get_mut($crate::pad_extras::index(pad))
+                {
+                    extras.set_motion_enabled(on != 0.0);
+                }
+            })
+        }
+
+        // bloom_get_gamepad_gyro(pad, axis): rad/s (axes: pad_extras.rs).
+        #[no_mangle]
+        pub extern "C" fn bloom_get_gamepad_gyro(pad: f64, axis: f64) -> f64 {
+            $crate::ffi::guard("bloom_get_gamepad_gyro", move || {
+                engine()
+                    .input
+                    .pad_extras_at($crate::pad_extras::index(pad))
+                    .gyro($crate::pad_extras::index(axis)) as f64
+            })
+        }
+
+        // bloom_get_gamepad_accel(pad, axis): g, gravity included.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_gamepad_accel(pad: f64, axis: f64) -> f64 {
+            $crate::ffi::guard("bloom_get_gamepad_accel", move || {
+                engine()
+                    .input
+                    .pad_extras_at($crate::pad_extras::index(pad))
+                    .accel($crate::pad_extras::index(axis)) as f64
+            })
+        }
+
+        // bloom_get_gamepad_tilt(pad, axis): radians; axis 0 pitch, 1 roll.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_gamepad_tilt(pad: f64, axis: f64) -> f64 {
+            $crate::ffi::guard("bloom_get_gamepad_tilt", move || {
+                engine()
+                    .input
+                    .pad_extras_at($crate::pad_extras::index(pad))
+                    .tilt($crate::pad_extras::index(axis)) as f64
+            })
+        }
+
+        // bloom_get_gamepad_touch_count(pad): fingers on the touchpad.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_gamepad_touch_count(pad: f64) -> f64 {
+            $crate::ffi::guard("bloom_get_gamepad_touch_count", move || {
+                engine()
+                    .input
+                    .pad_extras_at($crate::pad_extras::index(pad))
+                    .touch_count() as f64
+            })
+        }
+
+        // bloom_get_gamepad_touch(pad, finger, part): part 0 x, 1 y (0..1), 2 touching.
+        #[no_mangle]
+        pub extern "C" fn bloom_get_gamepad_touch(pad: f64, finger: f64, part: f64) -> f64 {
+            $crate::ffi::guard("bloom_get_gamepad_touch", move || {
+                engine()
+                    .input
+                    .pad_extras_at($crate::pad_extras::index(pad))
+                    .touch(
+                        $crate::pad_extras::index(finger),
+                        $crate::pad_extras::index(part),
+                    ) as f64
+            })
+        }
+
+        // bloom_inject_gamepad_motion(pad, gx, gy, gz, ax, ay, az): one sample, 1/60 s for the tilt.
+        #[no_mangle]
+        pub extern "C" fn bloom_inject_gamepad_motion(
+            pad: f64,
+            gx: f64,
+            gy: f64,
+            gz: f64,
+            ax: f64,
+            ay: f64,
+            az: f64,
+        ) {
+            $crate::ffi::guard("bloom_inject_gamepad_motion", move || {
+                if let Some(extras) = engine()
+                    .input
+                    .pad_extras
+                    .get_mut($crate::pad_extras::index(pad))
+                {
+                    let (gyro, accel) = ([gx, gy, gz], [ax, ay, az]);
+                    extras.inject_motion(gyro.map(|v| v as f32), accel.map(|v| v as f32));
+                }
+            })
+        }
+
+        // bloom_inject_gamepad_touch(pad, finger, x, y, active): a finger, x and y 0..1.
+        #[no_mangle]
+        pub extern "C" fn bloom_inject_gamepad_touch(
+            pad: f64,
+            finger: f64,
+            x: f64,
+            y: f64,
+            active: f64,
+        ) {
+            $crate::ffi::guard("bloom_inject_gamepad_touch", move || {
+                if let Some(extras) = engine()
+                    .input
+                    .pad_extras
+                    .get_mut($crate::pad_extras::index(pad))
+                {
+                    extras.inject_touch($crate::pad_extras::index(finger), x, y, active != 0.0);
+                }
+            })
+        }
+
         // bloom_get_gamepad_axis_count  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_get_gamepad_axis_count() -> f64 {

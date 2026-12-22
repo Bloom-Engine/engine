@@ -3,6 +3,7 @@
 //! listeners. Split from lib.rs (2000-line file policy).
 
 use crate::engine;
+use bloom_shared::pad_extras::{index, TriggerEffect};
 use bloom_shared::pad_maps::{web_frame, web_pad_kind, WebPads};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
@@ -203,6 +204,94 @@ pub fn bloom_is_gamepad_button_released(button: f64) -> f64 {
 #[wasm_bindgen]
 pub fn bloom_get_gamepad_axis_count() -> f64 {
     engine().input.get_gamepad_axis_count() as f64
+}
+
+// Pad extras (pad_extras.rs). The Gamepad API has none of them, so a real pad has no features here and
+// requests do nothing; injected motion and touches read as on every platform.
+
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_features(pad: f64) -> f64 {
+    engine().input.pad_extras_at(index(pad)).features() as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_gamepad_light(pad: f64, r: f64, g: f64, b: f64) {
+    if let Some(extras) = engine().input.pad_extras.get_mut(index(pad)) {
+        extras.set_light(r, g, b);
+    }
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_gamepad_player_lights(pad: f64, player: f64) {
+    if let Some(extras) = engine().input.pad_extras.get_mut(index(pad)) {
+        extras.set_player_lights(player);
+    }
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_gamepad_trigger_effect(
+    pad: f64,
+    trigger: f64,
+    mode: f64,
+    start: f64,
+    strength: f64,
+    end: f64,
+    frequency: f64,
+) {
+    let effect = TriggerEffect::new(mode, start, strength, end, frequency);
+    if let Some(extras) = engine().input.pad_extras.get_mut(index(pad)) {
+        extras.set_trigger_effect(index(trigger), effect);
+    }
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_gamepad_motion_enabled(pad: f64, on: f64) {
+    if let Some(extras) = engine().input.pad_extras.get_mut(index(pad)) {
+        extras.set_motion_enabled(on != 0.0);
+    }
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_gyro(pad: f64, axis: f64) -> f64 {
+    engine().input.pad_extras_at(index(pad)).gyro(index(axis)) as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_accel(pad: f64, axis: f64) -> f64 {
+    engine().input.pad_extras_at(index(pad)).accel(index(axis)) as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_tilt(pad: f64, axis: f64) -> f64 {
+    engine().input.pad_extras_at(index(pad)).tilt(index(axis)) as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_touch_count(pad: f64) -> f64 {
+    engine().input.pad_extras_at(index(pad)).touch_count() as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_touch(pad: f64, finger: f64, part: f64) -> f64 {
+    engine()
+        .input
+        .pad_extras_at(index(pad))
+        .touch(index(finger), index(part)) as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_inject_gamepad_motion(pad: f64, gx: f64, gy: f64, gz: f64, ax: f64, ay: f64, az: f64) {
+    if let Some(extras) = engine().input.pad_extras.get_mut(index(pad)) {
+        let (gyro, accel) = ([gx, gy, gz], [ax, ay, az]);
+        extras.inject_motion(gyro.map(|v| v as f32), accel.map(|v| v as f32));
+    }
+}
+
+#[wasm_bindgen]
+pub fn bloom_inject_gamepad_touch(pad: f64, finger: f64, x: f64, y: f64, active: f64) {
+    if let Some(extras) = engine().input.pad_extras.get_mut(index(pad)) {
+        extras.inject_touch(index(finger), x, y, active != 0.0);
+    }
 }
 
 // ============================================================

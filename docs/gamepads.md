@@ -64,6 +64,74 @@ gamepadRumbleAt(0, 0.5, 0.5, 0.2);
 
 `examples/gamepad-test` shows everything Bloom reads from every pad.
 
+## Extras
+
+What only some pads have. Every call names its pad. Where a pad or platform lacks something, a request
+does nothing and a reading is 0, so a game needs no platform checks; `getGamepadFeatures(pad)` says what is
+there, for example to offer motion aiming in a menu.
+
+```ts
+import { GamepadFeature, GamepadTilt, GamepadTrigger, GamepadTriggerEffect, getGamepadFeatures,
+         getGamepadTilt, isGamepadJustConnected, setGamepadLight, setGamepadMotionEnabled,
+         setGamepadTriggerEffect } from "@bloomengine/engine/core";
+
+if (isGamepadJustConnected(0)) {                // again after every reconnect
+  setGamepadLight(0, 255, 120, 0);
+  setGamepadTriggerEffect(0, GamepadTrigger.RIGHT, GamepadTriggerEffect.WEAPON, 0.3, 0.8, 0.6);
+  if (getGamepadFeatures(0) & GamepadFeature.MOTION) setGamepadMotionEnabled(0, true);
+}
+const steer = -getGamepadTilt(0, GamepadTilt.ROLL);  // radians, right = positive
+```
+
+| Call | What it does |
+|---|---|
+| `getGamepadFeatures(pad)` | `GamepadFeature` bits: `LIGHT`, `PLAYER_LIGHTS`, `TRIGGER_EFFECTS`, `MOTION`, `TOUCHPAD`, `HAPTICS` |
+| `setGamepadLight(pad, r, g, b)` | light bar, 0..255 |
+| `setGamepadPlayerLights(pad, n)` | player 1..4, 0 = none lit |
+| `setGamepadTriggerEffect(pad, trigger, mode, start, strength, end, frequency)` | `OFF`, `RESISTANCE`, `WEAPON` (gives way at `end`), `VIBRATION` (`frequency`); all numbers 0..1 |
+| `setGamepadMotionEnabled(pad, on)` | the sensors; off until asked for |
+| `getGamepadTilt(pad, axis)` | how the pad is held: `PITCH` and `ROLL`, radians |
+| `getGamepadGyro(pad, axis)` | how fast it turns, rad/s |
+| `getGamepadAccel(pad, axis)` | acceleration with gravity, g |
+| `getGamepadTouchCount(pad)`, `getGamepadTouch(pad, finger, part)` | fingers 0 and 1: `X`, `Y` (0..1 from the top left), `ACTIVE` |
+
+- **Requests belong to the pad**: they are forgotten when it disconnects. Every effect ends, and the
+  sensors go off, when the game exits, the pad leaves or the app goes to the background; back in front, the requests
+  a pad still has apply again. A light nobody set is left to the system.
+- **Motion** drains the pad's battery, so switch it off when the game stops reading it. While it is off all
+  motion reads 0.
+- **Which way is positive**, on every platform. The axes are right-handed, for a pad lying in front of the
+  player: **X points right, Y up out of the buttons, Z towards the player**, as in SDL and in Sony's reports. A
+  turn is positive counter-clockwise, seen from the positive end of its axis.
+
+  | The player | Tilt | Gyro |
+  |---|---|---|
+  | raises the top edge (cable, triggers) | `PITCH` positive | X positive |
+  | turns it left like a steering wheel: left side down, right side up | `ROLL` positive | Z positive |
+  | turns the pad to the left, flat on the table | none | Y positive |
+
+  Lying face up, pitch and roll are 0 and the acceleration is (0, 1, 0). Held upright facing the player, pitch is
+  PI/2, and roll is still the angle of a steering wheel (the gyro then counts that turn about Y, the axis
+  that points at the player).
+- **Tilt or gyro?** Tilt answers "how is it held" and does not drift: the gyro carries it from moment to moment and
+  gravity corrects it, less the harder the pad is shaken. Gyro answers "how fast is it
+  turning" and is the one for quick aiming. **There is no yaw angle**: nothing in a pad knows which way it faces, so
+  a yaw added up from the gyro drifts within seconds. A game that adds one up itself needs a button to centre it.
+- **Tests**: `injectGamepadMotion(pad, gx, gy, gz, ax, ay, az)` and `injectGamepadTouch(pad, finger, x, y, active)`
+  work like `injectGamepadAxis`, without a pad. Each motion sample counts as 1/60 s.
+
+| Platform | Extras |
+|---|---|
+| macOS, iOS, tvOS, visionOS | all of them through GameController, as far as pad and system have them. **Not run with a real pad yet** |
+| macOS, PlayStation pads read over HID | all of them from the pad's own reports. **Not run with a real pad yet** |
+| Windows, Linux, Android | not yet: `getGamepadFeatures` is 0, also for a pad that rumbles |
+| Web | none (the Gamepad API has none) |
+
+- **Apple**: trigger effects are the DualSense's. Whether a pad can show a player number is not something
+  GameController says, so `PLAYER_LIGHTS` is reported for the DualSense, Nintendo and MFi pads. A
+  finger exactly in the middle of the touchpad reads as none: GameController has no other sign for "not
+  touching". The remote may report motion too, without a gyro (GCMotion says which); its axes are not checked.
+
 ## For platform backends
 
 A backend reports each pad once per poll through
@@ -76,6 +144,12 @@ the shared code; a backend never computes them.
 
 Rumble: `pad_rumble_mut(pad)` returns the request `(low, high, seconds left)`;
 the backend drives the motors and counts `seconds` down.
+
+Extras: after `set_pad`, a backend calls `pad_extras[pad].report(&ExtrasFrame, dt)`
+(`native/shared/src/pad_extras.rs`) with the pad's `FEATURE_*` bits, a `MotionSample` in the axes above and the
+fingers, and makes the pad show `pad_extras[pad].outputs()` whenever that changes. Tilt, clamping
+and forgetting on disconnect are done there. A backend that is not in front, or is ending, shows
+`PadOutputs::default()`. The sensors run only while `outputs().motion` is set.
 
 Pad numbers: a backend reading several kinds of source hands numbers out with
 `input::PadSlots` (lowest free number on connect, kept until disconnect, never
@@ -91,8 +165,9 @@ backend puts its mapping there, with a test that names every button. One more
 test there checks that the names in `src/core/pads.ts` are `input::BUTTON_*`.
 
 PlayStation pads from raw HID reports: `native/shared/src/hid_pads.rs` parses
-DualShock 4 / DualSense input reports (USB and Bluetooth) and builds their
-rumble reports, with no I/O, for any platform that can read HID
+DualShock 4 / DualSense input reports (USB and Bluetooth), motion with the pad's
+calibration and touchpad included, and builds one output report for rumble, light, player lights
+and trigger effects together (`HidOutput::next`, `output_report`), with no I/O, for any platform that can read HID
 (`native/windows/src/hid_pads.rs` does the Windows I/O).
 
 ## Platform status
@@ -124,7 +199,7 @@ rumble reports, with no I/O, for any platform that can read HID
   inside); an unknown gamepad gets the common layout, and an unknown joystick is
   left alone. GUIDE is read here. A PlayStation pad read over HID rumbles
   (the reports of `native/shared/src/hid_pads.rs`); the others do not. Such a
-  pad keeps its last report, so its motors stop while another app is in front
+  pad keeps its last report, so its motors and other effects stop while another app is in front
   (a request still running resumes when the game is back) and when the game
   exits; a crash cannot stop them.
   `BLOOM_PAD_HID_DUMP=1` prints each pad HID lists, once: its ids, its report
@@ -142,7 +217,9 @@ rumble reports, with no I/O, for any platform that can read HID
   on the left and the high one on the right; with one, the stronger of the two plays. The engines run
   on a thread of their own, so a frame never waits for one to start. Remotes and older pads have no
   haptics and play nothing.
-- **Apple**: GUIDE and MISC are not read through GameController. Until December 2026 the d-pad was
+- **Apple**: MISC is the touchpad click of a DualShock 4 or DualSense. GUIDE (Xbox, PS, Home) is
+  read, but the system comes first: it may open its own overlay or launcher and pass nothing on, and then GUIDE never
+  reads as held. Don't put anything a player needs on it. Neither has run with a real pad yet. Until December 2026 the d-pad was
   12–15 there; a game that uses those numbers must switch to the names.
 - **Linux** maps by the kernel's button and axis codes, not by the driver's
   order. A device that reports joystick codes (`BTN_TRIGGER` and up) instead of

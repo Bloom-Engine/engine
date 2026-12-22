@@ -13,6 +13,9 @@ pub(crate) use web_time::Instant;
 #[cfg(any(feature = "image-extras", feature = "models3d"))]
 mod adapter_profile;
 pub mod app_services;
+/// Lights, trigger effects, motion and touchpad of GameController pads.
+#[cfg(target_vendor = "apple")]
+pub mod apple_pad_extras;
 /// Rumble on GameController pads' own haptics.
 #[cfg(target_vendor = "apple")]
 pub mod apple_pad_haptics;
@@ -93,6 +96,8 @@ pub mod models_async;
 #[cfg(feature = "models3d")]
 pub mod models_cor;
 pub mod morph_targets;
+/// What pads have beyond sticks and buttons, for every platform (no I/O).
+pub mod pad_extras;
 /// Each platform's raw pad values as the one `PadFrame` (mapping only, no I/O).
 pub mod pad_maps;
 pub mod pad_maps_hid;

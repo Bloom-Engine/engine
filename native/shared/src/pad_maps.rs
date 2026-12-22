@@ -4,6 +4,7 @@
 //! result to `InputState::set_pad`. (PlayStation pads over HID: `hid_pads`.)
 
 use crate::input::*;
+use crate::pad_extras::MotionSample;
 
 // ---------------------------------------------------------------------------
 // Apple: GameController
@@ -28,6 +29,10 @@ pub struct AppleExtended {
     pub button_menu: f32,
     pub left_thumbstick_button: f32,
     pub right_thumbstick_button: f32,
+    /// Xbox / PS / Home, on systems that pass it on.
+    pub button_home: f32,
+    /// The click of a DualShock 4's or DualSense's touchpad.
+    pub touchpad_button: f32,
 }
 
 /// A full pad (Xbox, PlayStation, Nintendo, MFi) as GameController reports it.
@@ -55,6 +60,8 @@ pub fn apple_extended_frame(kind: u8, r: &AppleExtended) -> PadFrame {
         (BUTTON_START, r.button_menu),
         (BUTTON_LEFT_STICK, r.left_thumbstick_button),
         (BUTTON_RIGHT_STICK, r.right_thumbstick_button),
+        (BUTTON_GUIDE, r.button_home),
+        (BUTTON_MISC, r.touchpad_button),
         (BUTTON_DPAD_UP, r.dpad.1),
         (BUTTON_DPAD_DOWN, -r.dpad.1),
         (BUTTON_DPAD_LEFT, -r.dpad.0),
@@ -76,6 +83,31 @@ pub fn apple_remote_frame(surface: (f32, f32), click: f32, play_pause: f32) -> P
     f.set_button(BUTTON_SOUTH, click > 0.5);
     f.set_button(BUTTON_START, play_pause > 0.5);
     f
+}
+
+/// A `GCRotationRate` in the axes of `pad_extras`. GameController's, as Apple documents them for the DualSense: X
+/// right, Y out through the top edge (where the cable goes in), Z up out of the touchpad. Both sets are
+/// right-handed, so turns keep their sign.
+fn apple_gyro_axes([x, y, z]: [f64; 3]) -> [f64; 3] {
+    [x, z, -y]
+}
+
+/// A `GCAcceleration`, likewise. It counts gravity downwards (GCMotion.h: with Z up, a pad at rest reads
+/// 0, 0, -1), and what the pad feels is the opposite, so every sign is turned round.
+/// Apart from `apple_gyro_axes` because it has not been seen on a real pad: SDL takes GameController's
+/// acceleration as `[-x, -y, -z]`, that is with Y up. If a pad lying face up does not read 0, 1, 0, change
+/// it here.
+fn apple_accel_axes([x, y, z]: [f64; 3]) -> [f64; 3] {
+    [-x, -z, y]
+}
+
+/// A `GCMotion`'s rotation rate (None without a gyro) and whole acceleration.
+pub fn apple_motion(rotation: Option<[f64; 3]>, acceleration: [f64; 3]) -> MotionSample {
+    MotionSample {
+        gyro: rotation.map_or([0.0; 3], |r| apple_gyro_axes(r).map(|v| v as f32)),
+        accel: apple_accel_axes(acceleration).map(|v| v as f32),
+        has_gyro: rotation.is_some(),
+    }
 }
 
 /// The Bloom key of a UIKit press (`UIPressType`), on tvOS and visionOS: the

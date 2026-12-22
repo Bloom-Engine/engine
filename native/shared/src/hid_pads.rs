@@ -1,8 +1,9 @@
 //! PlayStation pads read straight from their HID reports, for platforms whose
 //! own pad API does not speak to them (Windows: XInput is Xbox-only). Pure
 //! byte parsing and report building, no I/O: a platform opens the device,
-//! hands every input report to `parse_report` and writes what
-//! `rumble_report` builds.
+//! hands every input report to `parse_report` (sticks and buttons) and
+//! `parse_extras` (motion and touchpad), and writes what `output_report` builds:
+//! one report for rumble, light bar, player lights and trigger effects together.
 //!
 //! The report layouts are the publicly documented ones the Linux kernel's
 //! hid-playstation / hid-sony drivers and SDL use.
@@ -12,6 +13,10 @@ use crate::input::{
     BUTTON_EAST, BUTTON_GUIDE, BUTTON_LEFT_BUMPER, BUTTON_LEFT_STICK, BUTTON_MISC, BUTTON_NORTH,
     BUTTON_RIGHT_BUMPER, BUTTON_RIGHT_STICK, BUTTON_SOUTH, BUTTON_START, BUTTON_WEST,
     GAMEPAD_KIND_PLAYSTATION,
+};
+use crate::pad_extras::{
+    MotionSample, PadOutputs, PadTouch, TriggerEffect, TriggerMode, FEATURE_HAPTICS, FEATURE_LIGHT,
+    FEATURE_MOTION, FEATURE_PLAYER_LIGHTS, FEATURE_TOUCHPAD, FEATURE_TRIGGER_EFFECTS, PAD_FINGERS,
 };
 
 pub const VID_SONY: u16 = 0x054C;
@@ -161,53 +166,317 @@ fn bt_crc(report: &[u8]) -> u32 {
     crc32(std::iter::once(&0xA2u8).chain(report.iter()))
 }
 
-/// The output report that sets the motors: `low` the heavy (left,
-/// low-frequency) motor, `high` the light (right) one, both 0..255. `seq`
-/// counts Bluetooth DualSense reports (any value, increment per report).
-/// Leaves the light bar and player lights alone.
-pub fn rumble_report(model: HidPadModel, bluetooth: bool, seq: u8, low: u8, high: u8) -> Vec<u8> {
+/// What a model has (`FEATURE_*` bits).
+pub fn features(model: HidPadModel) -> u32 {
+    let both = FEATURE_LIGHT | FEATURE_MOTION | FEATURE_TOUCHPAD | FEATURE_HAPTICS;
+    match model {
+        HidPadModel::DualShock4 => both,
+        HidPadModel::DualSense => both | FEATURE_PLAYER_LIGHTS | FEATURE_TRIGGER_EFFECTS,
+    }
+}
+
+// ---- motion and touchpad ------------------------------------------------------
+
+fn le16(r: &[u8], at: usize) -> i16 {
+    i16::from_le_bytes([r[at], r[at + 1]])
+}
+
+/// The feature report with the sensors' calibration: (report id, bytes to ask for). Reading it over
+/// Bluetooth also switches the pad to its full reports, without which it sends neither motion nor touch.
+pub fn calibration_request(model: HidPadModel, bluetooth: bool) -> (u8, usize) {
     match (model, bluetooth) {
-        (HidPadModel::DualSense, false) => {
-            let mut r = vec![0u8; 48];
-            r[0] = 0x02;
-            r[1] = 0x03; // compatible vibration + haptics select
-            r[3] = high;
-            r[4] = low;
-            r
-        }
-        (HidPadModel::DualSense, true) => {
-            let mut r = vec![0u8; 78];
-            r[0] = 0x31;
-            r[1] = (seq & 0x0F) << 4;
-            r[2] = 0x10; // tag
-            r[3] = 0x03;
-            r[5] = high;
-            r[6] = low;
-            let crc = bt_crc(&r[..74]);
-            r[74..78].copy_from_slice(&crc.to_le_bytes());
-            r
-        }
-        (HidPadModel::DualShock4, false) => {
-            let mut r = vec![0u8; 32];
-            r[0] = 0x05;
-            r[1] = 0x01; // motors only
-            r[4] = high;
-            r[5] = low;
-            r
-        }
-        (HidPadModel::DualShock4, true) => {
-            let mut r = vec![0u8; 78];
-            r[0] = 0x11;
-            r[1] = 0xC0 | 0x04; // HID + CRC, 4 ms report interval
-            r[3] = 0x01; // motors only
-            r[6] = high;
-            r[7] = low;
-            let crc = bt_crc(&r[..74]);
-            r[74..78].copy_from_slice(&crc.to_le_bytes());
-            r
+        (HidPadModel::DualShock4, false) => (0x02, 37),
+        (HidPadModel::DualShock4, true) | (HidPadModel::DualSense, _) => (0x05, 41),
+    }
+}
+
+/// Turns a pad's raw sensor counts into rad/s and g.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Calibration {
+    /// Per axis: rad/s for one count.
+    gyro: [f32; 3],
+    /// Per axis: the count at 0 g, and g for one count.
+    accel: [(f32, f32); 3],
+}
+
+impl Default for Calibration {
+    /// The nominal scale: 16 counts for a degree a second, 8192 for a g.
+    fn default() -> Self {
+        Self {
+            gyro: [(1.0f32 / 16.0).to_radians(); 3],
+            accel: [(0.0, 1.0 / 8192.0); 3],
         }
     }
 }
+
+impl Calibration {
+    /// From the feature report (byte 0 its id). An axis whose numbers make no sense, as clones send them,
+    /// keeps the nominal scale; so does everything for a report that is not the one asked for.
+    pub fn parse(model: HidPadModel, bluetooth: bool, r: &[u8]) -> Self {
+        let mut out = Self::default();
+        if r.len() < 35 || r[0] != calibration_request(model, bluetooth).0 {
+            return out;
+        }
+        let word = |i: usize| i32::from(le16(r, 1 + 2 * i));
+        // Words: 0..3 gyro bias, 3..9 gyro at plus and minus `speed`, 9 and 10 the speeds (deg/s),
+        // 11..17 the accelerometer at plus and minus 1 g.
+        let speeds = (word(9) + word(10)) as f32;
+        for axis in 0..3 {
+            let (plus, minus) = if model == HidPadModel::DualShock4 && bluetooth {
+                (word(3 + axis), word(6 + axis))
+            } else {
+                (word(3 + 2 * axis), word(4 + 2 * axis))
+            };
+            // The bias belongs in the span, not in the readings: the pad has taken it off those.
+            let span = ((plus - word(axis)).abs() + (minus - word(axis)).abs()) as f32;
+            let scale = (speeds / span).to_radians();
+            let sane = |scale: f32, nominal: f32| (scale / nominal - 1.0).abs() < 0.5;
+            if span > 0.0 && sane(scale, out.gyro[axis]) {
+                out.gyro[axis] = scale;
+            }
+            let (plus, minus) = (word(11 + 2 * axis), word(12 + 2 * axis));
+            let span = (plus - minus) as f32;
+            let zero = (plus + minus) as f32 / 2.0;
+            if span > 0.0 && sane(2.0 / span, out.accel[axis].1) && zero.abs() < 1024.0 {
+                out.accel[axis] = (zero, 2.0 / span);
+            }
+        }
+        out
+    }
+
+    fn sample(&self, gyro: [i16; 3], accel: [i16; 3]) -> MotionSample {
+        let w: [f32; 3] = std::array::from_fn(|i| f32::from(gyro[i]) * self.gyro[i]);
+        let a: [f32; 3] =
+            std::array::from_fn(|i| (f32::from(accel[i]) - self.accel[i].0) * self.accel[i].1);
+        // The pads' own axes are those of `pad_extras`: X right, Y up out of the buttons, Z towards the
+        // player, turns by the right-hand rule, and the accelerometer counts what the pad feels.
+        MotionSample {
+            gyro: w,
+            accel: a,
+            has_gyro: true,
+        }
+    }
+}
+
+/// The motion and the touchpad of one input report.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReportExtras {
+    pub motion: MotionSample,
+    pub touches: [PadTouch; PAD_FINGERS],
+}
+
+/// A finger: bit 7 set = not touching, then 12 bits of x and 12 of y.
+fn touch(r: &[u8], at: usize, size: (f32, f32)) -> PadTouch {
+    let x = u16::from(r[at + 1]) | (u16::from(r[at + 2] & 0x0F) << 8);
+    let y = u16::from(r[at + 2] >> 4) | (u16::from(r[at + 3]) << 4);
+    PadTouch {
+        x: (f32::from(x) / (size.0 - 1.0)).min(1.0),
+        y: (f32::from(y) / (size.1 - 1.0)).min(1.0),
+        active: r[at] & 0x80 == 0,
+    }
+}
+
+/// What `parse_report` leaves out of the same report. None for one without it, such as the short
+/// reports a pad sends over Bluetooth before `calibration_request` was read.
+pub fn parse_extras(
+    model: HidPadModel,
+    bluetooth: bool,
+    calibration: &Calibration,
+    r: &[u8],
+) -> Option<ReportExtras> {
+    let id = *r.first()?;
+    // Where the gyro, the accelerometer and the first finger start.
+    let (gyro, fingers, size) = match (model, bluetooth, id) {
+        (HidPadModel::DualSense, false, 0x01) => (16, 33, (1920.0, 1080.0)),
+        (HidPadModel::DualSense, true, 0x31) => (17, 34, (1920.0, 1080.0)),
+        (HidPadModel::DualShock4, false, 0x01) => (13, 35, (1920.0, 942.0)),
+        (HidPadModel::DualShock4, true, 0x11) => (15, 37, (1920.0, 942.0)),
+        _ => return None,
+    };
+    // A DualShock 4 report has several touch packets of 9 bytes, the newest last; the byte before the
+    // first one's time counts them.
+    let fingers = if model == HidPadModel::DualShock4 {
+        let most = if bluetooth { 4 } else { 3 };
+        let packets = usize::from(*r.get(fingers - 2)?).clamp(1, most);
+        fingers + 9 * (packets - 1)
+    } else {
+        fingers
+    };
+    if r.len() < fingers + 8 {
+        return None;
+    }
+    let axes = |at: usize| [le16(r, at), le16(r, at + 2), le16(r, at + 4)];
+    Some(ReportExtras {
+        motion: calibration.sample(axes(gyro), axes(gyro + 6)),
+        touches: [touch(r, fingers, size), touch(r, fingers + 4, size)],
+    })
+}
+
+// ---- output -------------------------------------------------------------------
+
+/// Everything one output report sets. What is None was never asked for, and the report leaves it alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HidOutput {
+    /// The motors, 0..255: `low` the heavy (left, low-frequency) one, `high` the light (right) one.
+    pub low: u8,
+    pub high: u8,
+    pub light: Option<[u8; 3]>,
+    /// 0 = none lit, 1..=4.
+    pub player: Option<u8>,
+    /// Left, right.
+    pub triggers: Option<[TriggerEffect; 2]>,
+}
+
+/// The light a pad gets back when nobody asks for one any more: the dim blue of a pad on its own.
+const LIGHT_AT_REST: [u8; 3] = [0, 0, 64];
+
+impl HidOutput {
+    /// What to write next: the motors and the game's requests (`PadExtras::outputs`; the default to end all
+    /// effects), where `self` was written last. Something once set and no longer asked for goes
+    /// back to rest. Write a report only when the result differs from `self`: rumble and light share one.
+    pub fn next(&self, low: u8, high: u8, asked: &PadOutputs) -> Self {
+        let effects = asked.triggers != [TriggerEffect::OFF; 2];
+        Self {
+            low,
+            high,
+            light: asked.light.or(self.light.map(|_| LIGHT_AT_REST)),
+            player: asked.player.or(self.player.map(|_| 0)),
+            triggers: (effects || self.triggers.is_some()).then_some(asked.triggers),
+        }
+    }
+}
+
+/// An adaptive trigger's 11 bytes: the mode, then ten zones along its travel.
+fn trigger_bytes(effect: &TriggerEffect) -> [u8; 11] {
+    let mut out = [0u8; 11];
+    let step = |v: f32, steps: f32| (v.clamp(0.0, 1.0) * steps).round() as u16;
+    // 1..=8, sent less one
+    let strength = u32::from(step(effect.strength, 8.0).max(1) - 1);
+    let first = step(effect.start, 9.0);
+    let zones = |out: &mut [u8; 11]| {
+        let (mut on, mut strengths) = (0u16, 0u32);
+        for zone in first..10 {
+            on |= 1 << zone;
+            strengths |= strength << (3 * zone);
+        }
+        out[1..3].copy_from_slice(&on.to_le_bytes());
+        out[3..7].copy_from_slice(&strengths.to_le_bytes());
+    };
+    match effect.mode {
+        TriggerMode::Off => out[0] = 0x05,
+        TriggerMode::Resistance => {
+            out[0] = 0x21;
+            zones(&mut out);
+        }
+        TriggerMode::Weapon => {
+            out[0] = 0x25;
+            let from = first.clamp(2, 7);
+            let to = step(effect.end, 9.0).clamp(from + 1, 8);
+            out[1..3].copy_from_slice(&((1u16 << from) | (1 << to)).to_le_bytes());
+            out[3] = strength as u8;
+        }
+        TriggerMode::Vibration => {
+            out[0] = 0x26;
+            zones(&mut out);
+            out[9] = step(effect.frequency, 255.0).max(1) as u8; // Hz
+        }
+    }
+    out
+}
+
+/// The DualSense's five player lights, symmetrical as the console shows them.
+fn player_bits(player: u8) -> u8 {
+    [0x00, 0x04, 0x0A, 0x15, 0x1B][usize::from(player.min(4))]
+}
+
+/// A DualSense output report around the 47 bytes that USB and Bluetooth share.
+fn dualsense_report(bluetooth: bool, seq: u8, common: &[u8; 47]) -> Vec<u8> {
+    if !bluetooth {
+        let mut r = vec![0x02];
+        r.extend_from_slice(common);
+        return r;
+    }
+    let mut r = vec![0u8; 78];
+    r[0] = 0x31;
+    r[1] = (seq & 0x0F) << 4;
+    r[2] = 0x10; // tag
+    r[3..50].copy_from_slice(common);
+    let crc = bt_crc(&r[..74]);
+    r[74..78].copy_from_slice(&crc.to_le_bytes());
+    r
+}
+
+/// To write once before the first report with a light, to a DualSense on Bluetooth: it ends the blue
+/// animation of connecting, which the pad would go on showing. None for the others.
+pub fn light_setup_report(model: HidPadModel, bluetooth: bool, seq: u8) -> Option<Vec<u8>> {
+    (model == HidPadModel::DualSense && bluetooth).then(|| {
+        let mut c = [0u8; 47];
+        c[38] = 0x02; // the next is valid: light bar setup
+        c[41] = 0x02; // light out
+        dualsense_report(true, seq, &c)
+    })
+}
+
+/// The output report that sets everything in `out`. `seq` counts Bluetooth DualSense reports (any
+/// value, increment per report).
+pub fn output_report(model: HidPadModel, bluetooth: bool, seq: u8, out: &HidOutput) -> Vec<u8> {
+    if model == HidPadModel::DualSense {
+        let mut c = [0u8; 47];
+        c[0] = 0x03; // compatible vibration + haptics select
+        c[2] = out.high;
+        c[3] = out.low;
+        if let Some([left, right]) = &out.triggers {
+            c[0] |= 0x04 | 0x08; // right and left trigger effect
+            c[10..21].copy_from_slice(&trigger_bytes(right));
+            c[21..32].copy_from_slice(&trigger_bytes(left));
+        }
+        if let Some(light) = out.light {
+            c[1] |= 0x04;
+            c[44..47].copy_from_slice(&light);
+        }
+        if let Some(player) = out.player {
+            c[1] |= 0x10;
+            c[43] = player_bits(player);
+        }
+        return dualsense_report(bluetooth, seq, &c);
+    }
+    let (mut r, at) = if bluetooth {
+        let mut r = vec![0u8; 78];
+        r[0] = 0x11;
+        r[1] = 0xC0 | 0x04; // HID + CRC, 4 ms report interval
+        (r, 3)
+    } else {
+        let mut r = vec![0u8; 32];
+        r[0] = 0x05;
+        (r, 1)
+    };
+    r[at] = 0x01; // motors
+    r[at + 3] = out.high;
+    r[at + 4] = out.low;
+    if let Some(light) = out.light {
+        r[at] |= 0x02;
+        r[at + 5..at + 8].copy_from_slice(&light);
+    }
+    if bluetooth {
+        let crc = bt_crc(&r[..74]);
+        r[74..78].copy_from_slice(&crc.to_le_bytes());
+    }
+    r
+}
+
+/// `output_report` for the motors alone; leaves the lights and the triggers alone.
+pub fn rumble_report(model: HidPadModel, bluetooth: bool, seq: u8, low: u8, high: u8) -> Vec<u8> {
+    let out = HidOutput {
+        low,
+        high,
+        ..HidOutput::default()
+    };
+    output_report(model, bluetooth, seq, &out)
+}
+
+#[cfg(test)]
+#[path = "hid_pads_extras_tests.rs"]
+mod extras_tests;
 
 #[cfg(test)]
 mod tests {
