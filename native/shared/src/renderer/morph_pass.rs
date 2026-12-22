@@ -330,6 +330,28 @@ pub(super) fn interleave_blocks(targets: &MorphTargets) -> (Vec<[u32; 2]>, Vec<M
     (blocks, entries)
 }
 
+/// What the log says goes without, for a mesh whose deltas are on the GPU alone.
+const CPU_MORPHS: &str = "morphing on the CPU";
+
+/// The buffers of `interleave_blocks`.
+pub(super) fn upload_blocks(
+    device: &gpu::Device,
+    blocks: &[[u32; 2]],
+    entries: &[MorphEntry],
+) -> (gpu::Buffer, gpu::Buffer) {
+    let upload = |label, contents: &[u8]| {
+        device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents,
+            usage: gpu::BufferUsages::STORAGE,
+        })
+    };
+    (
+        upload("morph_blocks", bytemuck::cast_slice(blocks)),
+        upload("morph_entries", bytemuck::cast_slice(entries)),
+    )
+}
+
 impl MorphPass {
     pub(super) fn new(device: &gpu::Device) -> Self {
         let compute = device_has_compute(device) && std::env::var_os("BLOOM_MORPH_CPU").is_none();
@@ -493,22 +515,24 @@ impl Renderer {
                 gpu.push(None);
                 continue;
             };
-            let upload = |label, contents: &[u8]| {
-                self.device
-                    .create_buffer_init(&gpu::util::BufferInitDescriptor {
-                        label: Some(label),
-                        contents,
-                        usage: gpu::BufferUsages::STORAGE,
-                    })
-            };
-            let (blocks, entries) = if compute {
-                let (blocks, entries) = interleave_blocks(targets);
-                (
-                    Some(upload("morph_blocks", bytemuck::cast_slice(&blocks))),
-                    Some(upload("morph_entries", bytemuck::cast_slice(&entries))),
-                )
-            } else {
-                (None, None)
+            let loaded = mesh
+                .gpu_only()
+                .and_then(|geometry| geometry.figure.as_ref())
+                .and_then(|figure| figure.morph.clone());
+            if !targets.has_deltas() && (!compute || loaded.is_none()) {
+                // `set_morph_cpu_fallback` after the load: drawn unmorphed.
+                crate::models::warn_gone(CPU_MORPHS);
+                gpu.push(None);
+                continue;
+            }
+            let (blocks, entries) = match loaded {
+                Some((blocks, entries)) => (Some(blocks), Some(entries)),
+                None if compute => {
+                    let (blocks, entries) = interleave_blocks(targets);
+                    let (blocks, entries) = upload_blocks(&self.device, &blocks, &entries);
+                    (Some(blocks), Some(entries))
+                }
+                None => (None, None),
             };
             gpu.push(Some(MorphMeshGpu {
                 targets: targets.clone(),
@@ -1165,9 +1189,15 @@ impl Renderer {
     /// Force the CPU path (the one used without compute) on a device that
     /// has compute, or go back to the GPU pass. For tests and comparison;
     /// a device without compute stays on the CPU. Returns whether the GPU
-    /// pass is now used.
+    /// pass is now used. It stays on the GPU while a cached mesh has its deltas only there
+    /// (`setModelSkinnedCpuGeometry(false)`).
     pub fn set_morph_cpu_fallback(&mut self, cpu: bool) -> bool {
-        self.morph.compute = !cpu && device_has_compute(&self.device);
+        let mut cached = self.morph.meshes.values().flatten().flatten();
+        let gone = cpu && cached.any(|mesh| !mesh.targets.has_deltas());
+        if gone {
+            crate::models::warn_gone(CPU_MORPHS);
+        }
+        self.morph.compute = (!cpu || gone) && device_has_compute(&self.device);
         self.morph.compute
     }
 }

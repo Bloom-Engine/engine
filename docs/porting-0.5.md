@@ -134,7 +134,7 @@ These are new, so they matter only to games that adopt them.
 |---|---|
 | `setSurfaceScale` (iOS, iPadOS, tvOS) | before `initWindow`, or a game that loads before its first frame holds full-size (4K on a TV) targets until then |
 | `setShadowMapSize`, `setHardwareRays(false)`, `requestVirtualGeometry`, `setCharacterShadowCapacity`, `setSkinScatteringCapacity` | before `initWindow` |
-| `setMaxTextureSize`, `setTextureStreaming`, `setModelCpuGeometry`, `setEmissiveStrengthHonoured`, `setSkinLodFirst` | before loading the models they should apply to |
+| `setMaxTextureSize`, `setTextureStreaming`, `setModelCpuGeometry`, `setModelSkinnedCpuGeometry`, `setEmissiveStrengthHonoured`, `setSkinLodFirst` | before loading the models they should apply to |
 
 ## Memory on small devices (phones, TVs)
 
@@ -144,6 +144,9 @@ Each of these is off by default:
 - `setModelCpuGeometry(false)` drops the CPU copy of static meshes, about 60 bytes a vertex.
   Picking, the path tracer, box cuts and (without ray queries) bounced light then pass over those
   meshes.
+- `setModelSkinnedCpuGeometry(false)` drops the CPU copies of skinned and morphed meshes: about 200
+  bytes a vertex of a drawn figure, and its morph deltas. Register skin profiles
+  (`setSkinMaterialProfile`) before loading the figures; one registered later doesn't reach them.
 - `setMaxTextureSize(1024)` and `setTextureStreaming(budgetMb)`. `getTextureStreamingResidentMb()`
   says what the streamed textures hold now and `getTextureStreamingWholeMb()` what they would take
   whole; textures that do not stream are in neither.

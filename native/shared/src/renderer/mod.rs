@@ -73,6 +73,7 @@ mod device_class_apply;
 mod draw2d;
 mod env_prefilter;
 mod env_source;
+mod figure_geometry;
 mod final_pass;
 mod fog_start;
 mod frame_graph_runtime;
@@ -177,6 +178,9 @@ pub(crate) mod texture_streaming;
 mod texture_streaming_plan;
 mod tonemap_lut;
 pub use color_grade::write_neutral as write_color_grade_neutral;
+pub(crate) use figure_geometry::FigureGeometry;
+#[cfg(feature = "models3d")]
+pub(crate) use figure_geometry::PreparedFigure;
 mod morph_pass;
 pub use morph_pass::MorphFrameStats;
 mod traced_gi;
@@ -404,6 +408,8 @@ struct GpuMesh {
     cpu_vertices: Option<Vec<Vertex3D>>,
     cpu_indices: Option<Vec<u32>>,
     cpu_secondary_uvs: Option<Vec<[f32; 2]>>,
+    /// Instead of the three: a skinned model's mesh that is on the GPU alone (figure_geometry.rs).
+    gpu_only_figure: Option<std::sync::Arc<crate::models::GpuOnlyGeometry>>,
     /// PT-6 — hit-shading inputs for the dynamic TLAS instance.
     base_color_idx: u32,
     metallic_factor: f32,
@@ -9877,23 +9883,20 @@ impl Renderer {
         {
             if let Some(Some(meshes)) = self.model_gpu_cache.get(&d.cache_handle) {
                 if let Some(mesh) = meshes.get(d.mesh_idx) {
-                    if let (Some(v), Some(i)) = (&mesh.cpu_vertices, &mesh.cpu_indices) {
-                        let (vc, ic) = (dyn_vertex_cursor, dyn_index_cursor);
-                        if !v.is_empty()
-                            && !i.is_empty()
-                            && !geo_budget.admits(vc, ic, v.len(), i.len())
-                        {
-                            dyn_left_out += 1;
-                        } else if !v.is_empty() && !i.is_empty() {
-                            dyn_vertex_cursor += v.len() as u32;
-                            dyn_index_cursor += i.len() as u32;
+                    if let Some(source) = mesh.ray_geometry() {
+                        let (v, i) = (source.vertex_count(), source.index_count());
+                        if geo_budget.admits(dyn_vertex_cursor, dyn_index_cursor, v, i) {
+                            dyn_vertex_cursor += v as u32;
+                            dyn_index_cursor += i as u32;
                             dyn_layout.push((
                                 d.cache_handle as u64,
                                 d.mesh_idx,
-                                v.as_ptr() as usize,
-                                v.len() as u32,
-                                i.len() as u32,
+                                source.identity(),
+                                v as u32,
+                                i as u32,
                             ));
+                        } else {
+                            dyn_left_out += 1;
                         }
                     }
                 }
@@ -9910,6 +9913,7 @@ impl Renderer {
         pt_geometry::report_pt_geometry_overflow(dyn_left_out, &geo_budget);
         dyn_vertex_cursor = (geo_vertices.len() / 24) as u32;
         dyn_index_cursor = geo_indices.len() as u32;
+        let mut dyn_copies: Vec<figure_geometry::RayCopy> = Vec::new();
         for (k, d) in dyn_draws.iter().enumerate() {
             let pool_win = match &pooled {
                 Some(p) => match p[k] {
@@ -9925,10 +9929,10 @@ impl Renderer {
                 },
                 _ => continue,
             };
-            let (cv, ci) = match (&mesh.cpu_vertices, &mesh.cpu_indices) {
-                (Some(v), Some(i)) if !v.is_empty() && !i.is_empty() => (v, i),
-                _ => continue,
+            let Some(source) = mesh.ray_geometry() else {
+                continue;
             };
+            let (v_count, i_count) = (source.vertex_count(), source.index_count());
             let (vb, ib) = match pool_win {
                 Some((w, _)) => (
                     self.pt_dyn_pool.wins[w].v_base,
@@ -9936,17 +9940,31 @@ impl Renderer {
                 ),
                 None => {
                     let (vb, ib) = (dyn_vertex_cursor, dyn_index_cursor);
-                    if !geo_budget.admits(vb, ib, cv.len(), ci.len()) {
+                    if !geo_budget.admits(vb, ib, v_count, i_count) {
                         continue;
                     }
-                    dyn_vertex_cursor += cv.len() as u32;
-                    dyn_index_cursor += ci.len() as u32;
+                    dyn_vertex_cursor += v_count as u32;
+                    dyn_index_cursor += i_count as u32;
                     (vb, ib)
                 }
             };
             if !reuse_dyn_geometry {
-                geo_vertices.extend_from_slice(bytemuck::cast_slice(cv));
-                geo_indices.extend_from_slice(ci);
+                match source {
+                    figure_geometry::RayGeometry::Kept(vertices, indices) => {
+                        geo_vertices.extend_from_slice(bytemuck::cast_slice(vertices));
+                        geo_indices.extend_from_slice(indices);
+                    }
+                    // Its place, filled from the mesh's own buffers once the rest is up.
+                    figure_geometry::RayGeometry::OnGpu(geometry) => {
+                        geo_vertices.resize(geo_vertices.len() + v_count * 24, 0.0);
+                        geo_indices.resize(geo_indices.len() + i_count, 0);
+                        dyn_copies.push(figure_geometry::RayCopy {
+                            geometry: geometry.clone(),
+                            v_base: vb,
+                            i_base: ib,
+                        });
+                    }
+                }
             }
             let uses_uv1 = layered_pbr_pt::append_record(
                 &mut pt_layered_records,
@@ -9965,7 +9983,7 @@ impl Renderer {
                 pt_geometry::append_pt_secondary_uvs(
                     &mut geo_secondary_uvs,
                     vb as usize,
-                    cv.len(),
+                    v_count,
                     mesh.cpu_secondary_uvs.as_deref(),
                     uses_uv1,
                 );
@@ -9983,7 +10001,7 @@ impl Renderer {
                 geo: [
                     vb,
                     ib,
-                    ci.len() as u32,
+                    i_count as u32,
                     if (mesh.base_color_idx as usize) < PT_MAX_TEXTURES {
                         mesh.base_color_idx
                     } else {
@@ -9994,9 +10012,9 @@ impl Renderer {
             });
             self.pt_dyn_windows.push(PtDynWindow {
                 v_base: vb,
-                v_count: cv.len() as u32,
+                v_count: v_count as u32,
                 i_base: ib,
-                i_count: ci.len() as u32,
+                i_count: i_count as u32,
                 joint_offset: d.joint_offset,
                 model: d.model,
                 cache_handle: d.cache_handle,
@@ -10013,6 +10031,9 @@ impl Renderer {
         } else if build_static_pt_geometry || !dyn_draws.is_empty() {
             let uploaded =
                 self.upload_pt_geometry(&geo_vertices, &geo_indices, geo_secondary_uvs.as_deref());
+            if uploaded {
+                self.copy_ray_windows(&dyn_copies);
+            }
             self.pt_dyn_still.written = self.pt_dyn_still.written.wrapping_add(1);
             // (the pool's windows, if any, are overwritten)
             self.pt_dyn_pool.clear();
@@ -13885,12 +13906,18 @@ impl Renderer {
                     model_cache::rest_bounds(mesh, is_skinned);
                 // whole vertices for the upload (the mesh keeps them compact)
                 let mut whole = mesh.vertices.to_vertices();
-                let strand_rows = (is_skinned
-                    && mesh.alpha_mode == MaterialAlphaMode::Blend
-                    && mesh.material_name.is_some())
-                .then(|| strand_rows::analyze(&whole, &mesh.indices))
-                .flatten();
-                if let Some(rows) = strand_rows.as_ref() {
+                // a figure's mesh that is on the GPU alone: `whole` is empty, and this has the rest
+                let figure = mesh
+                    .gpu_only()
+                    .and_then(|geometry| geometry.figure.as_ref())
+                    .filter(|_| is_skinned);
+                let strand_rows = match figure {
+                    Some(figure) => figure.strands.clone(),
+                    None => is_skinned
+                        .then(|| strand_rows::of_mesh(mesh, &whole))
+                        .flatten(),
+                };
+                if let Some(rows) = strand_rows.as_ref().filter(|_| figure.is_none()) {
                     rows.fill_tangents(&mut whole);
                 }
                 // Static geometry enters the shared arena once, eliminating one
@@ -14117,22 +14144,32 @@ impl Renderer {
                 // load. A game that keeps no CPU geometry (setModelCpuGeometry(false)) on a device
                 // without ray queries does without it, unless the mesh is morphed: about 100 bytes
                 // a vertex of every figure.
-                let keep_cpu_copy = model_cache::keeps_cpu_copy(
-                    is_skinned,
-                    self.hw_rt_enabled,
-                    mesh.morph.is_some(),
-                    crate::models::cpu_geometry_kept(),
-                );
-                let skin_mask = self.skin_profiles.bind(
-                    &self.device,
-                    &self.queue,
-                    self.skin_scattering.shader_scale(),
-                    skin_candidate.as_deref(),
-                    &material_uniform,
-                    &whole,
-                    &mesh.indices,
-                    None,
-                );
+                let keep_cpu_copy = figure.is_none()
+                    && model_cache::keeps_cpu_copy(
+                        is_skinned,
+                        self.hw_rt_enabled,
+                        mesh.morph.is_some(),
+                        crate::models::cpu_geometry_kept(),
+                    );
+                let loaded_mask = figure.and_then(|figure| figure.skin_mask.clone());
+                let skin_mask = if mesh.gpu_only().is_some() && loaded_mask.is_none() {
+                    // No vertices to weigh a mask by: a profile registered since the load.
+                    if (skin_candidate.as_deref()).is_some_and(|n| self.skin_profiles.matches(n)) {
+                        crate::models::warn_gone(skin_profile::LATE_PROFILE);
+                    }
+                    None
+                } else {
+                    self.skin_profiles.bind(
+                        &self.device,
+                        &self.queue,
+                        self.skin_scattering.shader_scale(),
+                        skin_candidate.as_deref(),
+                        &material_uniform,
+                        &whole,
+                        &mesh.indices,
+                        loaded_mask,
+                    )
+                };
                 let profile_name = if is_skinned {
                     mesh.material_name.clone()
                 } else {
@@ -14233,11 +14270,15 @@ impl Renderer {
                     } else {
                         None
                     },
-                    cpu_secondary_uvs: if keep_cpu_copy {
+                    // (the ray scene reads it for a layered material alone)
+                    cpu_secondary_uvs: if keep_cpu_copy
+                        || figure.is_some() && mesh.layered_pbr.is_active()
+                    {
                         valid_secondary_tex_coords.cloned()
                     } else {
                         None
                     },
+                    gpu_only_figure: figure.and(mesh.gpu_only()).cloned(),
                     base_color_idx,
                     metallic_factor: mesh.metallic_factor,
                     roughness_factor: mesh.roughness_factor,

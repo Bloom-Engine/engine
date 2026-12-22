@@ -12,6 +12,12 @@ pub(super) fn rest_bounds(
     mesh: &crate::models::MeshData,
     skinned: bool,
 ) -> (Box3, Vec<Box3>, Box3, Vec<super::bounds::CenterBox>) {
+    // Worked out when its vertices went (figure_geometry.rs).
+    if let Some(figure) = mesh.gpu_only().and_then(|g| g.figure.as_ref()) {
+        if skinned {
+            return figure.rest.clone();
+        }
+    }
     let empty = ([1.0; 3], [-1.0; 3]);
     let mut rest = if mesh.vertices.is_empty() {
         empty
@@ -21,7 +27,7 @@ pub(super) fn rest_bounds(
     if !skinned {
         return (rest, Vec::new(), empty, Vec::new());
     }
-    // Only rigid meshes can release their positions.
+    // A rigid mesh that released its positions on its own (`setModelCpuGeometry`).
     if mesh.gpu_only().is_some() {
         return (rest, Vec::new(), rest, Vec::new());
     }

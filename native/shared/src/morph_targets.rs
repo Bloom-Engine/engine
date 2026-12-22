@@ -290,6 +290,28 @@ impl MorphTargets {
         &self.entries[lo..hi]
     }
 
+    /// The targets with their deltas left out, for a mesh whose deltas are on the GPU alone: names,
+    /// counts, growth of the bounds. `vertex_entries` and what is built on it must not be asked of it.
+    pub fn without_deltas(&self) -> MorphTargets {
+        MorphTargets {
+            names: self.names.clone(),
+            vertex_count: self.vertex_count,
+            ranges: Vec::new(),
+            entries: Vec::new(),
+            pos_scale: self.pos_scale,
+            active_slots: self.active_slots.clone(),
+            bound_growth: self.bound_growth,
+            touched_vertices: self.touched_vertices,
+            has_normals: self.has_normals,
+            has_tangents: self.has_tangents,
+        }
+    }
+
+    /// Whether the deltas are here (`without_deltas`).
+    pub fn has_deltas(&self) -> bool {
+        !self.ranges.is_empty()
+    }
+
     /// Bytes this mesh's deltas take (CPU copy; the GPU copy is the same).
     pub fn byte_size(&self) -> usize {
         self.ranges.len() * 4 + self.entries.len() * std::mem::size_of::<MorphEntry>()

@@ -384,11 +384,18 @@ struct Geometry {
 fn geometry_keys(model: &ModelData) -> Geometry {
     // a mesh placed more than once is one Arc: prepared at its first place
     let mut seen = HashSet::new();
+    let figure = model.is_figure();
     let rigid: Vec<Option<PreparedRigid>> = model
         .meshes
         .iter()
         .map(|mesh| {
-            (seen.insert(Arc::as_ptr(mesh)) && mesh.releasable()).then(|| mesh.prepare_rigid())
+            if !seen.insert(Arc::as_ptr(mesh)) {
+                None
+            } else if mesh.skinned_releasable(figure) {
+                Some(mesh.prepare_skinned(figure))
+            } else {
+                mesh.releasable().then(|| mesh.prepare_rigid())
+            }
         })
         .collect();
     let keys = model
@@ -1244,7 +1251,8 @@ impl AsyncModels {
                 spent += cost;
                 made_any |= cost > 0;
             }
-            // then the meshes' buffers (setModelCpuGeometry(false)), a mesh at a time
+            // then the meshes' buffers (setModelCpuGeometry(false), and the skinned meshes' switch), a
+            // mesh at a time
             while *built < model.meshes.len() {
                 if made_any && over(frame) {
                     break 'models;
@@ -1255,16 +1263,19 @@ impl AsyncModels {
                     continue;
                 };
                 let old = Arc::clone(&model.meshes[index]);
+                let left_out =
+                    prepared.skinned_switch && model.left_out(&old, renderer.skin_lod_first());
+                if left_out || !old.takes(&prepared, renderer) {
+                    continue; // it keeps its CPU geometry
+                }
                 let mut mesh = Arc::clone(&old);
                 // (the model's places of it, and `old`, share it: one copy, its CPU geometry dropped below)
                 let data = Arc::make_mut(&mut mesh);
-                if data.releasable() {
-                    data.upload_prepared(renderer, prepared);
-                    made_any = true;
-                    for place in model.meshes.iter_mut() {
-                        if Arc::ptr_eq(place, &old) {
-                            *place = Arc::clone(&mesh);
-                        }
+                data.upload_prepared(renderer, prepared);
+                made_any = true;
+                for place in model.meshes.iter_mut() {
+                    if Arc::ptr_eq(place, &old) {
+                        *place = Arc::clone(&mesh);
                     }
                 }
             }

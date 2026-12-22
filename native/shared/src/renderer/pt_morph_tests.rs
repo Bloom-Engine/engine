@@ -5,12 +5,14 @@
 //! A model whose glTF meshes say every target's default weight is 1 is drawn with live weights
 //! that differ from it and from each other frame to frame; after each frame the positions the
 //! BLAS is built from are read back from the megabuffer and compared with bind pose + live
-//! weight x delta, with the skin pool off and on.
+//! weight x delta, with the skin pool off and on, and with the model's geometry on the GPU alone
+//! (figure_geometry.rs): the ray scene then copies the bind pose and the indices from its buffers.
 
 use crate::engine::EngineState;
 use crate::gpu;
-use crate::models::{edit_skin_lod_glb, load_gltf_staged};
+use crate::models::{edit_skin_lod_glb, load_gltf_staged, MeshData};
 use crate::renderer::{Renderer, IDENTITY_MAT4};
+use std::sync::Arc;
 
 const HANDLE: u64 = 0x859_0001;
 const KEY: u64 = 0x859;
@@ -85,7 +87,7 @@ fn readback(device: &gpu::Device, queue: &gpu::Queue, buffer: &gpu::Buffer) -> V
 
 /// One frame drawn with live weight `w`; the largest distance of a ray-scene vertex from the
 /// bind pose moved by `w`, and how many ray-scene windows were checked.
-fn frame(eng: &mut EngineState, w: f32) -> (f32, usize) {
+fn frame(eng: &mut EngineState, bind: &[Arc<MeshData>], w: f32) -> (f32, usize) {
     eng.begin_frame();
     let r = &mut eng.renderer;
     r.begin_mode_3d(0.0, 0.5, 6.0, 0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 45.0, 0.0);
@@ -103,23 +105,29 @@ fn frame(eng: &mut EngineState, w: f32) -> (f32, usize) {
             .as_ref()
             .expect("a ray-scene megabuffer"),
     );
-    let meshes = r.model_gpu_cache[&HANDLE].as_ref().unwrap();
+    let indices = readback(
+        &r.device,
+        &r.queue,
+        r.pt_geo_index_buffer
+            .as_ref()
+            .expect("a ray-scene index megabuffer"),
+    );
     let mut worst = 0f32;
     for win in &r.pt_dyn_windows {
         assert_eq!(win.cache_handle, HANDLE);
-        let base = meshes[win.mesh_idx]
-            .cpu_vertices
-            .as_ref()
-            .expect("the bind pose kept for the ray scene");
+        let mesh = &bind[win.mesh_idx];
+        let from = win.i_base as usize;
+        let traced: Vec<u32> = indices[from..from + win.i_count as usize]
+            .iter()
+            .map(|word| word.to_bits())
+            .collect();
+        assert_eq!(traced, mesh.indices, "the ray scene's indices");
+        let base = mesh.vertices.positions();
         assert_eq!(base.len(), win.v_count as usize);
-        for (v, vertex) in base.iter().enumerate() {
+        for (v, position) in base.iter().enumerate() {
             let at = (win.v_base as usize + v) * 24;
             let traced = [words[at], words[at + 1], words[at + 2]];
-            let drawn = [
-                vertex.position[0],
-                vertex.position[1] + w * DELTA_Y,
-                vertex.position[2],
-            ];
+            let drawn = [position[0], position[1] + w * DELTA_Y, position[2]];
             for a in 0..3 {
                 worst = worst.max((traced[a] - drawn[a]).abs());
             }
@@ -128,7 +136,7 @@ fn frame(eng: &mut EngineState, w: f32) -> (f32, usize) {
     (worst, r.pt_dyn_windows.len())
 }
 
-fn check(pool: bool) {
+fn check(pool: bool, gpu_only: bool) {
     let Some(mut eng) = engine() else { return };
     eng.renderer.set_ray_scene_skin_pool(pool);
     // The file's default weights: every target fully on.
@@ -137,14 +145,20 @@ fn check(pool: bool) {
             mesh["weights"] = serde_json::json!([1.0]);
         }
     });
-    let model = load_gltf_staged(&file).unwrap().model;
+    let mut model = load_gltf_staged(&file).unwrap().model;
+    let bind = model.meshes.clone();
+    if gpu_only {
+        model.move_skinned_to_gpu(&eng.renderer);
+        assert!(model.meshes.iter().all(|mesh| mesh.gpu_only().is_some()));
+    }
     assert!(eng.renderer.cache_model_data(HANDLE, &model));
     assert!(eng.renderer.is_model_skinned(HANDLE));
+    assert_eq!(eng.renderer.cached_skin_geometry_bytes() == 0, gpu_only);
     // Zero (the morph pass does nothing: the shared bind pose), then weights that change every
     // frame (one frame late would be off by a whole step), then back to zero.
     let mut off = Vec::new();
     for w in [0.0, 0.25, 0.75, 0.5, 0.5, 0.0, 0.0] {
-        let (worst, windows) = frame(&mut eng, w);
+        let (worst, windows) = frame(&mut eng, &bind, w);
         assert!(
             windows > 0,
             "pool {pool}: no ray-scene window for the model"
@@ -162,10 +176,20 @@ fn check(pool: bool) {
 
 #[test]
 fn the_ray_scene_takes_this_frames_morph_weights_not_the_files() {
-    check(false);
+    check(false, false);
 }
 
 #[test]
 fn the_ray_scene_takes_this_frames_morph_weights_not_the_files_in_the_skin_pool() {
-    check(true);
+    check(true, false);
+}
+
+#[test]
+fn the_ray_scene_copies_a_model_that_is_on_the_gpu_alone() {
+    check(false, true);
+}
+
+#[test]
+fn the_ray_scene_copies_a_model_that_is_on_the_gpu_alone_in_the_skin_pool() {
+    check(true, true);
 }

@@ -21,6 +21,9 @@ pub(super) fn candidate(
     }
 }
 
+/// What the log says goes without, for a figure whose vertices are gone.
+pub(super) const LATE_PROFILE: &str = "a skin profile registered after its figures loaded";
+
 #[derive(Default)]
 pub(super) struct SkinProfiles {
     widths: HashMap<String, [f32; 3]>,
@@ -31,7 +34,35 @@ pub(super) struct SkinProfiles {
     scattering_pipelines: Option<[MeshPipelines; 2]>,
 }
 
+/// The second vertex stream of a mesh a profile matches (skin_boundary.rs).
+pub(super) fn mask_buffer(
+    device: &gpu::Device,
+    vertices: &[Vertex3D],
+    indices: &[u32],
+) -> gpu::Buffer {
+    use crate::gpu::util::DeviceExt;
+    device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        label: Some("skin_boundary_weights"),
+        contents: bytemuck::cast_slice(&skin_boundary::weights(vertices, indices)),
+        usage: gpu::BufferUsages::VERTEX,
+    })
+}
+
 impl SkinProfiles {
+    /// The width of the profile for material `name`: the longest suffix's.
+    fn width(&self, name: &str) -> Option<[f32; 3]> {
+        self.widths
+            .iter()
+            .filter(|(suffix, _)| name.ends_with(suffix.as_str()))
+            .max_by_key(|(suffix, _)| suffix.len())
+            .map(|(_, width)| *width)
+    }
+
+    /// Whether a profile is registered for material `name`.
+    pub(super) fn matches(&self, name: &str) -> bool {
+        self.width(name).is_some()
+    }
+
     pub(super) fn pipeline(&self, prepassed: bool, scattering: bool) -> &MeshPipelines {
         let pipelines = if scattering {
             self.scattering_pipelines.as_ref()
@@ -53,13 +84,7 @@ impl SkinProfiles {
         indices: &[u32],
         previous: Option<gpu::Buffer>,
     ) -> Option<gpu::Buffer> {
-        use crate::gpu::util::DeviceExt;
-        let name = name?;
-        let (_, width) = self
-            .widths
-            .iter()
-            .filter(|(suffix, _)| name.ends_with(suffix.as_str()))
-            .max_by_key(|(suffix, _)| suffix.len())?;
+        let width = self.width(name?)?;
         queue.write_buffer(
             uniform,
             std::mem::offset_of!(SceneMaterialUniforms, spec_gloss) as u64,
@@ -67,14 +92,7 @@ impl SkinProfiles {
             // variant fades the wrap by; 0 without scattering)
             bytemuck::bytes_of(&[width[0], width[1], width[2], scattering_scale]),
         );
-        Some(previous.unwrap_or_else(|| {
-            let weights = skin_boundary::weights(vertices, indices);
-            device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-                label: Some("skin_boundary_weights"),
-                contents: bytemuck::cast_slice(&weights),
-                usage: gpu::BufferUsages::VERTEX,
-            })
-        }))
+        Some(previous.unwrap_or_else(|| mask_buffer(device, vertices, indices)))
     }
 }
 
@@ -109,13 +127,13 @@ impl Renderer {
     pub(super) fn rebind_skin_profiles(&mut self) {
         let scattering_scale = self.skin_scattering.shader_scale();
         for mesh in self.model_gpu_cache.values_mut().flatten().flatten() {
+            let previous = mesh.skin_mask.take().or_else(|| mesh.loaded_skin_mask());
             // A figure loaded without its CPU copy (renderer/mod.rs, `keep_cpu_copy`) has no
             // vertices to weigh a new mask by: it goes without, and the log says so once.
-            if mesh.skin_mask.is_none()
-                && mesh.skin_candidate.is_some()
-                && mesh.cpu_vertices.is_none()
-            {
-                crate::models::warn_gone("a skin profile registered after its figures loaded");
+            if previous.is_none() && mesh.skin_candidate.is_some() && mesh.cpu_vertices.is_none() {
+                if (mesh.skin_candidate.as_deref()).is_some_and(|n| self.skin_profiles.matches(n)) {
+                    crate::models::warn_gone(LATE_PROFILE);
+                }
                 continue;
             }
             mesh.skin_mask = self.skin_profiles.bind(
@@ -126,7 +144,7 @@ impl Renderer {
                 &mesh._material_uniform,
                 mesh.cpu_vertices.as_deref().unwrap_or_default(),
                 mesh.cpu_indices.as_deref().unwrap_or_default(),
-                mesh.skin_mask.take(),
+                previous,
             );
         }
     }

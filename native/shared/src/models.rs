@@ -629,7 +629,12 @@ pub use emissive_strength::{
 #[path = "models_gpu_only.rs"]
 mod gpu_only;
 pub(crate) use gpu_only::PreparedRigid;
+#[cfg(feature = "models3d")]
+#[path = "models_gpu_only_skinned.rs"]
+mod gpu_only_skinned;
 pub use gpu_only::{cpu_geometry_kept, set_cpu_geometry_kept, warn_gone, GpuOnlyGeometry};
+#[cfg(feature = "models3d")]
+pub use gpu_only_skinned::{set_skinned_cpu_geometry_kept, skinned_cpu_geometry_kept};
 
 #[path = "models_source_cache.rs"]
 mod source_cache;

@@ -158,7 +158,7 @@ mod skinned_bounds_tests {
 }
 
 // Keep the linear boxes too. Any subset of vertices can fall back this frame.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct CenterBox {
     lo: [f32; 3],
     hi: [f32; 3],

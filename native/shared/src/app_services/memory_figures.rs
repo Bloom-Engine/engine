@@ -309,11 +309,12 @@ fn process_part() -> String {
 
 /// What the game thread last found the memory goes to (`note_shares`), in bytes; read by the log's
 /// own thread, which may not look at the engine.
-static SHARES: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static SHARES: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 const FIGURE_VERTICES: usize = 0;
 const FINEST_LEVEL: usize = 1;
 const CPU_SKINNED: usize = 2;
 const CPU_MODELS: usize = 3;
+const CPU_MODELS_SKINNED: usize = 6;
 const STREAMED: usize = 4;
 const STREAMED_FLOOR: usize = 5;
 
@@ -342,6 +343,7 @@ pub fn note_shares(
         (FINEST_LEVEL, finest),
         (CPU_SKINNED, renderer.cached_skin_geometry_bytes()),
         (CPU_MODELS, cpu_geometry_bytes(models, scene)),
+        (CPU_MODELS_SKINNED, skinned_cpu_geometry_bytes(models)),
         (STREAMED, streamed),
         (STREAMED_FLOOR, floor),
     ];
@@ -355,13 +357,14 @@ fn shares_line() -> String {
     let mb = |at: usize| SHARES[at].load(Relaxed) >> 20;
     let (compiled, first_use, worst) = crate::renderer::lazy_pipeline::counts::now();
     format!(
-        "; vertices of figures {} (finest level alone {}), CPU copies: figures' {} models' {}, \
+        "; vertices of figures {} (finest level alone {}), CPU copies: figures' {} models' {} (skinned {}), \
          streamed textures {} (floor {}), pipelines {compiled} ({first_use} on first use, longest \
          wait {worst:.1} ms)",
         mb(FIGURE_VERTICES),
         mb(FINEST_LEVEL),
         mb(CPU_SKINNED),
         mb(CPU_MODELS),
+        mb(CPU_MODELS_SKINNED),
         mb(STREAMED),
         mb(STREAMED_FLOOR),
     )
@@ -393,7 +396,8 @@ pub fn cpu_geometry_bytes(models: &ModelManager, scene: &SceneGraph) -> u64 {
     let mut add = |mesh: &Arc<MeshData>| {
         if seen.insert(Arc::as_ptr(mesh) as usize) {
             let second = mesh.secondary_tex_coords.as_ref().map_or(0, Vec::len);
-            bytes += mesh.vertices.bytes() + mesh.indices.len() * 4 + second * 8;
+            let deltas = mesh.morph.as_ref().map_or(0, |targets| targets.byte_size());
+            bytes += mesh.vertices.bytes() + mesh.indices.len() * 4 + second * 8 + deltas;
         }
     };
     for (_, model) in models.models.iter() {
@@ -414,6 +418,23 @@ pub fn cpu_geometry_bytes(models: &ModelManager, scene: &SceneGraph) -> u64 {
     bytes as u64
 }
 
+/// Of the models' bytes in `cpu_geometry_bytes`, those of meshes that hang on joints or are morphed:
+/// what `setModelSkinnedCpuGeometry(false)` takes, or, after it, what some meshes keep in spite of it.
+pub fn skinned_cpu_geometry_bytes(models: &ModelManager) -> u64 {
+    let mut seen = std::collections::HashSet::new();
+    let mut bytes = 0;
+    for (_, model) in models.models.iter() {
+        for mesh in &model.meshes {
+            let deltas = mesh.morph.as_ref().map_or(0, |targets| targets.byte_size());
+            let here = mesh.gpu_only().is_none() && (deltas > 0 || mesh.vertices.any_skin());
+            if here && seen.insert(Arc::as_ptr(mesh) as usize) {
+                bytes += mesh.vertices.bytes() + mesh.indices.len() * 4 + deltas;
+            }
+        }
+    }
+    bytes as u64
+}
+
 /// Bytes of the vertex buffers of meshes without a skin that are in the 96-byte layout all the same, as
 /// a value doesn't fit the packed one (renderer/vertex_formats.rs). Near 0 unless a game's meshes have
 /// colours above 1. Looks at every model and node, like `cpu_geometry_bytes`; a model that is only
@@ -423,7 +444,7 @@ pub fn wide_static_bytes(models: &ModelManager, scene: &SceneGraph) -> u64 {
     for (_, model) in models.models.iter() {
         for mesh in &model.meshes {
             if let Some(geometry) = mesh.gpu_only() {
-                if geometry.layout == VertexLayout::Full96 {
+                if geometry.layout == VertexLayout::Full96 && geometry.figure.is_none() {
                     wide.insert(Arc::as_ptr(mesh) as usize, geometry.vertex_count as u64);
                 }
             }

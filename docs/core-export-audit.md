@@ -66,7 +66,7 @@ stay root-only. No working root export was removed.
 | Values | Why a game uses them |
 | --- | --- |
 | `loadModel`, `prefetchModel`, `unloadModel`, `getModelBounds` | Manage model lifetime and determine placement bounds. |
-| `setModelCpuGeometry`, `setEmissiveStrengthHonoured` | Choose CPU geometry retention and emissive import behavior. |
+| `setModelCpuGeometry`, `setModelSkinnedCpuGeometry`, `setEmissiveStrengthHonoured` | Choose CPU geometry retention and emissive import behavior. |
 | `drawModel`, `drawModelRotated`, `drawModelTransform` | Render placed or rotated models. |
 | `genMeshSplineRibbon`, `genMeshCube`, `genMeshHeightmap`, `createMesh`, `createMeshExplicit` | Generate trails, terrain and custom geometry at runtime. |
 | `setModelFoliageWind`, `setFoliageShadowMotion` | Animate vegetation and its shadows. |

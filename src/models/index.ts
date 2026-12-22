@@ -5,6 +5,7 @@ import { Color, Model, Vec3, Mat4, BoundingBox } from '../core/types';
 declare function bloom_load_model(path: number): number;
 declare function bloom_prefetch_model(path: number): number;
 declare function bloom_set_model_cpu_geometry(keep: number): number;
+declare function bloom_set_model_skinned_cpu_geometry(keep: number): number;
 declare function bloom_set_emissive_strength_honoured(on: number): number;
 declare function bloom_unload_model(handle: number): void;
 declare function bloom_draw_model(handle: number, x: number, y: number, z: number, scale: number, r: number, g: number, b: number, a: number): void;
@@ -191,13 +192,30 @@ export function prefetchModel(path: string): boolean {
  * (scenePick, scenePickAll), the path tracer, cutting a box out of a node, and on a device without ray queries the
  * bounced light (SSGI): no light bounces off such a mesh there, so leave the copies where a game has that on. With ray
  * queries, or with bounced light off, the picture is the same. Such meshes are also drawn one by one, not in the GPU's own batches, where a device
- * has those. Skinned and morphed meshes, cooked scenes and streamed worlds keep theirs. On a device without ray
+ * has those. Skinned and morphed meshes, cooked scenes and streamed worlds keep theirs (for the first two: setModelSkinnedCpuGeometry). On a device without ray
  * queries (an Apple TV, most phones) the renderer's own copy of each skinned mesh that isn't morphed goes too, about
  * 100 bytes a vertex of every figure: register skin profiles (setSkinMaterialProfile) before loading the figures
  * there, as one registered later doesn't reach them (the log says so). False on the web, which ignores it.
  */
 export function setModelCpuGeometry(keep: boolean): boolean {
   return bloom_set_model_cpu_geometry(keep ? 1 : 0) !== 0;
+}
+
+/**
+ * Whether models loaded from now on keep their skinned and morphed geometry on the CPU beside the GPU's (true, the
+ * default). False saves about 200 bytes a vertex of every figure once it is drawn (about 100 where the renderer's own
+ * copy is gone already, see setModelCpuGeometry), and 24 bytes for each vertex a morph target moves. The picture is
+ * the same: skinning, morphs, detail levels, shadows, traced light. The figures' GPU buffers are then made while the
+ * file loads, not when the figure is first drawn. Independent of setModelCpuGeometry, which is for static meshes.
+ * Call it, and setSkinMaterialProfile for every skin, before loading the figures: a skin profile registered later
+ * doesn't reach them, on any device, and the log says so once. Picking and cutting a box out of a node pass over such
+ * a mesh where a scene node shows it, and so do the path tracer and, without ray queries, the bounced light. Kept in
+ * spite of it: a morphed figure where the device has no compute (the CPU morphs it), and a detail level left out by
+ * setSkinLodFirst; BLOOM_MEM_STATS shows how much ("skinned" of the models' CPU copies). False on the web, which
+ * ignores it.
+ */
+export function setModelSkinnedCpuGeometry(keep: boolean): boolean {
+  return bloom_set_model_skinned_cpu_geometry(keep ? 1 : 0) !== 0;
 }
 
 /**
