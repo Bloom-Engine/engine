@@ -298,3 +298,57 @@ fn the_line_names_the_largest() {
     assert!(line.contains(largest), "{line}");
     assert!(line.contains("no budget"), "{line}");
 }
+
+/// A budget for the whole texture: memory short halves the streamed part within the frames it takes
+/// to read a level, and when it is over the texture is whole again.
+#[test]
+fn short_memory_takes_from_the_streamed_textures_and_gives_it_back() {
+    use crate::app_services::memory_warning::MemoryPressure::{Critical, Normal};
+    let Some(mut r) = renderer() else { return };
+    let share = 7 * MIB;
+    let budget = budget_for(&mut r, share);
+    assert!(r.set_texture_budget(budget));
+    let t = texture(&mut r, "pressure");
+    assert!(r.cache_model_data(MODEL, &model(square(t.slot, false))));
+    let mut near = |r: &mut Renderer| r.draw_model_cached_transform(MODEL, at(-0.1), [1.0; 4]);
+    assert_eq!(settle(&mut r, t.slot, &mut near), 0);
+    assert_eq!(r.texture_memory().share, share);
+
+    r.texture_streaming.memory.note_pressure(Critical, 0.0);
+    assert_eq!(settle(&mut r, t.slot, &mut near), 1);
+    let now = r.texture_memory();
+    assert_eq!(now.share, share / 2);
+    assert!(now.streamed <= share / 2);
+    assert_eq!(now.over, 0, "the budget itself is met");
+
+    for second in 1..=30 {
+        let memory = &mut r.texture_streaming.memory;
+        memory.note_pressure(Normal, f64::from(second));
+        assert_eq!(memory.pressed(), second < 30);
+    }
+    // a sharper step is taken after 60 calm ticks
+    let whole = (0..20).any(|_| settle(&mut r, t.slot, &mut near) == 0);
+    assert!(whole && r.textures_settled());
+    assert_eq!(r.texture_memory().share, share);
+}
+
+/// Without a budget a warning changes nothing.
+#[test]
+fn short_memory_leaves_a_game_without_a_budget_alone() {
+    use crate::app_services::memory_warning::MemoryPressure::Critical;
+    let Some(mut r) = renderer() else { return };
+    r.set_texture_streaming(7.0);
+    r.texture_streaming.memory.note_pressure(Critical, 0.0);
+    assert_eq!(r.streamed_texture_limit(), 7 * MIB);
+}
+
+/// The device's budget is in the table; the tests' systems all are.
+#[test]
+fn the_devices_own_budget_can_be_asked_for() {
+    let Some(mut r) = renderer() else { return };
+    let auto = crate::device_class::auto_texture_budget().expect("a number for this system");
+    assert!(r.set_texture_budget(-1.0));
+    assert_eq!(r.texture_memory_figure(0), f64::from(auto));
+    assert!(!r.set_texture_budget(-2.0));
+    assert_eq!(r.texture_memory_figure(0), f64::from(auto));
+}

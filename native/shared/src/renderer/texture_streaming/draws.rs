@@ -9,6 +9,7 @@ use super::super::bounds::transform_aabb;
 use super::super::model_cache::Box3;
 use super::super::{skin_lod, CachedModelDraw, GpuMesh, Renderer};
 use super::distance_to_box;
+use super::view::Seen;
 
 type Matrix = [[f32; 4]; 4];
 
@@ -124,18 +125,11 @@ impl Renderer {
             return;
         }
         let (lo, hi) = transform_aabb(model, bounds.0, bounds.1);
-        let distance = if lo[0] <= hi[0] {
-            distance_to_box(self.current_camera_pos, lo, hi)
-        } else {
-            0.0
-        };
-        self.ask(slots, density / largest_stretch(model), distance, false);
-    }
-
-    fn ask(&mut self, slots: [u32; 5], density: f32, distance: f32, figure: bool) {
-        let (pixel_metres, orthographic) = self.streaming_pixel_metres();
-        let distance = if orthographic { 1.0 } else { distance };
-        self.want_textures(slots, density, distance, pixel_metres, figure);
+        let bounds = (lo[0] <= hi[0]).then_some((lo, hi));
+        let camera = self.current_camera_pos;
+        let distance = bounds.map_or(0.0, |(lo, hi)| distance_to_box(camera, lo, hi));
+        let seen = self.sharpest_view(Some(distance), bounds);
+        self.want_textures(slots, density / largest_stretch(model), seen, false);
     }
 
     /// A skinned figure asks for the textures of the meshes it shows, to the screen or to rays:
@@ -162,8 +156,8 @@ impl Renderer {
         });
         // From two of its sizes away the figure's distance stands for each mesh's: they differ by
         // less than a level (a factor of 1.5), and a crowd need not box every mesh of everyone.
-        let boxed = to_figure < 2.0 * size;
-        let asks: Vec<([u32; 5], f32, f32)> = meshes
+        let boxed = to_figure < 2.0 * size || self.hinted_view_within(figure, 2.0 * size);
+        let asks: Vec<([u32; 5], f32, Seen)> = meshes
             .iter()
             .enumerate()
             .filter(|(index, mesh)| {
@@ -172,15 +166,16 @@ impl Renderer {
             .map(|(_, mesh)| {
                 let (stretch, held) = posed(mesh, model, palette, boxed)
                     .unwrap_or_else(|| (largest_stretch(model), None));
+                let distance = held.map_or(to_figure, |(lo, hi)| distance_to_box(camera, lo, hi));
                 (
                     mesh.material_textures,
                     mesh.uv_density / stretch,
-                    held.map_or(to_figure, |(lo, hi)| distance_to_box(camera, lo, hi)),
+                    self.sharpest_view(Some(distance), held.or(figure)),
                 )
             })
             .collect();
-        for (slots, density, distance) in asks {
-            self.ask(slots, density, distance, true);
+        for (slots, density, seen) in asks {
+            self.want_textures(slots, density, seen, true);
         }
     }
 

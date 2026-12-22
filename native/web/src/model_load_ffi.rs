@@ -103,6 +103,12 @@ pub fn bloom_set_texture_budget(_megabytes: f64) -> f64 {
     0.0
 }
 #[wasm_bindgen]
+pub fn bloom_hint_texture_view(_x: f64, _y: f64, _z: f64, _fov_y: f64, _frames: f64) {}
+#[wasm_bindgen]
+pub fn bloom_textures_settled() -> f64 {
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_texture_memory(what: f64) -> f64 {
     engine().renderer.texture_memory_figure(what as u32)
 }
