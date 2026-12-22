@@ -19,7 +19,7 @@ pub(crate) struct Job {
     pub parts: Vec<(PathBuf, u32)>,
     pub collision: Option<PathBuf>,
     /// Whether KTX2 images are to be streamed (small levels only).
-    pub streaming: bool,
+    pub streaming: Option<u32>,
     /// The model texture size cap (`setMaxTextureSize`).
     pub texture_cap: u32,
     /// Instance files (`read_instances`): the file, its class, the class's
@@ -80,7 +80,7 @@ fn key_of(texture: &StagedTexture, source: &StagedImageSource) -> TexKey {
 fn prepare_texture(
     texture: &StagedTexture,
     source: &StagedImageSource,
-    streaming: bool,
+    streaming: Option<u32>,
     cap: u32,
 ) -> (TexState, u64) {
     if texture.alpha_coverage_reference.is_none() {
@@ -304,11 +304,11 @@ mod tests {
             feeds_alpha_mask: true,
         };
         let (base, variant) = (staged(None), staged(Some(0.5)));
-        let (base_state, _) = prepare_texture(&base, &source, false, 0);
-        let (variant_state, _) = prepare_texture(&variant, &source, false, 0);
+        let (base_state, _) = prepare_texture(&base, &source, None, 0);
+        let (variant_state, _) = prepare_texture(&variant, &source, None, 0);
         // under a size cap both start lower: 4x4 blocks are not cut to 2x2
-        let (small_base, _) = prepare_texture(&base, &source, false, 4);
-        let (small_variant, _) = prepare_texture(&variant, &source, false, 4);
+        let (small_base, _) = prepare_texture(&base, &source, None, 4);
+        let (small_variant, _) = prepare_texture(&variant, &source, None, 4);
         let _ = std::fs::remove_file(&path);
         let TexState::Compressed(small_base) = small_base else {
             panic!("the base stays blocks");

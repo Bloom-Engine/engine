@@ -133,6 +133,8 @@ impl Renderer {
             for slot in held {
                 self.release_model_texture(slot);
             }
+        } else {
+            self.note_imported_textures(self.shared_textures.first_new_slot);
         }
     }
 
