@@ -230,7 +230,7 @@ impl PadWriter {
         let own = writer.clone();
         let _ = std::thread::Builder::new()
             .name("bloom-pad-out".into())
-            .spawn(move || own.run());
+            .spawn(move || own.write_until_end());
         writer
     }
 
@@ -291,7 +291,7 @@ impl PadWriter {
         self.changed.notify_all();
     }
 
-    fn run(&self) {
+    fn write_until_end(&self) {
         let mut hand = Hand::default();
         let mut state = lock(&self.state);
         loop {
