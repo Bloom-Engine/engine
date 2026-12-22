@@ -45,6 +45,19 @@ fn union(a: Option<Box3>, b: Box3) -> Option<Box3> {
 
 /// The most the pose scales `mesh` by, and with `boxed` the box that holds it posed. None when the
 /// mesh names a joint past the palette.
+///
+/// Not in it: where the blend weights change across a triangle, the joints pull its corners apart, and
+/// the skin there is stretched by more than any one joint's matrix (the matrices' own blend, and
+/// beside it the sum of each weight's gradient times where its joint puts the point). A bending elbow
+/// or shoulder can be asked for up to about 0.6 of a level too coarse by that. `LEVEL_BIAS` asks for a
+/// whole level more than the screen needs, which covers it while the budget has room; when figures
+/// have given that level up, such a crease can be that much softer than the rest of the figure.
+///
+/// Left as it is on purpose. What can be known once per mesh is the steepest weight gradient of any
+/// triangle, and a sound bound is that times how far apart the joints put one point. One narrow
+/// blended triangle, as wrists and necks have them, would raise the whole mesh by it in every pose,
+/// each level at four times the memory, taken from the other figures. And `uv_density` is the mesh's
+/// mean, so a bound on its worst triangle would not make the whole a bound either.
 fn posed(
     mesh: &GpuMesh,
     model: &Matrix,
