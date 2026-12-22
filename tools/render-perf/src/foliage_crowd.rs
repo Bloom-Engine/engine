@@ -4,7 +4,7 @@
 //! grass should pay nothing for those.
 use bloom_shared::engine::EngineState;
 use bloom_shared::models::{MaterialAlphaMode, MeshData};
-use bloom_shared::renderer::{Renderer, Vertex3D};
+use bloom_shared::renderer::{Renderer, Vertex3D, RAY_PROXY_MATERIAL};
 
 /// Grass rings (one material each), patches per ring side and blades per patch.
 const RINGS: usize = 4;
@@ -93,10 +93,14 @@ impl Default for Fog {
     }
 }
 
+/// Toward the sun, without `--sun`.
+const SUN: [f64; 3] = [0.45, 0.8, 0.35];
+
 pub struct FoliageCrowd {
     materials: Vec<u32>,
     buffers: Vec<(u32, u32)>,
     figure: f64,
+    animation: f64,
     /// Whether the walkers press the grass.
     splats: bool,
     frame: u32,
@@ -107,6 +111,8 @@ pub struct FoliageCrowd {
     /// `--wall PIECES`: a town block of about 1.2 M triangles (37 x 10 x 28 m) whose walls
     /// stand 0.35 m behind and 0.6 m beside the figure, split into PIECES meshes.
     pub wall: u32,
+    /// `--sun X,Y,Z`: the direction toward the sun.
+    pub sun: [f64; 3],
 }
 
 /// Mesh ids of the block's pieces.
@@ -314,15 +320,22 @@ pub fn setup(engine: &mut EngineState, grass: bool, fog: Fog) -> Result<FoliageC
     if figure == 0.0 {
         return Err("the figure did not load".to_owned());
     }
+    // (its own handle: with the model's the figures stood in the rest pose, all on one pose key)
+    let animation = models.load_model_animation(&data);
+    if animation == 0.0 {
+        return Err("the figure's animation did not load".to_owned());
+    }
     Ok(FoliageCrowd {
         materials,
         buffers,
         figure,
+        animation,
         splats: grass,
         frame: 0,
         figure_at: None,
         figures: 1,
         wall: 0,
+        sun: SUN,
     })
 }
 
@@ -335,6 +348,9 @@ pub fn detail_figure(engine: &mut EngineState, scene: &FoliageCrowd, n: u32) {
     };
     let n = n.max(1);
     for mesh in &mut model.meshes {
+        if mesh.material_name.as_deref() == Some(RAY_PROXY_MATERIAL) {
+            continue;
+        }
         let mut data: MeshData = (**mesh).clone();
         let source = data.vertices.to_vertices();
         let mut vertices = Vec::new();
@@ -387,6 +403,30 @@ pub fn detail_figure(engine: &mut EngineState, scene: &FoliageCrowd, n: u32) {
         data.indices = indices;
         *mesh = std::sync::Arc::new(data);
     }
+}
+
+/// `--figure-proxy`: the figure as it is loaded, about 5 mm thinner, as its proxy
+/// (`RAY_PROXY_MATERIAL`). Before [`detail_figure`], which leaves the proxy as it is.
+pub fn proxy_figure(engine: &mut EngineState, scene: &FoliageCrowd) {
+    let Some(model) = engine.models.models.get_mut(scene.figure) else {
+        return;
+    };
+    let proxies: Vec<_> = (model.meshes.iter())
+        .map(|mesh| {
+            let mut proxy: MeshData = (**mesh).clone();
+            let mut vertices = proxy.vertices.to_vertices();
+            for vertex in &mut vertices {
+                // (the fox's own units, about 1 cm: 0.4 of them off its surface)
+                for (at, out) in vertex.position.iter_mut().zip(vertex.normal) {
+                    *at -= 0.4 * out;
+                }
+            }
+            proxy.vertices = vertices.into();
+            proxy.material_name = Some(RAY_PROXY_MATERIAL.into());
+            std::sync::Arc::new(proxy)
+        })
+        .collect();
+    model.meshes.extend(proxies);
 }
 
 /// Cache `--wall`'s pieces (one model each, so each is its own caster).
@@ -481,7 +521,8 @@ pub fn draw(engine: &mut EngineState, scene: &mut FoliageCrowd) {
         0.0,
     );
     renderer.set_ambient_light(150.0, 170.0, 200.0, 0.3);
-    renderer.set_directional_light(0.45, 0.8, 0.35, 255.0, 242.0, 225.0, 3.0);
+    let [x, y, z] = scene.sun;
+    renderer.set_directional_light(x, y, z, 255.0, 242.0, 225.0, 3.0);
     for lamp in 0..LAMPS {
         let a = lamp as f32 / LAMPS as f32 * std::f32::consts::TAU;
         renderer.add_point_light_with_shadow(
@@ -548,8 +589,8 @@ pub fn draw(engine: &mut EngineState, scene: &mut FoliageCrowd) {
         bloom_shared::anim_morph::sample_and_stage(
             models,
             renderer,
-            figure,
-            2,
+            scene.animation,
+            1,
             t + i as f32 * 0.37,
             0.012,
             position,

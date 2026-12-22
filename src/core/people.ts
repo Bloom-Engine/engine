@@ -53,6 +53,8 @@ export function setCharacterShadowCapacity(tiles: number): boolean {
 declare function bloom_set_character_shadows(count: number, range: number): number;
 /** Give the nearest `count` characters within `range` metres their own sun shadow tile (about 1 mm texels at 2048),
  * drawn every frame with everything over them; receivers on and near them sample it instead of the cascades.
+ * A character out of the picture takes no tile. Another figure over a character is drawn into its tile from the figure's
+ * `_ray_proxy` mesh, if its model has one (all but the nearest within 0.25 m), else from its full meshes, which costs.
  * Sun only: local lights keep their own shadows. 0 turns it off. False above the capacity reserved before initWindow. */
 export function setCharacterShadows(count: number, range: number): boolean {
   return bloom_set_character_shadows(count, range) !== 0;

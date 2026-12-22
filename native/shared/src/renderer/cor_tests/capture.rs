@@ -675,12 +675,12 @@ fn cor_widened_levels_keep_centers_but_ray_proxies_are_linear() {
             let index = if use_proxy { 2 } else { 0 };
             assert_eq!(r.pt_dynamic_draws.len(), 1);
             assert_eq!(r.pt_dynamic_draws[0].mesh_idx, index);
-            assert_eq!(r.lamp_proxy_draws.len(), usize::from(use_proxy));
+            assert_eq!(r.proxy_draws.len(), usize::from(use_proxy));
             if use_proxy {
-                assert_eq!(r.lamp_proxy_draws[0].mesh_idx, index);
-                let _ = Renderer::lamp_proxies(
+                assert_eq!(r.proxy_draws[0].draw.mesh_idx, index);
+                let _ = Renderer::proxy_casters(
                     &r.morph,
-                    &r.lamp_proxy_draws,
+                    &r.proxy_draws,
                     &r.model_gpu_cache,
                     &r.gpu_driven,
                 );

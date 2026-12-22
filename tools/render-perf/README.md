@@ -106,7 +106,11 @@ cargo run --release --manifest-path tools/render-perf/Cargo.toml -- \
 `--character-tiles COUNT,RANGE` reserves COUNT character shadow tiles before the renderer exists
 and uses them for the characters within RANGE metres (`setCharacterShadowCapacity`,
 `setCharacterShadows`). The report prints how many tiles the last frame drew and their texels a
-side. In `crowd` the walkers share one pose, so the tiles take them as one character round the
-camera: range 0 has none in range. `--figure-at D` draws one figure alone, D metres ahead of a
+side. In `crowd` each walker has its own pose and is a character of its own; range 0 has none in
+range. (Before the figure's animation was loaded they shared one pose and one tile: older numbers
+of this workload do not compare.) `--figure-at D` draws one figure alone, D metres ahead of a
 still camera, by the four lamps: tiles on and off at 0.8, 2.2 and 5 m measure what a tile costs
-with its size.
+with its size. `--figures N` stands N side by side, `--figure-detail N` cuts each triangle into N x N,
+`--sun X,Y,Z` sets the direction toward the sun, and `--figure-proxy` gives the figure a coarse
+`_ray_proxy`, which the others' tiles and the lamps draw in its place. `--full-tiles` draws the tiles
+as if no figure had a proxy, and one for a figure out of the picture too, for comparisons.
