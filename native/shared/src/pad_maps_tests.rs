@@ -737,6 +737,55 @@ fn web_pad_kinds() {
     }
 }
 
+/// The steps of `frames` frames of a sixtieth of a second.
+fn rumble_frames(r: &mut WebRumble, request: &mut [f32; 3], frames: usize) -> Vec<WebRumbleStep> {
+    (0..frames)
+        .filter_map(|_| r.step(request, 1.0 / 60.0))
+        .collect()
+}
+
+#[test]
+fn web_rumble_is_one_effect_and_ends_by_itself() {
+    let play = |low, high, ms| WebRumbleStep::Play { low, high, ms };
+    let mut r = WebRumble::default();
+    assert_eq!(rumble_frames(&mut r, &mut [0.0; 3], 5), []);
+    let mut request = [0.5, 0.25, 0.5];
+    let steps = rumble_frames(&mut r, &mut request, 20);
+    assert_eq!(steps, [play(0.5, 0.25, 500)]);
+    // Other levels while it plays, then the game ends it early.
+    request = [1.0, 0.0, 1.0];
+    assert_eq!(
+        rumble_frames(&mut r, &mut request, 10),
+        [play(1.0, 0.0, 1000)]
+    );
+    request = [0.0; 3];
+    assert_eq!(
+        rumble_frames(&mut r, &mut request, 10),
+        [WebRumbleStep::Stop]
+    );
+}
+
+#[test]
+fn web_rumble_goes_on_past_the_longest_effect() {
+    let mut r = WebRumble::default();
+    let steps = rumble_frames(&mut r, &mut [1.0, 1.0, 8.0], 8 * 60 + 5);
+    let ms: Vec<u32> = steps
+        .iter()
+        .filter_map(|s| match s {
+            WebRumbleStep::Play { ms, .. } => Some(*ms),
+            WebRumbleStep::Stop => None,
+        })
+        .collect();
+    assert_eq!((ms.len(), ms[0]), (2, 5000));
+    assert!((3000..3200).contains(&ms[1]), "{ms:?}");
+    // A game that asks anew every frame gets an effect now and then, not sixty a second.
+    let mut r = WebRumble::default();
+    let count = (0..60)
+        .filter(|_| r.step(&mut [1.0, 1.0, 0.25], 1.0 / 60.0).is_some())
+        .count();
+    assert!((4..=8).contains(&count), "{count}");
+}
+
 #[test]
 fn web_a_lost_pad_is_reported_even_when_replaced_at_its_index() {
     let (mut web, mut inp) = (WebPads::new(), InputState::new());
