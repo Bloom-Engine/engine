@@ -246,7 +246,7 @@ fn without_a_budget_what_can_not_stream_changes_nothing() {
     assert_eq!((now.budget, now.share, now.over), (0, 0, 0));
     assert_eq!(now.streamed, WHOLE);
 
-    for not_one in [-1.0, f64::NAN] {
+    for not_one in [-2.0, -0.5, f64::NAN] {
         assert!(!r.set_texture_budget(not_one));
     }
     assert_eq!(r.streamed_texture_limit(), 8 * MIB);
@@ -314,7 +314,7 @@ fn short_memory_takes_from_the_streamed_textures_and_gives_it_back() {
     assert_eq!(settle(&mut r, t.slot, &mut near), 0);
     assert_eq!(r.texture_memory().share, share);
 
-    r.texture_streaming.memory.note_pressure(Critical, 0.0);
+    r.texture_streaming.note_pressure(Critical, 0.0, false);
     assert_eq!(settle(&mut r, t.slot, &mut near), 1);
     let now = r.texture_memory();
     assert_eq!(now.share, share / 2);
@@ -322,14 +322,35 @@ fn short_memory_takes_from_the_streamed_textures_and_gives_it_back() {
     assert_eq!(now.over, 0, "the budget itself is met");
 
     for second in 1..=30 {
-        let memory = &mut r.texture_streaming.memory;
-        memory.note_pressure(Normal, f64::from(second));
-        assert_eq!(memory.pressed(), second < 30);
+        let streaming = &mut r.texture_streaming;
+        streaming.note_pressure(Normal, f64::from(second), false);
+        assert_eq!(streaming.memory.pressed(), second < 30);
     }
     // a sharper step is taken after 60 calm ticks
     let whole = (0..20).any(|_| settle(&mut r, t.slot, &mut near) == 0);
     assert!(whole && r.textures_settled());
     assert_eq!(r.texture_memory().share, share);
+}
+
+/// The cut is of what is in use, taken as 128 MB when it is less, and not of a far larger share.
+#[test]
+fn short_memory_cuts_from_what_is_in_use_and_not_from_an_unused_share() {
+    use crate::app_services::memory_warning::MemoryPressure::{Critical, Normal, Warning};
+    let Some(mut r) = renderer() else { return };
+    let budget = budget_for(&mut r, 1024 * MIB);
+    assert!(r.set_texture_budget(budget));
+    texture(&mut r, "unused");
+    assert_eq!(r.texture_memory().share, 1024 * MIB);
+    r.texture_streaming.note_pressure(Warning, 0.0, false);
+    assert_eq!(r.streamed_texture_limit(), 96 * MIB);
+    r.texture_streaming.note_pressure(Critical, 1.0, false);
+    assert_eq!(r.streamed_texture_limit(), 64 * MIB);
+    for second in 2..60 {
+        let now = f64::from(second);
+        r.texture_streaming.note_pressure(Normal, now, false);
+    }
+    assert!(!r.texture_streaming.memory.pressed());
+    assert_eq!(r.streamed_texture_limit(), 1024 * MIB);
 }
 
 /// Without a budget a warning changes nothing.
@@ -338,7 +359,7 @@ fn short_memory_leaves_a_game_without_a_budget_alone() {
     use crate::app_services::memory_warning::MemoryPressure::Critical;
     let Some(mut r) = renderer() else { return };
     r.set_texture_streaming(7.0);
-    r.texture_streaming.memory.note_pressure(Critical, 0.0);
+    r.texture_streaming.note_pressure(Critical, 0.0, false);
     assert_eq!(r.streamed_texture_limit(), 7 * MIB);
 }
 

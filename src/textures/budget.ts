@@ -83,8 +83,10 @@ export interface TextureMemory {
  * Nothing is refused: when what can't stream leaves no room, the streamed textures go to their small levels, the log
  * says once what takes the memory, and getTextureMemory().over by how much.
  *
- * While the system is short of memory the streamed textures keep to three quarters of their share, to half of it when it
- * is critical, and 10 seconds after it is over it comes back a tenth every 5. iOS, tvOS and visionOS say so themselves, a
+ * While the system is short of memory the streamed textures keep to three quarters of what they held when that began, to
+ * half when it is critical (of their share where that is less; less than 128 MB held counts as 128). From 10 seconds after
+ * it is over a tenth comes back every 5, then twice as much each time up to the whole share. Only with a budget:
+ * setTextureStreaming alone keeps its own whatever the system says. iOS, tvOS and visionOS say so themselves, a
  * Mac only when it is critical, Android when the game's Activity passes it on (docs/porting-0.5.md).
  *
  * TEXTURE_BUDGET_AUTO takes what suits the device's memory. False for a number that is no budget, for AUTO on a system the

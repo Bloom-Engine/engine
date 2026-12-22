@@ -11,7 +11,7 @@
 //! what is left over is `other`. Elsewhere `other` is not known, and the budget is met by what is.
 
 use super::budget::{over, share, Budget, Lowest, COUNT_EVERY};
-use super::pressure::Pressure;
+use super::pressure::{Bytes, Pressure};
 use super::{budget_bytes, plan, TextureStreaming, FLOOR_DIM};
 use crate::app_services::memory_figures::texture_bytes;
 use crate::app_services::memory_warning::{self, MemoryPressure};
@@ -96,7 +96,7 @@ pub(in crate::renderer) struct Memory {
     counted: bool,
     /// The log has said that the budget can't be met.
     over_said: bool,
-    /// What a shortage of memory takes off the share.
+    /// What a shortage of memory takes off the streamed textures.
     pressure: Pressure,
     /// Since when `pressure` counts its seconds.
     since: Option<crate::Instant>,
@@ -176,42 +176,51 @@ impl Memory {
     pub(super) fn pressed(&self) -> bool {
         self.budget.bytes().is_some() && self.pressure.on()
     }
-
-    /// The system's memory pressure at `now`, in seconds.
-    pub(super) fn note_pressure(&mut self, pressure: MemoryPressure, now: f64) {
-        if self.pressure.note(pressure, now) {
-            crate::ffi::log_error(&format!(
-                "bloom: memory is short ({pressure:?}): the streamed textures keep to {}% of \
-                 their share of the texture budget for now",
-                self.pressure.percent()
-            ));
-        }
-    }
-
-    /// Every frame with a budget.
-    fn watch_pressure(&mut self) {
-        // The system's word and the clock are the machine's: unit tests say both themselves
-        // (`note_pressure`).
-        if cfg!(test) {
-            return;
-        }
-        let notice = memory_warning::NOTICE.take();
-        self.looked += 1;
-        let look = self.looked >= LOOK_EVERY;
-        if !look && notice == MemoryPressure::Normal {
-            return;
-        }
-        self.looked = 0;
-        let now = self.since.get_or_insert_with(crate::Instant::now).elapsed();
-        let pressure = notice.max(memory_warning::system_pressure());
-        self.note_pressure(pressure, now.as_secs_f64());
-    }
 }
 
 impl TextureStreaming {
     #[cfg(test)]
     pub(super) fn memory_figures(&self) -> TextureMemory {
         self.memory.figures
+    }
+
+    /// The system's memory pressure at `now`, in seconds.
+    pub(super) fn note_pressure(&mut self, pressure: MemoryPressure, now: f64, covered: bool) {
+        let bytes = Bytes {
+            share: self.uncapped_limit(covered),
+            used: self.resident_bytes().0,
+        };
+        if self.memory.pressure.note(pressure, now, bytes) {
+            crate::ffi::log_error(&format!(
+                "bloom: memory is short ({pressure:?}): the streamed textures, {:.0} MB now, keep to \
+                 {:.0} MB for a while",
+                bytes.used as f64 / MIB,
+                self.limit(covered) as f64 / MIB
+            ));
+        }
+    }
+
+    /// Every frame with a budget.
+    fn watch_pressure(&mut self, covered: bool) {
+        // The system's word and the clock are the machine's: unit tests say both themselves
+        // (`note_pressure`).
+        if cfg!(test) {
+            return;
+        }
+        let memory = &mut self.memory;
+        let notice = memory_warning::NOTICE.take();
+        memory.looked += 1;
+        let look = memory.looked >= LOOK_EVERY;
+        if !look && notice == MemoryPressure::Normal {
+            return;
+        }
+        memory.looked = 0;
+        let now = memory
+            .since
+            .get_or_insert_with(crate::Instant::now)
+            .elapsed();
+        let pressure = notice.max(memory_warning::system_pressure());
+        self.note_pressure(pressure, now.as_secs_f64(), covered);
     }
 
     /// Bytes of the levels that always stay.
@@ -400,16 +409,17 @@ impl Renderer {
     /// Bytes the streamed textures may take this frame. The rest is counted again when one was made,
     /// and every `COUNT_EVERY` frames; not at all without a budget.
     pub(super) fn streamed_texture_limit(&mut self) -> u64 {
+        let covered = self.scene_cover.covered();
         if self.texture_streaming.memory.budget.bytes().is_some() {
             let shape = self.texture_shape();
+            self.texture_streaming.watch_pressure(covered);
             let memory = &mut self.texture_streaming.memory;
-            memory.watch_pressure();
             memory.ticks += 1;
             if !memory.counted || memory.ticks >= COUNT_EVERY || memory.shape != shape {
                 self.count_textures(live());
             }
         }
-        self.texture_streaming.limit(self.scene_cover.covered())
+        self.texture_streaming.limit(covered)
     }
 
     /// Keep all the game's textures within `megabytes` (0: no budget, the default): what can't stream
@@ -519,16 +529,21 @@ impl Renderer {
 }
 
 impl TextureStreaming {
-    fn limit(&self, covered: bool) -> u64 {
+    /// Bytes the streamed textures may take when memory is not short.
+    fn uncapped_limit(&self, covered: bool) -> u64 {
         let memory = &self.memory;
         let share = memory.budget.bytes().map_or(0, |budget| {
             share(budget, memory.fixed, self.floor_bytes(), covered)
         });
-        let limit = memory.budget.limit(share, self.budget, budget_bytes());
-        if !memory.pressed() {
+        memory.budget.limit(share, self.budget, budget_bytes())
+    }
+
+    fn limit(&self, covered: bool) -> u64 {
+        let limit = self.uncapped_limit(covered);
+        if !self.memory.pressed() {
             return limit;
         }
-        memory.pressure.of(limit, self.floor_bytes())
+        self.memory.pressure.of(limit, self.floor_bytes())
     }
 
     /// The larger side of the levels a texture loaded now always keeps; `None` when it is not to

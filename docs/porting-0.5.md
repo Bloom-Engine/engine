@@ -150,8 +150,8 @@ Each of these is off by default:
 - `setTextureBudget(megabytes)` keeps all textures within one budget, those that can't stream
   included; `setTextureBudget(TEXTURE_BUDGET_AUTO)` takes an estimate by the device's memory
   ([quality-presets.md](quality-presets.md#texture-budget-by-memory)). With a budget, the streamed
-  textures give a quarter or half of their share back while the system is short of memory. iOS, tvOS
-  and visionOS tell the engine. On Android the game's Activity has to, from any thread: declare
+  textures give back a quarter of what they hold while the system is short of memory, half when it is
+  critical. With `setTextureStreaming` alone they don't. iOS, tvOS and visionOS tell the engine. On Android the game's Activity has to, from any thread: declare
   `@JvmStatic external fun nativeOnTrimMemory(level: Int)` in `BloomGameBridge` and call it from
   `onTrimMemory(level)`, and with 15 (`TRIM_MEMORY_RUNNING_CRITICAL`) from `onLowMemory()`. Only
   levels 10 to 19 count. Android 14 and later no longer send those; there the Activity can look at
