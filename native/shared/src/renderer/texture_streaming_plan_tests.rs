@@ -147,6 +147,21 @@ fn a_texture_the_game_holds_is_never_taken_back() {
 }
 
 #[test]
+fn a_smaller_budget_takes_from_what_the_game_holds_last() {
+    let held = Entry {
+        kind: Kind::Held,
+        unseen: 1000,
+        ..entry(1, 0, 0)
+    };
+    let entries = [held, entry(2, 0, 0)];
+    assert_eq!(plan(&entries, limits(CHAIN[0] + CHAIN[1])), [(2, 1)]);
+    assert_eq!(plan(&entries, limits(CHAIN[0] + CHAIN[3])), [(2, 3)]);
+    // without room for it alone it gives too
+    let little = plan(&entries, limits(CHAIN[0]));
+    assert_eq!(little, [(2, 3), (1, 1)]);
+}
+
+#[test]
 fn reads_stop_at_their_bytes_but_one_always_goes() {
     let entries = [entry(1, 4, 0), entry(2, 4, 0), entry(3, 4, 0)];
     let some = |read, idle| Limits {
