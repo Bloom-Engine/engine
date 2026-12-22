@@ -51,6 +51,8 @@ mod gpu_interface;
 pub mod handles;
 /// PlayStation pads from raw HID reports (parsing only, no I/O).
 pub mod hid_pads;
+/// Their output reports, written on a thread of their own (no I/O).
+pub mod hid_writer;
 pub mod input;
 pub mod input_events;
 pub mod locale;
