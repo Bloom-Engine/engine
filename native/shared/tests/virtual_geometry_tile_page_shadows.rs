@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 #[path = "support/virtual_square.rs"]
 mod square;
+#[path = "support/warp.rs"]
+mod warp;
 use square::{difference, keep, mesh, take_rgba, vertex, QUAD, QUAD_INDICES, SIDE};
 
 const CHILD: &str = "BLOOM_VG_TILE_PAGE_CHILD";
@@ -30,6 +32,9 @@ const SHARE_TOLERANCE: f64 = 0.005;
 fn engine(width: u32, height: u32) -> Option<EngineState> {
     unsafe { std::env::set_var("BLOOM_VISIBILITY_BUFFER", "shade") };
     unsafe { std::env::set_var("BLOOM_SKIP_SKY", "1") };
+    if warp::virtual_geometry_skips() {
+        return None;
+    }
     let mut engine =
         match bloom_shared::attach::attach_headless_engine(gpu::Backends::PRIMARY, width, height) {
             Ok(engine) => engine,
