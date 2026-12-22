@@ -1,7 +1,7 @@
 //! Between the game's thread and a thread that writes a PlayStation pad's output reports: a write can
 //! block (over Bluetooth, or to a pad that is leaving), and a frame never waits for one. Only the
 //! latest wish is kept, so a slow pad falls behind by one report and not by a queue of them.
-//! No I/O in here: the platform's thread runs `HidWriter::run` with a function that writes one report.
+//! No I/O in here: the platform's thread runs `HidWriter::write_all_until_end` with a function that writes one report.
 
 use crate::hid_pads::{light_setup_report, output_report, HidOutput, HidPadModel};
 use crate::pad_extras::PadOutputs;
@@ -57,14 +57,19 @@ impl HidWriter {
         }
     }
 
-    /// The pad is gone: `run` returns.
+    /// The pad is gone: `write_all_until_end` returns.
     pub fn end(&self) {
         self.state().over = true;
         self.changed.notify_all();
     }
 
     /// Write every change until `end`. `write` gets one whole report; one that fails is not repeated.
-    pub fn run(&self, model: HidPadModel, bluetooth: bool, mut write: impl FnMut(&[u8])) {
+    pub fn write_all_until_end(
+        &self,
+        model: HidPadModel,
+        bluetooth: bool,
+        mut write: impl FnMut(&[u8]),
+    ) {
         let mut seq = 0u8;
         let mut state = self.state();
         loop {
@@ -109,7 +114,7 @@ mod tests {
         let reports = Arc::new(Mutex::new(Vec::new()));
         let (w, r) = (writer.clone(), reports.clone());
         let thread = std::thread::spawn(move || {
-            w.run(model, bluetooth, |report| {
+            w.write_all_until_end(model, bluetooth, |report| {
                 r.lock().unwrap().push(report.to_vec())
             })
         });
@@ -177,6 +182,6 @@ mod tests {
         writer.set(1, 1, &PadOutputs::default());
         writer.rest(Duration::from_millis(5)); // nobody writes
         writer.end();
-        writer.run(HidPadModel::DualSense, false, |_| panic!("the pad is gone"));
+        writer.write_all_until_end(HidPadModel::DualSense, false, |_| panic!("the pad is gone"));
     }
 }

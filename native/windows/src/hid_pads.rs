@@ -232,7 +232,7 @@ fn scan(next_id: &mut u32) {
             .name("bloom-hid-pad-out".into())
             .spawn(move || {
                 let handle = HANDLE(output as *mut _);
-                writer.run(model, bluetooth, |report| write_report(handle, report, out_len));
+                writer.write_all_until_end(model, bluetooth, |report| write_report(handle, report, out_len));
                 unsafe {
                     let _ = CloseHandle(handle);
                 }
