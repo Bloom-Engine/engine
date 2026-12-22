@@ -342,7 +342,7 @@ impl Town {
     }
 
     /// `ticks` with the demand of `asks`; the most bytes there were after any of them.
-    fn run(&mut self, ticks: u32, budget: u64, asks: impl Fn(u32) -> Option<(Kind, u32)>) -> u64 {
+    fn pass(&mut self, ticks: u32, budget: u64, asks: impl Fn(u32) -> Option<(Kind, u32)>) -> u64 {
         let mut most = 0;
         for _ in 0..ticks {
             self.tick += 1;
@@ -396,9 +396,9 @@ impl Town {
 #[test]
 fn a_figure_gets_its_levels_when_the_town_holds_the_budget() {
     let mut t = Town::new();
-    let most = t.run(600, TOWN_BUDGET, town);
+    let most = t.pass(600, TOWN_BUDGET, town);
     assert!(most <= TOWN_BUDGET && t.resident() > TOWN_BUDGET / 10 * 9);
-    let most = t.run(60, TOWN_BUDGET, town_and_figure);
+    let most = t.pass(60, TOWN_BUDGET, town_and_figure);
     let short = t.short(Kind::Figure);
     assert!(
         short <= 1,
@@ -410,21 +410,21 @@ fn a_figure_gets_its_levels_when_the_town_holds_the_budget() {
 #[test]
 fn half_the_budget_is_half_the_bytes_with_everything_on_screen() {
     let mut t = Town::new();
-    t.run(600, TOWN_BUDGET, town_and_figure);
-    t.run(60, TOWN_BUDGET / 2, town_and_figure);
-    let most = t.run(300, TOWN_BUDGET / 2, town_and_figure);
+    t.pass(600, TOWN_BUDGET, town_and_figure);
+    t.pass(60, TOWN_BUDGET / 2, town_and_figure);
+    let most = t.pass(300, TOWN_BUDGET / 2, town_and_figure);
     assert!(most <= TOWN_BUDGET / 2, "{} MiB", most / MIB);
     // and back
-    t.run(600, TOWN_BUDGET, town_and_figure);
+    t.pass(600, TOWN_BUDGET, town_and_figure);
     assert!(t.resident() > TOWN_BUDGET / 10 * 9 && t.short(Kind::Figure) <= 1);
 }
 
 #[test]
 fn a_still_view_moves_nothing() {
     let mut t = Town::new();
-    t.run(900, TOWN_BUDGET, town_and_figure);
+    t.pass(900, TOWN_BUDGET, town_and_figure);
     let moved = t.moved;
-    t.run(1200, TOWN_BUDGET, town_and_figure);
+    t.pass(1200, TOWN_BUDGET, town_and_figure);
     assert_eq!(t.moved, moved);
 }
 
@@ -433,7 +433,7 @@ fn a_still_view_moves_nothing() {
 fn a_camera_that_sways_across_a_threshold_moves_nothing() {
     for half in [1, 10, 45, 100] {
         let mut t = Town::new();
-        t.run(600, TOWN_BUDGET, town_and_figure);
+        t.pass(600, TOWN_BUDGET, town_and_figure);
         let mut settled = 0;
         for turn in 0..2000 / half {
             if turn * half <= 1000 {
@@ -448,7 +448,7 @@ fn a_camera_that_sways_across_a_threshold_moves_nothing() {
                 };
                 Some((kind, level + nearer))
             };
-            t.run(half, TOWN_BUDGET, sway);
+            t.pass(half, TOWN_BUDGET, sway);
         }
         assert_eq!(t.moved, settled, "every {half} ticks");
     }
@@ -504,24 +504,24 @@ fn held_before_figures_before_the_scene() {
 #[test]
 fn a_budget_below_the_small_levels_leaves_everything_at_them() {
     let mut t = Town::new();
-    t.run(300, TOWN_BUDGET, town_and_figure);
-    t.run(100, MIB, town_and_figure);
+    t.pass(300, TOWN_BUDGET, town_and_figure);
+    t.pass(100, MIB, town_and_figure);
     assert!(t.textures.iter().all(|x| x.level == x.floor));
     let moved = t.moved;
-    t.run(300, MIB, town_and_figure);
+    t.pass(300, MIB, town_and_figure);
     assert_eq!(t.moved, moved);
 }
 
 #[test]
 fn what_the_game_holds_is_ready_when_it_has_its_due_and_loans_go_on() {
     let mut t = Town::new();
-    t.run(600, TOWN_BUDGET, town);
+    t.pass(600, TOWN_BUDGET, town);
     let held = |slot: u32| match slot {
         400 => Some((Kind::Held, 0)),
         _ => town(slot),
     };
-    t.run(1, TOWN_BUDGET, held);
+    t.pass(1, TOWN_BUDGET, held);
     assert!(!t.state.held_ready);
-    t.run(30, TOWN_BUDGET, held);
+    t.pass(30, TOWN_BUDGET, held);
     assert!(t.state.held_ready && t.textures[400].level == 0);
 }
