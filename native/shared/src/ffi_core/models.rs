@@ -1358,6 +1358,7 @@ macro_rules! __bloom_ffi_models {
                     tex_map.push(tex.register(&mut eng.renderer));
                     $crate::upload_gate::relieve(&eng.renderer.device, &eng.renderer.queue);
                 }
+                eng.renderer.note_model_textures(&tex_map);
                 let mut model = staged.model;
                 // Remap EVERY texture slot, not just the base colour — this
                 // used to drop normal/MR/emissive/occlusion references on the

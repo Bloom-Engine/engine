@@ -35,6 +35,9 @@
 //! memory there is to spend is the game's knowledge, not the engine's. For
 //! tests, `BLOOM_TEXTURE_STREAM=1` turns it on without the game and
 //! `BLOOM_TEXTURE_STREAM_MB` sets the budget (default 384).
+//! A budget over all of the game's textures (`setTextureBudget`) turns it on
+//! too: the streamed ones then share what the others leave of it
+//! (`texture_streaming/memory.rs`).
 //! `BLOOM_TEXTURE_STREAM_RAISE=1` is a test driver: it ignores demand and
 //! raises every streamed texture to full size, a few a frame.
 //!
@@ -44,9 +47,13 @@
 //! transmission or layered-PBR extensions have further bind groups; their
 //! textures are made whole and not streamed (`pin_special_material_textures`).
 
+mod budget;
 pub(super) mod draws;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 pub(super) mod draws_tests;
+pub(super) mod memory;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod memory_tests;
 
 use super::texture_streaming_plan as plan;
 use crate::gpu;
@@ -58,7 +65,8 @@ use super::material_indirection::{ResidentTexture, TextureColorSpace, TextureSem
 use super::Renderer;
 use crate::compressed_texture::CompressedImage;
 
-/// Levels this size and smaller stay resident always.
+/// Levels this size and smaller stay resident always; a small `setTextureBudget` keeps fewer
+/// (budget.rs, `floor_dim`).
 pub(crate) const FLOOR_DIM: u32 = 256;
 /// How many textures the test driver raises in one frame.
 const RAISES_PER_FRAME: usize = 2;
@@ -276,6 +284,8 @@ pub(crate) struct TextureStreaming {
     uploading: Option<Upload>,
     /// How the budget is shared now (texture_streaming_plan.rs).
     plan_state: plan::State,
+    /// The budget over all textures, and what the others take (texture_streaming/memory.rs).
+    pub(super) memory: memory::Memory,
     /// What the game asked to be raised (texture_raise.rs).
     pub(super) raises: super::texture_raise::Raises,
     /// Bytes of level chains handed to the GPU since launch (the hitch line
@@ -522,14 +532,14 @@ impl PreparedCompressed {
     }
 }
 
-/// Read the KTX2 image at `source` for registration: with `streaming` only
-/// its small levels (`FLOOR_DIM` and below), else all of it; either way
+/// Read the KTX2 image at `source` for registration: with `streaming` only its
+/// small levels (that many texels and below, `texture_streaming_floor`), else all of it; either way
 /// nothing above the model texture size cap `cap` (0: none). `None` when the
 /// bytes are not a KTX2 image the engine uploads as blocks (the caller then
 /// decodes it). Touches no renderer: the world streamer calls it on a worker.
 pub(crate) fn prepare_compressed(
     source: &StreamSource,
-    streaming: bool,
+    streaming: Option<u32>,
     cap: u32,
 ) -> Option<PreparedCompressed> {
     let shape = read_shape(source)?;
@@ -544,11 +554,11 @@ pub(crate) fn prepare_compressed(
             shape.width,
             shape.height,
             shape.levels.len() as u32,
-            FLOOR_DIM,
+            streaming.unwrap_or(FLOOR_DIM),
         ),
     )
     .unwrap_or(0);
-    let streamed = streaming && level > 0 && every_level_is_whole_blocks(&shape, level);
+    let streamed = streaming.is_some() && level > 0 && every_level_is_whole_blocks(&shape, level);
     let (level, resident) = load_levels(source, if streamed { level } else { 0 })?;
     Some(PreparedCompressed {
         source: source.clone(),
@@ -562,11 +572,15 @@ pub(crate) fn prepare_compressed(
 
 impl Renderer {
     /// Whether textures loaded now are streamed (the game's
-    /// `setTextureStreaming`, else the environment).
+    /// `setTextureStreaming`, else its `setTextureBudget`, else the environment).
     pub fn texture_streaming_on(&self) -> bool {
-        self.texture_streaming
-            .enabled
-            .unwrap_or_else(enabled_by_environment)
+        self.texture_streaming_floor().is_some()
+    }
+
+    /// The larger side of the levels a texture loaded now always keeps; `None`
+    /// when it is not streamed. A loader thread is given it with its job.
+    pub(crate) fn texture_streaming_floor(&self) -> Option<u32> {
+        self.texture_streaming.floor_dim()
     }
 
     /// Register an image read by [`prepare_compressed`]. `None` when the
@@ -622,11 +636,8 @@ impl Renderer {
         let cap = crate::models::max_model_texture_size();
         let top_level = crate::models::capped_ktx2_level(&file, cap);
         let image = &file.without_top_levels(top_level);
-        let source = if self
-            .texture_streaming
-            .enabled
-            .unwrap_or_else(enabled_by_environment)
-        {
+        let floor_dim = self.texture_streaming_floor();
+        let source = if floor_dim.is_some() {
             let path = self.texture_streaming.current_source.clone();
             path.zip(file_range)
                 .map(|(path, (offset, length))| StreamSource {
@@ -644,7 +655,7 @@ impl Renderer {
                 image.width,
                 image.height,
                 image.levels.len() as u32,
-                FLOOR_DIM,
+                floor_dim.unwrap_or(FLOOR_DIM),
             ),
         )
         .unwrap_or(0);
@@ -1238,6 +1249,7 @@ impl Renderer {
             UPLOAD_DETAIL[0].fetch_add(self.texture_streaming.uploaded_total - before, Relaxed);
             UPLOAD_DETAIL[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
         }
+        let limit = self.streamed_texture_limit();
         if self.texture_streaming.entries.is_empty() {
             // the next ones share the budget from the start
             self.texture_streaming.plan_state = plan::State::default();
@@ -1304,7 +1316,7 @@ impl Renderer {
             plan::plan(
                 &entries,
                 plan::Limits {
-                    budget: streaming.budget.unwrap_or_else(budget_bytes),
+                    budget: limit,
                     read: most.saturating_sub(in_flight),
                     idle: in_flight == 0,
                     trim: streaming.trim_ticks,

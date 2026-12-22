@@ -21,6 +21,8 @@ export function setModelLoadPriority(model: Model, priority: number): boolean {
  * Over it, hidden scene nodes (not visible, not warm) give their geometry back, the longest hidden first, until it
  * fits; one shown again is uploaded from its CPU copy before the frame draws it. A visible or warm node never gives
  * its geometry back, so a budget below what shows is exceeded rather than obeyed. False on the web.
+ *
+ * Geometry, not textures: those have setTextureBudget.
  */
 export function setStreamingBudget(megabytes: number): boolean {
   return bloom_set_streaming_budget(megabytes) !== 0;
@@ -33,7 +35,7 @@ export function getStreamingResidentMb(): number {
 
 /**
  * Megabytes (1048576 bytes) of the streamed textures' mip levels on the GPU now: what setTextureStreaming's budget
- * limits. It needs no open world; an open world's streamed textures count too, each shared texture once. 0 when
+ * limits, and what setTextureBudget shares out. It needs no open world; an open world's streamed textures count too, each shared texture once. 0 when
  * nothing streams and on the web.
  *
  * It counts, for every texture setTextureStreaming made streamable and that is still loaded, the levels in place,

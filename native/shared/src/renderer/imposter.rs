@@ -255,6 +255,7 @@ struct History {
 struct Asset {
     spec: Spec,
     groups: [(gpu::Buffer, gpu::BindGroup); 4],
+    views: [gpu::TextureView; 3],
     instances: Vec<Instance>,
     directions: Vec<V>,
     keys: Vec<u64>,
@@ -277,6 +278,11 @@ fn rotate([x, y, z]: V, [c, s]: [f32; 2]) -> V {
     [x * c + z * s, y, z * c - x * s]
 }
 impl System {
+    /// The loaded imposters' texture arrays (`getTextureMemory`).
+    pub(super) fn textures(&self) -> impl Iterator<Item = &gpu::Texture> + '_ {
+        let views = self.assets.values().flat_map(|asset| &asset.views);
+        views.map(|view| view.texture())
+    }
     pub(super) fn begin(&mut self, time: f64, frame: u32) {
         self.time = time;
         for a in self.assets.values_mut() {
