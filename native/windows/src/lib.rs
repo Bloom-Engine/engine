@@ -1167,6 +1167,8 @@ pub extern "C" fn bloom_window_should_close() -> f64 {
         }
     }
     if engine().should_close {
+        #[cfg(windows)]
+        end_pad_effects();
         1.0
     } else {
         0.0
@@ -1188,22 +1190,59 @@ enum PadSource {
 static mut PAD_SLOTS: bloom_shared::input::PadSlots<PadSource> = bloom_shared::input::PadSlots::new();
 
 /// Rumble for one pad: the motor levels to command now, counting the
-/// request's seconds down.
+/// request's seconds down. `active`: the game is in front.
 #[cfg(windows)]
-fn rumble_wanted(input: &mut bloom_shared::input::InputState, pad: usize, dt: f32) -> (f32, f32) {
+fn rumble_wanted(input: &mut bloom_shared::input::InputState, pad: usize, dt: f32, active: bool) -> (f32, f32) {
     let Some(r) = input.pad_rumble_mut(pad) else { return (0.0, 0.0) };
-    let want = if r[2] > 0.0 { (r[0], r[1]) } else { (0.0, 0.0) };
+    let want = if r[2] > 0.0 && active { (r[0], r[1]) } else { (0.0, 0.0) };
     if r[2] > 0.0 {
         r[2] = (r[2] - dt).max(0.0);
     }
     want
 }
 
+/// Set the motors of an XInput pad, if they are not at this level.
+#[cfg(windows)]
+fn xinput_rumble(xi: u32, want: (f32, f32)) {
+    use windows::Win32::UI::Input::XboxController::*;
+    unsafe {
+        let last = LAST_RUMBLE[xi as usize];
+        if want != last {
+            let vib = XINPUT_VIBRATION {
+                wLeftMotorSpeed: (want.0 * 65535.0) as u16,
+                wRightMotorSpeed: (want.1 * 65535.0) as u16,
+            };
+            let _ = XInputSetState(xi, &vib);
+            LAST_RUMBLE[xi as usize] = want;
+        }
+    }
+}
+
+/// The game is ending: nothing a pad plays or shows shall outlast it. From `bloom_window_should_close`,
+/// because a game that ends through ExitProcess runs no exit hook, and from such a hook for the others.
+#[cfg(windows)]
+extern "C" fn end_pad_effects() {
+    for xi in 0..4 {
+        xinput_rumble(xi, (0.0, 0.0));
+    }
+    hid_pads::rest_all();
+}
+
 #[cfg(windows)]
 fn poll_gamepads() {
     use windows::Win32::UI::Input::XboxController::*;
+    static AT_EXIT: std::sync::Once = std::sync::Once::new();
+    AT_EXIT.call_once(|| {
+        extern "C" {
+            fn atexit(hook: extern "C" fn()) -> i32;
+        }
+        // SAFETY: a plain function, registered once.
+        unsafe { atexit(end_pad_effects) };
+    });
     let eng = engine();
     let dt = eng.delta_time as f32;
+    // Effects play only while the game is in front; what a pad still has to play goes on when it is back.
+    let active = !eng.should_close && hid_pads::in_front();
     #[allow(static_mut_refs)]
     let slots = unsafe { &mut PAD_SLOTS };
     slots.begin_poll();
@@ -1232,21 +1271,16 @@ fn poll_gamepads() {
         );
         eng.input.set_pad(pad, Some(&frame));
 
-        // EN-031 — rumble. Only push a new XInputSetState when the commanded
-        // level actually changes, since the call goes out over USB/BT and
-        // doing it every frame is wasteful.
-        let (want_lo, want_hi) = rumble_wanted(&mut eng.input, pad, dt);
-        unsafe {
-            let last = LAST_RUMBLE[xi as usize];
-            if (want_lo, want_hi) != last {
-                let mut vib = XINPUT_VIBRATION {
-                    wLeftMotorSpeed: (want_lo * 65535.0) as u16,
-                    wRightMotorSpeed: (want_hi * 65535.0) as u16,
-                };
-                let _ = XInputSetState(xi, &mut vib);
-                LAST_RUMBLE[xi as usize] = (want_lo, want_hi);
-            }
-        }
+        let extras = bloom_shared::pad_extras::ExtrasFrame {
+            features: bloom_shared::pad_extras::FEATURE_HAPTICS,
+            ..Default::default()
+        };
+        eng.input.pad_extras[pad].report(&extras, dt);
+
+        // EN-031 — rumble. `xinput_rumble` only pushes a new XInputSetState when
+        // the commanded level actually changes, since the call goes out over
+        // USB/BT and doing it every frame is wasteful.
+        xinput_rumble(xi, rumble_wanted(&mut eng.input, pad, dt, active));
     }
 
     // PlayStation pads over HID.
@@ -1263,11 +1297,14 @@ fn poll_gamepads() {
             let Some(frame) = p.frame else { return true };
             let Some(pad) = slots.claim(PadSource::Hid(p.id)) else { return true };
             eng.input.set_pad(pad, Some(&frame));
-            let (lo, hi) = rumble_wanted(&mut eng.input, pad, dt);
-            let want = ((lo * 255.0) as u8, (hi * 255.0) as u8);
-            if want != p.last_rumble {
-                p.write_rumble(want.0, want.1);
-            }
+            eng.input.pad_extras[pad].report(&p.extras(dt, active), dt);
+            let (lo, hi) = rumble_wanted(&mut eng.input, pad, dt, active);
+            let asked = if active {
+                *eng.input.pad_extras[pad].outputs()
+            } else {
+                Default::default()
+            };
+            p.show((lo * 255.0) as u8, (hi * 255.0) as u8, &asked);
             true
         });
     }
