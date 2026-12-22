@@ -125,8 +125,8 @@ const steer = -getGamepadTilt(0, GamepadTilt.ROLL);  // radians, right = positiv
 | macOS, iOS, tvOS, visionOS | all of them through GameController, as far as pad and system have them. **Not run with a real pad yet** |
 | macOS, PlayStation pads read over HID | all of them from the pad's own reports. **Not run with a real pad yet** |
 | Windows | PlayStation pads: all of them from the pad's own reports, USB and Bluetooth. Xbox-style pads (XInput): `HAPTICS`, nothing else. **Not run with a real pad yet** |
+| Linux | what the kernel's driver and the player's access rights allow (below): rumble, motion and touch as a rule, light, player lights and trigger effects often not. **Not run with a real pad yet** |
 | Android | rumble (Android 8), light, player lights and motion (Android 12), once the game's Activity has the current `BloomGamepads.kt` (below). **Not run with a real pad yet, and the Kotlin side is not compiled by CI** |
-| Linux | not yet: `getGamepadFeatures` is 0 |
 | Web | `HAPTICS` where the browser can; the Gamepad API has nothing for the others |
 
 - **Apple**: trigger effects are the DualSense's. Whether a pad can show a player number is not something
@@ -181,7 +181,7 @@ thread that writes: the latest wish only, and a `rest` at exit that waits until 
 | macOS | GameController + HID (pads it leaves out, below) | 4 | yes | pads with haptics, and PlayStation pads read over HID (below) |
 | iOS | GameController | 4 | yes | pads with haptics; else pad 0 as taps of the phone |
 | tvOS / visionOS | GameController, remotes too | 4 | yes | pads with haptics (below) |
-| Linux | `/dev/input/js0` | 1 | from its name | no |
+| Linux | evdev (`/dev/input/event*`); `/dev/input/js0` where that may not be read | 4 (js0: 1) | from its name | pads whose driver has force feedback |
 | Web | Gamepad API, pads with the "standard" mapping | 4 | from the id | where the browser has `playEffect("dual-rumble")` |
 | Android | key and motion events, once the game's Activity passes them on (below) | 4 | from the vendor id | pads whose motors Android drives (below) |
 
@@ -237,11 +237,29 @@ thread that writes: the latest wish only, and a `rest` at exit that waits until 
   read, but the system comes first: it may open its own overlay or launcher and pass nothing on, and then GUIDE never
   reads as held. Don't put anything a player needs on it. Neither has run with a real pad yet. Until December 2026 the d-pad was
   12–15 there; a game that uses those numbers must switch to the names.
+- **Linux, what a pad needs** (`native/linux/src/pads.rs`, `pad_writer.rs`; not run with a real pad yet):
+
+  | | From | Access |
+  |---|---|---|
+  | sticks, buttons | the pad's evdev node | systems with logind give it to whoever sits at the machine |
+  | rumble | force feedback of the same node; ends by itself if the game crashes | the same, for writing |
+  | motion, touchpad, touchpad click (MISC) | the driver's other nodes: hid-playstation, hid-sony (DualShock 4), hid-nintendo (motion), hid-steam (Steam Deck's motion) | the same |
+  | light, player lights | `/sys/class/leds`; the player lights of hid-nintendo too | root as a rule: needs a udev rule |
+  | trigger effects, and lights without such a rule | `/dev/hidraw*` of a DualSense or DualShock 4 | needs a udev rule; Steam's package brings one |
+
+  `getGamepadFeatures` says what is there; lights and hidraw are looked for until five seconds after the pad appeared. The
+  desktop may use the touchpad as a mouse at the same time. Pads are looked for once a second, on a thread of its own, and written to
+  on another, so no frame waits. Effects end while another window has the keyboard (X11's focus) and when
+  the game exits. Under Steam Input the pads Steam passes on as virtual ones are left out
+  (`SDL_GAMECONTROLLER_IGNORE_DEVICES`).
 - **Linux** maps by the kernel's button and axis codes, not by the driver's
   order. A device that reports joystick codes (`BTN_TRIGGER` and up) instead of
   gamepad codes has no known layout: its buttons are ignored. A pad without a
   driver of its own reports gamepad codes in whatever order its maker chose, so
-  its buttons can be in the wrong place.
+  its buttons can be in the wrong place. Wheels and pedals are read too, after the pads found with them:
+  X is the left stick, Z and RZ the right one, accelerator and brake the triggers; an axis the kernel
+  calls wheel, throttle or rudder has no place and is ignored. Pedals without a button count only on USB,
+  since a laptop's accelerometer looks the same.
 - **Web**: the browser lists a pad only after the player has pressed a button on
   it, and none inside a frame whose permissions policy forbids `gamepad`. A pad
   the browser has no standard mapping for is ignored. MISC is the button after

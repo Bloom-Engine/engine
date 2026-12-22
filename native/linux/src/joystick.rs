@@ -1,8 +1,8 @@
-//! Pad 0 from `/dev/input/js0`. The mapping is `bloom_shared::pad_maps`'s;
-//! this only opens the device, asks the kernel what its numbers mean and
-//! reads the events.
+//! The first pad from `/dev/input/js0`, where the pads' evdev nodes may not be read (`pads`). The
+//! mapping is `bloom_shared::pad_maps`'s; this only opens the device, asks the kernel what its
+//! numbers mean and reads the events. It has neither rumble nor anything else beyond sticks and buttons.
 
-use bloom_shared::input::InputState;
+use bloom_shared::input::PadFrame;
 use bloom_shared::pad_maps::LinuxPad;
 
 /// A `js_event` of linux/joystick.h.
@@ -26,14 +26,12 @@ const JSIOCGAXMAP: u32 = 0x8040_6a32;
 /// `u16[KEY_MAX - BTN_MISC + 1]`.
 const JSIOCGBTNMAP: u32 = 0x8400_6a34;
 
-struct Device {
+pub struct JsPad {
     fd: libc::c_int,
     pad: LinuxPad,
 }
 
-static mut DEVICE: Option<Device> = None;
-
-fn open() -> Option<Device> {
+fn open() -> Option<JsPad> {
     let mut name = [0u8; 128];
     let mut buttons = 0u8;
     let mut axes = 0u8;
@@ -64,7 +62,7 @@ fn open() -> Option<Device> {
         .ok()
         .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
         .unwrap_or_default();
-    Some(Device {
+    Some(JsPad {
         fd,
         pad: LinuxPad::new(
             &name,
@@ -75,33 +73,38 @@ fn open() -> Option<Device> {
     })
 }
 
-/// Call once a frame, before `begin_frame`.
-pub fn poll(input: &mut InputState) {
-    #[allow(static_mut_refs)]
-    let device = unsafe { &mut DEVICE };
-    if device.is_none() {
-        *device = open();
+impl JsPad {
+    pub fn open() -> Option<Self> {
+        open()
     }
-    let Some(d) = device.as_mut() else {
-        return; // no pad: injected input stays as it is
-    };
-    let size = std::mem::size_of::<JsEvent>();
-    let gone = loop {
-        let mut event = JsEvent::default();
-        let n = unsafe { libc::read(d.fd, &mut event as *mut JsEvent as *mut libc::c_void, size) };
-        if n == size as isize {
-            d.pad.event(event.event_type, event.number, event.value);
-            // Preserve a button tap spanning two reads in this poll.
-            input.set_pad(0, Some(&d.pad.frame()));
-            continue;
-        }
-        break n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENODEV);
-    };
-    if gone {
-        unsafe { libc::close(d.fd) };
-        *device = None;
-        input.set_pad(0, None);
-        return;
+
+    /// Read what has come. `report` gets the pad after every event, so that a button tap within one frame
+    /// is seen, and as it is now. False once the device is gone.
+    pub fn read(&mut self, mut report: impl FnMut(&PadFrame)) -> bool {
+        let size = std::mem::size_of::<JsEvent>();
+        let alive = loop {
+            let mut event = JsEvent::default();
+            let n = unsafe {
+                libc::read(
+                    self.fd,
+                    &mut event as *mut JsEvent as *mut libc::c_void,
+                    size,
+                )
+            };
+            if n != size as isize {
+                break n >= 0
+                    || std::io::Error::last_os_error().raw_os_error() != Some(libc::ENODEV);
+            }
+            self.pad.event(event.event_type, event.number, event.value);
+            report(&self.pad.frame());
+        };
+        report(&self.pad.frame());
+        alive
     }
-    input.set_pad(0, Some(&d.pad.frame()));
+}
+
+impl Drop for JsPad {
+    fn drop(&mut self) {
+        unsafe { libc::close(self.fd) };
+    }
 }

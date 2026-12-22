@@ -57,6 +57,8 @@ pub mod hid_pads;
 pub mod hid_writer;
 pub mod input;
 pub mod input_events;
+/// Linux evdev nodes: which are pads, and what their events mean (no I/O).
+pub mod linux_pads;
 pub mod locale;
 pub mod logging;
 pub mod minimum;
