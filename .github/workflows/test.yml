@@ -56,6 +56,9 @@ jobs:
       matrix:
         os: [macos-15, ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
+    # A hang costs this, not GitHub's 6 hours. macOS takes about 20 minutes, Linux 6. Windows draws on WARP, a
+    # software adapter: 65 to 100 minutes by the runner, most of it contact_face_rows and volumetric_clouds.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 150 || 60 }}
     steps:
       - uses: actions/checkout@v4
         with:
