@@ -153,7 +153,7 @@ export const GamepadTriggerEffect = {
 
 /**
  * Axes of getGamepadGyro and getGamepadAccel, the same on every platform, for a pad lying in front of
- * the player: X points left, Y up out of the buttons, Z away from the player (right-handed).
+ * the player: X points right, Y up out of the buttons, Z towards the player (right-handed, as in SDL).
  */
 export const GamepadMotionAxis = { X: 0, Y: 1, Z: 2 } as const;
 
@@ -199,9 +199,9 @@ export function setGamepadMotionEnabled(pad: number, on: boolean): void {
  * How the pad is held, in radians, from gyro and accelerometer together. This is what to steer or
  * aim a slow thing with. 0 and 0 when it lies face up.
  *
- * PITCH: the top edge (cable, triggers) tilted away from you and down is positive; towards you is negative,
- * and -PI/2 is upright, facing you. ROLL: right side dipped is positive (-PI/2..PI/2), also when the
- * pad is upright and turned like a steering wheel.
+ * PITCH: the top edge (cable, triggers) raised is positive, and PI/2 is upright, facing you; tipped down and
+ * away is negative. ROLL (-PI/2..PI/2): left side down and right side up is positive, a steering
+ * wheel's left turn, also when the pad is upright. Steering that counts right as positive is -ROLL.
  *
  * There is no yaw: a pad cannot feel which way it faces, so a yaw added up from the gyro drifts away.
  */
@@ -210,9 +210,9 @@ export function getGamepadTilt(pad: number, axis: number): number {
 }
 
 /**
- * How fast the pad turns about a GamepadMotionAxis, in rad/s. Positive: X = top edge going away and
- * down, Y = turning to the left, Z = right side going down. For fast aiming; use getGamepadTilt for
- * how the pad is held.
+ * How fast the pad turns about a GamepadMotionAxis, in rad/s, positive counter-clockwise seen from the
+ * axis' positive end: X = top edge going up, Y = turning to the left, Z = left side going down and right side
+ * up. For fast aiming; use getGamepadTilt for how the pad is held.
  */
 export function getGamepadGyro(pad: number, axis: number): number {
   return bloom_get_gamepad_gyro(pad, axis);

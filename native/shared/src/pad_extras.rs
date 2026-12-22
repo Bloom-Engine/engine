@@ -5,11 +5,11 @@
 //!
 //! No I/O and nothing of a platform in here, so all of it is tested without a pad.
 //!
-//! **Axes**, for every platform (a backend converts to them): X points to the player's LEFT, Y up out
-//! of the buttons, Z away from the player, through the pad's top edge (the one with the cable and
-//! the triggers). It is right-handed, and chosen so that what a player does reads positive: the top edge tilted
-//! away and down is a positive turn about X (pitch), the right side dipping a positive turn
-//! about Z (roll). Turning the pad to the left is a positive turn about Y.
+//! **Axes**, for every platform (a backend converts to them), the same as SDL's and those of Sony's reports:
+//! X points to the player's right, Y up out of the buttons, Z towards the player. That is right-handed, and
+//! a turn is positive counter-clockwise, seen from the positive end of its axis: about X the top edge
+//! (the one with the cable and the triggers) goes UP (pitch), about Y the pad turns to the left, about Z
+//! the left side goes down and the right side up, a steering wheel's left turn (roll).
 //! Acceleration is what the pad feels, in g: lying still, face up, it reads (0, 1, 0).
 
 /// The bits of `ExtrasFrame::features` (`GamepadFeature` in src/core/pads.ts).
@@ -294,6 +294,7 @@ impl TiltFusion {
         }
         let up = up.map(|v| v / size);
         self.up = Some(up);
+        // A pad turned by p about X sees up at (0, cos p, -sin p); one turned by r about Z at (sin r, cos r, 0).
         // On its side the pad has no pitch to speak of; the last one stays.
         if up[1].hypot(up[2]) > 0.1 {
             self.pitch = (-up[2]).atan2(up[1]);
@@ -301,14 +302,14 @@ impl TiltFusion {
         self.roll = up[0].clamp(-1.0, 1.0).asin();
     }
 
-    /// Radians: how far the top edge is tilted away from the player and down, -pi..pi. 0 lying face up, -pi/2
+    /// Radians: how far the top edge is raised, a positive turn about X, -pi..pi. 0 lying face up, pi/2
     /// held upright with the face to the player.
     pub fn pitch(&self) -> f32 {
         self.pitch
     }
 
-    /// Radians: how far the right side dips, -pi/2..pi/2. The same whether the pad lies flat or is held
-    /// upright and turned like a wheel.
+    /// Radians: how far the left side is down and the right side up, -pi/2..pi/2: a positive turn about Z
+    /// for a pad lying flat, and the same for one held upright and turned to the left like a wheel.
     pub fn roll(&self) -> f32 {
         self.roll
     }
@@ -446,4 +447,4 @@ impl PadExtras {
 
 #[cfg(test)]
 #[path = "pad_extras_tests.rs"]
-mod tests;
+pub(crate) mod tests;

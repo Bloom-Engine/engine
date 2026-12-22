@@ -112,7 +112,7 @@ function drawExtras(): void {
   drawText(getGamepadButtonLabel(pad, GamepadButton.NORTH) + ": player lights " + player.toString(), 600, 114, 18, Colors.LIGHTGRAY);
   drawText(getGamepadButtonLabel(pad, GamepadButton.EAST) + ": triggers " + EFFECT_NAMES[effect], 600, 138, 18, Colors.LIGHTGRAY);
 
-  // Tilt as an artificial horizon: the line stays level with the ground.
+  // The pad seen from the player's end: the line leans as the pad does, the dot goes up with the top edge.
   const pitch = getGamepadTilt(pad, GamepadTilt.PITCH);
   const roll = getGamepadTilt(pad, GamepadTilt.ROLL);
   const cx = 130;
@@ -120,19 +120,19 @@ function drawExtras(): void {
   const dx = Math.cos(roll) * 80;
   const dy = Math.sin(roll) * 80;
   drawCircleLines(cx, cy, 90, Colors.GRAY);
-  drawLine(cx - dx, cy - dy, cx + dx, cy + dy, 4, Colors.GOLD);
+  drawLine(cx - dx, cy + dy, cx + dx, cy - dy, 4, Colors.GOLD);
   drawCircle(cx, cy - pitch * 50, 6, Colors.SKYBLUE);
-  drawText("pitch " + (pitch * 57.29578).toFixed(0) + " deg: + is top edge away and down", 24, 384, 16, Colors.LIGHTGRAY);
-  drawText("roll " + (roll * 57.29578).toFixed(0) + " deg: + is right side down", 24, 406, 16, Colors.LIGHTGRAY);
+  drawText("pitch " + (pitch * 57.29578).toFixed(0) + " deg: + is top edge up", 24, 384, 16, Colors.LIGHTGRAY);
+  drawText("roll " + (roll * 57.29578).toFixed(0) + " deg: + is left side down, right side up", 24, 406, 16, Colors.LIGHTGRAY);
 
   drawText("gyro, rad/s", 260, 186, 18, Colors.WHITE);
-  drawBar(260, 212, getGamepadGyro(pad, GamepadMotionAxis.X), 6, "X  + top edge down");
+  drawBar(260, 212, getGamepadGyro(pad, GamepadMotionAxis.X), 6, "X  + top edge up");
   drawBar(260, 234, getGamepadGyro(pad, GamepadMotionAxis.Y), 6, "Y  + turned left");
-  drawBar(260, 256, getGamepadGyro(pad, GamepadMotionAxis.Z), 6, "Z  + right side down");
+  drawBar(260, 256, getGamepadGyro(pad, GamepadMotionAxis.Z), 6, "Z  + left side down");
   drawText("acceleration, g (lying face up: 0 1 0)", 260, 290, 18, Colors.WHITE);
-  drawBar(260, 316, getGamepadAccel(pad, GamepadMotionAxis.X), 2, "X  left");
+  drawBar(260, 316, getGamepadAccel(pad, GamepadMotionAxis.X), 2, "X  right");
   drawBar(260, 338, getGamepadAccel(pad, GamepadMotionAxis.Y), 2, "Y  up");
-  drawBar(260, 360, getGamepadAccel(pad, GamepadMotionAxis.Z), 2, "Z  away");
+  drawBar(260, 360, getGamepadAccel(pad, GamepadMotionAxis.Z), 2, "Z  towards you");
 
   const tx = 660;
   const ty = 212;

@@ -60,12 +60,33 @@ fn signs_are_what_the_player_does() {
         tilt.update(Some(&still(accel)), DT);
         tilt
     };
-    // Top edge down and away: up is then towards the player's end of the pad (-Z).
+    // Top edge raised: up leans to the top edge (-Z).
     assert!(felt([0.0, 0.9, -0.4]).pitch() > 0.3);
-    // Right side dips: up is towards the left side (+X).
+    // Left side down, right side up: up leans to the right side (+X).
     assert!(felt([0.4, 0.9, 0.0]).roll() > 0.3);
-    // Upright, face to the player: up is the top edge (+Z).
-    near(felt([0.0, 0.0, 1.0]).pitch(), -FRAC_PI_2, 1e-4);
+    // Upright, face to the player: up is the top edge.
+    near(felt([0.0, 0.0, -1.0]).pitch(), FRAC_PI_2, 1e-4);
+    // Upright and turned to the left like a wheel: the same roll as lying flat.
+    near(felt([0.5, 0.0, -0.866]).roll(), 0.5236, 1e-3);
+}
+
+/// For a backend's own mapping: (pitch, roll) of a pad that lay `level` and then turned for half a second as
+/// `turning` says, by its gyro alone, and of a pad that lies as `turned`, by gravity alone. `turning` must
+/// feel far more than 1 g, so that its acceleration is not believed.
+pub(crate) fn by_gyro_and_by_gravity(
+    level: MotionSample,
+    turning: MotionSample,
+    turned: MotionSample,
+) -> [(f32, f32); 2] {
+    assert!(length(turning.accel) > 2.0);
+    let mut gyro = TiltFusion::default();
+    gyro.update(Some(&level), DT);
+    for _ in 0..30 {
+        gyro.update(Some(&turning), DT);
+    }
+    let mut gravity = TiltFusion::default();
+    gravity.update(Some(&turned), DT);
+    [gyro, gravity].map(|tilt| (tilt.pitch(), tilt.roll()))
 }
 
 #[test]

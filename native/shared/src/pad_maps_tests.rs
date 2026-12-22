@@ -788,6 +788,35 @@ fn apple_home_and_touchpad_click() {
     }
 }
 
+#[test]
+fn an_apple_pad_lying_face_up_feels_one_g_upwards() {
+    let level = apple_motion(None, [0.0, 0.0, -1.0]);
+    assert_eq!((level.accel, level.has_gyro), ([0.0, 1.0, 0.0], false));
+    // Turned to the left, counter-clockwise from above: positive about Y.
+    let left = apple_motion(Some([0.0, 0.0, 2.0]), [0.0, 0.0, -1.0]);
+    assert_eq!((left.gyro, left.has_gyro), ([0.0, 2.0, 0.0], true));
+}
+
+#[test]
+fn an_apple_pads_turn_and_its_gravity_agree() {
+    let (sin, cos) = 0.5f64.sin_cos();
+    let level = apple_motion(Some([0.0; 3]), [0.0, 0.0, -1.0]);
+    // Half a radian in half a second: (GCRotationRate, where gravity then pulls, pitch, roll)
+    for (rotation, gravity, pitch, roll) in [
+        // the top edge goes up: a turn about GameController's X; gravity leans to the near edge, -Y
+        ([1.0, 0.0, 0.0], [0.0, -sin, -cos], 0.5, 0.0),
+        // left side down, right side up: a turn about the axis to the player, -Y; gravity leans left, -X
+        ([0.0, -1.0, 0.0], [-sin, 0.0, -cos], 0.0, 0.5),
+    ] {
+        let turning = apple_motion(Some(rotation), [0.0, 0.0, -3.0]);
+        let turned = apple_motion(Some([0.0; 3]), gravity);
+        for tilt in crate::pad_extras::tests::by_gyro_and_by_gravity(level, turning, turned) {
+            let off = (tilt.0 - pitch).abs() + (tilt.1 - roll).abs();
+            assert!(off < 1e-3, "{tilt:?} is not {pitch}, {roll}");
+        }
+    }
+}
+
 /// `src/core/pads.ts` has the numbers of `pad_extras`.
 #[test]
 fn the_script_names_the_extras_as_the_engine_does() {

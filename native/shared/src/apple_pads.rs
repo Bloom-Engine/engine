@@ -141,7 +141,8 @@ pub fn poll_pads_and(
     rule: Pad0Rule,
     others: impl FnOnce(&[(String, u8)]) -> Vec<OtherPad>,
 ) -> Vec<(u32, usize)> {
-    unsafe {
+    // A game thread has no pool of its own, and GameController's getters may leave objects to one.
+    objc2::rc::autoreleasepool(|_| unsafe {
         let now = Instant::now();
         let dt = LAST_POLL.map_or(0.0, |last| now.duration_since(last).as_secs_f32());
         LAST_POLL = Some(now);
@@ -210,5 +211,5 @@ pub fn poll_pads_and(
             }
         }
         numbered
-    }
+    })
 }

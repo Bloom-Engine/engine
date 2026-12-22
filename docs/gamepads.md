@@ -80,7 +80,7 @@ if (isGamepadJustConnected(0)) {                // again after every reconnect
   setGamepadTriggerEffect(0, GamepadTrigger.RIGHT, GamepadTriggerEffect.WEAPON, 0.3, 0.8, 0.6);
   if (getGamepadFeatures(0) & GamepadFeature.MOTION) setGamepadMotionEnabled(0, true);
 }
-const steer = getGamepadTilt(0, GamepadTilt.ROLL);  // radians, right side down = positive
+const steer = -getGamepadTilt(0, GamepadTilt.ROLL);  // radians, right = positive
 ```
 
 | Call | What it does |
@@ -101,17 +101,18 @@ const steer = getGamepadTilt(0, GamepadTilt.ROLL);  // radians, right side down 
 - **Motion** drains the pad's battery, so switch it off when the game stops reading it. While it is off all
   motion reads 0.
 - **Which way is positive**, on every platform. The axes are right-handed, for a pad lying in front of the
-  player: **X points left, Y up out of the buttons, Z away from the player**.
+  player: **X points right, Y up out of the buttons, Z towards the player**, as in SDL and in Sony's reports. A
+  turn is positive counter-clockwise, seen from the positive end of its axis.
 
   | The player | Tilt | Gyro |
   |---|---|---|
-  | tilts the top edge (cable, triggers) away and down | `PITCH` positive | X positive |
-  | dips the right side | `ROLL` positive | Z positive |
-  | turns the pad to the left | none | Y positive |
+  | raises the top edge (cable, triggers) | `PITCH` positive | X positive |
+  | turns it left like a steering wheel: left side down, right side up | `ROLL` positive | Z positive |
+  | turns the pad to the left, flat on the table | none | Y positive |
 
   Lying face up, pitch and roll are 0 and the acceleration is (0, 1, 0). Held upright facing the player, pitch is
-  -PI/2, and roll is still the angle of a steering wheel. Code written for SDL or for Sony's reports has X and Z the
-  other way round (X right, Z towards the player).
+  PI/2, and roll is still the angle of a steering wheel (the gyro then counts that turn about Y, the axis
+  that points at the player).
 - **Tilt or gyro?** Tilt answers "how is it held" and does not drift: the gyro carries it from moment to moment and
   gravity corrects it, less the harder the pad is shaken. Gyro answers "how fast is it
   turning" and is the one for quick aiming. **There is no yaw angle**: nothing in a pad knows which way it faces, so

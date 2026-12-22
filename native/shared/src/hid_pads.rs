@@ -248,11 +248,11 @@ impl Calibration {
         let w: [f32; 3] = std::array::from_fn(|i| f32::from(gyro[i]) * self.gyro[i]);
         let a: [f32; 3] =
             std::array::from_fn(|i| (f32::from(accel[i]) - self.accel[i].0) * self.accel[i].1);
-        // The pads' own axes: X right, Y up out of the buttons, Z towards the player. Bloom's
-        // (`pad_extras`): X left, Z away, which is the same turned half round Y.
+        // The pads' own axes are those of `pad_extras`: X right, Y up out of the buttons, Z towards the
+        // player, turns by the right-hand rule, and the accelerometer counts what the pad feels.
         MotionSample {
-            gyro: [-w[0], w[1], -w[2]],
-            accel: [-a[0], a[1], -a[2]],
+            gyro: w,
+            accel: a,
             has_gyro: true,
         }
     }

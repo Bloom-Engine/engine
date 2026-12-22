@@ -15,14 +15,16 @@ use crate::pad_extras::{
     FEATURE_LIGHT, FEATURE_MOTION, FEATURE_PLAYER_LIGHTS, FEATURE_TOUCHPAD,
     FEATURE_TRIGGER_EFFECTS,
 };
+use crate::pad_maps::apple_motion;
 use objc2::encode::{Encode, Encoding};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::{msg_send, sel};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Mutex, MutexGuard, Once};
+use std::sync::{Mutex, MutexGuard, Once, TryLockError};
+use std::time::Duration;
 
 /// GCAcceleration and GCRotationRate.
 #[repr(C)]
@@ -36,22 +38,6 @@ struct Vector {
 unsafe impl Encode for Vector {
     const ENCODING: Encoding =
         Encoding::Struct("?", &[f64::ENCODING, f64::ENCODING, f64::ENCODING]);
-}
-
-/// GameController's axes for a pad in front of the player, as Apple documents them for the DualSense
-/// (X right, Y out through the top edge, Z up out of the touchpad), in Bloom's: X left, Y up, Z away.
-fn axes(v: [f64; 3]) -> [f32; 3] {
-    [-v[0] as f32, v[2] as f32, v[1] as f32]
-}
-
-/// `acceleration` is GameController's, which counts gravity downwards (a pad lying face up reads
-/// -1 on its Z), so what the pad feels is its opposite.
-fn sample(rotation: Option<[f64; 3]>, acceleration: [f64; 3]) -> MotionSample {
-    MotionSample {
-        gyro: rotation.map_or([0.0; 3], axes),
-        accel: axes(acceleration.map(|a| -a)),
-        has_gyro: rotation.is_some(),
-    }
 }
 
 /// A touchpad finger from its GCControllerDirectionPad: -1..1, y up. There is no "touching" to ask for;
@@ -82,6 +68,9 @@ struct Known {
     features: u32,
     /// The requests last passed on.
     sent: PadOutputs,
+    /// Everything passed on since the last `rest`, also what was taken back since: the thread may not have
+    /// got to that yet, so `rest` undoes it all.
+    touched: PadOutputs,
     before: Before,
 }
 
@@ -103,6 +92,8 @@ static THREAD: Mutex<Option<Sender<Change>>> = Mutex::new(None);
 static WRITING: Mutex<()> = Mutex::new(());
 /// Counts `rest`s: a change from before the last one is not made any more.
 static RESTS: AtomicU32 = AtomicU32::new(0);
+/// The process is ending: no pad is asked for anything any more.
+static ENDING: AtomicBool = AtomicBool::new(false);
 
 extern "C" {
     fn objc_retain(object: *mut c_void) -> *mut c_void;
@@ -114,6 +105,30 @@ fn lock<T>(mutex: &'static Mutex<T>) -> MutexGuard<'static, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// `lock`, but gives up after a tenth of a second: as the process ends, another thread may hold it for good.
+fn lock_soon<T>(mutex: &'static Mutex<T>) -> Option<MutexGuard<'static, T>> {
+    for _ in 0..100 {
+        match mutex.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    None
+}
+
+/// Adds what `asked` asks for to `all`.
+fn add(all: &mut PadOutputs, asked: &PadOutputs) {
+    all.light = asked.light.or(all.light);
+    all.player = asked.player.or(all.player);
+    for (all, asked) in all.triggers.iter_mut().zip(asked.triggers) {
+        if asked != TriggerEffect::OFF {
+            *all = asked;
+        }
+    }
+    all.motion |= asked.motion;
 }
 
 /// Once a frame, after the pads were numbered: (number, GCController address, kind) of each, and the seconds
@@ -134,7 +149,7 @@ pub(crate) fn frame(input: &mut InputState, numbered: &[(usize, usize, u8)], dt:
         }
         here
     });
-    let in_front = app_is_in_front();
+    let in_front = app_is_in_front() && !ENDING.load(Ordering::SeqCst);
     for &(number, controller, kind) in numbered {
         let Some(extras) = input.pad_extras.get_mut(number) else {
             continue;
@@ -167,6 +182,7 @@ pub(crate) fn frame(input: &mut InputState, numbered: &[(usize, usize, u8)], dt:
                 forget: false,
             });
             pad.sent = want;
+            add(&mut pad.touched, &want);
         }
     }
 }
@@ -174,24 +190,27 @@ pub(crate) fn frame(input: &mut InputState, numbered: &[(usize, usize, u8)], dt:
 /// End every effect and switch the sensors off, on this thread and at once. The next `frame` passes the game's
 /// requests on again. For the moment before an app is suspended.
 pub fn rest() {
-    // (not waiting for a lock another thread may hold while the process ends)
-    if let Ok(mut known) = KNOWN.try_lock() {
-        RESTS.fetch_add(1, Ordering::SeqCst);
-        for pad in known.iter_mut() {
-            let from = std::mem::take(&mut pad.sent);
-            if from == PadOutputs::default() {
-                continue;
-            }
-            let _writing = WRITING.try_lock();
+    let Some(mut known) = lock_soon(&KNOWN) else {
+        return;
+    };
+    RESTS.fetch_add(1, Ordering::SeqCst);
+    // The change the thread is making comes first; it makes none from before this any more.
+    let _writing = lock_soon(&WRITING);
+    for pad in known.iter_mut() {
+        pad.sent = PadOutputs::default();
+        let touched = std::mem::take(&mut pad.touched);
+        if touched != pad.sent {
             // SAFETY: the list holds the controller.
             objc2::rc::autoreleasepool(|_| unsafe {
-                apply(pad.controller, &from, &pad.sent, &pad.before);
+                apply(pad.controller, &touched, &pad.sent, &pad.before);
             });
         }
     }
 }
 
 extern "C" fn at_exit() {
+    // (the game thread may go on for a while)
+    ENDING.store(true, Ordering::SeqCst);
     rest();
 }
 
@@ -297,6 +316,7 @@ unsafe fn meet(controller: usize, kind: u8) -> Known {
         controller,
         features,
         sent: PadOutputs::default(),
+        touched: PadOutputs::default(),
         before: Before {
             light: if color.is_null() {
                 None
@@ -363,7 +383,7 @@ unsafe fn read_motion(motion: *const AnyObject) -> Option<MotionSample> {
     } else {
         None
     };
-    Some(sample(rotation, acceleration))
+    Some(apple_motion(rotation, acceleration))
 }
 
 // ---- writing ------------------------------------------------------------------
@@ -380,7 +400,8 @@ fn send(change: Change) {
                     let _writing = lock(&WRITING);
                     // SAFETY: `meet` retained the controller, and `forget`, its last change, lets go.
                     objc2::rc::autoreleasepool(|_| unsafe {
-                        if change.rests == RESTS.load(Ordering::SeqCst) {
+                        // (`rest` does not know a pad that has left)
+                        if change.forget || change.rests == RESTS.load(Ordering::SeqCst) {
                             apply(change.controller, &change.from, &change.to, &change.before);
                         }
                         if change.forget {
@@ -486,28 +507,34 @@ unsafe fn set_trigger(trigger: *const AnyObject, effect: &TriggerEffect) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pad_extras::TiltFusion;
 
     #[test]
-    fn a_pad_lying_face_up_feels_one_g_upwards() {
-        // GCMotion.h: with the z axis up, gravity is (0, 0, -1)
-        let s = sample(None, [0.0, 0.0, -1.0]);
-        assert_eq!(s.accel, [0.0, 1.0, 0.0]);
-        assert!(!s.has_gyro);
-    }
-
-    #[test]
-    fn the_signs_are_those_of_docs_gamepads() {
-        // GameController turns about X (right) by the right-hand rule: positive lifts the top edge.
-        assert!(sample(Some([1.0, 0.0, 0.0]), [0.0, 0.0, -1.0]).gyro[0] < 0.0);
-        // Top edge down: gravity has a part along the pad's +Y.
-        let mut tilt = TiltFusion::default();
-        tilt.update(Some(&sample(None, [0.0, 0.5, -0.866])), 0.0);
-        assert!((tilt.pitch() - 0.5236).abs() < 1e-3);
-        // Right side down: gravity has a part along +X.
-        tilt = TiltFusion::default();
-        tilt.update(Some(&sample(None, [0.5, 0.0, -0.866])), 0.0);
-        assert!((tilt.roll() - 0.5236).abs() < 1e-3);
+    fn rest_undoes_everything_asked_for() {
+        let weapon = TriggerEffect::new(2.0, 0.3, 1.0, 0.6, 0.0);
+        let mut touched = PadOutputs::default();
+        for asked in [
+            PadOutputs {
+                light: Some([1, 2, 3]),
+                triggers: [TriggerEffect::OFF, weapon],
+                ..Default::default()
+            },
+            PadOutputs {
+                player: Some(2),
+                motion: true,
+                ..Default::default()
+            },
+            // all taken back, which the thread may not have done yet
+            PadOutputs::default(),
+        ] {
+            add(&mut touched, &asked);
+        }
+        let all = PadOutputs {
+            light: Some([1, 2, 3]),
+            player: Some(2),
+            triggers: [TriggerEffect::OFF, weapon],
+            motion: true,
+        };
+        assert_eq!(touched, all);
     }
 
     #[test]

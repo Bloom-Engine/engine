@@ -2,6 +2,7 @@
 //! layouts.
 
 use super::*;
+use crate::pad_extras::tests::by_gyro_and_by_gravity;
 use HidPadModel::{DualSense, DualShock4};
 
 fn put(r: &mut [u8], at: usize, words: &[i16]) {
@@ -44,9 +45,9 @@ fn motion_and_touch_where_each_report_has_them() {
         let e = parse_extras(model, bluetooth, &Calibration::default(), &r).unwrap();
         near(
             e.motion.gyro,
-            [-10.0, 20.0, 30.0].map(|d: f32| d.to_radians()),
+            [10.0, 20.0, -30.0].map(|d: f32| d.to_radians()),
         );
-        near(e.motion.accel, [0.0, 1.0, -0.5]);
+        near(e.motion.accel, [0.0, 1.0, 0.5]);
         assert_eq!(
             e.touches[0],
             PadTouch {
@@ -56,6 +57,39 @@ fn motion_and_touch_where_each_report_has_them() {
             }
         );
         assert!(!e.touches[1].active);
+    }
+}
+
+#[test]
+fn a_reports_turn_and_its_gravity_agree() {
+    // half a radian in half a second is 57.3 degrees a second, 917 counts
+    const TURN: i16 = 917;
+    let (sin, cos) = (
+        (0.5f32.sin() * 8192.0) as i16,
+        (0.5f32.cos() * 8192.0) as i16,
+    );
+    for (model, at) in [(DualSense, 16), (DualShock4, 13)] {
+        let read = |gyro: [i16; 3], accel: [i16; 3]| {
+            let mut r = vec![0u8; 64];
+            r[0] = 0x01;
+            put(&mut r, at, &gyro);
+            put(&mut r, at + 6, &accel);
+            let extras = parse_extras(model, false, &Calibration::default(), &r);
+            extras.unwrap().motion
+        };
+        let level = read([0; 3], [0, 8192, 0]);
+        // (gyro, what the pad feels afterwards, pitch, roll)
+        for (gyro, accel, pitch, roll) in [
+            // the top edge goes up: a turn about X (right), and up leans to the top edge, -Z
+            ([TURN, 0, 0], [0, cos, -sin], 0.5, 0.0),
+            // left side down, right side up: a turn about Z (to the player), and up leans to +X
+            ([0, 0, TURN], [sin, cos, 0], 0.0, 0.5),
+        ] {
+            let turning = read(gyro, [0, 3 * 8192, 0]);
+            for tilt in by_gyro_and_by_gravity(level, turning, read([0; 3], accel)) {
+                near([tilt.0, tilt.1, 0.0], [pitch, roll, 0.0]);
+            }
+        }
     }
 }
 
@@ -100,12 +134,12 @@ fn calibration_scales_each_axis() {
     // X turned 8640 counts at 540 deg/s with the bias taken off both ends: the nominal 16 a degree
     let c = Calibration::parse(DualSense, false, &calibration(false, 0x05, 8650));
     let m = c.sample([160, 0, 0], [100, 8192, 9011]);
-    near(m.gyro, [-(10.0f32.to_radians()), 0.0, 0.0]);
-    near(m.accel, [0.0, 1.0, -1.0]);
+    near(m.gyro, [10.0f32.to_radians(), 0.0, 0.0]);
+    near(m.accel, [0.0, 1.0, 1.0]);
     // a faster count is a slower turn
     let c = Calibration::parse(DualSense, false, &calibration(false, 0x05, 12970));
     let m = c.sample([200, 0, 0], [0; 3]);
-    near(m.gyro, [-(10.0f32.to_radians()), 0.0, 0.0]);
+    near(m.gyro, [10.0f32.to_radians(), 0.0, 0.0]);
     // the DualShock 4 over Bluetooth has all the plus values first
     let c = Calibration::parse(DualShock4, true, &calibration(true, 0x05, 12970));
     assert_eq!(c.sample([200, 0, 0], [0; 3]).gyro, m.gyro);
