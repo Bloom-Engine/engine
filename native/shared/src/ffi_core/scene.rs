@@ -77,6 +77,21 @@ macro_rules! __bloom_ffi_scene {
             })
         }
 
+        // bloom_texture_streaming_{resident,whole}_mb: the streamed textures' levels on the GPU now,
+        // and what the same textures would take whole
+        #[no_mangle]
+        pub extern "C" fn bloom_texture_streaming_resident_mb() -> f64 {
+            $crate::ffi::guard("bloom_texture_streaming_resident_mb", move || {
+                engine().renderer.texture_streaming_bytes().0 as f64 / 1048576.0
+            })
+        }
+        #[no_mangle]
+        pub extern "C" fn bloom_texture_streaming_whole_mb() -> f64 {
+            $crate::ffi::guard("bloom_texture_streaming_whole_mb", move || {
+                engine().renderer.texture_streaming_bytes().1 as f64 / 1048576.0
+            })
+        }
+
         // bloom_scene_set_visible  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_scene_set_visible(handle: f64, visible: f64) -> f64 {

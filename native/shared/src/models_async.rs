@@ -132,14 +132,14 @@ impl Tex {
 }
 
 /// The key an image is shared by, as `loadModel` takes it
-/// (`shared_textures::image_key`): its content hash and use, never for an
+/// (`shared_textures::image_key`): its content hash, use and size cap, never for an
 /// image that feeds an alpha mask.
-fn share_key(staged: &StagedTexture) -> Option<SharedTextureKey> {
+fn share_key(staged: &StagedTexture, cap: u32) -> Option<SharedTextureKey> {
     if staged.feeds_alpha_mask || staged.alpha_coverage_reference.is_some() {
         return None;
     }
     let hash = staged.source.as_ref()?.content_hash?;
-    Some((hash, staged.is_normal, staged.is_srgb))
+    Some((hash, staged.is_normal, staged.is_srgb, cap))
 }
 
 fn read_range(path: &Path, offset: u64, length: u64) -> Option<Vec<u8>> {
@@ -153,12 +153,14 @@ fn read_range(path: &Path, offset: u64, length: u64) -> Option<Vec<u8>> {
 
 /// Prepare one staged image without the renderer. `model` is the model's file
 /// (its images stream where streaming is on, as `loadModel` streams them);
+/// `cap`, the model texture size cap when the load was asked;
 /// `features`, the device's; `shared`, the keys of the textures shared when the
 /// load was asked.
 pub(crate) fn prepare(
     staged: StagedTexture,
     model: &Path,
     streaming: bool,
+    cap: u32,
     features: gpu::Features,
     shared: &HashSet<SharedTextureKey>,
     decoded: &mut HashMap<(PathBuf, u64), Arc<(Vec<u8>, u32, u32)>>,
@@ -178,7 +180,7 @@ pub(crate) fn prepare(
         return Tex::Inline(staged);
     };
     let own = source.path == model;
-    let key = share_key(&staged);
+    let key = share_key(&staged, cap);
     if let Some(key) = key.filter(|key| shared.contains(key)) {
         return Tex::Shared { key, staged };
     }
@@ -187,10 +189,11 @@ pub(crate) fn prepare(
             path: source.path.clone(),
             offset: source.offset,
             length: source.length,
+            top_level: 0,
         };
         // only an image inside the model's own file streams (`loadModel` has no
         // file range for the others); blocks the device does not take are decoded
-        let prepared = prepare_compressed(&stream_source, streaming && own)
+        let prepared = prepare_compressed(&stream_source, streaming && own, cap)
             .filter(|prepared| block_format_supported(features, prepared.format()));
         if let Some(prepared) = prepared {
             return Tex::Compressed {
@@ -212,7 +215,7 @@ pub(crate) fn prepare(
                 return Tex::Failed;
             };
             let name = source.path.to_string_lossy();
-            let Some(image) = crate::models::decode_image_rgba(&bytes, &name) else {
+            let Some(image) = crate::models::decode_image_rgba(&bytes, &name, cap) else {
                 return Tex::Failed;
             };
             let image = Arc::new(image);
@@ -236,6 +239,8 @@ struct Job {
     handle: u64,
     path: PathBuf,
     streaming: bool,
+    /// The model texture size cap when the load was asked (`setMaxTextureSize`).
+    cap: u32,
     features: gpu::Features,
     progress: Arc<Progress>,
     work: Work,
@@ -298,6 +303,7 @@ fn run_job(job: Job) -> Done {
             load_model(
                 &job.path,
                 job.streaming,
+                job.cap,
                 job.features,
                 &shared,
                 &job.progress,
@@ -310,6 +316,7 @@ fn run_job(job: Job) -> Done {
                 *staged,
                 &job.path,
                 job.streaming,
+                job.cap,
                 job.features,
                 &HashSet::new(),
                 &mut HashMap::new(),
@@ -322,6 +329,7 @@ fn run_job(job: Job) -> Done {
 fn load_model(
     path: &Path,
     streaming: bool,
+    cap: u32,
     features: gpu::Features,
     shared: &HashSet<SharedTextureKey>,
     progress: &Progress,
@@ -345,6 +353,7 @@ fn load_model(
             texture,
             path,
             streaming,
+            cap,
             features,
             shared,
             &mut decoded,
@@ -1019,6 +1028,7 @@ impl AsyncModels {
             handle,
             path: path.to_path_buf(),
             streaming: renderer.texture_streaming_on(),
+            cap: crate::models::max_model_texture_size(),
             features: renderer.device_features(),
             progress: progress.clone(),
             work,

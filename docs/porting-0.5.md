@@ -144,7 +144,9 @@ Each of these is off by default:
 - `setModelCpuGeometry(false)` drops the CPU copy of static meshes, about 60 bytes a vertex.
   Picking, the path tracer, box cuts and (without ray queries) bounced light then pass over those
   meshes.
-- `setMaxTextureSize(1024)` and `setTextureStreaming(budgetMb)`.
+- `setMaxTextureSize(1024)` and `setTextureStreaming(budgetMb)`. `getTextureStreamingResidentMb()`
+  says what the streamed textures hold now and `getTextureStreamingWholeMb()` what they would take
+  whole; textures that do not stream are in neither.
 - `setSkinLodFirst(1)` skips the finest level of skinned figures.
 - `setSceneCovered` and the cover budgets behind a loading screen.
 - `BLOOM_MEM_STATS=1` logs where the memory goes: a `bloom mem:` line on stderr about once a
@@ -179,7 +181,7 @@ Each of these is off by default:
 - **Models:**
   - loading: `isModelReady`, `modelLoadProgress`, `setModelUploadBudget`, `setModelBuildBudget`, `setModelLoadPriority`, `setStreamingBudget`, `getStreamingResidentMb`, `prefetchModel`;
   - textures: `raiseModelTextures`, `modelTexturesReady`, `releaseModelTextures`,
-    `loadTextureArray`;
+    `getTextureStreamingResidentMb`, `getTextureStreamingWholeMb`, `loadTextureArray`;
   - virtual geometry: `requestVirtualGeometry`, `attachVirtualGeometry`, `drawModelVirtual`;
   - draw options: `setDrawShadowCasting`, `setDrawDissolve`.
 - **Animation:**
