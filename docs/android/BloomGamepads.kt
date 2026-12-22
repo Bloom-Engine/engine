@@ -192,17 +192,24 @@ private abstract class PadExtras {
         if (changed == 0L) return
         fun bits(at: Int, count: Int) = ((output shr at) and ((1L shl count) - 1)).toInt()
         fun differs(at: Int, count: Int) = (changed shr at) and ((1L shl count) - 1) != 0L
-        // A pad that has just left may throw; the next event takes it from the list.
-        try {
-            if (differs(0, 16)) rumble(bits(0, 8), bits(8, 8))
+        attempt { if (differs(0, 16)) rumble(bits(0, 8), bits(8, 8)) }
+        attempt {
             if (differs(16, 29)) {
                 light(
                     if (bits(40, 1) == 1) bits(16, 24) else null,
                     if (bits(44, 1) == 1) bits(41, 3) else null,
                 )
             }
-            if (differs(45, 1)) motion(bits(45, 1) == 1)
-        } catch (_: RuntimeException) {
+        }
+        attempt { if (differs(45, 1)) motion(bits(45, 1) == 1) }
+    }
+
+    /** A pad that has just left may throw; the next event takes it from the list. One that fails must not keep
+     * the others from ending. */
+    private fun attempt(what: () -> Unit) {
+        try {
+            what()
+        } catch (ignored: RuntimeException) {
         }
     }
 
