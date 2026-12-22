@@ -872,14 +872,28 @@ fn a_models_textures_come_in_when_asked_for_and_stay_until_released() {
     ready(&mut eng, bits);
     assert_eq!(eng.renderer.texture_streaming_bytes(), (whole, whole));
 
-    // Room for one and a half: held, they stay though nothing shows them.
+    // Room for them and no more: held, they stay though nothing shows them.
     let megabytes = |bytes: u64| bytes as f32 / (1024.0 * 1024.0);
+    eng.renderer.set_texture_streaming(megabytes(whole));
+    ticks(&mut eng, 60);
+    assert_eq!(eng.renderer.texture_streaming_bytes().0, whole);
+    // Room for one and a half: still held, as sharp as fits.
     let little = megabytes(whole / 2 + small);
     eng.renderer.set_texture_streaming(little);
     ticks(&mut eng, 60);
+    let held = eng.renderer.texture_streaming_bytes().0;
+    assert!(
+        held > small && held <= whole / 2 + small,
+        "{held} of {whole} held with room for less"
+    );
+    // With room again they are whole again.
+    eng.renderer.set_texture_streaming(256.0);
+    eng.renderer.raise_model_textures(bits, slots.clone(), 0);
+    ready(&mut eng, bits);
     assert_eq!(eng.renderer.texture_streaming_bytes().0, whole);
-    // Released, they go.
+    // Released, they go when there is less.
     eng.renderer.release_model_textures(bits);
+    eng.renderer.set_texture_streaming(little);
     ticks(&mut eng, 60);
     let after = eng.renderer.texture_streaming_bytes().0;
     assert!(

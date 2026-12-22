@@ -19,9 +19,10 @@
 //! the camera give the texels one screen pixel covers, and so the level
 //! (`needed_level`). A texture takes the sharpest level asked of it. Once a
 //! frame the scheduler raises the textures furthest below what was asked of
-//! them and, when the budget is full, makes room from the ones out of sight
-//! the longest (`texture_streaming_plan.rs`). A texture nothing asked for
-//! gives levels back only under that pressure, so looking away costs nothing.
+//! them and, when the budget is full, shares it: room comes from the ones out
+//! of sight and from those that hold more than their part
+//! (`texture_streaming_plan.rs`). A texture nothing asked for gives levels
+//! back only under that pressure, so looking away costs nothing.
 //! A game can ask for a model's textures before anything shows them
 //! (`texture_raise.rs`).
 //!
@@ -190,8 +191,14 @@ pub(super) struct StreamedTexture {
     /// The sharpest level anything on screen asked for since the last tick;
     /// `u32::MAX` when nothing did.
     wanted: u32,
+    /// A skinned figure was among those that asked since the last tick.
+    figure: bool,
+    /// What the last tick took it to be there for.
+    kind: plan::Kind,
     /// What the last tick settled on for it.
     planned: u32,
+    /// The sharpest of those lately.
+    peak: plan::Peak,
     /// The level a read in flight will give it; the scheduler leaves the
     /// texture alone until that read has come back.
     pub(super) pending: Option<u32>,
@@ -267,6 +274,8 @@ pub(crate) struct TextureStreaming {
     uploads_per_frame: usize,
     /// The texture being filled (`upload_bytes`).
     uploading: Option<Upload>,
+    /// How the budget is shared now (texture_streaming_plan.rs).
+    plan_state: plan::State,
     /// What the game asked to be raised (texture_raise.rs).
     pub(super) raises: super::texture_raise::Raises,
     /// Bytes of level chains handed to the GPU since launch (the hitch line
@@ -581,7 +590,10 @@ impl Renderer {
                     chain_bytes: prepared.chain_bytes,
                     full_dim: prepared.full_dim,
                     wanted: u32::MAX,
+                    figure: false,
+                    kind: plan::Kind::Unseen,
                     planned: prepared.level,
+                    peak: plan::Peak::default(),
                     pending: None,
                     surplus_ticks: 0,
                     unseen_ticks: 0,
@@ -654,7 +666,10 @@ impl Renderer {
                 chain_bytes: chain_bytes(image),
                 full_dim: image.width.max(image.height),
                 wanted: u32::MAX,
+                figure: false,
+                kind: plan::Kind::Unseen,
                 planned: level,
+                peak: plan::Peak::default(),
                 pending: None,
                 surplus_ticks: 0,
                 unseen_ticks: 0,
@@ -1131,8 +1146,16 @@ impl Renderer {
 
     /// Something drawn asks for its textures: `slots` are the texture slots
     /// of its material, `density` its texture coordinates per metre in world
-    /// space, `distance` how far it is from the camera.
-    fn want_textures(&mut self, slots: [u32; 5], density: f32, distance: f32, pixel_metres: f32) {
+    /// space, `distance` how far it is from the camera, `figure` whether it
+    /// is a skinned figure.
+    fn want_textures(
+        &mut self,
+        slots: [u32; 5],
+        density: f32,
+        distance: f32,
+        pixel_metres: f32,
+        figure: bool,
+    ) {
         for slot in slots {
             if slot == 0 {
                 continue;
@@ -1142,6 +1165,7 @@ impl Renderer {
                 let level = needed_level(entry.full_dim, density, distance, pixel_metres)
                     .max(ceiling_level(entry.full_dim, ceiling));
                 entry.wanted = entry.wanted.min(level);
+                entry.figure |= figure;
             }
         }
     }
@@ -1200,7 +1224,7 @@ impl Renderer {
             } else {
                 0.0
             };
-            self.want_textures(slots, local / scale, distance, pixel_metres);
+            self.want_textures(slots, local / scale, distance, pixel_metres, false);
         }
     }
 
@@ -1215,6 +1239,8 @@ impl Renderer {
             UPLOAD_DETAIL[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
         }
         if self.texture_streaming.entries.is_empty() {
+            // the next ones share the budget from the start
+            self.texture_streaming.plan_state = plan::State::default();
             return;
         }
         let streaming = &mut self.texture_streaming;
@@ -1225,6 +1251,13 @@ impl Renderer {
             } else {
                 0
             };
+            entry.kind = match (entry.asked, entry.unseen_ticks) {
+                (Some(_), _) => plan::Kind::Held,
+                (None, 0) if entry.figure => plan::Kind::Figure,
+                (None, 0) => plan::Kind::Scene,
+                _ => plan::Kind::Unseen,
+            };
+            entry.figure = false;
             // Nothing showed it: it could go back to its floor.
             let mut wanted = entry.wanted.min(entry.floor_level);
             entry.wanted = u32::MAX;
@@ -1237,6 +1270,7 @@ impl Renderer {
                 entry.surplus_ticks = 0;
             }
             entry.planned = wanted;
+            entry.peak.note(wanted, entry.kind);
         }
         let in_flight: u64 = streaming
             .entries
@@ -1254,13 +1288,15 @@ impl Renderer {
                 .iter()
                 .map(|(&slot, e)| plan::Entry {
                     slot,
+                    kind: e.kind,
                     // A texture with a read in flight counts as what it will be, and is left
                     // alone until the read is back.
                     level: e.pending.unwrap_or(e.resident_level),
                     wanted: e.planned,
+                    peak: e.peak.level,
+                    floor: e.floor_level,
                     surplus: e.surplus_ticks,
                     unseen: e.unseen_ticks,
-                    asked: e.asked.is_some(),
                     busy: e.pending.is_some(),
                     chain: &e.chain_bytes,
                 })
@@ -1273,9 +1309,10 @@ impl Renderer {
                     idle: in_flight == 0,
                     trim: streaming.trim_ticks,
                 },
+                &mut streaming.plan_state,
             )
         };
-        let settled = plan.is_empty() && in_flight == 0;
+        let settled = streaming.plan_state.held_ready;
         streaming.raises.settle(settled, &streaming.entries);
         for (slot, level) in plan {
             if !self.request_texture_resident_level(slot, level) {
@@ -1533,7 +1570,10 @@ impl StreamedTexture {
             chain_bytes: vec![4096, 1024, 256, 64],
             full_dim: 2048,
             wanted: u32::MAX,
+            figure: false,
+            kind: plan::Kind::Unseen,
             planned: 3,
+            peak: plan::Peak::default(),
             pending: None,
             surplus_ticks: 0,
             unseen_ticks: 0,

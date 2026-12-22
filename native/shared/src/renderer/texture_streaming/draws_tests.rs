@@ -319,6 +319,32 @@ fn a_figure_asks_from_where_its_pose_puts_it() {
     );
 }
 
+/// A budget for one whole texture and level 1 of another: the square alone has its whole one, and
+/// gives a level back when a figure beside it wants as much.
+#[test]
+fn a_figure_is_sharper_than_the_scene_when_not_both_fit() {
+    const FIGURE: u64 = 2;
+    // 2.4 texels a pixel at 0.3 m: both want level 0
+    fn scene(r: &mut Renderer) {
+        r.draw_model_cached(MODEL, [0., 0., -0.3], 1.0, WHITE);
+    }
+    fn both(r: &mut Renderer) {
+        scene(r);
+        r.set_joint_matrices(&[at(-0.3)]);
+        r.draw_model_cached_skinned(FIGURE, [0., 0., -0.3], 1.0, WHITE);
+    }
+    let Some(mut r) = renderer() else { return };
+    r.set_texture_streaming(7.5);
+    let still = texture(&mut r, "share_still");
+    let figure = texture(&mut r, "share_figure");
+    assert!(r.cache_model_data(MODEL, &model(square(still.slot, false))));
+    assert!(r.cache_model_data(FIGURE, &model(square(figure.slot, true))));
+    assert_eq!(settle(&mut r, still.slot, &mut scene), 0, "alone");
+    assert_eq!(settle(&mut r, figure.slot, &mut both), 0, "the figure");
+    assert_eq!(settle(&mut r, still.slot, &mut both), 1, "the scene");
+    assert_eq!(r.texture_streaming_bytes().0, WHOLE + FROM_LEVEL_1);
+}
+
 /// The figures a game reads, with no world open.
 #[test]
 fn the_bytes_are_those_of_the_levels_in_place() {

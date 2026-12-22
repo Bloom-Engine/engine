@@ -116,13 +116,13 @@ impl Renderer {
         } else {
             0.0
         };
-        self.ask(slots, density / largest_stretch(model), distance);
+        self.ask(slots, density / largest_stretch(model), distance, false);
     }
 
-    fn ask(&mut self, slots: [u32; 5], density: f32, distance: f32) {
+    fn ask(&mut self, slots: [u32; 5], density: f32, distance: f32, figure: bool) {
         let (pixel_metres, orthographic) = self.streaming_pixel_metres();
         let distance = if orthographic { 1.0 } else { distance };
-        self.want_textures(slots, density, distance, pixel_metres);
+        self.want_textures(slots, density, distance, pixel_metres, figure);
     }
 
     /// A skinned figure asks for the textures of the meshes it shows, to the screen or to rays:
@@ -167,7 +167,7 @@ impl Renderer {
             })
             .collect();
         for (slots, density, distance) in asks {
-            self.ask(slots, density, distance);
+            self.ask(slots, density, distance, true);
         }
     }
 
