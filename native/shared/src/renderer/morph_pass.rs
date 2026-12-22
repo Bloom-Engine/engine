@@ -234,7 +234,7 @@ pub(super) struct MorphPass {
     arena: gpu::Texture,
     arena_view: gpu::TextureView,
     arena_rows: u32,
-    compute: bool,
+    pub(super) compute: bool,
     pipeline: Option<(gpu::ComputePipeline, gpu::BindGroupLayout)>,
     weights_buffer: Option<(gpu::Buffer, u64)>,
     params_buffer: Option<(gpu::Buffer, u64)>,
@@ -334,6 +334,7 @@ pub(super) fn interleave_blocks(targets: &MorphTargets) -> (Vec<[u32; 2]>, Vec<M
 const CPU_MORPHS: &str = "morphing on the CPU";
 
 /// The buffers of `interleave_blocks`.
+#[cfg_attr(not(feature = "models3d"), allow(dead_code))]
 pub(super) fn upload_blocks(
     device: &gpu::Device,
     blocks: &[[u32; 2]],

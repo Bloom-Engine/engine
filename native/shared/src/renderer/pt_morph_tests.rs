@@ -137,7 +137,16 @@ fn frame(eng: &mut EngineState, bind: &[Arc<MeshData>], w: f32) -> (f32, usize) 
 }
 
 fn check(pool: bool, gpu_only: bool) {
-    let Some(mut eng) = engine() else { return };
+    // Past the test harness, which hides what a passing test prints: a log says which cases ran.
+    let say = |what: &str| {
+        use std::io::Write;
+        let line = format!("pt_morph_tests: {what}: pool {pool}, GPU alone {gpu_only}");
+        let _ = writeln!(std::io::stderr(), "{line}");
+    };
+    let Some(mut eng) = engine() else {
+        say("skip: no device with ray queries");
+        return;
+    };
     eng.renderer.set_ray_scene_skin_pool(pool);
     // The file's default weights: every target fully on.
     let file = edit_skin_lod_glb(None, |doc| {
@@ -172,6 +181,7 @@ fn check(pool: bool, gpu_only: bool) {
             "pool {pool}, weight {w}: the ray scene is {worst} m from the drawn mesh"
         );
     }
+    say("ran");
 }
 
 #[test]

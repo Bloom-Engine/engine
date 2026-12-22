@@ -8,6 +8,7 @@ use bloom_shared::gpu;
 use bloom_shared::models::{set_skinned_cpu_geometry_kept, skinned_cpu_geometry_kept};
 use bloom_shared::renderer::{Renderer, IDENTITY_MAT4};
 use serde_json::json;
+use std::io::Write;
 use std::sync::Arc;
 
 const SIZE: u32 = 192;
@@ -42,14 +43,21 @@ enum When {
     AfterLoad,
 }
 
-fn try_engine(rays: bool) -> Option<EngineState> {
+/// Past the test harness, which shows what a passing test prints only with `--nocapture`: a log says
+/// which cases ran, and which did not.
+fn say(line: std::fmt::Arguments) {
+    let _ = writeln!(std::io::stderr(), "gpu_only_skinned_geometry: {line}");
+}
+
+/// An engine, or what the machine lacks for it.
+fn try_engine(rays: bool) -> Result<EngineState, &'static str> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
         ..bloom_shared::gpu_env::descriptor()
     });
     let adapter =
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default()))
-            .ok()?;
+            .map_err(|_| "no GPU adapter")?;
     let (required_features, experimental_features) = if rays {
         (gpu::Features::EXPERIMENTAL_RAY_QUERY, unsafe {
             gpu::ExperimentalFeatures::enabled()
@@ -58,7 +66,7 @@ fn try_engine(rays: bool) -> Option<EngineState> {
         (gpu::Features::empty(), Default::default())
     };
     if !adapter.features().contains(required_features) {
-        return None;
+        return Err("no ray queries");
     }
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_features,
@@ -66,7 +74,7 @@ fn try_engine(rays: bool) -> Option<EngineState> {
         experimental_features,
         ..Default::default()
     }))
-    .ok()?;
+    .map_err(|_| "no GPU device")?;
     let mut eng = EngineState::new(Renderer::new_headless(device, queue, SIZE, SIZE));
     eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
     eng.renderer.set_taa_enabled(false);
@@ -74,7 +82,7 @@ fn try_engine(rays: bool) -> Option<EngineState> {
     eng.renderer.set_shadows_enabled(true);
     eng.renderer.set_ssgi_enabled(rays);
     assert_eq!(eng.renderer.hw_rt_enabled, rays);
-    Some(eng)
+    Ok(eng)
 }
 
 /// A sheet of 2 x 2 m that hangs on two joints, with a target that pushes a dome out of its middle,
@@ -180,7 +188,7 @@ struct Shown {
 }
 
 /// The figure, posed and morphed, in front of a white wall and on a white floor.
-fn show(kept: bool, case: Case) -> Option<Shown> {
+fn show(kept: bool, case: Case) -> Result<Shown, &'static str> {
     let _switch = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
     let mut eng = try_engine(case.rays)?;
     let profile = |eng: &mut EngineState, when| {
@@ -274,7 +282,7 @@ fn show(kept: bool, case: Case) -> Option<Shown> {
         // Deltas that are on the GPU alone can't be morphed on the CPU: it stays as it is.
         assert!(eng.renderer.set_morph_cpu_fallback(true));
     }
-    Some(Shown {
+    Ok(Shown {
         bounds,
         held: (models, skinned, eng.renderer.cached_skin_geometry_bytes()),
         in_rays,
@@ -295,10 +303,14 @@ fn difference(a: &[u8], b: &[u8]) -> (u8, usize) {
 
 /// Both pictures, the same; `None` where there is no such device.
 fn compare(case: Case) -> Option<(Shown, Shown)> {
-    let (Some(kept), Some(dropped)) = (show(true, case), show(false, case)) else {
-        eprintln!("{case:?}: no such device, skipped");
-        return None;
+    let kept = match show(true, case) {
+        Ok(kept) => kept,
+        Err(lacks) => {
+            say(format_args!("skip: {lacks}: {case:?}"));
+            return None;
+        }
     };
+    let dropped = show(false, case).expect("the device there was a moment ago");
     assert_eq!(kept.bounds, dropped.bounds);
     assert_eq!(kept.in_rays, dropped.in_rays, "{case:?}: in the ray scene");
     assert_eq!(kept.in_rays > 0, case.rays, "{case:?}: {}", kept.in_rays);
@@ -307,10 +319,10 @@ fn compare(case: Case) -> Option<(Shown, Shown)> {
         worst <= 2,
         "{case:?}: the pictures differ by up to {worst}, {pixels} pixels by more than 2"
     );
-    eprintln!(
-        "{case:?}: {:?} bytes held, {:?} without",
+    say(format_args!(
+        "ran: {case:?}: {:?} bytes held, {:?} without",
         kept.held, dropped.held
-    );
+    ));
     Some((kept, dropped))
 }
 
@@ -332,7 +344,11 @@ const MORPHED: Case = Case {
 
 #[test]
 fn a_figure_on_the_gpu_alone_looks_the_same() {
-    assert!(skinned_cpu_geometry_kept(), "kept is the default");
+    {
+        // (another test may be loading with it off)
+        let _switch = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(skinned_cpu_geometry_kept(), "kept is the default");
+    }
     let Some((kept, dropped)) = compare(MORPHED) else {
         return;
     };
@@ -433,9 +449,12 @@ fn a_figure_morphed_on_the_cpu_keeps_its_copy() {
 #[test]
 fn an_async_load_drops_a_figures_copy() {
     let _switch = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(mut eng) = try_engine(false) else {
-        eprintln!("no device, skipped");
-        return;
+    let mut eng = match try_engine(false) {
+        Ok(eng) => eng,
+        Err(lacks) => {
+            say(format_args!("skip: {lacks}: an async load"));
+            return;
+        }
     };
     let name = format!("bloom-gpu-only-skinned-{}.glb", std::process::id());
     let path = std::env::temp_dir().join(name);
@@ -460,4 +479,5 @@ fn an_async_load_drops_a_figures_copy() {
     assert!(model.meshes.iter().all(|m| m.indices.is_empty()));
     let held = cpu_geometry_bytes(&eng.models, &eng.scene);
     assert_dropped((held, skinned_cpu_geometry_bytes(&eng.models), 0));
+    say(format_args!("ran: an async load"));
 }
