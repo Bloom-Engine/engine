@@ -540,3 +540,23 @@ fn what_the_game_holds_is_ready_when_it_has_its_due_and_loans_go_on() {
     t.pass(30, TOWN_BUDGET, held);
     assert!(t.state.held_ready && t.textures[400].level == 0);
 }
+
+/// `texturesSettled`: not while something is on its way, and also when no more fits.
+#[test]
+fn everything_is_in_when_nothing_more_can_come() {
+    let mut state = State::default();
+    let mut tick = |entries: &[Entry<'_>], budget: u64| {
+        let plan = super::plan(entries, limits(budget), &mut state);
+        (plan.len(), state.all_in())
+    };
+    assert_eq!(tick(&[entry(1, 4, 0)], u64::MAX / 2), (1, false));
+    let reading = Entry {
+        busy: true,
+        ..entry(1, 0, 0)
+    };
+    assert_eq!(tick(&[reading], u64::MAX / 2), (0, false));
+    assert_eq!(tick(&[entry(1, 0, 0)], u64::MAX / 2), (0, true));
+    // less than the small levels, which stay
+    assert_eq!(tick(&[entry(1, 0, 0)], 1), (1, false));
+    assert_eq!(tick(&[entry(1, 4, 0)], 1), (0, true));
+}

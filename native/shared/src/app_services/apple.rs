@@ -333,6 +333,7 @@ extern "C" {
     static UISceneDidEnterBackgroundNotification: *const AnyObject;
     static UISceneWillEnterForegroundNotification: *const AnyObject;
     static UISceneDidActivateNotification: *const AnyObject;
+    static UIApplicationDidReceiveMemoryWarningNotification: *const AnyObject;
 }
 
 #[cfg(target_os = "macos")]
@@ -363,6 +364,7 @@ fn ns_const(c: NsConst) -> Option<&'static AnyObject> {
                 UISceneDidEnterBackgroundNotification,
                 UISceneWillEnterForegroundNotification,
                 UISceneDidActivateNotification,
+                UIApplicationDidReceiveMemoryWarningNotification,
             ][i],
             #[cfg(target_os = "macos")]
             NsConst::Ns(i) => [
@@ -411,6 +413,10 @@ fn observer() -> Option<&'static AnyObject> {
                     b.add_method(
                         sel!(bloomBecomeActive:),
                         on_become_active as extern "C" fn(_, _, _),
+                    );
+                    b.add_method(
+                        sel!(bloomMemoryWarning:),
+                        on_memory_warning as extern "C" fn(_, _, _),
                     );
                     b.add_method(
                         sel!(bloomMacChanged:),
@@ -474,6 +480,15 @@ extern "C" fn on_enter_background(_: &AnyObject, _: Sel, _: *mut AnyObject) {
     });
 }
 
+/// The game thread takes it at its next frame. In the background there is none that could give
+/// memory back, and by the time there is one the warning is old.
+extern "C" fn on_memory_warning(_: &AnyObject, _: Sel, _: *mut AnyObject) {
+    use super::memory_warning::{MemoryPressure, NOTICE};
+    if app_state::app_state() != app_state::BACKGROUND {
+        NOTICE.give(MemoryPressure::Warning);
+    }
+}
+
 extern "C" fn on_enter_foreground(_: &AnyObject, _: Sel, _: *mut AnyObject) {
     app_state::set_app_state(app_state::INACTIVE);
 }
@@ -534,6 +549,7 @@ pub fn install_uikit_lifecycle() {
             for i in 0..8 {
                 observe(NsConst::Ui(i), sels[i % 4], None);
             }
+            observe(NsConst::Ui(8), sel!(bloomMemoryWarning:), None);
             // UIApplicationState has the same numbers as getAppState()
             if unsafe { libc::pthread_main_np() } != 0 {
                 if let Some(cls) = AnyClass::get(c"UIApplication") {

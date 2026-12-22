@@ -64,7 +64,9 @@ export {
   setModelLoadPriority, setStreamingBudget, getStreamingResidentMb,
   getTextureStreamingResidentMb, getTextureStreamingWholeMb,
 } from './models/streaming';
-export { setTextureBudget, getTextureMemory } from './textures/budget';
+export {
+  setTextureBudget, getTextureMemory, TEXTURE_BUDGET_AUTO, hintTextureView, texturesSettled,
+} from './textures/budget';
 export type { TextureMemory } from './textures/budget';
 export {
   setMaterialReactive, setMaterialReactiveProfile, setMaterialReactiveValue,

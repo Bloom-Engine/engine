@@ -18,6 +18,7 @@ pub mod kv;
 #[cfg(not(target_vendor = "apple"))]
 pub mod kv_file;
 pub mod memory_figures;
+pub mod memory_warning;
 
 #[cfg(target_vendor = "apple")]
 pub mod apple;

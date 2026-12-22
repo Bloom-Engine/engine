@@ -93,7 +93,7 @@ macro_rules! __bloom_ffi_scene {
         }
 
         // bloom_set_texture_budget: megabytes for all textures that hold a picture
-        // (renderer/texture_streaming/memory.rs); 0 none
+        // (renderer/texture_streaming/memory.rs); 0 none, -1 the device's
         #[no_mangle]
         pub extern "C" fn bloom_set_texture_budget(megabytes: f64) -> f64 {
             $crate::ffi::guard("bloom_set_texture_budget", move || {
@@ -106,6 +106,23 @@ macro_rules! __bloom_ffi_scene {
         pub extern "C" fn bloom_texture_memory(what: f64) -> f64 {
             $crate::ffi::guard("bloom_texture_memory", move || {
                 engine().renderer.texture_memory_figure(what as u32)
+            })
+        }
+
+        // bloom_hint_texture_view: the streamed textures of a view to come, asked for ahead
+        // (renderer/texture_streaming/view.rs); the angle in degrees, 0 frames ends it
+        #[no_mangle]
+        pub extern "C" fn bloom_hint_texture_view(x: f64, y: f64, z: f64, fov_y: f64, frames: f64) {
+            $crate::ffi::guard("bloom_hint_texture_view", move || {
+                let eye = [x as f32, y as f32, z as f32];
+                let renderer = &mut engine().renderer;
+                renderer.hint_texture_view(eye, fov_y as f32, frames as u32);
+            })
+        }
+        #[no_mangle]
+        pub extern "C" fn bloom_textures_settled() -> f64 {
+            $crate::ffi::guard("bloom_textures_settled", move || {
+                f64::from(engine().renderer.textures_settled() as u8)
             })
         }
 

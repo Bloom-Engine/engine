@@ -124,8 +124,9 @@ const steer = -getGamepadTilt(0, GamepadTilt.ROLL);  // radians, right = positiv
 |---|---|
 | macOS, iOS, tvOS, visionOS | all of them through GameController, as far as pad and system have them. **Not run with a real pad yet** |
 | macOS, PlayStation pads read over HID | all of them from the pad's own reports. **Not run with a real pad yet** |
+| Windows | PlayStation pads: all of them from the pad's own reports, USB and Bluetooth. Xbox-style pads (XInput): `HAPTICS`, nothing else. **Not run with a real pad yet** |
 | Android | rumble (Android 8), light, player lights and motion (Android 12), once the game's Activity has the current `BloomGamepads.kt` (below). **Not run with a real pad yet, and the Kotlin side is not compiled by CI** |
-| Windows, Linux | not yet: `getGamepadFeatures` is 0, also for a pad that rumbles |
+| Linux | not yet: `getGamepadFeatures` is 0 |
 | Web | `HAPTICS` where the browser can; the Gamepad API has nothing for the others |
 
 - **Apple**: trigger effects are the DualSense's. Whether a pad can show a player number is not something
@@ -169,7 +170,8 @@ PlayStation pads from raw HID reports: `native/shared/src/hid_pads.rs` parses
 DualShock 4 / DualSense input reports (USB and Bluetooth), motion with the pad's
 calibration and touchpad included, and builds one output report for rumble, light, player lights
 and trigger effects together (`HidOutput::next`, `output_report`), with no I/O, for any platform that can read HID
-(`native/windows/src/hid_pads.rs` does the Windows I/O).
+(`native/windows/src/hid_pads.rs` does the Windows I/O). `hid_writer.rs` is what stands between the frame and the
+thread that writes: the latest wish only, and a `rest` at exit that waits until the effects have ended.
 
 ## Platform status
 
@@ -183,6 +185,12 @@ and trigger effects together (`HidOutput::next`, `output_report`), with no I/O, 
 | Web | Gamepad API, pads with the "standard" mapping | 4 | from the id | where the browser has `playEffect("dual-rumble")` |
 | Android | key and motion events, once the game's Activity passes them on (below) | 4 | from the vendor id | pads whose motors Android drives (below) |
 
+- **Windows**: a PlayStation pad's output reports are written by a thread of its own, so a frame never waits for a
+  slow Bluetooth pad. All effects end, on XInput pads too, while a window of another program is in front, and when
+  the game ends: at the first `windowShouldClose()` that says so, or when the program returns from its main function. A
+  game that calls `process.exit()` without having closed its window, or crashes, may leave a PlayStation
+  pad's last effect running. Buttons and sticks are read in the background too, motion and touch are not.
+  A pad that another program holds exclusively (some pad remappers do that) is not seen.
 - **Android**: the engine side is ready but has never run with a pad. The events
   arrive in the game's own Activity, so each game copies
   `docs/android/BloomGamepads.kt` and follows the two steps at its top. Without
