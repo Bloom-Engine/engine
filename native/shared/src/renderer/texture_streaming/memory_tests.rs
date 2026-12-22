@@ -225,7 +225,8 @@ fn a_budget_that_can_not_be_met_leaves_the_small_levels() {
     let now = r.texture_memory();
     assert_eq!((now.streamed, now.share), (FROM_128, FROM_128));
     assert_eq!(now.over, now.fixed + FROM_128 - MIB);
-    assert_eq!(now.blur_scene, 99);
+    // 4 levels off already puts the one texture at its floor: the ladder needs no further step
+    assert_eq!(now.blur_scene, 4);
 }
 
 /// Without a budget, and with one taken away again, everything is as it was before there was one.
