@@ -259,6 +259,7 @@ impl Asset {
         Self {
             spec,
             groups,
+            views,
             instances: Vec::new(),
             directions: spec.directions(),
             keys: Vec::new(),

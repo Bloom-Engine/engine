@@ -169,6 +169,11 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// Levels taken off the scene's, the figures' and the held textures now.
+    pub(crate) fn blur(&self) -> (u32, u32, u32) {
+        LADDER[self.step]
+    }
+
     fn choose_step(&mut self, entries: &[Entry<'_>], budget: u64) {
         let total = |step: usize| -> u64 {
             let due = |e: &Entry<'_>| e.bytes(e.due(e.peak, step));

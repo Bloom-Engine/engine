@@ -13,7 +13,7 @@
 //! commit waits for whoever is preparing it.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::renderer::texture_store::RgbaMipChain;
@@ -29,6 +29,16 @@ pub(crate) struct TexKey {
     pub srgb: bool,
     /// The alpha cutoff a MASK material's mips keep coverage for (bits).
     pub coverage: Option<u32>,
+}
+
+impl TexKey {
+    /// The file it is known by, if not by its content.
+    fn path(&self) -> Option<&Path> {
+        match &self.id {
+            TexId::File(path, _) => Some(path),
+            TexId::Hash(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -128,6 +138,7 @@ impl TexTable {
                 let bytes = prepared.upload_bytes();
                 match renderer.register_prepared_compressed(prepared, key.is_normal, key.srgb) {
                     Some(slot) => {
+                        renderer.note_model_texture(slot, key.path());
                         entry.state = TexState::Resident(slot);
                         (Resolve::Slot(slot), bytes)
                     }
@@ -136,6 +147,7 @@ impl TexTable {
             }
             TexState::Rgba(chain) => {
                 let slot = renderer.register_texture_mip_chain(&chain);
+                renderer.note_model_texture(slot, key.path());
                 entry.state = TexState::Resident(slot);
                 (Resolve::Slot(slot), chain.data.len())
             }
@@ -176,5 +188,53 @@ impl TexTable {
             .values()
             .filter(|entry| matches!(entry.state, TexState::Resident(_)))
             .count()
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::gpu;
+
+    /// A tile's texture counts as a model's in `getTextureMemory`, not as an image of the game's.
+    #[test]
+    fn a_tiles_texture_is_a_models() {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor {
+            backends: gpu::Backends::all(),
+            ..crate::gpu_env::descriptor()
+        });
+        let options = gpu::RequestAdapterOptions::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&options)) else {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+                required_limits: adapter.limits(),
+                required_features: adapter.features(),
+                ..Default::default()
+            }))
+        else {
+            eprintln!("skipped: no GPU device");
+            return;
+        };
+        let mut renderer = Renderer::new_headless(device, queue, 64, 64);
+        let before = renderer.texture_memory().owners;
+        let key = TexKey {
+            id: TexId::File("tile.glb".into(), 0),
+            is_normal: false,
+            srgb: true,
+            coverage: None,
+        };
+        let chain = crate::renderer::texture_store::build_rgba_mip_chain(
+            4, 4, &[128; 64], false, true, None,
+        );
+        let mut table = TexTable::default();
+        assert!(table.hold(&key));
+        table.prepared(&key, TexState::Rgba(chain));
+        assert!(matches!(table.resolve(&key, &mut renderer).0, Resolve::Slot(slot) if slot != 0));
+        let mut expected = before;
+        expected[1] += 64 + 16 + 4; // the model's plain texels: 4x4, 2x2 and 1x1
+        assert_eq!(renderer.texture_memory().owners, expected);
     }
 }

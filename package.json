@@ -1545,6 +1545,20 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_texture_budget",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_texture_memory",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_draw_model",
           "params": [
             "f64",
