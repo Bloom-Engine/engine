@@ -125,7 +125,7 @@ const steer = -getGamepadTilt(0, GamepadTilt.ROLL);  // radians, right = positiv
 | macOS, iOS, tvOS, visionOS | all of them through GameController, as far as pad and system have them. **Not run with a real pad yet** |
 | macOS, PlayStation pads read over HID | all of them from the pad's own reports. **Not run with a real pad yet** |
 | Windows, Linux, Android | not yet: `getGamepadFeatures` is 0, also for a pad that rumbles |
-| Web | none (the Gamepad API has none) |
+| Web | `HAPTICS` where the browser can; the Gamepad API has nothing for the others |
 
 - **Apple**: trigger effects are the DualSense's. Whether a pad can show a player number is not something
   GameController says, so `PLAYER_LIGHTS` is reported for the DualSense, Nintendo and MFi pads. A
@@ -179,7 +179,7 @@ and trigger effects together (`HidOutput::next`, `output_report`), with no I/O, 
 | iOS | GameController | 4 | yes | pads with haptics; else pad 0 as taps of the phone |
 | tvOS / visionOS | GameController, remotes too | 4 | yes | pads with haptics (below) |
 | Linux | `/dev/input/js0` | 1 | from its name | no |
-| Web | Gamepad API, pads with the "standard" mapping | 4 | from the id | no |
+| Web | Gamepad API, pads with the "standard" mapping | 4 | from the id | where the browser has `playEffect("dual-rumble")` |
 | Android | key and motion events, once the game's Activity passes them on (below) | 4 | from the vendor id | no |
 
 - **Android**: the engine side is ready but has never run with a pad. The events
@@ -230,3 +230,7 @@ and trigger effects together (`HidOutput::next`, `output_report`), with no I/O, 
   it, and none inside a frame whose permissions policy forbids `gamepad`. A pad
   the browser has no standard mapping for is ignored. MISC is the button after
   the standard 17, on Xbox, PlayStation and Nintendo pads only.
+  Rumble goes through `Gamepad.vibrationActuator`; whether a browser has that for a pad is what `HAPTICS`
+  says. The browser may refuse it until the player has touched the page or the pad, and ends it when the page is
+  hidden. Its trigger motors (`"trigger-rumble"`, Xbox pads) are not used: they are not what
+  `setGamepadTriggerEffect` promises. **Not run with a real pad yet.**
