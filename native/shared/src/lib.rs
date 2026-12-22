@@ -13,6 +13,8 @@ pub(crate) use web_time::Instant;
 #[cfg(any(feature = "image-extras", feature = "models3d"))]
 mod adapter_profile;
 pub mod app_services;
+/// Rumble, lights and motion of Android's pads (no I/O).
+pub mod android_pad_extras;
 /// Lights, trigger effects, motion and touchpad of GameController pads.
 #[cfg(target_vendor = "apple")]
 pub mod apple_pad_extras;
