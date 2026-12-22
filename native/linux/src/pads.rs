@@ -248,7 +248,11 @@ fn open_node(name: &str, device: u64) -> Opened {
     get(&file, BITS + u32::from(EV_KEY), &mut keys);
     get(&file, BITS + u32::from(EV_ABS), &mut axes);
     get(&file, PROPS, &mut props);
-    let Some(role) = role(&keys, &axes, &props) else {
+    // struct input_id: bus, vendor, product, version
+    let mut id = [0u16; 4];
+    get(&file, ID, &mut id);
+    let [bus, vendor, product, _] = id;
+    let Some(role) = role(&keys, &axes, &props, bus) else {
         return Opened::Other;
     };
     get(&file, BITS + u32::from(EV_FF), &mut effects);
@@ -256,10 +260,6 @@ fn open_node(name: &str, device: u64) -> Opened {
     get(&file, NAME, &mut title);
     let end = title.iter().position(|b| *b == 0).unwrap_or(title.len());
     let title = String::from_utf8_lossy(&title[..end]);
-    // struct input_id: bus, vendor, product, version
-    let mut id = [0u16; 4];
-    get(&file, ID, &mut id);
-    let [bus, vendor, product, _] = id;
     let ignored = std::env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").unwrap_or_default();
     if is_ignored(&ignored, vendor, product) {
         return Opened::Other;

@@ -19,7 +19,19 @@ pub const ABS_BYTES: usize = 8;
 pub const PROP_BYTES: usize = 4;
 pub const FF_BYTES: usize = 16;
 
+/// The bus of a USB device in `struct input_id` (linux/input.h).
+pub const BUS_USB: u16 = 0x03;
+
 const BTN_LEFT: u16 = 0x110;
+/// BTN_MISC up to the last code before BTN_JOYSTICK: drawing tablets, 3D mice, mice.
+const POINTER_KEYS: std::ops::RangeInclusive<u16> = 0x100..=0x11f;
+/// BTN_DIGI up to the last code before BTN_WHEEL: pens, touchpads, touchscreens.
+const TOUCH_KEYS: std::ops::RangeInclusive<u16> = 0x140..=0x14f;
+/// BTN_TRIGGER_HAPPY1 to 40: the buttons after the first 16.
+const MORE_KEYS: std::ops::RangeInclusive<u16> = 0x2c0..=0x2e7;
+/// Left Ctrl, Caps Lock, Num Lock, Insert, Mute, Calculator, File, Mail, Play/Pause, brightness down: with four of
+/// them it is a keyboard, whatever else it claims to have (udev's rule, udev-builtin-input_id.c).
+const KEYBOARD_KEYS: [u16; 10] = [29, 58, 69, 110, 113, 140, 144, 155, 164, 224];
 /// BTN_JOYSTICK up to the last code before BTN_GAMEPAD.
 const JOYSTICK_KEYS: std::ops::RangeInclusive<u16> = 0x120..=0x12f;
 /// BTN_SOUTH to BTN_THUMBR.
@@ -31,8 +43,11 @@ const INPUT_PROP_BUTTONPAD: u16 = 0x02;
 const INPUT_PROP_ACCELEROMETER: u16 = 0x06;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
+const ABS_Z: u16 = 0x02;
 const ABS_RX: u16 = 0x03;
 const ABS_RZ: u16 = 0x05;
+const ABS_THROTTLE: u16 = 0x06;
+const ABS_WHEEL: u16 = 0x08;
 const ABS_HAT0X: u16 = 0x10;
 pub const ABS_MT_SLOT: u16 = 0x2f;
 pub const ABS_MT_POSITION_X: u16 = 0x35;
@@ -56,14 +71,16 @@ pub fn set_bits(bits: &[u8]) -> Vec<u16> {
 pub enum NodeRole {
     /// Sticks and buttons, by the kernel's gamepad codes.
     Pad,
-    /// Something with joystick codes, whose buttons nobody can place. It gets a number after the pads.
+    /// Something with joystick codes, whose buttons nobody can place, or a wheel or pedals. It gets a number after
+    /// the pads.
     Stick,
     Motion,
     Touchpad,
 }
 
-/// What a node is, from its bit sets (EVIOCGBIT of EV_KEY and EV_ABS, EVIOCGPROP); None for anything else.
-pub fn role(keys: &[u8], axes: &[u8], props: &[u8]) -> Option<NodeRole> {
+/// What a node is, from its bit sets (EVIOCGBIT of EV_KEY and EV_ABS, EVIOCGPROP) and its bus
+/// (EVIOCGID); None for anything else.
+pub fn role(keys: &[u8], axes: &[u8], props: &[u8], bus: u16) -> Option<NodeRole> {
     if has_bit(props, INPUT_PROP_ACCELEROMETER) {
         return has_bit(axes, ABS_X).then_some(NodeRole::Motion);
     }
@@ -78,11 +95,29 @@ pub fn role(keys: &[u8], axes: &[u8], props: &[u8]) -> Option<NodeRole> {
     let moves = (has_bit(axes, ABS_X) && has_bit(axes, ABS_Y)) || has_bit(axes, ABS_HAT0X);
     if any(GAMEPAD_KEYS) && (moves || any(DPAD_KEYS)) {
         Some(NodeRole::Pad)
-    } else if any(JOYSTICK_KEYS) && moves {
+    } else if any(JOYSTICK_KEYS) && moves || is_wheel_or_pedals(keys, axes, bus) {
         Some(NodeRole::Stick)
     } else {
         None
     }
+}
+
+/// Wheels and pedals often have neither X and Y nor a hat, and pedals often no button. The axes are those by which the
+/// kernel's joystick interface takes a device (joydev_ids in drivers/input/joydev.c), which is less strict otherwise.
+fn is_wheel_or_pedals(keys: &[u8], axes: &[u8], bus: u16) -> bool {
+    let any = |mut codes: std::ops::RangeInclusive<u16>| codes.any(|code| has_bit(keys, code));
+    let steers = [ABS_X, ABS_Z, ABS_THROTTLE, ABS_WHEEL]
+        .iter()
+        .any(|code| has_bit(axes, *code));
+    if !steers || any(POINTER_KEYS) || any(TOUCH_KEYS) {
+        return false;
+    }
+    if keys.iter().all(|byte| *byte == 0) {
+        // A laptop's accelerometer looks the same, and not every driver marks it as one; but it is not on USB.
+        return bus == BUS_USB;
+    }
+    let typing = KEYBOARD_KEYS.iter().filter(|code| has_bit(keys, **code));
+    (any(JOYSTICK_KEYS) || any(GAMEPAD_KEYS) || any(MORE_KEYS)) && typing.count() < 4
 }
 
 /// Whether `list` names this USB id. The list is Steam's (SDL_GAMECONTROLLER_IGNORE_DEVICES, "0x054c/0x0ce6,..."):

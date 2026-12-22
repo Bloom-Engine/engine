@@ -241,7 +241,10 @@ and trigger effects together (`HidOutput::next`, `output_report`), with no I/O, 
   order. A device that reports joystick codes (`BTN_TRIGGER` and up) instead of
   gamepad codes has no known layout: its buttons are ignored. A pad without a
   driver of its own reports gamepad codes in whatever order its maker chose, so
-  its buttons can be in the wrong place.
+  its buttons can be in the wrong place. Wheels and pedals are read too, after the pads found with them:
+  X is the left stick, Z and RZ the right one, accelerator and brake the triggers; an axis the kernel
+  calls wheel, throttle or rudder has no place and is ignored. Pedals without a button count only on USB,
+  since a laptop's accelerometer looks the same.
 - **Web**: the browser lists a pad only after the player has pressed a button on
   it, and none inside a frame whose permissions policy forbids `gamepad`. A pad
   the browser has no standard mapping for is ignored. MISC is the button after

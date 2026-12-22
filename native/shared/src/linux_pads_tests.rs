@@ -11,10 +11,15 @@ fn bits(len: usize, set: &[u16]) -> Vec<u8> {
 }
 
 fn role_of(keys: &[u16], axes: &[u16], props: &[u16]) -> Option<NodeRole> {
+    role_on(BUS_USB, keys, axes, props)
+}
+
+fn role_on(bus: u16, keys: &[u16], axes: &[u16], props: &[u16]) -> Option<NodeRole> {
     role(
         &bits(KEY_BYTES, keys),
         &bits(ABS_BYTES, axes),
         &bits(PROP_BYTES, props),
+        bus,
     )
 }
 
@@ -47,6 +52,100 @@ fn nodes_are_told_apart() {
     assert_eq!(role_of(&[1, 2, 30, 57], &[], &[]), None);
     assert_eq!(role_of(&[0x110, 0x111], &[], &[]), None);
     assert_eq!(role_of(&[0x100, 0x130, 0x14b], &[0, 1], &[]), None);
+}
+
+#[test]
+fn wheels_and_pedals_are_sticks() {
+    let stick = Some(NodeRole::Stick);
+    let buttons: Vec<u16> = (0x120..=0x12b).collect();
+    // Wheels without a Y axis: X, Z, RZ; HID's steering, accelerator and brake; a "game pad" that only steers.
+    assert_eq!(role_of(&buttons, &[0, 2, 5], &[]), stick);
+    assert_eq!(role_of(&buttons, &[8, 9, 10], &[]), stick);
+    assert_eq!(role_of(&[0x130, 0x131], &[0], &[]), stick);
+    // A wheel with volume keys; a button box with a throttle, all its buttons past the 16th.
+    assert_eq!(role_of(&[113, 114, 115, 0x120], &[0], &[]), stick);
+    assert_eq!(role_of(&[0x2c0, 0x2c1], &[6], &[]), stick);
+    // Pedals and a handbrake, without a button.
+    for axes in [&[0, 1, 2][..], &[2, 5], &[0, 1], &[2], &[6, 7]] {
+        assert_eq!(role_of(&[], axes, &[]), stick, "{axes:?}");
+    }
+}
+
+#[test]
+fn what_is_no_wheel_stays_out() {
+    // Laptops' accelerometers that no property marks: on the host's bus, I2C, none; a Wii remote's on Bluetooth.
+    for bus in [0x19, 0x18, 0] {
+        assert_eq!(role_on(bus, &[], &[0, 1, 2], &[]), None);
+        assert_eq!(role_on(bus, &[], &[0, 1], &[]), None);
+    }
+    assert_eq!(role_on(0x05, &[], &[3, 4, 5], &[]), None);
+    // Mice: with absolute axes, and with so many buttons that they run into the joystick's.
+    assert_eq!(role_of(&[0x110, 0x111, 0x112], &[0, 1], &[]), None);
+    let many: Vec<u16> = (0x110..=0x125).collect();
+    assert_eq!(role_of(&many, &[], &[]), None);
+    assert_eq!(role_of(&many, &[0], &[]), None);
+    // Keyboards with stray joystick codes, without and with an axis.
+    let mut keyboard: Vec<u16> = (1..=127).collect();
+    keyboard.extend([0x120, 0x130, 0x2c0]);
+    assert_eq!(role_of(&keyboard, &[], &[]), None);
+    assert_eq!(role_of(&keyboard, &[0x20, 0x28], &[]), None);
+    assert_eq!(role_of(&keyboard, &[0, 8], &[]), None);
+    // A keyboard's media keys, with a volume axis or a stray one.
+    assert_eq!(role_of(&[113, 114, 115, 164], &[0x20], &[]), None);
+    assert_eq!(role_of(&[113, 114, 115, 164], &[0], &[]), None);
+    // Tablets: the pen, the buttons beside it with their ring, buttons only; a 3D mouse; a touchscreen.
+    assert_eq!(role_of(&[0x140, 0x14a, 0x14b], &[0, 1, 0x18], &[]), None);
+    assert_eq!(role_of(&[0x100, 0x101, 0x14b], &[0, 1, 8], &[]), None);
+    assert_eq!(role_of(&[0x100, 0x101, 0x120], &[8], &[]), None);
+    assert_eq!(role_of(&[0x100, 0x101], &[0, 1, 2, 3, 4, 5], &[]), None);
+    assert_eq!(role_of(&[0x14a], &[0, 1, 0x35, 0x36], &[1]), None);
+    // A laptop's touchpad with separate buttons.
+    let touchpad = [0x110, 0x111, 0x145, 0x14a];
+    assert_eq!(role_of(&touchpad, &[0, 1, 0x18, 0x35, 0x36], &[0]), None);
+    // A pad's own motion and touchpad nodes are parts of it, never sticks.
+    assert_eq!(role_of(&[], &[0, 1, 2], &[6]), Some(NodeRole::Motion));
+    assert_eq!(
+        role_of(&[0x110, 0x14a], &[0, 1, 0x35, 0x36], &[2]),
+        Some(NodeRole::Touchpad)
+    );
+    // Buttons alone say nothing of the kind.
+    assert_eq!(role_of(&[0x120, 0x121], &[], &[]), None);
+}
+
+/// The joystick interface numbers a device's axes in the order of their codes (joydev_connect).
+#[test]
+fn a_wheel_reads_as_through_the_joystick_interface() {
+    let range = AbsRange {
+        min: 0,
+        max: 1023,
+        ..AbsRange::default()
+    };
+    let keys = [0x120, 0x121];
+    for codes in [&[0u16, 2, 5][..], &[8, 9, 10], &[0, 1, 2], &[2], &[6, 7]] {
+        let axes: Vec<_> = codes.iter().map(|code| (*code, range)).collect();
+        let numbered: Vec<u8> = codes.iter().map(|code| *code as u8).collect();
+        let mut evdev = EvdevPad::new("Racing Wheel", "hid-generic", &keys, &axes);
+        let mut js = LinuxPad::new("Racing Wheel", "hid-generic", &keys, &numbered);
+        for (number, code) in codes.iter().enumerate() {
+            for value in [0, 300, 1023] {
+                evdev.event(EV_ABS, *code, value);
+                js.event(2, number as u8, range.scale(value));
+                let (a, b) = (evdev.pad.frame(), js.frame());
+                assert_eq!((a.axes, a.buttons), (b.axes, b.buttons), "{code:#x}");
+            }
+        }
+    }
+    // Where they land: X the left stick, Z and RZ the right one, accelerator and brake the triggers.
+    let ends = |codes: &[u16]| {
+        let axes: Vec<_> = codes.iter().map(|code| (*code, range)).collect();
+        let mut wheel = EvdevPad::new("Racing Wheel", "", &keys, &axes);
+        for code in codes {
+            wheel.event(EV_ABS, *code, 1023);
+        }
+        wheel.pad.frame().axes
+    };
+    assert_eq!(ends(&[0, 2, 5]), [1.0, 0.0, 1.0, 1.0, 0.0, 0.0]);
+    assert_eq!(ends(&[8, 9, 10]), [0.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
 }
 
 #[test]
