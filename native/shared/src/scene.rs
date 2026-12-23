@@ -540,6 +540,7 @@ struct SharedSceneGpuResources {
     index: IndexBuffer,
     blas: Option<gpu::Blas>,
     blas_ready: bool,
+    compaction: blas_compaction::Compaction,
     mesh_sdf: Option<gpu::Texture>,
     mesh_sdf_view: Option<gpu::TextureView>,
     mesh_hash: Option<crate::sdf_cache::MeshHash>,
@@ -602,6 +603,7 @@ pub struct SceneGraph {
     /// this list and submits the builds in its main frame encoder via
     /// `CommandEncoder::build_acceleration_structures`.
     pub pending_blas_builds: Vec<f64>,
+    blas_compaction: blas_compaction::State,
     /// Held nodes' geometry uploads a frame (scene/load_hold.rs).
     pub(crate) load_hold: load_hold::Budget,
     /// Ticket 013 — node handles waiting for their mesh card to be
@@ -683,6 +685,7 @@ impl SceneGraph {
             tlas_version: 1,
             geometry_version: 1,
             pending_blas_builds: Vec::new(),
+            blas_compaction: Default::default(),
             load_hold: load_hold::Budget::default(),
             pending_card_captures: Vec::new(),
             next_card_slot: 0,
@@ -788,6 +791,7 @@ impl SceneGraph {
                 node.blas_ready = true;
             }
         }
+        self.blas_compaction.built(keys, &self.shared_gpu_resources);
     }
 
     /// The geometry key of `mesh`, as the scene would hash it the first frame
@@ -1559,6 +1563,7 @@ impl SceneGraph {
     }
 }
 
+mod blas_compaction;
 pub(crate) mod cull_stats;
 mod draw_lists;
 mod helpers;
@@ -1573,6 +1578,7 @@ mod ray_scene;
 mod render;
 mod residency;
 mod shared_mesh;
+pub use blas_compaction::StaticBlasMemory;
 use helpers::*;
 pub(crate) use helpers::{aabb_outside_frustum, extract_frustum_planes};
 pub use pbr_material::PbrMaterial;

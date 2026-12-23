@@ -1,7 +1,8 @@
 // Whether the ray scene is kept, and how fast new meshes join it (re-exported by ../index).
-// Engine side: native/shared/src/renderer/ray_scene_switch.rs and ray_scene_budget.rs.
+// Engine side: native/shared/src/renderer/ray_scene_switch.rs and ray_scene_budget.rs, scene/blas_compaction.rs.
 
 declare function bloom_set_blas_build_triangle_budget(triangles: number): number;
+declare function bloom_set_blas_compaction_budget(mib: number): number;
 declare function bloom_blas_pending(): number;
 declare function bloom_set_ray_scene(on: number): number;
 
@@ -28,6 +29,18 @@ export function setRayScene(on: boolean): boolean {
  */
 export function setBlasBuildTriangleBudget(triangles: number): boolean {
   return bloom_set_blas_build_triangle_budget(triangles) !== 0;
+}
+
+/**
+ * MiB of compacted acceleration structures made a frame. A static mesh's structure is copied into one
+ * that fits once the GPU has built it, which gives about half of its memory back (getGpuMemoryMb(15) to
+ * (18), and the static blas part of BLOOM_MEM_STATS); rays hit the same triangles. A frame makes one copy at
+ * least, whatever its size, and for a few frames a copy and its original both exist. 32, the default with
+ * Bloom's Metal; 0, the default elsewhere, is off. A structure made while it is off stays as it is, so set it
+ * before the level loads. Returns false where it is not applied (watchOS).
+ */
+export function setBlasCompactionBudget(mib: number): boolean {
+  return bloom_set_blas_compaction_budget(mib) !== 0;
 }
 
 /**

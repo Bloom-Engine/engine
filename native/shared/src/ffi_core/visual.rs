@@ -1369,6 +1369,16 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_blas_compaction_budget  [scene/blas_compaction.rs]: MiB of compacted static
+        // BLASes made a frame (0: off).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_blas_compaction_budget(mib: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_blas_compaction_budget", move || {
+                let bytes = (mib.max(0.0) * 1048576.0) as u64;
+                engine().scene.set_blas_compaction_budget(bytes);
+            })
+        }
+
         // bloom_blas_pending  [renderer/ray_scene_budget.rs]: BLAS builds still waiting to join the
         // ray scene, as of the last frame that built some (0: the ray scene is whole).
         #[no_mangle]

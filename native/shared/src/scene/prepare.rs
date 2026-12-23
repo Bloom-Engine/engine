@@ -75,6 +75,7 @@ impl SceneGraph {
         let hw_rt = self.hw_rt_enabled;
         let build_blas = hw_rt && self.ray_scene;
         let pending_blas = &mut self.pending_blas_builds;
+        let compaction = self.blas_compaction.of_new();
         let pending_cards = &mut self.pending_card_captures;
         let pending_sdf = &mut self.pending_sdf_bakes;
         let next_card_slot = &mut self.next_card_slot;
@@ -503,7 +504,7 @@ impl SceneGraph {
                         && build_blas
                         && (!reused_resources || node.blas.is_none())
                     {
-                        node.blas = Some(ray_scene::node_blas(device, node));
+                        node.blas = Some(ray_scene::node_blas(device, node, compaction));
                         node.blas_ready = false;
                         pending_blas.push(handle);
                         // shared geometry kept while the ray scene was off has none yet
@@ -513,6 +514,7 @@ impl SceneGraph {
                             .and_then(|key| shared_gpu_resources.get_mut(&key))
                         {
                             cached.blas = node.blas.clone();
+                            cached.compaction = compaction;
                             cached.blas_ready = false;
                         }
 
@@ -609,6 +611,7 @@ impl SceneGraph {
                                 index: index.clone(),
                                 blas: node.blas.clone(),
                                 blas_ready: node.blas_ready,
+                                compaction,
                                 mesh_sdf: node.mesh_sdf.clone(),
                                 mesh_sdf_view: node.mesh_sdf_view.clone(),
                                 mesh_hash: node.mesh_hash,

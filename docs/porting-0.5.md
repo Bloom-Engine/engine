@@ -165,7 +165,11 @@ Each of these is off by default:
   second, from the end of a frame (and while no frame ends, from a thread of its own). It has the
   process's footprint (Apple's systems), the GPU memory by kind as `getGpuMemoryMb` gives it (Metal),
   and the GPU memory of each feature on every backend: shadow cascades, character tiles, lamp
-  shadows, virtual shadow pages, virtual geometry, impulse field and clouds, in MB.
+  shadows, virtual shadow pages, virtual geometry, impulse field and clouds, in MB. Its `static blas` part is
+  the ray scene's static meshes: their memory, how much of it is compacted and what that took before.
+- `setBlasCompactionBudget(mib)`: static meshes' ray-tracing structures are copied into ones that fit
+  once they are built, which gives about half their memory back with the same picture. MiB of copies a
+  frame: 32 by default with Bloom's Metal, 0 (off) by default elsewhere. Set it before the level loads.
 
 ## New APIs, by area
 
