@@ -232,7 +232,9 @@ fn render(eng: &mut EngineState, distance: f32, light: f32) -> Vec<[f32; 3]> {
     let texels = &data[data.len() - (PICTURE * PICTURE * 12) as usize..];
     let float = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
     texels
-        .chunks_exact(12)
+        .as_chunks::<12>()
+        .0
+        .iter()
         .map(|b| [float(&b[..4]), float(&b[4..8]), float(&b[8..])])
         .collect()
 }
@@ -340,7 +342,9 @@ fn changed<'a>(
 fn split(texels: &[u8], edge: u32) -> Vec<u8> {
     let half = |at: usize| {
         let two: Vec<u8> = texels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|t| [t[at], t[at + 1], 0, 255])
             .collect();
         let quality = Quality::named("thorough").unwrap();
@@ -349,7 +353,11 @@ fn split(texels: &[u8], edge: u32) -> Vec<u8> {
         decode(&blocks.unwrap(), edge, edge, BlockFormat::Bc5).unwrap()
     };
     let (means, spreads) = (half(0), half(2));
-    let pairs = means.chunks_exact(4).zip(spreads.chunks_exact(4));
+    let pairs = means
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(spreads.as_chunks::<4>().0);
     pairs.flat_map(|(m, s)| [m[0], m[1], s[0], s[1]]).collect()
 }
 

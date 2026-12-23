@@ -217,7 +217,11 @@ pub(crate) fn compress<'a>(
 fn error(source: &[u8], decoded: &[u8]) -> String {
     let channels = [0, 1, 2, 3].map(|c| {
         let differences = || {
-            let pairs = source.chunks_exact(4).zip(decoded.chunks_exact(4));
+            let pairs = source
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(decoded.as_chunks::<4>().0);
             pairs.map(move |(a, b)| f64::from(a[c].abs_diff(b[c])))
         };
         let count = (source.len() / 4) as f64;
