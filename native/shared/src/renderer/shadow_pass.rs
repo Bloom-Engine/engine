@@ -45,6 +45,8 @@ pub(crate) struct ShadowDrawEntry {
     // 0.0 for everything else — including immediate-batch
     // skinned segments, whose vertex joints are pre-offset.
     pub(crate) joint_offset: f32,
+    /// Drawn with a pose: a figure's mesh, its rigid ones too (a moving prop is `dynamic`, not this).
+    pub(crate) posed: bool,
     // Foliage wind amount for this caster (0 = rigid). Non-zero makes the
     // caster MOVE, which is why it also forces `dynamic` — a swaying tree
     // cannot reuse its cached static shadow depth.
@@ -88,7 +90,7 @@ impl ShadowDrawEntry {
         else {
             return None;
         };
-        (self.dynamic && self.wmin[0] <= self.wmax[0]).then(|| (self.joint_offset.to_bits(), model))
+        (self.posed && self.wmin[0] <= self.wmax[0]).then(|| (self.joint_offset.to_bits(), model))
     }
 
     pub(super) fn cached_skin(
@@ -122,6 +124,7 @@ impl ShadowDrawEntry {
             sig: nonce,
             dynamic: true,
             joint_offset: cmd.joint_offset,
+            posed: true,
             foliage: 0.0,
             bend: [0.0; 2],
             gpu_opaque_shared: false,
@@ -670,6 +673,7 @@ impl Renderer {
                     sig: entry_sig(0, i as u64, index_count as u64, &world_transform),
                     dynamic: false,
                     joint_offset: 0.0,
+                    posed: false,
                     foliage: 0.0,
                     bend: [0.0; 2],
                     gpu_opaque_shared: gpu_shared_draw.is_some() && cutout_idx < 0,
@@ -709,6 +713,7 @@ impl Renderer {
                                 sig: entry_sig(0, i as u64, lcount as u64, &world_transform),
                                 dynamic: false,
                                 joint_offset: 0.0,
+                                posed: false,
                                 foliage: 0.0,
                                 bend: [0.0; 2],
                                 gpu_opaque_shared: lshared.is_some(),
@@ -757,6 +762,7 @@ impl Renderer {
                         sig: nonce,
                         dynamic: true,
                         joint_offset: 0.0,
+                        posed: false,
                         foliage: 0.0,
                         bend: [0.0; 2],
                         gpu_opaque_shared: false,
@@ -799,6 +805,7 @@ impl Renderer {
                             },
                             dynamic: true,
                             joint_offset: 0.0,
+                            posed: false,
                             foliage: 0.0,
                             bend: [0.0; 2],
                             gpu_opaque_shared: false,
@@ -933,6 +940,7 @@ impl Renderer {
                                 },
                                 dynamic: moving,
                                 joint_offset: 0.0,
+                                posed: false,
                                 foliage: fol,
                                 bend,
                                 gpu_opaque_shared: !moving
@@ -1013,6 +1021,7 @@ impl Renderer {
                             },
                             dynamic: skin.is_some(),
                             joint_offset: skin.map_or(0.0, |s| s.offset),
+                            posed: skin.is_some(),
                             foliage: 0.0,
                             bend: [0.0; 2],
                             gpu_opaque_shared: skin.is_none()
@@ -1852,7 +1861,7 @@ impl Renderer {
         } else {
             self.shadow_map.local_lights.skip_frame(&self.queue);
             // (no sun shadow, no tile)
-            self.character_shadows.assigned = 0;
+            self.character_shadows.draw_none();
         }
 
         profiler.end("shadow_pass");

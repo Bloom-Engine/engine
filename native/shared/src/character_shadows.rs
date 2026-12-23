@@ -672,17 +672,29 @@ pub(crate) struct CharacterShadows {
     pub(crate) seed_cells: Vec<u32>,
     /// Characters farther than this from the camera, in metres, get none.
     pub(crate) range: f32,
-    /// Last frame's fits, by character (the joint-buffer offset of its pose).
-    pub(crate) fits: Vec<(u32, TileFit)>,
+    /// This frame's poses drawn so far, by their offset in the joint buffer: who each is of.
+    pub(crate) poses: Vec<(u32, FigureId)>,
+    /// Last frame's fits, by character.
+    pub(crate) fits: Vec<(FigureId, TileFit)>,
     /// The other figure each character's tile drew in full last frame: (character, figure).
-    pub(crate) near: Vec<(u32, u32)>,
+    pub(crate) near: Vec<(FigureId, FigureId)>,
     /// The parameters last written to binding 7.
     pub(crate) written: Option<Params>,
     /// Characters whose tile has been dropped for too many casters (logged once each).
-    pub(crate) overflow_logged: Vec<u32>,
+    pub(crate) overflow_logged: Vec<FigureId>,
     /// Scratch kept between frames: the frame's casters and one tile's caster uniforms.
     pub(crate) casters: Vec<Caster>,
     pub(crate) uniform_data: Vec<u8>,
+}
+
+/// A figure from one frame to the next. Its pose's offset in the joint buffer says who is who within
+/// a frame only: it moves with every figure drawn before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FigureId {
+    /// The key its pose is staged with, and how many poses before it this frame had the same one.
+    Keyed(u64, u32),
+    /// A pose without a key: its offset is all there is.
+    Offset(u32),
 }
 
 /// What the tiles need to know of one shadow caster of the frame.
@@ -759,6 +771,31 @@ fn proxied_figures(casters: &[Caster]) -> Vec<(u32, u64)> {
 }
 
 impl CharacterShadows {
+    /// A pose was packed at `offset` in the joint buffer (as bits), staged with `key` if it has one.
+    pub(crate) fn note_pose(&mut self, offset: u32, key: Option<u64>) {
+        let Some(key) = key.filter(|_| self.active > 0) else {
+            return;
+        };
+        let same = |(_, id): &&(u32, FigureId)| matches!(id, FigureId::Keyed(k, _) if *k == key);
+        let before = self.poses.iter().filter(same).count() as u32;
+        self.poses.push((offset, FigureId::Keyed(key, before)));
+    }
+
+    /// Who the pose at `offset` is of.
+    fn figure_id(&self, offset: u32) -> FigureId {
+        (self.poses.iter().find(|(at, _)| *at == offset))
+            .map_or(FigureId::Offset(offset), |&(_, id)| id)
+    }
+
+    /// No tile this frame, and nothing in one.
+    pub(crate) fn draw_none(&mut self) {
+        self.assigned = 0;
+        self.drawn_sizes.clear();
+        self.drawn_load.clear();
+        self.drawn_figures.clear();
+        self.seed_cells.clear();
+    }
+
     /// Pick the nearest characters within `range` (up to the active count), fit
     /// their tiles and gather each tile's casters: every caster whose bounds
     /// meet the tile's volume, taken from the whole frame's list (before the
@@ -830,7 +867,8 @@ impl CharacterShadows {
         let mut plans = Vec::with_capacity(self.active as usize);
         let mut taken = 0;
         for (key, lo, hi) in characters {
-            let previous = self.fits.iter().find(|(k, _)| *k == key).map(|(_, f)| f);
+            let id = self.figure_id(key);
+            let previous = self.fits.iter().find(|(k, _)| *k == id).map(|(_, f)| f);
             // Fitted to the part of the character the camera sees.
             let mut seen = match camera_vp {
                 Some(vp) if taken < self.active => visible_corners(lo, hi, vp),
@@ -841,7 +879,7 @@ impl CharacterShadows {
             }
             if seen.is_empty() || taken == self.active {
                 // (its fit is kept: it takes up the same texels when it is back)
-                fits.extend(previous.map(|&fit| (key, fit)));
+                fits.extend(previous.map(|&fit| (id, fit)));
                 continue;
             }
             taken += 1;
@@ -885,14 +923,14 @@ impl CharacterShadows {
                     *k != key && !crate::scene::aabb_outside_frustum(&planes, *lo, *hi)
                 })
                 .map(|&(k, lo, hi)| {
-                    let held = self.near.contains(&(key, k));
+                    let held = self.near.contains(&(id, self.figure_id(k)));
                     let hold = if held { NEAR_FIGURE_HOLD } else { 0.0 };
                     (box_gap(seen_box, (lo, hi)) - hold, k)
                 })
                 .filter(|(gap, _)| *gap <= NEAR_FIGURE)
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, k)| k);
-            near_figures.extend(near.map(|k| (key, k)));
+            near_figures.extend(near.map(|k| (id, self.figure_id(k))));
             // Full meshes or proxy, never both; its own figure never by proxy.
             let as_drawn = |c: &Caster| {
                 let by_proxy = c.figure.is_some_and(|figure| {
@@ -929,7 +967,7 @@ impl CharacterShadows {
                     figures[kind] = figures[kind].saturating_add(c.triangles);
                 }
             }
-            fits.push((key, fit));
+            fits.push((id, fit));
             if tile_casters.len() <= TILE_MAX_CASTERS {
                 plans.push(TilePlan {
                     res: fit.res,
@@ -937,9 +975,9 @@ impl CharacterShadows {
                     casters: tile_casters,
                     figures,
                 });
-            } else if !self.overflow_logged.contains(&key) {
+            } else if !self.overflow_logged.contains(&id) {
                 // its receivers fall back to the cascades: say why, once per character
-                self.overflow_logged.push(key);
+                self.overflow_logged.push(id);
                 log::warn!(
                     "character shadows: a character's tile has {} casters (at most {TILE_MAX_CASTERS}); \
                      it keeps the cascades' shadow while it has more",

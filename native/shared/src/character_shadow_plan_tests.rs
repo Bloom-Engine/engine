@@ -159,6 +159,53 @@ fn two_near_figures_do_not_take_turns() {
     assert!(full.windows(2).all(|k| k[0] == k[1]), "{full:?}");
 }
 
+/// Two keyed figures, 0.8 m between their middles at last (a gap of 0.3 m: within the hold, too far
+/// to be taken for near), after `before` was packed ahead of them. Their tile's plan at each step.
+fn near_then(before: &[(u32, u64)], keys: [u64; 2]) -> (Vec<TilePlan>, CharacterShadows) {
+    let mut state = tiles(2);
+    let mut frame = |distance: f32, before: &[(u32, u64)]| {
+        state.poses.clear();
+        let mut casters = Vec::new();
+        for &(offset, key) in before {
+            state.note_pose(offset, Some(key));
+        }
+        let first = 2 * before.len() as u32;
+        for ((at, key), z) in (0u32..).zip(keys).zip([0.0, distance]) {
+            state.note_pose(first + 2 * at, Some(key));
+            figure(&mut casters, first + 2 * at, 0.0, z, true);
+        }
+        from_the_side(&mut state, &casters)
+    };
+    assert!(frame(0.7, &[])[0].figures[1] > 0, "near");
+    let plans = frame(0.8, before);
+    (plans, state)
+}
+
+#[test]
+fn a_near_figure_is_held_when_another_is_drawn_before_it() {
+    let held = [2 * FULL, 2 * FULL, 0];
+    assert_eq!(near_then(&[], [7, 8]).0[0].figures, held);
+    let (plans, state) = near_then(&[(0, 9)], [7, 8]);
+    assert_eq!(plans[0].figures, held, "offsets 0 and 2, then 2 and 4");
+    // and its tile's fit goes on from its own, not from the one that had its offset
+    let ids: Vec<_> = state.fits.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, [FigureId::Keyed(7, 0), FigureId::Keyed(8, 0)]);
+}
+
+#[test]
+fn figures_under_one_key_are_told_apart_and_one_without_goes_by_its_offset() {
+    // (a crowd on one animation: its members share the key)
+    let (plans, state) = near_then(&[], [7, 7]);
+    assert_eq!(plans[0].figures, [2 * FULL, 2 * FULL, 0]);
+    assert_eq!(
+        state.near[0],
+        (FigureId::Keyed(7, 0), FigureId::Keyed(7, 1))
+    );
+    let mut state = tiles(2);
+    state.note_pose(4, None);
+    assert_eq!(state.figure_id(4), FigureId::Offset(4));
+}
+
 #[test]
 fn a_figure_out_of_view_takes_no_tile_and_still_casts() {
     let mut casters = Vec::new();
@@ -174,13 +221,23 @@ fn a_figure_out_of_view_takes_no_tile_and_still_casts() {
     assert_eq!(plans[0].figures, [2 * FULL, 0, PROXY]);
     assert_eq!(plans[0].casters, [2, 3, 4]);
     // nobody in the picture: no tile, and the fit is kept for when it is back
-    let kept = state.fits.iter().find(|(key, _)| *key == 1).unwrap().1;
+    let kept = state
+        .fits
+        .iter()
+        .find(|(key, _)| *key == FigureId::Offset(1))
+        .unwrap()
+        .1;
     casters.truncate(3);
     figure(&mut casters, 1, 30.0, 0.0, true);
     state.range = 60.0;
     assert!(plan(&mut state, &casters).is_empty());
     assert_eq!(
-        state.fits.iter().find(|(key, _)| *key == 1).unwrap().1,
+        state
+            .fits
+            .iter()
+            .find(|(key, _)| *key == FigureId::Offset(1))
+            .unwrap()
+            .1,
         kept
     );
 }
