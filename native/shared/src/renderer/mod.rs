@@ -10129,7 +10129,20 @@ impl Renderer {
         // V4 — SW broad-phase uses card-backed instances. Hardware queries
         // must include every visible BLAS even when the bounded card atlas has
         // no slot for that instance.
-        let pending_blas = !scene.pending_blas_builds.is_empty();
+        // BLAS scratch memory and build latency scale poorly when a large
+        // imported scene submits every unique primitive at once. Raster output
+        // is already complete, so admit a bounded batch to the ray scene each
+        // frame and let queue ordering make it visible atomically with TLAS:
+        // `blas_build_triangle_budget` triangles, one mesh whatever its size
+        // where that is 0. Each BLAS is made here, not before (scene/blas_builds.rs).
+        let batch = if self.ray_scene_wanted() {
+            scene.take_blas_builds(&self.device, self.blas_build_triangle_budget)
+        } else {
+            Default::default()
+        };
+        ray_scene_budget::note_pending(scene.pending_blas_builds.len());
+        let build_handles = batch.handles;
+        let builds = !build_handles.is_empty();
         let version_changed = scene.tlas_version != self.tlas_built_version;
         // PT-6 — dynamic skinned instances re-pose every frame, so any
         // frame that drew one rebuilds regardless of scene versioning.
@@ -10141,79 +10154,14 @@ impl Renderer {
                 .is_some_and(|key| !key.dynamic.is_empty());
         // Built BLASes give way to smaller copies (scene/blas_compaction.rs): the TLAS must then be
         // built here with them, though the scene is the same (its version stays).
-        let due = pending_blas || version_changed || (has_dyn && self.accel_last_built);
+        let due = builds || version_changed || (has_dyn && self.accel_last_built);
         let compacted = self.ray_scene_wanted() && scene.compact_blases(encoder, due);
         if compacted {
             self.accel_skip_key = None;
         }
-        if !pending_blas && !version_changed && !has_dyn && !compacted {
+        if !builds && !version_changed && !has_dyn && !compacted {
             return;
         }
-
-        // BLAS scratch memory and build latency scale poorly when a large
-        // imported scene submits every unique primitive at once. Raster output
-        // is already complete, so admit a bounded batch to the ray scene each
-        // frame and let queue ordering make it visible atomically with TLAS.
-        // A single large BLAS can require substantial backend scratch memory.
-        // Count alone cannot predict that cost, so keep this deliberately at
-        // one: the raster scene is already complete and ray features can warm
-        // progressively without ever turning import into a multi-second GPU
-        // submission or a many-gigabyte transient spike.
-        const BLAS_BUILD_MAX_PER_FRAME: usize = 1;
-        // A streamed world (`world_stream`) is the opposite case: a tile is
-        // hundreds of small primitives, and one a frame would leave the ray
-        // scene minutes behind the raster one, rebuilding the TLAS every
-        // frame meanwhile. There the batch is bounded by triangles instead
-        // (`blas_build_triangle_budget`, 0 elsewhere: one a frame as before).
-        let build_count = if self.blas_build_triangle_budget == 0 {
-            scene
-                .pending_blas_builds
-                .len()
-                .min(BLAS_BUILD_MAX_PER_FRAME)
-        } else {
-            let mut triangles = 0u32;
-            let mut count = 0usize;
-            for handle in &scene.pending_blas_builds {
-                let cost = scene
-                    .nodes
-                    .get(*handle)
-                    .map_or(0, |node| node.gpu_index_count / 3);
-                if count > 0 && triangles + cost > self.blas_build_triangle_budget {
-                    break;
-                }
-                triangles += cost;
-                count += 1;
-            }
-            count
-        };
-        let build_count = build_count.max(scene.take_urgent_blas()); // re-shown nodes: this frame
-        let pending_handles: Vec<f64> = scene.pending_blas_builds.drain(..build_count).collect();
-        ray_scene_budget::note_pending(scene.pending_blas_builds.len());
-        // Nodes can be destroyed or have their geometry replaced between
-        // prepare() queuing a build and this frame consuming it. Keep the
-        // descriptor, buffer and key arrays aligned by admitting only handles
-        // that still have a complete BLAS input set.
-        let build_handles: Vec<f64> = pending_handles
-            .into_iter()
-            .filter(|handle| {
-                scene.nodes.get(*handle).is_some_and(|node| {
-                    // (queued twice, its geometry replaced meanwhile: built, perhaps compacted)
-                    !node.blas_ready
-                        && node.blas.is_some()
-                        && node.gpu_vb.is_some()
-                        && node.gpu_ib.is_some()
-                })
-            })
-            .collect();
-        let batch_keys: std::collections::HashSet<crate::scene::SceneGeometryKey> = build_handles
-            .iter()
-            .filter_map(|handle| {
-                scene
-                    .nodes
-                    .get(*handle)
-                    .and_then(crate::scene::SceneNode::blas_geometry_key)
-            })
-            .collect();
 
         let mut instance_handles: Vec<f64> = Vec::new();
         for (h, n) in scene.nodes.iter() {
@@ -10222,9 +10170,6 @@ impl Renderer {
                 && !n.no_ray_scene
                 && if self.ray_scene_wanted() {
                     n.blas.is_some()
-                        && (n.blas_ready
-                            || n.blas_geometry_key()
-                                .is_some_and(|key| batch_keys.contains(&key)))
                 } else {
                     n.card_first_slot.is_some()
                 }
@@ -10246,7 +10191,7 @@ impl Renderer {
         // Capture provenance exactly once, when the final progressively-built
         // BLAS enters the ray scene. Avoid an environment lookup and path
         // stat on every subsequent production frame.
-        if pending_blas && scene.pending_blas_builds.is_empty() {
+        if builds && scene.pending_blas_builds.is_empty() {
             if let Some(path) = std::env::var_os("BLOOM_SSGI_PROVENANCE_CSV") {
                 let path = std::path::PathBuf::from(path);
                 if !path.as_os_str().is_empty() && !path.exists() {
@@ -10311,8 +10256,7 @@ impl Renderer {
             return;
         }
 
-        let pending = pending_blas;
-        if instance_count == 0 && !pending {
+        if instance_count == 0 && !builds {
             return;
         }
 
@@ -10522,7 +10466,7 @@ impl Renderer {
                 })
                 .collect(),
         };
-        let nothing_to_build = build_entries.is_empty() && !pending;
+        let nothing_to_build = build_entries.is_empty();
         if self.accel_skip_on
             && accel_skip::skip(self.accel_skip_key.as_ref(), &key, nothing_to_build)
         {
@@ -10540,8 +10484,8 @@ impl Renderer {
         }
         self.accel_skip_key = Some(key);
 
-        if !batch_keys.is_empty() {
-            scene.mark_blas_ready(&batch_keys);
+        if builds {
+            scene.blases_built(&batch.keys);
             // Temporal ray consumers must reject history while the admitted
             // instance set grows across startup batches.
             scene.tlas_version = scene.tlas_version.wrapping_add(1);

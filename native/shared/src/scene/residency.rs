@@ -221,7 +221,6 @@ pub(super) fn release(
     node.gpu_ib = None;
     node.gpu_secondary_uv_vb = None;
     node.blas = None;
-    node.blas_ready = false;
     node.mesh_sdf = None;
     node.mesh_sdf_view = None;
     node.mesh_hash = None;
@@ -301,8 +300,19 @@ impl Reshow {
         true
     }
 
-    pub(super) fn note(&mut self, handle: f64, node: &mut SceneNode) {
-        let blas_waiting = node.blas.is_some() && !node.blas_ready;
+    pub(super) fn note(
+        &mut self,
+        handle: f64,
+        node: &mut SceneNode,
+        shared: &HashMap<SceneGeometryKey, SharedSceneGpuResources>,
+    ) {
+        if !node.reshown && (node.visible || !node.warm) {
+            return;
+        }
+        let blas_waiting = node
+            .gpu_resource_key
+            .and_then(|key| shared.get(&key))
+            .is_some_and(|r| r.blas_queued);
         if node.visible {
             if !node.reshown {
                 return;
@@ -438,7 +448,7 @@ pub(super) fn finish_frame(
 
 #[cfg(test)]
 mod tests {
-    use super::{due, promote, Reshow, SceneNode};
+    use super::{due, promote, HashMap, Reshow, SceneNode};
 
     #[test]
     fn off_or_short_is_never_due() {
@@ -501,10 +511,10 @@ mod tests {
         let mut node = SceneNode::new();
         node.visible = false;
         node.warm = true;
-        r.note(1.0, &mut node);
+        r.note(1.0, &mut node, &HashMap::new());
         assert_eq!(r.warm_pending, 1);
         node.warm = false;
-        r.note(2.0, &mut node);
+        r.note(2.0, &mut node, &HashMap::new());
         assert_eq!(r.warm_pending, 1);
         assert!(r.urgent.is_empty() && r.warm.is_empty());
     }

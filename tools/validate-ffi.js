@@ -117,6 +117,7 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_set_skin_lod_first',
   'bloom_set_blas_build_triangle_budget',
   'bloom_set_blas_compaction_budget',
+  'bloom_set_blas_loading_limit',
   'bloom_set_dof',
   'bloom_set_dof_bokeh',
   'bloom_set_dof_lens',

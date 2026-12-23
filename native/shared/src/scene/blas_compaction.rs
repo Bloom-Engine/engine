@@ -1,7 +1,7 @@
 //! Compacts the static meshes' BLASes once they are built: about half their memory comes back.
 //!
 //! A driver sizes a BLAS for the worst case and knows what it really takes only after the build.
-//! `node_blas` (ray_scene.rs) asks for that size; when the GPU has given it, the BLAS is copied
+//! `node_blas` (blas_builds.rs) asks for that size; when the GPU has given it, the BLAS is copied
 //! into one that fits (`gpu::CommandEncoder::compact_blas`), every node of the geometry gets the
 //! copy, the TLAS is built with it in the same encoder, and the old one is freed by its last
 //! handle once the GPU is done with it. Nothing waits for the GPU at any point.
@@ -15,6 +15,11 @@
 //!   as they cost a TLAS build where there would be none: until they save `BATCH` together, for
 //!   `PATIENCE` frames, or until a frame builds the TLAS anyway.
 //! - For a moment both structures exist: up to `budget` more bytes for each frame in flight.
+//! - While a level loads, builds would run frames ahead of their copies and hold most of it at full
+//!   size. So they wait (`State::holds`) while `limit` bytes of built structures are not compacted
+//!   or not yet freed, and copies do not: with builds waiting, a frame copies all that is ready,
+//!   which is no more than a frame or two built. Builds never wait for what does not come: not
+//!   `HELD_MOST` frames in a row, and not on a device whose structures get no smaller.
 //! - Skinned meshes' BLASes (renderer/pt_dynamic_skin.rs) are refitted and never come here.
 
 use super::{SceneGeometryKey, SceneGraph, SharedSceneGpuResources};
@@ -26,7 +31,16 @@ const MIB: u64 = 1 << 20;
 /// Bloom's Metal, where it was measured (tests/blas_compaction.rs). Off elsewhere: Vulkan and
 /// Direct3D 12 have only run it on software devices, whose structures do not get smaller.
 const DEFAULT_BUDGET: u64 = if cfg!(bloom_metal) { 32 * MIB } else { 0 };
-const LOOKS: usize = 256;
+/// Bytes of built structures at full size past which builds wait, unless the game says otherwise.
+/// Measured with 2.2 GiB of them, 0.9 compacted, on an M1 Max (tests/blas_loading_peak.rs): a level
+/// built 400,000 triangles a frame is whole as soon as without a limit, one built 2,000,000 a frame
+/// a fifteenth later. Half of this costs a tenth to a quarter.
+const DEFAULT_LIMIT: u64 = 512 * MIB;
+/// Frames in a row that builds wait at most. A size comes two or three frames after its build.
+const HELD_MOST: u32 = 8;
+/// Frames until a structure that was copied is freed: those in flight.
+const LEAVING: usize = 3;
+const LOOKS: usize = 1024;
 const COPIES: usize = 8;
 const BATCH: u64 = 8 * MIB;
 const PATIENCE: u32 = 30;
@@ -72,6 +86,9 @@ struct Queue<K> {
     ready: VecDeque<Ready<K>>,
     /// Frames since something was ready with nothing copied.
     patience: u32,
+    /// Bytes of all structures whose size came, and what copying them saves.
+    known: u64,
+    saves: u64,
 }
 
 impl<K> Default for Queue<K> {
@@ -80,6 +97,8 @@ impl<K> Default for Queue<K> {
             waiting: VecDeque::new(),
             ready: VecDeque::new(),
             patience: 0,
+            known: 0,
+            saves: 0,
         }
     }
 }
@@ -96,7 +115,9 @@ impl<K> Queue<K> {
                 Look::Unknown => self.waiting.push_back(key),
                 Look::Known { now, compacted } => {
                     let saving = now.saturating_sub(compacted);
+                    self.known += now;
                     if worth(now, saving) {
+                        self.saves += saving;
                         self.ready.push_back(Ready {
                             key,
                             saving,
@@ -108,8 +129,18 @@ impl<K> Queue<K> {
         }
     }
 
-    /// What to copy this frame. `due`: the TLAS is built this frame whatever this gives.
-    fn take(&mut self, budget: u64, due: bool) -> Vec<K> {
+    /// Whether copies give memory back on this device, as far as is known.
+    fn pays(&self) -> bool {
+        self.saves * 10 >= self.known
+    }
+
+    /// What to copy this frame. `due`: the TLAS is built this frame whatever this gives. `all`:
+    /// builds wait, so everything that is ready.
+    fn take(&mut self, budget: u64, due: bool, all: bool) -> Vec<K> {
+        if all {
+            self.patience = 0;
+            return self.ready.drain(..).map(|r| r.key).collect();
+        }
         if self.ready.is_empty() {
             return Vec::new();
         }
@@ -142,14 +173,22 @@ fn worth(now: u64, saving: u64) -> bool {
 
 pub(super) struct State {
     budget: u64,
+    limit: u64,
     queue: Queue<SceneGeometryKey>,
+    /// Bytes copied from in the last frames, this one's first: perhaps not freed yet.
+    leaving: [u64; LEAVING],
+    /// Frames in a row that builds have waited.
+    held: u32,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
             budget: DEFAULT_BUDGET,
+            limit: DEFAULT_LIMIT,
             queue: Queue::default(),
+            leaving: [0; LEAVING],
+            held: 0,
         }
     }
 }
@@ -180,6 +219,33 @@ impl State {
 
     pub(super) fn clear(&mut self) {
         self.queue = Queue::default();
+        self.held = 0;
+    }
+
+    /// Whether this frame's builds wait for memory to come back. Asked once a frame with builds.
+    pub(super) fn holds(
+        &mut self,
+        shared: &HashMap<SceneGeometryKey, SharedSceneGpuResources>,
+    ) -> bool {
+        let on = self.budget != 0 && self.limit != 0 && self.queue.pays();
+        let full = || {
+            let ready = self.queue.ready.iter().map(|r| &r.key);
+            let built = self.queue.waiting.iter().chain(ready);
+            built
+                .filter_map(|key| shared.get(key))
+                .filter(|r| r.compaction == Compaction::Asked)
+                .filter_map(|r| r.blas.as_ref())
+                .map(gpu::Blas::size)
+                .chain(self.leaving)
+                .sum::<u64>()
+        };
+        let over = on && full() >= self.limit;
+        self.hold(over)
+    }
+
+    fn hold(&mut self, over: bool) -> bool {
+        self.held = if over { self.held.saturating_add(1) } else { 0 };
+        over && self.held <= HELD_MOST
     }
 }
 
@@ -197,7 +263,7 @@ fn look(resources: Option<&SharedSceneGpuResources>) -> Look {
         })
 }
 
-/// The static meshes' BLASes now (a shared one once), in bytes.
+/// The static meshes' built BLASes now (a shared one once), in bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StaticBlasMemory {
     pub count: usize,
@@ -215,6 +281,12 @@ impl SceneGraph {
     /// off. A BLAS made while it is off is never compacted, so set it before a level loads.
     pub fn set_blas_compaction_budget(&mut self, bytes: u64) {
         self.blas_compaction.budget = bytes;
+    }
+
+    /// While a level loads, builds wait when this many bytes of built BLASes are still at full size
+    /// (one frame's builds go past it at most); 0: they never wait. Nothing without compaction.
+    pub fn set_blas_loading_limit(&mut self, bytes: u64) {
+        self.blas_compaction.limit = bytes;
     }
 
     /// It asks every structure for its size: for a readout, not for every frame.
@@ -243,14 +315,23 @@ impl SceneGraph {
     /// when it did: the TLAS must then be built in this encoder, with every instance set again
     /// (the old structures live as long as it names them). `due`: it is built in any case.
     pub(crate) fn compact_blases(&mut self, encoder: &mut gpu::CommandEncoder, due: bool) -> bool {
-        let State { budget, queue } = &mut self.blas_compaction;
+        let State {
+            budget,
+            limit,
+            queue,
+            leaving,
+            ..
+        } = &mut self.blas_compaction;
+        leaving.rotate_right(1);
+        leaving[0] = 0;
+        let all = *limit != 0 && !self.pending_blas_builds.is_empty();
         if *budget == 0 || queue.len() == 0 {
             return false;
         }
         let shared = &mut self.shared_gpu_resources;
         queue.collect(|key| look(shared.get(key)));
         let mut copies = HashMap::new();
-        for key in queue.take(*budget, due) {
+        for key in queue.take(*budget, due, all) {
             // (looked at again: it may have gone, or come back unbuilt, since its size was read)
             let Some(resources) = shared
                 .get_mut(&key)
@@ -263,7 +344,9 @@ impl SceneGraph {
             };
             match encoder.compact_blas(old) {
                 Ok(copy) => {
-                    resources.compaction = Compaction::Done { before: old.size() };
+                    let before = old.size();
+                    leaving[0] += before;
+                    resources.compaction = Compaction::Done { before };
                     resources.blas = Some(copy.clone());
                     copies.insert(key, copy);
                 }
@@ -306,13 +389,13 @@ mod tests {
         let mut q = queue(&[100 * MIB, 20 * MIB, 20 * MIB, 20 * MIB]);
         q.collect(|&size| halves(size));
         // 50 MiB, over the budget, goes alone; then as many as fit in 25.
-        assert_eq!(q.take(25 * MIB, false), [100 * MIB]);
-        assert_eq!(q.take(25 * MIB, false), [20 * MIB, 20 * MIB]);
-        assert_eq!(q.take(25 * MIB, false), [20 * MIB]);
-        assert!(q.take(25 * MIB, false).is_empty());
+        assert_eq!(q.take(25 * MIB, false, false), [100 * MIB]);
+        assert_eq!(q.take(25 * MIB, false, false), [20 * MIB, 20 * MIB]);
+        assert_eq!(q.take(25 * MIB, false, false), [20 * MIB]);
+        assert!(q.take(25 * MIB, false, false).is_empty());
         let mut many = queue(&[MIB; 40]);
         many.collect(|&size| halves(size));
-        assert_eq!(many.take(1 << 40, true).len(), COPIES);
+        assert_eq!(many.take(1 << 40, true, false).len(), COPIES);
     }
 
     #[test]
@@ -320,12 +403,12 @@ mod tests {
         let mut q = queue(&[MIB]);
         q.collect(|&size| halves(size));
         for _ in 1..PATIENCE {
-            assert!(q.take(32 * MIB, false).is_empty());
+            assert!(q.take(32 * MIB, false, false).is_empty());
         }
-        assert_eq!(q.take(32 * MIB, false), [MIB]);
+        assert_eq!(q.take(32 * MIB, false, false), [MIB]);
         let mut q = queue(&[MIB]);
         q.collect(|&size| halves(size));
-        assert_eq!(q.take(32 * MIB, true), [MIB]);
+        assert_eq!(q.take(32 * MIB, true, false), [MIB]);
     }
 
     #[test]
@@ -363,5 +446,41 @@ mod tests {
             assert_eq!(looks, LOOKS);
         }
         assert_eq!(seen.len(), LOOKS * 2);
+    }
+
+    #[test]
+    fn with_builds_waiting_a_frame_copies_all_that_is_ready() {
+        let mut q = queue(&[100 * MIB; 20]);
+        q.collect(|&size| halves(size));
+        assert_eq!(q.take(MIB, false, true).len(), 20);
+        assert!(q.take(MIB, false, true).is_empty());
+    }
+
+    #[test]
+    fn copies_pay_until_the_sizes_say_otherwise() {
+        let mut q = queue(&[MIB]);
+        assert!(q.pays());
+        q.collect(|&now| Look::Known {
+            now,
+            compacted: now,
+        });
+        assert!(!q.pays());
+        q.waiting.push_back(MIB);
+        q.collect(|&size| halves(size));
+        assert!(q.pays());
+    }
+
+    #[test]
+    fn builds_wait_a_bounded_time() {
+        let mut state = State::default();
+        for _ in 0..HELD_MOST {
+            assert!(state.hold(true));
+        }
+        // No size came: builds go on as if there were no limit, until the bytes have fallen.
+        for _ in 0..100 {
+            assert!(!state.hold(true));
+        }
+        assert!(!state.hold(false));
+        assert!(state.hold(true));
     }
 }

@@ -127,16 +127,10 @@ pub struct SceneNode {
     /// Vertex count, cached at VB upload so the ray-tracing BLAS build
     /// can reference it without re-reading the full `vertices` Vec.
     pub gpu_vertex_count: u32,
-    /// Ticket 007b — bottom-level acceleration structure built at the
-    /// same geo_dirty flush that creates `gpu_vb`/`gpu_ib`. `None` on
-    /// non-RT adapters or until the first upload. Build is scheduled
-    /// by `prepare()`, committed to the GPU by the renderer's main
-    /// encoder in `build_acceleration_structures`.
+    /// Ticket 007b — the geometry's bottom-level acceleration structure, shared by its nodes.
+    /// `prepare()` queues it when the geometry is uploaded; it is made in the frame that records
+    /// its build (scene/blas_builds.rs). `None` until then, and on non-RT adapters.
     pub blas: Option<gpu::Blas>,
-    /// True only after the BLAS has been encoded in a submitted build batch.
-    /// Large imports create handles eagerly but amortize builds so raster
-    /// output starts without one unbounded acceleration-structure job.
-    pub(crate) blas_ready: bool,
     /// Ticket 013 — first of 6 consecutive card-atlas slots assigned
     /// at BLAS creation. Slots are laid out per axis:
     ///   first_slot + 0 → +X, +1 → -X, +2 → +Y,
@@ -425,7 +419,6 @@ impl SceneNode {
             gpu_index_count: 0,
             gpu_vertex_count: 0,
             blas: None,
-            blas_ready: false,
             card_first_slot: None,
             card_dynamic: false,
             mesh_sdf: None,
@@ -497,10 +490,6 @@ impl SceneNode {
             .map(|mesh| Arc::as_ptr(mesh) as usize)
     }
 
-    pub(crate) fn blas_geometry_key(&self) -> Option<SceneGeometryKey> {
-        self.gpu_resource_key
-    }
-
     pub(crate) fn world_transform(&self) -> [[f32; 4]; 4] {
         mat4_mul(&self.transform, &self.source_transform)
     }
@@ -539,7 +528,8 @@ struct SharedSceneGpuResources {
     layout: VertexLayout,
     index: IndexBuffer,
     blas: Option<gpu::Blas>,
-    blas_ready: bool,
+    /// Waits in `pending_blas_builds` for its BLAS, under one of its nodes.
+    blas_queued: bool,
     compaction: blas_compaction::Compaction,
     mesh_sdf: Option<gpu::Texture>,
     mesh_sdf_view: Option<gpu::TextureView>,
@@ -598,10 +588,9 @@ pub struct SceneGraph {
     /// replaced, and by nothing else: what the path tracer's megabuffers copy from each node
     /// (`Renderer::rebuild_instance_data`), unlike `tlas_version`, which every transform bumps.
     pub geometry_version: u64,
-    /// Node handles whose BLAS was (re)created this frame and has not
-    /// been built yet. `prepare()` pushes entries; the renderer drains
-    /// this list and submits the builds in its main frame encoder via
-    /// `CommandEncoder::build_acceleration_structures`.
+    /// Nodes whose geometry waits for its BLAS, one for each geometry. `prepare()` pushes entries;
+    /// the renderer takes a frame's worth (scene/blas_builds.rs) and records the builds in its main
+    /// frame encoder via `CommandEncoder::build_acceleration_structures`.
     pub pending_blas_builds: Vec<f64>,
     blas_compaction: blas_compaction::State,
     /// Held nodes' geometry uploads a frame (scene/load_hold.rs).
@@ -777,20 +766,8 @@ impl SceneGraph {
             .for_each(|(_, n)| n.prev_transform = n.transform);
     }
 
-    /// Publish one completed BLAS batch to every instance sharing those
-    /// compatibility resources. GPU queue ordering makes the matching TLAS
-    /// build in the same submission safe before the next frame observes this.
-    pub(crate) fn mark_blas_ready(&mut self, keys: &HashSet<SceneGeometryKey>) {
-        for key in keys {
-            if let Some(resources) = self.shared_gpu_resources.get_mut(key) {
-                resources.blas_ready = true;
-            }
-        }
-        for (_, node) in self.nodes.iter_mut() {
-            if node.gpu_resource_key.is_some_and(|key| keys.contains(&key)) {
-                node.blas_ready = true;
-            }
-        }
+    /// The builds of `keys` are recorded: they wait to be compacted.
+    pub(crate) fn blases_built(&mut self, keys: &HashSet<SceneGeometryKey>) {
         self.blas_compaction.built(keys, &self.shared_gpu_resources);
     }
 
@@ -1563,6 +1540,7 @@ impl SceneGraph {
     }
 }
 
+mod blas_builds;
 mod blas_compaction;
 pub(crate) mod cull_stats;
 mod draw_lists;

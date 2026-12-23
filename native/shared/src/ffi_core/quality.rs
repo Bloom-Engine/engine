@@ -166,5 +166,15 @@ macro_rules! __bloom_ffi_quality {
                 f64::from(u8::from(applied))
             })
         }
+
+        // bloom_set_blas_loading_limit  [scene/blas_compaction.rs]: MiB of built static BLASes still
+        // at full size past which builds wait (0: never).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_blas_loading_limit(mib: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_blas_loading_limit", move || {
+                let bytes = (mib.max(0.0) * 1048576.0) as u64;
+                engine().scene.set_blas_loading_limit(bytes);
+            })
+        }
     };
 }

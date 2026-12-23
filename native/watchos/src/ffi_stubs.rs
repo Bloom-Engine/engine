@@ -764,6 +764,9 @@
 #[no_mangle] pub extern "C" fn bloom_set_blas_compaction_budget(_p0: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_blas_loading_limit(_p0: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_blas_pending() -> f64 {
     0.0
 }
