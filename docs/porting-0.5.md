@@ -170,6 +170,9 @@ Each of these is off by default:
 - `setBlasCompactionBudget(mib)`: static meshes' ray-tracing structures are copied into ones that fit
   once they are built, which gives about half their memory back with the same picture. MiB of copies a
   frame: 32 by default with Bloom's Metal, 0 (off) by default elsewhere. Set it before the level loads.
+- `setBlasLoadingLimit(mib)`: a static mesh's ray-tracing structure is made in the frame that builds it, no
+  longer when the mesh is uploaded, and builds wait a few frames while this many MiB of built ones are not yet
+  compacted. 512 by default, 0 never waits. The loading peak is about the final size plus this.
 
 ## New APIs, by area
 

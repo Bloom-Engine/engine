@@ -75,7 +75,6 @@ impl SceneGraph {
         let hw_rt = self.hw_rt_enabled;
         let build_blas = hw_rt && self.ray_scene;
         let pending_blas = &mut self.pending_blas_builds;
-        let compaction = self.blas_compaction.of_new();
         let pending_cards = &mut self.pending_card_captures;
         let pending_sdf = &mut self.pending_sdf_bakes;
         let next_card_slot = &mut self.next_card_slot;
@@ -134,7 +133,7 @@ impl SceneGraph {
             {
                 // warm and already prepared: nothing to do until it is
                 // shown or its geometry changes (or its BLAS is built)
-                reshow.note(handle, node);
+                reshow.note(handle, node, shared_gpu_resources);
                 continue;
             }
             if node.visible && !node.gi_only && node.material.alpha_mode == MaterialAlphaMode::Blend
@@ -363,7 +362,6 @@ impl SceneGraph {
                     // and make empty geometry release its compatibility
                     // buffers instead of retaining a stale draw/build input.
                     node.blas = None;
-                    node.blas_ready = false;
                     node.mesh_sdf = None;
                     node.mesh_sdf_view = None;
                     node.mesh_hash = None;
@@ -382,7 +380,6 @@ impl SceneGraph {
                         node.gpu_vb_layout = cached.layout;
                         node.gpu_ib = Some(cached.index.clone());
                         node.blas = cached.blas.clone();
-                        node.blas_ready = cached.blas_ready;
                         node.mesh_sdf = cached.mesh_sdf.clone();
                         node.mesh_sdf_view = cached.mesh_sdf_view.clone();
                         node.mesh_hash = cached.mesh_hash;
@@ -499,25 +496,7 @@ impl SceneGraph {
                         }
                     }
 
-                    if node.render_layer == 0
-                        && !node.no_ray_scene
-                        && build_blas
-                        && (!reused_resources || node.blas.is_none())
-                    {
-                        node.blas = Some(ray_scene::node_blas(device, node, compaction));
-                        node.blas_ready = false;
-                        pending_blas.push(handle);
-                        // shared geometry kept while the ray scene was off has none yet
-                        if let Some(cached) = node
-                            .gpu_resource_key
-                            .filter(|_| reused_resources)
-                            .and_then(|key| shared_gpu_resources.get_mut(&key))
-                        {
-                            cached.blas = node.blas.clone();
-                            cached.compaction = compaction;
-                            cached.blas_ready = false;
-                        }
-
+                    if node.in_ray_scene() && build_blas && !reused_resources {
                         // Per-mesh SDF textures are not sampled by any
                         // shipping trace path. Keep the implementation for
                         // the future dynamic-scene merge, but do not allocate
@@ -610,8 +589,8 @@ impl SceneGraph {
                                 layout: node.gpu_vb_layout,
                                 index: index.clone(),
                                 blas: node.blas.clone(),
-                                blas_ready: node.blas_ready,
-                                compaction,
+                                blas_queued: false,
+                                compaction: Default::default(),
                                 mesh_sdf: node.mesh_sdf.clone(),
                                 mesh_sdf_view: node.mesh_sdf_view.clone(),
                                 mesh_hash: node.mesh_hash,
@@ -621,8 +600,15 @@ impl SceneGraph {
                         node.gpu_resource_key = Some(key);
                     }
                 }
+                if build_blas && node.in_ray_scene() {
+                    // (shared geometry kept while the ray scene was off is queued now)
+                    let shared = resource_key.and_then(|key| shared_gpu_resources.get_mut(&key));
+                    if shared.is_some_and(SharedSceneGpuResources::wants_blas) {
+                        pending_blas.push(handle);
+                    }
+                }
             }
-            reshow.note(handle, node);
+            reshow.note(handle, node, shared_gpu_resources);
             if needs_secondary_uv && node.gpu_secondary_uv_vb.is_none() {
                 node.gpu_secondary_uv_vb = node.secondary_tex_coords().map(|coords| {
                     device.create_buffer_init(&gpu::util::BufferInitDescriptor {

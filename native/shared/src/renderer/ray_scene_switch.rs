@@ -53,7 +53,7 @@ impl Renderer {
             self.pt_dyn_blas.clear();
         }
         let kept = self.ray_scene_traced && self.ray_scene_allowed;
-        if !scene.set_ray_scene(&self.device, kept) || kept {
+        if !scene.set_ray_scene(kept) || kept {
             return;
         }
         super::ray_scene_budget::note_pending(0);

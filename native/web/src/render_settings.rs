@@ -854,6 +854,12 @@ pub fn bloom_set_blas_compaction_budget(mib: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_blas_loading_limit(mib: f64) -> f64 {
+    let bytes = (mib.max(0.0) * 1048576.0) as u64;
+    engine().scene.set_blas_loading_limit(bytes);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_blas_pending() -> f64 {
     bloom_shared::renderer::blas_pending() as f64
 }

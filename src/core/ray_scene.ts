@@ -3,6 +3,7 @@
 
 declare function bloom_set_blas_build_triangle_budget(triangles: number): number;
 declare function bloom_set_blas_compaction_budget(mib: number): number;
+declare function bloom_set_blas_loading_limit(mib: number): number;
 declare function bloom_blas_pending(): number;
 declare function bloom_set_ray_scene(on: number): number;
 
@@ -50,4 +51,15 @@ export function setBlasCompactionBudget(mib: number): boolean {
  */
 export function getBlasPending(): number {
   return bloom_blas_pending();
+}
+
+/**
+ * MiB of built acceleration structures still at full size past which builds wait while a level loads, so
+ * that the peak stays near what is left once all are compacted (setBlasCompactionBudget): this much more, the
+ * builds of one frame (setBlasBuildTriangleBudget) and the copies on their way. 512 by default; 0: builds never
+ * wait. Builds wait a few frames at most, and not at all without compaction or where it gives nothing back.
+ * Returns false where it is not applied (watchOS).
+ */
+export function setBlasLoadingLimit(mib: number): boolean {
+  return bloom_set_blas_loading_limit(mib) !== 0;
 }
