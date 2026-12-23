@@ -36,6 +36,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 /// of geometry given back so far, 30 MiB uploaded again so far, 31 nodes uploaded again
 /// last frame.
 /// 33: render targets, MiB (21 counts the other textures).
+/// 35 to 38: the static meshes' BLASes (`memory_figures::static_blas_metric`), answered in ffi_core.
 /// 41 to 48 and 53: the highest 21 to 28 and 33 have been since launch (`memory_figures`).
 pub fn device_metric(what: u32) -> f64 {
     match what {

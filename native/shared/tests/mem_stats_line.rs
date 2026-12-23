@@ -69,6 +69,7 @@ fn the_line_comes_about_once_a_second_from_the_game_loop() {
         );
     }
     assert!(line.contains("pipelines "), "no shares: {line}");
+    assert!(line.contains("; static blas (MB): "), "{line}");
     // The cascades exist from the start: their memory is not 0.
     let cascades = eng.renderer.gpu_bytes_by_feature()[0];
     assert!(cascades > 0, "the shadow cascades hold no memory");

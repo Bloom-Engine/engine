@@ -16,6 +16,8 @@
 //! - the shares the GPU counters don't split: the figures' vertices and their finest level, the CPU
 //!   copies of geometry, the streamed textures; and how many pipelines were compiled
 //!   (`note_shares`, `shares_line`);
+//! - the static meshes' BLASes: how many, how many of them are compacted and what those took before,
+//!   and how many wait for it (scene/blas_compaction.rs);
 //! - the textures by what they are for, as `getTextureMemory` gives them, the budget over them, and
 //!   the ten largest that don't stream (`Renderer::texture_memory_line`).
 //!
@@ -114,8 +116,21 @@ pub const FEATURES: [&str; 7] = [
 /// What `note_frame` last found each feature holds, in bytes.
 static FEATURE_BYTES: [AtomicU64; FEATURES.len()] = [const { AtomicU64::new(0) }; FEATURES.len()];
 
-/// The textures' part of the line, from the last `note_frame`.
+/// The static BLASes' and the textures' parts of the line, from the last `note_frame`.
 static TEXTURES: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn static_blas_part(m: crate::scene::StaticBlasMemory) -> String {
+    let mb = |bytes: u64| bytes as f64 / MIB;
+    format!(
+        "; static blas (MB): {:.1} in {}, of them compacted {:.1} in {} (before {:.1}), waiting {}",
+        mb(m.bytes),
+        m.count,
+        mb(m.compacted_bytes),
+        m.compacted,
+        mb(m.compacted_before),
+        m.waiting
+    )
+}
 
 /// `; by feature (MB): shadow cascades 48.0, ...`, from the last `note_frame`.
 fn features_line() -> String {
@@ -199,7 +214,7 @@ const THREAD_GAP_MS: u64 = 1500;
 /// `BLOOM_MEM_STATS`: at the end of each frame (engine.rs `end_frame`), on the game thread. About
 /// once a second it notes what the renderer's features hold and prints the line. Without the
 /// variable it does nothing.
-pub fn note_frame(renderer: &mut crate::renderer::Renderer) {
+pub fn note_frame(renderer: &mut crate::renderer::Renderer, scene: &SceneGraph) {
     if !enabled() || !due(FRAME_GAP_MS) {
         return;
     }
@@ -208,7 +223,8 @@ pub fn note_frame(renderer: &mut crate::renderer::Renderer) {
     }
     *TEXTURES
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = renderer.texture_memory_line();
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        static_blas_part(scene.static_blas_memory()) + &renderer.texture_memory_line();
     print();
 }
 
@@ -383,6 +399,18 @@ pub fn texture_bytes(texture: &crate::gpu::Texture) -> u64 {
     };
     (0..texture.mip_level_count()).map(level).sum::<u64>()
         * u64::from(size.depth_or_array_layers.max(1))
+}
+
+/// `getGpuMemoryMb(15..18)`: the static meshes' BLASes, those of them that are compacted, and what
+/// these took before, in MiB; then how many wait for compaction.
+pub fn static_blas_metric(scene: &SceneGraph, what: u32) -> f64 {
+    let m = scene.static_blas_memory();
+    match what {
+        15 => m.bytes as f64 / MIB,
+        16 => m.compacted_bytes as f64 / MIB,
+        17 => m.compacted_before as f64 / MIB,
+        _ => m.waiting as f64,
+    }
 }
 
 /// Bytes of model and node geometry held on the CPU. A mesh that several models and nodes share counts

@@ -1263,6 +1263,8 @@ pub struct Renderer {
     pt_dyn_blas_frame: u32,
     /// What the last ray scene build was made from (`accel_skip.rs`); None: build next frame.
     accel_skip_key: Option<accel_skip::Key>,
+    /// Whether the last look at the ray scene built it (skipped otherwise).
+    accel_last_built: bool,
     accel_skip_on: bool,
     /// Why BLASes were built (`ray_build_log.rs`, BLOOM_RAY_BUILD_LOG=1).
     ray_build_log: ray_build_log::Log,
@@ -8260,6 +8262,7 @@ impl Renderer {
             pt_dyn_blas: Vec::new(),
             pt_dyn_blas_frame: 0,
             accel_skip_key: None,
+            accel_last_built: false,
             accel_skip_on: true,
             ray_build_log: Default::default(),
             accel_builds: Default::default(),
@@ -10115,7 +10118,14 @@ impl Renderer {
                 .accel_skip_key
                 .as_ref()
                 .is_some_and(|key| !key.dynamic.is_empty());
-        if !pending_blas && !version_changed && !has_dyn {
+        // Built BLASes give way to smaller copies (scene/blas_compaction.rs): the TLAS must then be
+        // built here with them, though the scene is the same (its version stays).
+        let due = pending_blas || version_changed || (has_dyn && self.accel_last_built);
+        let compacted = self.ray_scene_wanted() && scene.compact_blases(encoder, due);
+        if compacted {
+            self.accel_skip_key = None;
+        }
+        if !pending_blas && !version_changed && !has_dyn && !compacted {
             return;
         }
 
@@ -10166,7 +10176,11 @@ impl Renderer {
             .into_iter()
             .filter(|handle| {
                 scene.nodes.get(*handle).is_some_and(|node| {
-                    node.blas.is_some() && node.gpu_vb.is_some() && node.gpu_ib.is_some()
+                    // (queued twice, its geometry replaced meanwhile: built, perhaps compacted)
+                    !node.blas_ready
+                        && node.blas.is_some()
+                        && node.gpu_vb.is_some()
+                        && node.gpu_ib.is_some()
                 })
             })
             .collect();
@@ -10492,6 +10506,7 @@ impl Renderer {
             && accel_skip::skip(self.accel_skip_key.as_ref(), &key, nothing_to_build)
         {
             self.accel_builds.skipped += 1;
+            self.accel_last_built = false;
         } else {
             let tlas_ref = self.tlas.as_ref().unwrap();
             encoder.build_acceleration_structures_timed(
@@ -10500,6 +10515,7 @@ impl Renderer {
                 profiler.and_then(|p| p.compute_pass_timestamp_writes("accel_rebuild")),
             );
             self.accel_builds.built += 1;
+            self.accel_last_built = true;
         }
         self.accel_skip_key = Some(key);
 

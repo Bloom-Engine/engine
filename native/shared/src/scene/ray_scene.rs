@@ -6,11 +6,16 @@
 //! freed when the game says no. When they come back, every mesh gets its BLAS again and they are
 //! built a few a frame, as after a load; the traces take their fallback until the TLAS is there.
 
+use super::blas_compaction::Compaction;
 use super::{IndexBuffer, SceneGraph, SceneNode};
 use crate::gpu;
 
-/// A new, unbuilt BLAS for `node`'s uploaded geometry.
-pub(super) fn node_blas(device: &gpu::Device, node: &SceneNode) -> gpu::Blas {
+/// A new, unbuilt BLAS for `node`'s uploaded geometry, to be compacted once built or not.
+pub(super) fn node_blas(
+    device: &gpu::Device,
+    node: &SceneNode,
+    compaction: Compaction,
+) -> gpu::Blas {
     let size = gpu::BlasTriangleGeometrySizeDescriptor {
         vertex_format: gpu::VertexFormat::Float32x3,
         vertex_count: node.gpu_vertex_count,
@@ -18,10 +23,14 @@ pub(super) fn node_blas(device: &gpu::Device, node: &SceneNode) -> gpu::Blas {
         index_count: Some(node.gpu_index_count),
         flags: gpu::AccelerationStructureGeometryFlags::OPAQUE,
     };
+    let mut flags = gpu::AccelerationStructureFlags::PREFER_FAST_TRACE;
+    if compaction == Compaction::Asked {
+        flags |= gpu::AccelerationStructureFlags::ALLOW_COMPACTION;
+    }
     device.create_blas(
         &gpu::CreateBlasDescriptor {
             label: Some("scene_node_blas"),
-            flags: gpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+            flags,
             update_mode: gpu::AccelerationStructureUpdateMode::Build,
         },
         gpu::BlasGeometrySizeDescriptors::Triangles {
@@ -41,6 +50,7 @@ impl SceneGraph {
         self.tlas_version = self.tlas_version.wrapping_add(1);
         if !wanted {
             self.pending_blas_builds.clear();
+            self.blas_compaction.clear();
             for resources in self.shared_gpu_resources.values_mut() {
                 resources.blas = None;
                 resources.blas_ready = false;
@@ -53,6 +63,7 @@ impl SceneGraph {
         }
         // Every uploaded mesh, as `prepare` would have given it one; meshes that share their
         // geometry share the BLAS.
+        let compaction = self.blas_compaction.of_new();
         let shared = &mut self.shared_gpu_resources;
         let pending = &mut self.pending_blas_builds;
         for (handle, node) in self.nodes.iter_mut() {
@@ -71,9 +82,10 @@ impl SceneGraph {
                 node.blas_ready = resources.blas_ready;
                 continue;
             }
-            let blas = node_blas(device, node);
+            let blas = node_blas(device, node, compaction);
             if let Some(resources) = cached {
                 resources.blas = Some(blas.clone());
+                resources.compaction = compaction;
                 resources.blas_ready = false;
             }
             node.blas = Some(blas);

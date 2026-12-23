@@ -133,6 +133,10 @@ macro_rules! __bloom_ffi_app_services {
                     };
                     return bytes as f64 / 1048576.0;
                 }
+                if (35.0..39.0).contains(&what) {
+                    use $crate::app_services::memory_figures as figures;
+                    return figures::static_blas_metric(&engine().scene, what as u32 - 20);
+                }
                 $crate::app_services::device_info::device_metric(what.max(0.0) as u32)
             })
         }

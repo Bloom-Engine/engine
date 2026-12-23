@@ -289,7 +289,7 @@ impl EngineState {
         #[cfg(feature = "models3d")]
         crate::app_services::memory_figures::note_shares(&self.renderer, &self.models, &self.scene);
         // and the line itself, with the features' GPU memory
-        crate::app_services::memory_figures::note_frame(&mut self.renderer);
+        crate::app_services::memory_figures::note_frame(&mut self.renderer, &self.scene);
         // nodes on moving glTF nodes take their joints' poses (scene/node_motion.rs)
         #[cfg(feature = "models3d")]
         {
