@@ -47,6 +47,11 @@ fn the_line_comes_about_once_a_second_from_the_game_loop() {
         return;
     };
     eng.renderer.set_shadows_enabled(true);
+    // The first frames make the pipelines. On a software adapter one of them took all of the time below,
+    // and the only lines were the log thread's own, from before any frame's end noted its figures.
+    for _ in 0..10 {
+        frame(&mut eng);
+    }
     let start = Instant::now();
     let (before, _) = memory_figures::printed();
     // Three seconds of frames: a line about every second.
@@ -56,7 +61,7 @@ fn the_line_comes_about_once_a_second_from_the_game_loop() {
     }
     let (count, line) = memory_figures::printed();
     let lines = count - before;
-    // (a second at least between two; a busy machine's slow first frames may push the third out)
+    // (a second at least between two; a busy machine's slow frames may push the third out)
     assert!(
         (2..=4).contains(&lines),
         "{lines} lines in 3.2 s of frames, not about one a second"
