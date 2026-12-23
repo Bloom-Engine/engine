@@ -29,6 +29,9 @@ use bloom_shared::virtual_geometry::{
 };
 use std::sync::Arc;
 
+#[path = "support/warp.rs"]
+mod warp;
+
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 200;
 const SIDE: f32 = 1.5;
@@ -249,6 +252,10 @@ fn material_bucket_child() {
     };
     unsafe { std::env::set_var("BLOOM_VISIBILITY_BUFFER", "shade") };
     unsafe { std::env::set_var("BLOOM_SKIP_SKY", "1") };
+    if warp::virtual_geometry_skips() {
+        std::fs::write(&path, b"skip").expect("write skip");
+        return;
+    }
     let mut engine =
         match bloom_shared::attach::attach_headless_engine(gpu::Backends::PRIMARY, WIDTH, HEIGHT) {
             Ok(engine) => engine,
