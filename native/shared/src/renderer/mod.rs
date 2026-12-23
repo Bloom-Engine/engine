@@ -64,10 +64,16 @@ mod cor_skin;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 mod cor_tests;
 mod cull_frame_stats;
+mod debug_view;
+pub use debug_view::{
+    DebugViewMode, DEBUG_VIEW_LOCAL_SHADOWS, DEBUG_VIEW_LOCAL_SHADOW_FACES, DEBUG_VIEW_OFF,
+};
+mod accel_skip;
 mod device_class_apply;
 mod draw2d;
 mod env_prefilter;
 mod env_source;
+mod figure_geometry;
 mod final_pass;
 mod fog_start;
 mod frame_graph_runtime;
@@ -109,7 +115,10 @@ mod planar_pass;
 mod platform_upscale;
 mod postfx_chain;
 mod pt_dyn_pool;
+mod ray_build_log;
+pub use ray_build_log::BuildWhy as RayBuildWhy;
 mod pt_dyn_still;
+pub use accel_skip::RaySceneBuilds;
 pub use pt_dyn_still::{take_skins_cut, take_skins_kept, RAY_PROXY_MATERIAL};
 mod ray_scene_budget;
 mod ray_scene_switch;
@@ -117,6 +126,9 @@ pub use ray_scene_budget::blas_pending;
 pub mod fabric_layer;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod hiz_rows_tests;
+mod material_reactive;
+mod material_reactive_mask;
+mod micro_shadow;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -133,6 +145,7 @@ mod scene_cover;
 mod scene_pass;
 mod sdf_clipmap_prep;
 mod shaders;
+mod shadow_cutout;
 mod shadow_pass;
 pub(crate) mod shared_textures;
 mod skin_boundary;
@@ -165,6 +178,9 @@ pub(crate) mod texture_streaming;
 mod texture_streaming_plan;
 mod tonemap_lut;
 pub use color_grade::write_neutral as write_color_grade_neutral;
+pub(crate) use figure_geometry::FigureGeometry;
+#[cfg(feature = "models3d")]
+pub(crate) use figure_geometry::PreparedFigure;
 mod morph_pass;
 pub use morph_pass::MorphFrameStats;
 mod traced_gi;
@@ -173,10 +189,14 @@ mod transparent_gi;
 #[cfg(feature = "models3d")]
 mod virtual_geometry_integration;
 #[cfg(feature = "models3d")]
+pub(crate) mod virtual_material_buckets;
+#[cfg(feature = "models3d")]
 mod virtual_model_api;
 #[cfg(feature = "models3d")]
 pub use virtual_model_api::VirtualNodeRole;
 mod volumetric_clouds;
+// The features' GPU memory for BLOOM_MEM_STATS.
+mod memory_by_feature;
 mod volumetric_fog;
 #[cfg(feature = "models3d")]
 pub use virtual_geometry_integration::RendererVirtualGeometryError;
@@ -308,7 +328,8 @@ struct GpuMesh {
     cor: Option<Box<cor_skin::Mesh>>,
     cor_bounds: Vec<bounds::CenterBox>,
     profile_name: Option<std::sync::Arc<str>>,
-    /// The glTF material's name, for debug logs.
+    /// The glTF material's name, for debug logs and name-suffix rules
+    /// (`set_material_reactive_profile`).
     material_name: Option<std::sync::Arc<str>>,
     skin_candidate: Option<std::sync::Arc<str>>,
     skin_mask: Option<gpu::Buffer>,
@@ -369,11 +390,16 @@ struct GpuMesh {
     /// its lifetime matches (bind groups reference buffers internally
     /// via Arc, but we also want the strong ref for future updates).
     _material_uniform: gpu::Buffer,
+    /// The platform upscaler's reactive mask value of this opaque or alpha-cut
+    /// mesh (`set_material_reactive_value`); 0, drawn into no mask, by default.
+    reactive_value: f32,
     /// Alpha-tested shadow bind group (base-colour tex + sampler + cutoff),
     /// built only for cutout materials (alpha_cutoff > 0). When present, the
     /// shadow pass renders this mesh with the cutout pipeline so foliage casts
     /// its real shape. `None` → opaque caster, uses the plain shadow pipeline.
     shadow_cutout_bg: Option<gpu::BindGroup>,
+    /// What it reads beside the texture: made again with the same one (texture streaming).
+    shadow_cutout_uniform: Option<gpu::Buffer>,
     /// PT-6 — retained CPU geometry for SKINNED meshes only: the
     /// bind-pose vertices/indices are appended into the PT geometry
     /// megabuffer each frame as the window the compute pre-skin pass
@@ -382,6 +408,8 @@ struct GpuMesh {
     cpu_vertices: Option<Vec<Vertex3D>>,
     cpu_indices: Option<Vec<u32>>,
     cpu_secondary_uvs: Option<Vec<[f32; 2]>>,
+    /// Instead of the three: a skinned model's mesh that is on the GPU alone (figure_geometry.rs).
+    gpu_only_figure: Option<std::sync::Arc<crate::models::GpuOnlyGeometry>>,
     /// PT-6 — hit-shading inputs for the dynamic TLAS instance.
     base_color_idx: u32,
     metallic_factor: f32,
@@ -1220,8 +1248,8 @@ pub struct Renderer {
     pt_resv_buffers: [Option<gpu::Buffer>; 2],
     /// Skinned draws awaiting dynamic TLAS instance construction.
     pt_dynamic_draws: Vec<PtDynamicDraw>,
-    /// This frame's ray proxies, cast into the lamps' cubes in their figures' stead.
-    lamp_proxy_draws: Vec<PtDynamicDraw>,
+    /// This frame's figure proxies: casters in their figures' stead (`proxy_casters`).
+    proxy_draws: Vec<local_light_shadows::ProxyDraw>,
     /// Skinned meshes kept unchanged in the ray scene, and their palettes (`pt_dyn_still.rs`).
     pt_dyn_still: pt_dyn_still::Still,
     /// Dynamic windows last uploaded to the PT megabuffers, in order:
@@ -1239,6 +1267,14 @@ pub struct Renderer {
     /// Counts dynamic-skin frames; staggers the periodic full rebuilds of
     /// refitted dynamic BLASes.
     pt_dyn_blas_frame: u32,
+    /// What the last ray scene build was made from (`accel_skip.rs`); None: build next frame.
+    accel_skip_key: Option<accel_skip::Key>,
+    /// Whether the last look at the ray scene built it (skipped otherwise).
+    accel_last_built: bool,
+    accel_skip_on: bool,
+    /// Why BLASes were built (`ray_build_log.rs`, BLOOM_RAY_BUILD_LOG=1).
+    ray_build_log: ray_build_log::Log,
+    accel_builds: accel_skip::RaySceneBuilds,
     /// Opt-in: skinned meshes' megabuffer windows kept across frames (`pt_dyn_pool.rs`).
     pt_dyn_pool: pt_dyn_pool::PtDynPool,
     /// Writes posed world-space vertices before dynamic BLAS builds.
@@ -1641,6 +1677,8 @@ pub struct Renderer {
     current_inv_proj_matrix: [[f32; 4]; 4],
     current_inv_vp_matrix: [[f32; 4]; 4],
     current_camera_pos: [f32; 3],
+    /// The debug view over the finished picture (debug_view.rs, BLOOM_DEBUG_VIEW).
+    debug_view: debug_view::DebugView,
     /// Cloud deck: [shadow strength, deck height (m), feature scale, drift speed].
     /// Strength 0 (the default) means the world ignores the clouds entirely, so
     /// every existing game keeps the look it shipped with; the sky still draws
@@ -1869,6 +1907,14 @@ pub struct Renderer {
     surface_profiles: [surface_profile::Profiles; 2],
     /// Leaf transmission set by a material's name suffix (`set_leaf_material_profile`).
     leaf_profiles: Vec<(String, Option<[f32; 3]>)>,
+    /// Temporal-reactive coverage scale by material name suffix (`material_reactive.rs`).
+    reactive_profiles: material_reactive::ReactiveProfiles,
+    /// Platform-upscaler reactive mask values by material name suffix (`material_reactive.rs`).
+    reactive_values: material_reactive::ReactiveValues,
+    /// Micro-shadowing strength by material name suffix and the global default (`micro_shadow.rs`).
+    micro_shadow: micro_shadow::MicroShadowRules,
+    /// The pass that draws them into the mask (`material_reactive_mask.rs`).
+    material_reactive_mask: material_reactive_mask::MaskPass,
     skin_profiles: skin_profile::SkinProfiles,
     fabric_layer: fabric_layer::FabricLayer,
     skin_scattering: skin_scattering::SkinScattering,
@@ -3421,7 +3467,9 @@ impl Renderer {
             sample_count: 1,
             dimension: gpu::TextureDimension::D2,
             format: gpu::TextureFormat::Rgba16Float,
-            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let procedural_sky_equirect_full_view =
@@ -7800,6 +7848,12 @@ impl Renderer {
             &joint_layout,
             material_system.indirection.global_layout.as_ref(),
             &gpu_scene_shader_source,
+            cfg!(feature = "models3d")
+                && lighting::bucket_shading_fits_or_off(
+                    &device,
+                    froxel.is_some(),
+                    crate::virtual_shadows::virtual_shadows_requested(),
+                ),
         );
         #[cfg(not(target_arch = "wasm32"))]
         let scene_depth_visibility_pipeline = gpu_driven.visibility_routing_enabled().then(|| {
@@ -8206,13 +8260,18 @@ impl Renderer {
             pt_restir,
             pt_resv_buffers: [None, None],
             pt_dynamic_draws: Vec::new(),
-            lamp_proxy_draws: Vec::new(),
+            proxy_draws: Vec::new(),
             pt_dyn_still: Default::default(),
             pt_dyn_uploaded_layout: Vec::new(),
             pt_static_uploaded_key: None,
             pt_dyn_windows: Vec::new(),
             pt_dyn_blas: Vec::new(),
             pt_dyn_blas_frame: 0,
+            accel_skip_key: None,
+            accel_last_built: false,
+            accel_skip_on: true,
+            ray_build_log: Default::default(),
+            accel_builds: Default::default(),
             pt_dyn_pool: Default::default(),
             pt_skin_pipeline: None,
             pt_skin_layout: None,
@@ -8417,6 +8476,7 @@ impl Renderer {
             current_inv_proj_matrix: IDENTITY_MAT4,
             current_inv_vp_matrix: IDENTITY_MAT4,
             current_camera_pos: [0.0, 0.0, 0.0],
+            debug_view: debug_view::DebugView::from_env(),
             // Deck at 420 m, ~285 m puffs, 8 m/s. Shadow strength OFF by
             // default — opting a world's ground into the clouds is a look
             // decision, and silently darkening every existing game's terrain
@@ -8553,6 +8613,10 @@ impl Renderer {
             },
             surface_profiles: Default::default(),
             leaf_profiles: Vec::new(),
+            reactive_profiles: Default::default(),
+            reactive_values: Default::default(),
+            micro_shadow: Default::default(),
+            material_reactive_mask: Default::default(),
             skin_profiles: Default::default(),
             fabric_layer: Default::default(),
             skin_scattering,
@@ -9822,23 +9886,20 @@ impl Renderer {
         {
             if let Some(Some(meshes)) = self.model_gpu_cache.get(&d.cache_handle) {
                 if let Some(mesh) = meshes.get(d.mesh_idx) {
-                    if let (Some(v), Some(i)) = (&mesh.cpu_vertices, &mesh.cpu_indices) {
-                        let (vc, ic) = (dyn_vertex_cursor, dyn_index_cursor);
-                        if !v.is_empty()
-                            && !i.is_empty()
-                            && !geo_budget.admits(vc, ic, v.len(), i.len())
-                        {
-                            dyn_left_out += 1;
-                        } else if !v.is_empty() && !i.is_empty() {
-                            dyn_vertex_cursor += v.len() as u32;
-                            dyn_index_cursor += i.len() as u32;
+                    if let Some(source) = mesh.ray_geometry() {
+                        let (v, i) = (source.vertex_count(), source.index_count());
+                        if geo_budget.admits(dyn_vertex_cursor, dyn_index_cursor, v, i) {
+                            dyn_vertex_cursor += v as u32;
+                            dyn_index_cursor += i as u32;
                             dyn_layout.push((
                                 d.cache_handle as u64,
                                 d.mesh_idx,
-                                v.as_ptr() as usize,
-                                v.len() as u32,
-                                i.len() as u32,
+                                source.identity(),
+                                v as u32,
+                                i as u32,
                             ));
+                        } else {
+                            dyn_left_out += 1;
                         }
                     }
                 }
@@ -9855,6 +9916,7 @@ impl Renderer {
         pt_geometry::report_pt_geometry_overflow(dyn_left_out, &geo_budget);
         dyn_vertex_cursor = (geo_vertices.len() / 24) as u32;
         dyn_index_cursor = geo_indices.len() as u32;
+        let mut dyn_copies: Vec<figure_geometry::RayCopy> = Vec::new();
         for (k, d) in dyn_draws.iter().enumerate() {
             let pool_win = match &pooled {
                 Some(p) => match p[k] {
@@ -9870,10 +9932,10 @@ impl Renderer {
                 },
                 _ => continue,
             };
-            let (cv, ci) = match (&mesh.cpu_vertices, &mesh.cpu_indices) {
-                (Some(v), Some(i)) if !v.is_empty() && !i.is_empty() => (v, i),
-                _ => continue,
+            let Some(source) = mesh.ray_geometry() else {
+                continue;
             };
+            let (v_count, i_count) = (source.vertex_count(), source.index_count());
             let (vb, ib) = match pool_win {
                 Some((w, _)) => (
                     self.pt_dyn_pool.wins[w].v_base,
@@ -9881,17 +9943,31 @@ impl Renderer {
                 ),
                 None => {
                     let (vb, ib) = (dyn_vertex_cursor, dyn_index_cursor);
-                    if !geo_budget.admits(vb, ib, cv.len(), ci.len()) {
+                    if !geo_budget.admits(vb, ib, v_count, i_count) {
                         continue;
                     }
-                    dyn_vertex_cursor += cv.len() as u32;
-                    dyn_index_cursor += ci.len() as u32;
+                    dyn_vertex_cursor += v_count as u32;
+                    dyn_index_cursor += i_count as u32;
                     (vb, ib)
                 }
             };
             if !reuse_dyn_geometry {
-                geo_vertices.extend_from_slice(bytemuck::cast_slice(cv));
-                geo_indices.extend_from_slice(ci);
+                match source {
+                    figure_geometry::RayGeometry::Kept(vertices, indices) => {
+                        geo_vertices.extend_from_slice(bytemuck::cast_slice(vertices));
+                        geo_indices.extend_from_slice(indices);
+                    }
+                    // Its place, filled from the mesh's own buffers once the rest is up.
+                    figure_geometry::RayGeometry::OnGpu(geometry) => {
+                        geo_vertices.resize(geo_vertices.len() + v_count * 24, 0.0);
+                        geo_indices.resize(geo_indices.len() + i_count, 0);
+                        dyn_copies.push(figure_geometry::RayCopy {
+                            geometry: geometry.clone(),
+                            v_base: vb,
+                            i_base: ib,
+                        });
+                    }
+                }
             }
             let uses_uv1 = layered_pbr_pt::append_record(
                 &mut pt_layered_records,
@@ -9910,7 +9986,7 @@ impl Renderer {
                 pt_geometry::append_pt_secondary_uvs(
                     &mut geo_secondary_uvs,
                     vb as usize,
-                    cv.len(),
+                    v_count,
                     mesh.cpu_secondary_uvs.as_deref(),
                     uses_uv1,
                 );
@@ -9928,7 +10004,7 @@ impl Renderer {
                 geo: [
                     vb,
                     ib,
-                    ci.len() as u32,
+                    i_count as u32,
                     if (mesh.base_color_idx as usize) < PT_MAX_TEXTURES {
                         mesh.base_color_idx
                     } else {
@@ -9939,9 +10015,9 @@ impl Renderer {
             });
             self.pt_dyn_windows.push(PtDynWindow {
                 v_base: vb,
-                v_count: cv.len() as u32,
+                v_count: v_count as u32,
                 i_base: ib,
-                i_count: ci.len() as u32,
+                i_count: i_count as u32,
                 joint_offset: d.joint_offset,
                 model: d.model,
                 cache_handle: d.cache_handle,
@@ -9958,6 +10034,9 @@ impl Renderer {
         } else if build_static_pt_geometry || !dyn_draws.is_empty() {
             let uploaded =
                 self.upload_pt_geometry(&geo_vertices, &geo_indices, geo_secondary_uvs.as_deref());
+            if uploaded {
+                self.copy_ray_windows(&dyn_copies);
+            }
             self.pt_dyn_still.written = self.pt_dyn_still.written.wrapping_add(1);
             // (the pool's windows, if any, are overwritten)
             self.pt_dyn_pool.clear();
@@ -10050,75 +10129,39 @@ impl Renderer {
         // V4 — SW broad-phase uses card-backed instances. Hardware queries
         // must include every visible BLAS even when the bounded card atlas has
         // no slot for that instance.
-        let pending_blas = !scene.pending_blas_builds.is_empty();
-        let version_changed = scene.tlas_version != self.tlas_built_version;
-        // PT-6 — dynamic skinned instances re-pose every frame, so any
-        // frame that drew one rebuilds regardless of scene versioning.
-        let has_dyn = !self.pt_dynamic_draws.is_empty();
-        if !pending_blas && !version_changed && !has_dyn {
-            return;
-        }
-
         // BLAS scratch memory and build latency scale poorly when a large
         // imported scene submits every unique primitive at once. Raster output
         // is already complete, so admit a bounded batch to the ray scene each
-        // frame and let queue ordering make it visible atomically with TLAS.
-        // A single large BLAS can require substantial backend scratch memory.
-        // Count alone cannot predict that cost, so keep this deliberately at
-        // one: the raster scene is already complete and ray features can warm
-        // progressively without ever turning import into a multi-second GPU
-        // submission or a many-gigabyte transient spike.
-        const BLAS_BUILD_MAX_PER_FRAME: usize = 1;
-        // A streamed world (`world_stream`) is the opposite case: a tile is
-        // hundreds of small primitives, and one a frame would leave the ray
-        // scene minutes behind the raster one, rebuilding the TLAS every
-        // frame meanwhile. There the batch is bounded by triangles instead
-        // (`blas_build_triangle_budget`, 0 elsewhere: one a frame as before).
-        let build_count = if self.blas_build_triangle_budget == 0 {
-            scene
-                .pending_blas_builds
-                .len()
-                .min(BLAS_BUILD_MAX_PER_FRAME)
+        // frame and let queue ordering make it visible atomically with TLAS:
+        // `blas_build_triangle_budget` triangles, one mesh whatever its size
+        // where that is 0. Each BLAS is made here, not before (scene/blas_builds.rs).
+        let batch = if self.ray_scene_wanted() {
+            scene.take_blas_builds(&self.device, self.blas_build_triangle_budget)
         } else {
-            let mut triangles = 0u32;
-            let mut count = 0usize;
-            for handle in &scene.pending_blas_builds {
-                let cost = scene
-                    .nodes
-                    .get(*handle)
-                    .map_or(0, |node| node.gpu_index_count / 3);
-                if count > 0 && triangles + cost > self.blas_build_triangle_budget {
-                    break;
-                }
-                triangles += cost;
-                count += 1;
-            }
-            count
+            Default::default()
         };
-        let build_count = build_count.max(scene.take_urgent_blas()); // re-shown nodes: this frame
-        let pending_handles: Vec<f64> = scene.pending_blas_builds.drain(..build_count).collect();
         ray_scene_budget::note_pending(scene.pending_blas_builds.len());
-        // Nodes can be destroyed or have their geometry replaced between
-        // prepare() queuing a build and this frame consuming it. Keep the
-        // descriptor, buffer and key arrays aligned by admitting only handles
-        // that still have a complete BLAS input set.
-        let build_handles: Vec<f64> = pending_handles
-            .into_iter()
-            .filter(|handle| {
-                scene.nodes.get(*handle).is_some_and(|node| {
-                    node.blas.is_some() && node.gpu_vb.is_some() && node.gpu_ib.is_some()
-                })
-            })
-            .collect();
-        let batch_keys: std::collections::HashSet<crate::scene::SceneGeometryKey> = build_handles
-            .iter()
-            .filter_map(|handle| {
-                scene
-                    .nodes
-                    .get(*handle)
-                    .and_then(crate::scene::SceneNode::blas_geometry_key)
-            })
-            .collect();
+        let build_handles = batch.handles;
+        let builds = !build_handles.is_empty();
+        let version_changed = scene.tlas_version != self.tlas_built_version;
+        // PT-6 — dynamic skinned instances re-pose every frame, so any
+        // frame that drew one rebuilds regardless of scene versioning.
+        // (and the frame after the last one drew: its instances leave the TLAS)
+        let has_dyn = !self.pt_dynamic_draws.is_empty()
+            || self
+                .accel_skip_key
+                .as_ref()
+                .is_some_and(|key| !key.dynamic.is_empty());
+        // Built BLASes give way to smaller copies (scene/blas_compaction.rs): the TLAS must then be
+        // built here with them, though the scene is the same (its version stays).
+        let due = builds || version_changed || (has_dyn && self.accel_last_built);
+        let compacted = self.ray_scene_wanted() && scene.compact_blases(encoder, due);
+        if compacted {
+            self.accel_skip_key = None;
+        }
+        if !builds && !version_changed && !has_dyn && !compacted {
+            return;
+        }
 
         let mut instance_handles: Vec<f64> = Vec::new();
         for (h, n) in scene.nodes.iter() {
@@ -10127,9 +10170,6 @@ impl Renderer {
                 && !n.no_ray_scene
                 && if self.ray_scene_wanted() {
                     n.blas.is_some()
-                        && (n.blas_ready
-                            || n.blas_geometry_key()
-                                .is_some_and(|key| batch_keys.contains(&key)))
                 } else {
                     n.card_first_slot.is_some()
                 }
@@ -10151,7 +10191,7 @@ impl Renderer {
         // Capture provenance exactly once, when the final progressively-built
         // BLAS enters the ray scene. Avoid an environment lookup and path
         // stat on every subsequent production frame.
-        if pending_blas && scene.pending_blas_builds.is_empty() {
+        if builds && scene.pending_blas_builds.is_empty() {
             if let Some(path) = std::env::var_os("BLOOM_SSGI_PROVENANCE_CSV") {
                 let path = std::path::PathBuf::from(path);
                 if !path.as_os_str().is_empty() && !path.exists() {
@@ -10216,8 +10256,7 @@ impl Renderer {
             return;
         }
 
-        let pending = pending_blas;
-        if instance_count == 0 && !pending {
+        if instance_count == 0 && !builds {
             return;
         }
 
@@ -10234,6 +10273,7 @@ impl Renderer {
                 update_mode: gpu::AccelerationStructureUpdateMode::Build,
             }));
             self.tlas_created_cap = cap;
+            self.accel_skip_key = None; // a new TLAS: nothing built in it yet
             self.probe_trace_hw_bg_cache = [None, None];
             // V14 — same reason as the resize path above.
             self.wsrc_bake_hw_bg_cache = None;
@@ -10330,6 +10370,14 @@ impl Renderer {
                 .nodes
                 .get(*h)
                 .expect("validated BLAS build handle disappeared");
+            self.ray_build_log.note(ray_build_log::Built {
+                why: ray_build_log::BuildWhy::Static,
+                handle: h.to_bits(),
+                mesh: 0,
+                material: None,
+                tris: n.gpu_index_count / 3,
+                at: i,
+            });
             let blas = n.blas.as_ref().expect("validated BLAS missing");
             let vb = n
                 .gpu_vb
@@ -10400,21 +10448,51 @@ impl Renderer {
             }
         }
 
-        let tlas_ref = self.tlas.as_ref().unwrap();
-        encoder.build_acceleration_structures_timed(
-            build_entries,
-            tlas_ref,
-            profiler.and_then(|p| p.compute_pass_timestamp_writes("accel_rebuild")),
-        );
+        // Nothing to build or refit and the TLAS made from the same as last time: the build would
+        // give the scene that is there (accel_skip.rs).
+        let key = accel_skip::Key {
+            tlas_version: scene.tlas_version,
+            nodes: node_count,
+            masks: transparent_transport_enabled,
+            dynamic: (0..dyn_count)
+                .map(|i| {
+                    let id = pt_dynamic_skin::dyn_blas_id(
+                        &self.pt_dyn_windows,
+                        &self.pt_dyn_pool,
+                        &self.pt_dyn_blas,
+                        i,
+                    );
+                    (id, self.pt_dyn_still.transform(i))
+                })
+                .collect(),
+        };
+        let nothing_to_build = build_entries.is_empty();
+        if self.accel_skip_on
+            && accel_skip::skip(self.accel_skip_key.as_ref(), &key, nothing_to_build)
+        {
+            self.accel_builds.skipped += 1;
+            self.accel_last_built = false;
+        } else {
+            let tlas_ref = self.tlas.as_ref().unwrap();
+            encoder.build_acceleration_structures_timed(
+                build_entries,
+                tlas_ref,
+                profiler.and_then(|p| p.compute_pass_timestamp_writes("accel_rebuild")),
+            );
+            self.accel_builds.built += 1;
+            self.accel_last_built = true;
+        }
+        self.accel_skip_key = Some(key);
 
-        if !batch_keys.is_empty() {
-            scene.mark_blas_ready(&batch_keys);
+        if builds {
+            scene.blases_built(&batch.keys);
             // Temporal ray consumers must reject history while the admitted
             // instance set grows across startup batches.
             scene.tlas_version = scene.tlas_version.wrapping_add(1);
             self.card_light_coherent = false;
         }
         self.tlas_built_version = scene.tlas_version;
+        self.ray_build_log.frame();
     }
 
     /// Toggle depth of field on/off. Off (default) = no DoF pass,
@@ -10850,6 +10928,14 @@ impl Renderer {
             pass.set_pipeline(&self.prefilter_pipeline);
             pass.set_bind_group(0, &prefilter_bg, &[]);
             pass.draw(0..3, 0..1);
+            drop(pass);
+            // Each level its own submission: the uniforms written for the next level would
+            // otherwise reach the GPU first (all queue writes precede a submission's commands).
+            let done = std::mem::replace(
+                &mut encoder,
+                self.device.create_command_encoder(&Default::default()),
+            );
+            self.queue.submit(std::iter::once(done.finish()));
         }
 
         // Dedicated diffuse irradiance texture — 128×64 equirect with
@@ -11178,12 +11264,13 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
 
-        // --- Step 2: GGX prefilter mips 1..N ---
+        self.composite_env_clouds(&mut encoder); // the volumetric clouds over the sky
+                                                 // --- Step 2: GGX prefilter mips 1..N ---
         for level in 1..mip_count {
             let mip_w = (proc_w >> level).max(1);
             let mip_h = (proc_h >> level).max(1);
             let roughness = level as f32 / (mip_count - 1) as f32;
-            let sample_count = (128.0 + 384.0 * roughness).round();
+            let sample_count = (128.0 + 384.0 * roughness).round() * self.env_bake_samples();
             let uniforms = PrefilterUniforms {
                 params: [roughness, sample_count, mip_w as f32, mip_h as f32],
             };
@@ -11215,13 +11302,26 @@ impl Renderer {
             pass.set_pipeline(&self.prefilter_pipeline);
             pass.set_bind_group(0, &self.procedural_prefilter_bind_group, &[]);
             pass.draw(0..3, 0..1);
+            drop(pass);
+            // Each level its own submission: the uniforms written for the next level would
+            // otherwise reach the GPU first (all queue writes precede a submission's commands).
+            let done = std::mem::replace(
+                &mut encoder,
+                self.device.create_command_encoder(&Default::default()),
+            );
+            self.queue.submit(std::iter::once(done.finish()));
         }
 
         // --- Step 3: diffuse irradiance pass ---
         let diffuse_w = self.procedural_env_diffuse_texture.width();
         let diffuse_h = self.procedural_env_diffuse_texture.height();
         let diffuse_uniforms = PrefilterUniforms {
-            params: [1.0, 1024.0, diffuse_w as f32, diffuse_h as f32],
+            params: [
+                1.0,
+                1024.0 * self.env_bake_samples(),
+                diffuse_w as f32,
+                diffuse_h as f32,
+            ],
         };
         self.queue.write_buffer(
             &self.prefilter_uniform_buffer,
@@ -11477,9 +11577,11 @@ impl Renderer {
         self.current_camera_pos
     }
 
-    /// Get the inverse VP matrix for unprojecting screen coords to world rays.
+    /// The inverse view-projection matrix in the layout `mat4_mul_vec4` takes, for unprojecting
+    /// screen coordinates to world rays. (`current_inv_vp_matrix` is `mat4_invert`'s own result,
+    /// which is transposed for `mat4_mul_vec4`; the shader uploads transpose it themselves.)
     pub fn inverse_vp_matrix(&self) -> [[f32; 4]; 4] {
-        self.current_inv_vp_matrix
+        mat4_transpose(self.current_inv_vp_matrix)
     }
 
     /// Get the 3D uniform bind group layout (for creating per-node uniform bind groups).
@@ -11830,62 +11932,6 @@ impl Renderer {
                 contents: bytemuck::bytes_of(&uniforms),
                 usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
             })
-    }
-
-    /// Alpha-tested shadow-caster bind group (base colour + sampler +
-    /// cutoff) for the shadow pass's cutout pipeline. Same construction the
-    /// cached-model path uses; exposed so scene-graph nodes with MASK
-    /// materials cast dappled shadows instead of solid card silhouettes.
-    /// The cutoff uniform buffer stays alive via the bind group.
-    pub fn create_shadow_cutout_bg(
-        &self,
-        base_color_idx: u32,
-        cutoff: f32,
-        alpha_coverage_mips: bool,
-        uv_transform: crate::models::MaterialTextureAffineTransform,
-    ) -> gpu::BindGroup {
-        use crate::gpu::util::DeviceExt;
-        let cutoff_buf = self
-            .device
-            .create_buffer_init(&gpu::util::BufferInitDescriptor {
-                label: Some("shadow_cutout_cutoff"),
-                contents: bytemuck::cast_slice(&[
-                    [
-                        cutoff,
-                        if alpha_coverage_mips { 1.0 } else { 0.0 },
-                        0.0,
-                        0.0,
-                    ],
-                    uv_transform.row_0,
-                    uv_transform.row_1,
-                ]),
-                usage: gpu::BufferUsages::UNIFORM,
-            });
-        let bi = base_color_idx as usize;
-        let base_tex = if base_color_idx == 0 || bi >= self.textures.len() {
-            &self.textures[0]
-        } else {
-            &self.textures[bi]
-        };
-        let base_view = base_tex.create_view(&gpu::TextureViewDescriptor::default());
-        self.device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("shadow_cutout_bg"),
-            layout: &self.shadow_map.cutout_tex_layout,
-            entries: &[
-                gpu::BindGroupEntry {
-                    binding: 0,
-                    resource: gpu::BindingResource::TextureView(&base_view),
-                },
-                gpu::BindGroupEntry {
-                    binding: 1,
-                    resource: gpu::BindingResource::Sampler(&self.sampler),
-                },
-                gpu::BindGroupEntry {
-                    binding: 2,
-                    resource: cutoff_buf.as_entire_binding(),
-                },
-            ],
-        })
     }
 
     /// Build a scene-pipeline material bind group.
@@ -12750,11 +12796,11 @@ impl Renderer {
         self.record_instance_cull(&mut encoder);
 
         if !self.split.active || self.split.index == 0 {
-            self.impulse_field.advance(
+            self.impulse_field.advance_timed(
                 &self.queue,
                 &mut encoder,
                 self.lighting_uniforms.frame_misc[0],
-                profiler.compute_pass_timestamp_writes("impulse_field"),
+                || profiler.compute_pass_timestamp_writes("impulse_field"),
             );
         }
 
@@ -13820,12 +13866,18 @@ impl Renderer {
                     model_cache::rest_bounds(mesh, is_skinned);
                 // whole vertices for the upload (the mesh keeps them compact)
                 let mut whole = mesh.vertices.to_vertices();
-                let strand_rows = (is_skinned
-                    && mesh.alpha_mode == MaterialAlphaMode::Blend
-                    && mesh.material_name.is_some())
-                .then(|| strand_rows::analyze(&whole, &mesh.indices))
-                .flatten();
-                if let Some(rows) = strand_rows.as_ref() {
+                // a figure's mesh that is on the GPU alone: `whole` is empty, and this has the rest
+                let figure = mesh
+                    .gpu_only()
+                    .and_then(|geometry| geometry.figure.as_ref())
+                    .filter(|_| is_skinned);
+                let strand_rows = match figure {
+                    Some(figure) => figure.strands.clone(),
+                    None => is_skinned
+                        .then(|| strand_rows::of_mesh(mesh, &whole))
+                        .flatten(),
+                };
+                if let Some(rows) = strand_rows.as_ref().filter(|_| figure.is_none()) {
                     rows.fill_tangents(&mut whole);
                 }
                 // Static geometry enters the shared arena once, eliminating one
@@ -14035,47 +14087,70 @@ impl Renderer {
                 } else {
                     None
                 };
-                let shadow_cutout_bg = (mesh.alpha_cutoff > 0.0).then(|| {
+                let shadow_cutout_uniform = (mesh.alpha_cutoff > 0.0).then(|| {
                     // Only opted-in figures use the new transformed cutouts.
                     let uv = if flagged {
                         mesh.texture_params.transforms[0]
                     } else {
                         Default::default()
                     };
-                    self.create_shadow_cutout_bg(
-                        base_color_idx,
-                        mesh.alpha_cutoff,
-                        mesh.alpha_coverage_mips,
-                        uv,
-                    )
+                    self.shadow_cutout_uniform(mesh.alpha_cutoff, mesh.alpha_coverage_mips, uv)
                 });
+                let shadow_cutout_bg = (shadow_cutout_uniform.as_ref())
+                    .map(|uniform| self.shadow_cutout_bind_group(base_color_idx, uniform));
                 let skin_candidate = skin_profile::candidate(mesh, is_skinned);
                 // A skinned mesh's bind-pose copy on the CPU: the ray scene's (only on a device
                 // with ray queries), the morph base's, and a skin profile's registered after the
                 // load. A game that keeps no CPU geometry (setModelCpuGeometry(false)) on a device
                 // without ray queries does without it, unless the mesh is morphed: about 100 bytes
                 // a vertex of every figure.
-                let keep_cpu_copy = model_cache::keeps_cpu_copy(
-                    is_skinned,
-                    self.hw_rt_enabled,
-                    mesh.morph.is_some(),
-                    crate::models::cpu_geometry_kept(),
-                );
-                let skin_mask = self.skin_profiles.bind(
-                    &self.device,
-                    &self.queue,
-                    self.skin_scattering.shader_scale(),
-                    skin_candidate.as_deref(),
-                    &material_uniform,
-                    &whole,
-                    &mesh.indices,
-                    None,
-                );
+                let keep_cpu_copy = figure.is_none()
+                    && model_cache::keeps_cpu_copy(
+                        is_skinned,
+                        self.hw_rt_enabled,
+                        mesh.morph.is_some(),
+                        crate::models::cpu_geometry_kept(),
+                    );
+                let loaded_mask = figure.and_then(|figure| figure.skin_mask.clone());
+                let skin_mask = if mesh.gpu_only().is_some() && loaded_mask.is_none() {
+                    // No vertices to weigh a mask by: a profile registered since the load.
+                    if (skin_candidate.as_deref()).is_some_and(|n| self.skin_profiles.matches(n)) {
+                        crate::models::warn_gone(skin_profile::LATE_PROFILE);
+                    }
+                    None
+                } else {
+                    self.skin_profiles.bind(
+                        &self.device,
+                        &self.queue,
+                        self.skin_scattering.shader_scale(),
+                        skin_candidate.as_deref(),
+                        &material_uniform,
+                        &whole,
+                        &mesh.indices,
+                        loaded_mask,
+                    )
+                };
                 let profile_name = if is_skinned {
                     mesh.material_name.clone()
                 } else {
                     None
                 };
+                let mut reactive_value = 0.0;
+                if let Some(name) = mesh.material_name.as_deref() {
+                    if !self.reactive_profiles.is_empty() {
+                        self.reactive_profiles
+                            .write(&self.queue, &material_uniform, name);
+                    }
+                    if !self.micro_shadow.is_empty() {
+                        self.micro_shadow
+                            .write(&self.queue, &material_uniform, Some(name));
+                    }
+                    if !self.reactive_values.is_empty() {
+                        reactive_value =
+                            self.reactive_values
+                                .write(&self.queue, &material_uniform, name);
+                    }
+                }
                 if let Some(name) = profile_name.as_deref() {
                     for (row, profile) in self.surface_profiles.iter().enumerate() {
                         profile.write(&self.queue, &material_uniform, name, row, false);
@@ -14139,7 +14214,9 @@ impl Renderer {
                         |geometry| geometry.uv_density,
                     ),
                     _material_uniform: material_uniform,
+                    reactive_value,
                     shadow_cutout_bg,
+                    shadow_cutout_uniform,
                     // PT-6 — bind-pose geometry retained for the dynamic
                     // TLAS path (skinned only), the morph base and a skin
                     // profile registered later (`keep_cpu_copy`).
@@ -14153,11 +14230,15 @@ impl Renderer {
                     } else {
                         None
                     },
-                    cpu_secondary_uvs: if keep_cpu_copy {
+                    // (the ray scene reads it for a layered material alone)
+                    cpu_secondary_uvs: if keep_cpu_copy
+                        || figure.is_some() && mesh.layered_pbr.is_active()
+                    {
                         valid_secondary_tex_coords.cloned()
                     } else {
                         None
                     },
+                    gpu_only_figure: figure.and(mesh.gpu_only()).cloned(),
                     base_color_idx,
                     metallic_factor: mesh.metallic_factor,
                     roughness_factor: mesh.roughness_factor,

@@ -628,7 +628,13 @@ pub use emissive_strength::{
 
 #[path = "models_gpu_only.rs"]
 mod gpu_only;
+pub(crate) use gpu_only::PreparedRigid;
+#[cfg(feature = "models3d")]
+#[path = "models_gpu_only_skinned.rs"]
+mod gpu_only_skinned;
 pub use gpu_only::{cpu_geometry_kept, set_cpu_geometry_kept, warn_gone, GpuOnlyGeometry};
+#[cfg(feature = "models3d")]
+pub use gpu_only_skinned::{set_skinned_cpu_geometry_kept, skinned_cpu_geometry_kept};
 
 #[path = "models_source_cache.rs"]
 mod source_cache;
@@ -731,7 +737,9 @@ pub use crate::anim_mixer::AnimMixer;
 // The model-texture size cap (setMaxTextureSize) lives in models_texture_cap.rs.
 #[path = "models_texture_cap.rs"]
 mod texture_cap;
-pub use texture_cap::{capped_texture_size, max_model_texture_size, set_max_model_texture_size};
+pub use texture_cap::{
+    capped_ktx2_level, capped_texture_size, max_model_texture_size, set_max_model_texture_size,
+};
 
 // glTF/GLB parsing lives in models_gltf.rs, models3d-gated so builds
 // without the feature drop the gltf/image_dds deps (EN-014, re-fixed by

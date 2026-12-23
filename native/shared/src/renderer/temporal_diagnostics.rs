@@ -408,8 +408,12 @@ mod tests {
         assert!(TAA_SHADER_WGSL.contains("min(bootstrap_alpha, settled_current_cap)"));
         assert!(TAA_SHADER_WGSL
             .contains("let feature_shading_stable = gross_color_dist <= reject_hi * 4.0;"));
-        assert!(TAA_SHADER_WGSL
-            .contains("camera_moving && accepted_history >= 0.99 && feature_shading_stable"));
+        assert!(TAA_SHADER_WGSL.contains(
+            "camera_moving && depth < TAA_SKY_DEPTH &&\n            accepted_history >= 0.99 && feature_shading_stable"
+        ));
+        assert!(TAA_SHADER_WGSL.contains(
+            "camera_moving && depth < TAA_SKY_DEPTH &&\n                reconstructed.stddev.x"
+        ));
         assert!(TAA_SHADER_WGSL
             .contains("let stable_history = mix(clamped_history, history, rectification_lock);"));
         assert!(TAA_SHADER_WGSL.contains(

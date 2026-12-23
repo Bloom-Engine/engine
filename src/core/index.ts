@@ -27,13 +27,13 @@ export {
 export {
   getGamepadCount, getGamepadKindAt, getGamepadAxisAt, isGamepadButtonDownAt, isGamepadButtonPressedAt,
   isGamepadButtonReleasedAt, gamepadRumbleAt, GamepadButton, GamepadAxis, getGamepadButtonLabel,
-  setGamepadDeadzone, isGamepadJustConnected, isGamepadJustDisconnected,
+  setGamepadDeadzone, isGamepadJustConnected, isGamepadJustDisconnected, GamepadFeature, GamepadTrigger, GamepadTriggerEffect, GamepadMotionAxis, GamepadTilt, GamepadTouchPart, getGamepadFeatures, setGamepadLight, setGamepadPlayerLights, setGamepadTriggerEffect, setGamepadMotionEnabled, getGamepadTilt, getGamepadGyro, getGamepadAccel, getGamepadTouchCount, getGamepadTouch, injectGamepadMotion, injectGamepadTouch,
 } from './pads';
 export { setRaySkinCut, setRaySkinTurns } from './ray_skin';
 export { setSkinCorMinPixelsPerMetre, setSkinLodBias, setSkinLodForce, setSkinLodFirst } from './skin_lod';
-export { registerFabric, setFabricMaterialShift, setFabricDetail, fabricsReady, setFabricFacetShading, setSkinMaterialProfile, setFiberMaterialProfile, setLeafTransmission, setModelLeafTransmission, setStrandLight, setEyeMaterialProfile, setCharacterShadowCapacity, setCharacterShadows, setPortraitShadowRange, setSkinScatteringCapacity, setSkinScattering } from './people';
+export { registerFabric, registerCookedFabric, setFabricMaterialShift, setFabricDetail, fabricsReady, setFabricFacetShading, setSkinMaterialProfile, setFiberMaterialProfile, setLeafTransmission, setModelLeafTransmission, setStrandLight, setEyeMaterialProfile, setCharacterShadowCapacity, setCharacterShadows, setPortraitShadowRange, setSkinScatteringCapacity, setSkinScattering } from './people';
 // Whether the ray scene is kept, and how fast new meshes join it (also from the package root).
-export { setRayScene, setBlasBuildTriangleBudget, getBlasPending } from './ray_scene'; export { setSkyRebakeThreshold, setShadowLightHold, setSunShadowFloor, setEnvDiffuseIntensity } from './light_thresholds'; export { setWhiteBalance } from './white_balance'; export { setDepthOfFieldBokeh, setDepthOfFieldLens } from './depth_of_field'; export { setVolumetricClouds, setVolumetricCloudLight, setVolumetricCloudQuality } from './clouds'; export { setImpulseField, setImpulseDecaySeconds } from './impulse'; export { drawMeshWithMaterialInstancedAt } from '../models/instancing'; export { updateTextureRgba8 } from '../textures'; export { setGpuFrameClock, getGpuFrameTimeMs, getGpuFrameTimeAge } from './gpu_frame_clock'; export { loadImposter, unloadImposter, drawImposter, drawImposterLod, setModelImposter, setImposterLodBias, setImposterAtmosphere, getImposterAtmosphereError } from '../models/imposter'; export { setSceneCovered, isSceneReady, setCoverWarmupFrames, setCoverBudgets } from './cover'; export { setPlatformUpscaler } from './upscaler'; export { setAutoCameraCut } from './camera_cut'; export * from '../game';
+export { setRayScene, setBlasBuildTriangleBudget, setBlasCompactionBudget, setBlasLoadingLimit, getBlasPending } from './ray_scene'; export { setSkyRebakeThreshold, setShadowLightHold, setSunShadowFloor, setEnvDiffuseIntensity } from './light_thresholds'; export { setWhiteBalance } from './white_balance'; export { setDepthOfFieldBokeh, setDepthOfFieldLens } from './depth_of_field'; export { setVolumetricClouds, setVolumetricCloudLight, setVolumetricCloudQuality, setVolumetricCloudShape, setVolumetricCloudReflections } from './clouds'; export { setImpulseField, setImpulseDecaySeconds } from './impulse'; export { drawMeshWithMaterialInstancedAt } from '../models/instancing'; export { updateTextureRgba8 } from '../textures'; export { setGpuFrameClock, getGpuFrameTimeMs, getGpuFrameTimeAge } from './gpu_frame_clock'; export { loadImposter, unloadImposter, drawImposter, drawImposterLod, setModelImposter, setImposterLodBias, setImposterAtmosphere, getImposterAtmosphereError } from '../models/imposter'; export { setSceneCovered, isSceneReady, setCoverWarmupFrames, setCoverBudgets } from './cover'; export { setPlatformUpscaler } from './upscaler'; export { setAutoCameraCut } from './camera_cut'; export * from '../game';
 
 // FFI declarations
 declare function bloom_init_window(width: number, height: number, title: number, fullscreen: number): void;
@@ -1103,13 +1103,13 @@ export function farShadowStat(which: number): number {
 }
 
 /**
- * The largest edge, in pixels, a model texture keeps (0 = no cap, the
- * default). A PNG / JPEG / DDS texture in a glTF model that is larger is
- * downscaled by a power of two when it is decoded, which is the same as
- * dropping its top mip levels: 4096 px RGBA with mips is 85 MB, 2048 is 21 MB,
- * 1024 is 5 MB. Call it BEFORE loading models; it applies to models loaded
- * afterwards. KTX2 block-compressed textures are left alone. For machines
- * with little video memory, or integrated GPUs sharing system memory.
+ * The largest edge, in pixels, a model texture keeps (0 = no cap, the default). A larger PNG / JPEG /
+ * DDS texture is halved until it fits as it is decoded: 4096 px RGBA with mips is 85 MB, 2048 is
+ * 21 MB, 1024 is 5 MB. A KTX2 block-compressed one loads from its first mip level that fits, and
+ * `setTextureStreaming` never brings in a larger one; it keeps a larger level only where the file has
+ * none that fits, or that level is not whole blocks. Call it BEFORE loading models: it applies to
+ * models loaded afterwards, and a file still loaded keeps its textures. For machines with little
+ * video memory, or integrated GPUs sharing system memory.
  */
 export function setMaxTextureSize(px: number): boolean {
   return bloom_set_max_texture_size(px) !== 0;
@@ -1125,8 +1125,8 @@ export function setMaxTextureSize(px: number): boolean {
  * Call it BEFORE loading models: it applies to textures loaded afterwards.
  * Only block-compressed (KTX2) textures embedded in a .glb are streamed.
  * Meant for large worlds on phones, tablets and TV, where everything that is
- * loaded does not fit in memory at full size. Returns false where it is not
- * available (the web, where models have no file to read levels from later).
+ * loaded does not fit in memory at full size. `setTextureBudget` counts all textures.
+ * False where it is not available (the web, where there is no file to read from later).
  */
 export function setTextureStreaming(budgetMb: number): boolean {
   return bloom_set_texture_streaming(budgetMb) !== 0;

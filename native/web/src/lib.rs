@@ -169,6 +169,13 @@ pub fn bloom_init_window(width: f64, height: f64, _title: f64, fullscreen: f64) 
                 .max_samplers_per_shader_stage
                 .max(l.max_samplers_per_shader_stage);
             l.max_texture_array_layers = a.max_texture_array_layers.max(l.max_texture_array_layers);
+            // Virtual geometry's visibility shading reads nine storage buffers in its fragment
+            // stage (visibility_buffer.rs, SHADE_FRAGMENT_STORAGE_BUFFERS); the default is 8.
+            // Never more than the adapter has, and bloom_glue.js names this limit, so the page's
+            // device has it too. With 8, the shading and virtual geometry stay off (logged).
+            l.max_storage_buffers_per_shader_stage = a
+                .max_storage_buffers_per_shader_stage
+                .max(l.max_storage_buffers_per_shader_stage);
             l
         };
         let (device, queue) = adapter
@@ -1957,6 +1964,7 @@ pub fn bloom_commit_model(staging_handle: f64) -> f64 {
             tex.alpha_coverage_reference,
         ));
     }
+    eng.renderer.note_model_textures(&tex_map);
     let mut model = staged.model;
     // Remap EVERY texture slot, not just the base colour — dropping the
     // normal/MR/emissive/occlusion references silently strips the character

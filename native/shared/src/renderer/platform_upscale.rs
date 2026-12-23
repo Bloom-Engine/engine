@@ -13,7 +13,8 @@
 //!   `velocity_rt` (current minus previous, UV units, y up, so the scale is `(-w, +h)` in input
 //!   pixels), the Halton jitter in input pixels, Bloom's own exposure as a 1x1 R16Float, and,
 //!   where the device takes one, the reactive mask: the translucent pass's `transparency-reactive`
-//!   on frames that have it, else a render-size mask cleared to 0 once (trust the history).
+//!   on frames that have it, else a render-size mask cleared to 0 once (trust the history); the
+//!   opaque and cut-out materials a game marked are drawn into it (material_reactive_mask.rs).
 //! - **Output:** `upscale_rt`, made with the usages the upscaler asks for; the post chain after it
 //!   reads it as it reads the plain upscale's output. MetalFX writes alpha 1 (measured in
 //!   bgpu/tests/platform_upscaler.rs), and the composite weighs AO by the scene's indirect
@@ -312,7 +313,11 @@ impl Renderer {
 
     /// The platform upscale, in place of the TAA pass and the upscale pass: false (and nothing
     /// recorded) when no upscaler is in use.
-    pub(super) fn record_platform_upscale(&mut self, encoder: &mut gpu::CommandEncoder) -> bool {
+    pub(super) fn record_platform_upscale(
+        &mut self,
+        encoder: &mut gpu::CommandEncoder,
+        profiler: &mut crate::profiler::Profiler,
+    ) -> bool {
         if !self.platform_upscale.is_active() {
             return false;
         }
@@ -332,15 +337,32 @@ impl Renderer {
             *cleared = true;
         }
         // The translucent pass's mask on frames that have one (the same meaning: 1 drops the
-        // history), else the cleared one.
-        let translucent_mask = if self.temporal_reactive_active {
-            self.last_frame_plan.as_ref().and_then(|plan| {
-                let id = plan.resource("transparency-reactive")?.id;
-                self.transient_pool.compiled_texture(plan.plan_id, id)
-            })
+        // history), with the marked opaque and cut-out materials drawn in
+        // (material_reactive_mask.rs); else theirs alone; else the cleared one.
+        let translucent_id = if self.temporal_reactive_active {
+            self.last_frame_plan
+                .as_ref()
+                .and_then(|plan| Some((plan.plan_id, plan.resource("transparency-reactive")?.id)))
         } else {
             None
         };
+        let material_mask = match self.platform_upscale.limits {
+            Some(limits) if self.platform_upscale.reactive_none.is_some() => self
+                .record_material_reactive_mask(
+                    encoder,
+                    profiler,
+                    translucent_id,
+                    limits.input_usage,
+                ),
+            _ => false,
+        };
+        let translucent_mask = translucent_id
+            .and_then(|(plan, id)| self.transient_pool.compiled_texture(plan, id))
+            .or_else(|| {
+                material_mask
+                    .then(|| self.material_reactive_mask.own_target())
+                    .flatten()
+            });
         let (rw, rh) = (
             self.composed_rt_texture.width(),
             self.composed_rt_texture.height(),

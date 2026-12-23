@@ -72,6 +72,17 @@ impl Renderer {
                 0.0,
             ],
             white_balance: self.white_balance,
+            // (a perspective projection only: orthographic depth is linear and needs none)
+            depth: if self.current_proj_matrix[2][3] == -1.0 {
+                [
+                    self.current_proj_matrix[2][2],
+                    self.current_proj_matrix[3][2],
+                    0.0,
+                    0.0,
+                ]
+            } else {
+                [0.0; 4]
+            },
         };
         self.composite_uniform_buffer.write(&self.queue, &params);
 
@@ -263,6 +274,10 @@ impl Renderer {
                 self.draw_overlay_2d(&mut pass);
             }
         }
+        // A debug view replaces the picture; the 2D overlay then comes after it.
+        if self.debug_view.on() {
+            self.record_debug_view(encoder, output_view);
+        }
         profiler.end("post_fx");
     }
 
@@ -338,6 +353,9 @@ impl Renderer {
     /// Split screen keeps the separate pass: its composite is confined to one
     /// view's rectangle and the overlay spans the window.
     fn overlay_2d_joins_output_pass(&self) -> bool {
-        !self.split.active && !self.vertices_2d.is_empty() && super::perf_ab::enabled("overlay")
+        !self.split.active
+            && !self.vertices_2d.is_empty()
+            && !self.debug_view.on()
+            && super::perf_ab::enabled("overlay")
     }
 }

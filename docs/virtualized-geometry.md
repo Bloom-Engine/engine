@@ -117,8 +117,9 @@ the pool, error and budgets it used.
 
 ### Shadows: the clusters themselves
 
-Every virtual instance of the frame casts into the sun's cascades and the
-local lights' shadow cubes through its own cluster hierarchy
+Every virtual instance of the frame casts into the sun's cascades, the
+character shadow tiles, the virtual shadow pages (`BLOOM_VSM`) and the local
+lights' shadow cubes through its own cluster hierarchy
 (`renderer/virtual_geometry_shadows.rs`, `renderer/shadow_virtual_casters.rs`).
 For each cascade, and each cube face, whose static depth is redrawn, the
 selector walks the hierarchy once more from that view (the cascade's
@@ -132,10 +133,12 @@ error by the distance along the nearest cube axis (what each face's
 projection measures), and every selected cluster tagged with the faces its
 bounds can reach; each face's pass then draws the same emitted commands and
 drops the clusters not tagged for it in the vertex stage. Faces of one light
-drawn one after another share that selection. A frame has 32 shadow-view
-slots: three for the cascades' static casters, three for their movers, then
-the cube selections and the faces' raster views; a face that finds none left
-waits for the next frame, as it does for the face budget.
+drawn one after another share that selection. A frame has 128 shadow-view
+slots: three for the cascades' static casters, three for their movers, two
+for each character tile (16), one for each virtual shadow page a frame
+renders (64), then the cube selections and the faces' raster views (42); a
+face that finds none left waits for the next frame, as it does for the face
+budget.
 
 Shadow views share the frame's page feedback with the camera within a
 budget (see Residency below). Before that budget, they wrote feedback the
@@ -208,18 +211,108 @@ cube (0.7 ms selection, 0.06 ms emission, 0.9 ms for the six face passes).
   frame over the restored cache in the dynamic pass and the live cube layer,
   by a second shadow view that selects movers only. So a moving instance
   redraws no static cache; it joins the cache (one redraw) the first frame it
-  holds still. Shadow-view slots: three static cascade views, three moving
-  cascade views, then cube faces (32 in all).
+  holds still.
 - A scene node with `setCastShadow(false)` leaves its instance out of the
   shadow views (`GpuVirtualInstance::with_shadow_casting`).
 - Instances without a node (`drawModelVirtual`) widen the cascades' depth
   range with their bounds, as stand-ins do for nodes.
 - `Renderer::set_virtual_geometry_shadows(false)` goes back to the stand-in
-  for the cascades and the cubes (Rust only for now; on by default).
+  for every shadow map (Rust only for now; on by default).
 
-With the virtual shadow pages (`BLOOM_VSM=1`) the cascades and cubes keep
-drawing the stand-in mesh: the pages draw from the cascades' caster lists and
-know no clusters yet.
+**Character shadow tiles** (`crate::character_shadows`). A tile is drawn
+every frame: the cascades' static depth seeds it, and ordinary casters are
+drawn over that at the tile's texels when they move or when they hold still
+within `NEAR_STATIC_REACH` (0.6 m) of the character. Virtual instances follow
+the same rules with two views a tile, both with error in the tile's own
+texels (its size follows the character's on screen) at the cascades'
+threshold, so leaves near a character close to the camera, and the
+cascades' page requests:
+
+- the instances holding still, culled to the part of the tile near the
+  character: the tile's own sides, and in depth the character's bounds
+  widened by the near reach. So a house beside a character casts its nearby
+  clusters at the tile's texels and the rest of itself through the seed,
+  where the ordinary path takes or leaves a caster whole (with a triangle
+  budget, which the clusters do not need: what they draw is bounded by the
+  volume and the error);
+- the movers, culled to the whole tile, drawn over it in a pass of their own
+  after the still ones (the shared selection holds one view at a time).
+
+**Virtual shadow pages** (`BLOOM_VSM=1`, `renderer/shadow_virtual_pages.rs`).
+A page's clusters have error in the page's texels (the sun's threshold for
+directional pages, the cubes' for a local light's faces). The pages a frame
+renders share selections, as a cube's faces do:
+
+- **Directional pages** of one clipmap level share one selection
+  (`VirtualGeometryView::for_shadow_pages`). It is culled to the union of
+  those pages (each with its border), and measures error as each page does
+  (the pages of a level have the same texels per metre). Every selected
+  cluster carries the range of the level's pages its bounds reach (the first
+  and last column and row, 5 bits each, in flag bits 4-23). Each page then
+  draws the shared emission through its own projection, and its raster drops
+  the clusters whose range misses it before any vertex is decoded
+  (`VirtualShadowRasterFilter`). A frame renders up to three such
+  selections, one a level, however many pages it renders.
+- **A point light's faces** share the light's cube selection
+  (`for_shadow_cube`, the faces tagged as for the cubes). A spot light's
+  single face has its own selection.
+- **Still and moving.** A group's selection takes the instances any of its
+  pages draws. A page that draws only the instances holding still (or only
+  the movers) drops the others in its raster.
+
+The cache rules are the pages' own, with virtual instances in them as in the
+cascades: instances holding still are static content of a page (the
+directional pages' content signature is the cascade's, which folds them in;
+a local face's signature folds them in too). Movers add their bounds to the
+pages' dynamic bounds, so the pages they touch are redrawn every frame (the
+dynamic overlay) and draw them; a local face a mover reaches carries the
+frame in its signature and is redrawn every frame. A page that cannot have
+its clusters this frame (no slot, a selection refused) is not drawn: it stays
+dirty and its receivers keep the cascades, as the pages already do with any
+caster set that does not fit.
+
+**Virtual instances are receivers.** The pages a frame wants come from the
+bounds of the receivers the camera sees. Every virtual instance of the frame
+is one, by its world bounds, as an ordinary node is (a virtual model's
+stand-in node is not; its instance is, and a casting instance that moves is
+left out, as a moving ordinary caster is). Before, a field of virtual
+geometry with no ordinary receiver under it marked no page, and the pages
+fell back to following the camera's centre.
+
+The stand-in meshes cast nothing into the tiles or the pages while virtual
+shadows are on (as in the cascades and cubes): a stand-in is in no tile's
+caster list and in no page's.
+
+Measured on the 10M stress scene (M1 Max, Metal, a busy machine; paired,
+alternated runs of `BLOOM_VIRTUAL_STRESS_SHADOWS=virtual` against `empty`,
+sun only, `BLOOM_VIRTUAL_STRESS_LOW=1`: the camera 12 m over the field and
+moving, so the cascades are redrawn every frame; GPU frame mean):
+
+| Case | virtual | empty | Cost |
+|---|---|---|---|
+| Cascades only | 5.51, 5.45 ms | 4.18, 4.18 ms | about 1.3 ms |
+| With the shadow pages (`BLOOM_VSM=1`, `..._GROUND=1`), 4 page views a frame, a selection a page (as first measured) | 7.84, 7.98 (and 8.32, 7.60, 8.09, 8.12) ms | 4.53, 4.33 (and 4.89, 4.86, 4.44, 4.57) ms | about 3.5 ms, 2.2 over the cascades |
+| With a character tile (`..._CHARACTER=1`), 1 tile view a frame | 5.88, 5.84, 5.92, 6.18 ms | 4.83, 4.85, 4.80, 4.87 ms | about 1.1 ms: the cascades' share; the tile's own not measurable |
+
+The tile's pass goes from 0.05 to 0.14 ms with its clusters drawn (a tile of
+the size the figure has on screen, 30 m away). The pages had a selection
+each then (about 0.5 ms a page view); they now share them (above).
+
+The pages' share is measured within one run, as the machine is too busy for
+frame totals of separate runs to compare: the frames take turns between no
+clusters in the pages, the shared selections and a selection a page
+(`Renderer::set_virtual_shadow_page_selection`, a measurement switch;
+`BLOOM_VIRTUAL_STRESS_PAGE_MODES=2,0,1`, 600 frames, 200 each; GPU busy time
+a frame; `..._LOW=1`, sun only):
+
+| Case | no clusters | shared | a selection a page | Pages' cost, shared | Pages' cost, a page each |
+|---|---|---|---|---|---|
+| With `..._GROUND=1`, 4 page views a frame (two runs) | 5.65, 5.77 ms | 6.38, 6.18 ms | 8.17, 7.85 ms | 0.73, 0.41 ms | 2.51, 2.08 ms |
+| Without the ground: the field's instances are the receivers, 8 page views a frame | 5.02 ms | 7.02 ms | 8.90 ms | 2.0 ms | 3.9 ms |
+
+Without the ground, before the instances were receivers, the pages followed
+the camera's centre (`bounded-center-fallback`, 8 page views a frame); now
+they are marked from the 58 instances the camera sees (`receiver-bounds`).
 
 ### Backends
 
@@ -231,7 +324,8 @@ What virtual geometry needs, and what runs where (#821, step 2):
 | Direct3D 12 | yes | yes | compiles (`cargo check` for `x86_64-pc-windows-msvc` with `d3d12-backend`, library and tests); not run here, no Windows machine |
 | Vulkan with geometry shaders (desktop GPUs, Adreno, lavapipe) | yes | yes where the driver has `drawIndirectCount` | the library's tests run on lavapipe in CI (`vulkan-lavapipe`); full frames need a GPU (the visibility shading pass crashes lavapipe's JIT, `tests/visibility_lavapipe_crashes.txt`) |
 | Vulkan without geometry shaders (MoltenVK, Mali) | no | no on MoltenVK: the binned fallback | runs virtual-only (below); qualified on MoltenVK: the library's and the picture tests |
-| WebGPU (browser) | no | no: the binned fallback, its 22 draws one `drawIndirect` each | virtual-only once tier-A materials exist there (below); not yet |
+| WebGPU (browser) | no | no: the binned fallback, its 22 draws one `drawIndirect` each | virtual-only with material buckets (below); built and checked for wasm, not run in a browser |
+| Any device without texture binding arrays (WebGPU, low-end Android such as a Pixel 4a) | either | either | virtual-only, shaded in material buckets (below) |
 
 **Without a primitive index ("virtual-only").** Bloom's Vulkan names the
 primitive index only where the device has geometry shaders; MoltenVK and Mali
@@ -259,13 +353,62 @@ whose clock state doubled some runs in both paths): the frame's GPU time over
 the camera's selection, which neither path changes, is 3.19 with the
 primitive index and 3.16 without; no difference to measure.
 
-**The browser** gets the same path (shade mode when `requestVirtualGeometry`
+**Without texture binding arrays: material buckets.** Virtual geometry's
+shading pass is one fullscreen draw that finds each pixel's material in the
+tier-A table and indexes one global binding array of textures. WebGPU and
+low-end Android GPUs have no binding arrays, so there the shading takes its
+textures from material buckets instead (`renderer/virtual_material_buckets.rs`):
+
+- **Plan** (on the CPU, when virtual geometry's materials, their textures or
+  the render size change): the materials are packed first-fit into buckets
+  by the texture and sampler pairs they sample (base colour, normal,
+  metallic-roughness, emissive, occlusion). A bucket binds at most five
+  pairs besides the fallback pair, and up to eight materials; materials that
+  share textures share a bucket.
+- **Classify** (one compute pass a frame, after the visibility raster): a
+  workgroup looks at a 16x16 tile of the visibility target and lists the tile
+  under every bucket one of its virtual pixels needs, counting six vertices
+  for that bucket's indirect draw.
+- **Shade** (in the main pass, where the fullscreen draw was): one indirect
+  draw a bucket over its tiles, the bucket's textures bound in group 2. A
+  pixel whose material the bucket does not hold is discarded before any
+  shading. The shading code is the binding-array pass's own; only the
+  material header (`shaders/virtual_geometry/material_buckets.wgsl`) and the
+  gradient samplers change, and they resolve the same slots to the same
+  textures and samplers, with the same explicit gradients.
+- The bucket group carries the virtual tables too, so the pass binds four
+  groups, WebGPU's default limit (the binding-array pass binds five).
+- The device needs, in its fragment stage, the lighting group's textures and
+  samplers plus a bucket's six of each and the visibility IDs
+  (`lighting::bucket_shading_fits`), and nine storage buffers, which the web
+  device now asks the adapter for.
+
+Shade mode then runs virtual-only (ordinary draws forward) wherever the
+device lacks tier-A materials, with or without a primitive index.
+`BLOOM_VIRTUAL_MATERIAL_BUCKETS=1` takes the bucket path on a device that has
+binding arrays, to compare. `Renderer::virtual_geometry_material_buckets()`
+says how many buckets the shading draws with (None with the binding array).
+
+Proof on Metal (`tests/virtual_geometry_material_buckets.rs`): eight squares,
+each its own material, with base colour, normal, metallic-roughness, emissive
+and occlusion textures in different combinations (two sharing textures, one
+untextured, one with all five), under an oblique camera. The binding array,
+the buckets (3 of them) and the buckets without the primitive index (the
+browser's and low-end phones' combination) give identical pictures: 0 of
+64,000 pixels differ.
+
+Cost on Metal, the 10M scene at the high class's budgets (M1 Max, a busy
+machine, paired and alternated runs, 8): frame GPU means 3.57, 3.58, 3.39,
+3.51 ms with the binding array, 3.48, 2.08, 3.12, 3.43 ms with buckets; no
+cost to measure. That scene has one material, so one bucket: the
+classification pass and the tile draws are the whole difference. Many
+buckets cost one more indirect draw each, which is not measured here.
+
+**The browser** gets the bucket path: shade mode when `requestVirtualGeometry`
 is called, the web's FFI for virtual geometry, the archive fetched by the
-glue), but virtual geometry's shading reads the tier-A material table, whose
-texture binding arrays WebGPU does not have, so `enableVirtualGeometry` still
-returns false there. Android devices without binding arrays (a Pixel 4a)
-stop at the same point. A material path for virtual shading without binding
-arrays is what is left.
+glue, and virtual-only shading in buckets. It is built for wasm and its
+shaders validate, but it has not run in a browser: headless Chrome on the
+machine these were made on gives no WebGPU frame (#863).
 
 ### Bounded memory at the low class
 
@@ -332,8 +475,9 @@ The ray scene, mesh cards and the distance field consume ordinary triangles, so 
 geometric error, decoded on the CPU when the archive is attached
 (`virtual_geometry/proxy.rs`). A node made by `attachVirtualModelToNode`
 holds that mesh with `gi_only` and the `shadow_proxy` flag: it is in every GI
-input and in the character shadow tiles, and in no camera pass; with
-virtual shadows on it stays out of the cascades and the local lights' cubes.
+input and in no camera pass; with virtual shadows on it stays out of every
+shadow map (the cascades, the character tiles, the virtual shadow pages and
+the local lights' cubes), and with them off it casts into all of them.
 `setVirtualGeometryProxyError(f)` sets the cut's error as a share of the
 model's bounds diagonal (default 0.002, 2 cm on a 10 m house; 0 keeps every
 source triangle). Call it before attaching.

@@ -19,7 +19,9 @@ pub(crate) struct Job {
     pub parts: Vec<(PathBuf, u32)>,
     pub collision: Option<PathBuf>,
     /// Whether KTX2 images are to be streamed (small levels only).
-    pub streaming: bool,
+    pub streaming: Option<u32>,
+    /// The model texture size cap (`setMaxTextureSize`).
+    pub texture_cap: u32,
     /// Instance files (`read_instances`): the file, its class, the class's
     /// thinning, and whether only what the thinning leaves far off is kept
     /// (a far level's).
@@ -78,15 +80,17 @@ fn key_of(texture: &StagedTexture, source: &StagedImageSource) -> TexKey {
 fn prepare_texture(
     texture: &StagedTexture,
     source: &StagedImageSource,
-    streaming: bool,
+    streaming: Option<u32>,
+    cap: u32,
 ) -> (TexState, u64) {
     if texture.alpha_coverage_reference.is_none() {
         let stream_source = StreamSource {
             path: source.path.clone(),
             offset: source.offset,
             length: source.length,
+            top_level: 0,
         };
-        if let Some(prepared) = prepare_compressed(&stream_source, streaming) {
+        if let Some(prepared) = prepare_compressed(&stream_source, streaming, cap) {
             let bytes = prepared.upload_bytes() as u64;
             return (TexState::Compressed(prepared), bytes);
         }
@@ -103,7 +107,7 @@ fn prepare_texture(
         return (TexState::Failed, 0);
     };
     let name = source.path.to_string_lossy();
-    match crate::models::decode_image_rgba(&bytes, &name) {
+    match crate::models::decode_image_rgba(&bytes, &name, cap) {
         Some((rgba, width, height)) => (
             TexState::Rgba(crate::renderer::texture_store::build_rgba_mip_chain(
                 width,
@@ -172,7 +176,8 @@ pub(crate) fn run_job(job: Job, textures: &SharedTexTable) -> Done {
             let key = key_of(texture, source);
             let mine = textures.lock().unwrap().hold(&key);
             if mine {
-                let (state, bytes) = prepare_texture(texture, source, job.streaming);
+                let (state, bytes) =
+                    prepare_texture(texture, source, job.streaming, job.texture_cap);
                 done.bytes_read += bytes;
                 textures.lock().unwrap().prepared(&key, state);
             }
@@ -299,9 +304,17 @@ mod tests {
             feeds_alpha_mask: true,
         };
         let (base, variant) = (staged(None), staged(Some(0.5)));
-        let (base_state, _) = prepare_texture(&base, &source, false);
-        let (variant_state, _) = prepare_texture(&variant, &source, false);
+        let (base_state, _) = prepare_texture(&base, &source, None, 0);
+        let (variant_state, _) = prepare_texture(&variant, &source, None, 0);
+        // under a size cap both start lower: 4x4 blocks are not cut to 2x2
+        let (small_base, _) = prepare_texture(&base, &source, None, 4);
+        let (small_variant, _) = prepare_texture(&variant, &source, None, 4);
         let _ = std::fs::remove_file(&path);
+        let TexState::Compressed(small_base) = small_base else {
+            panic!("the base stays blocks");
+        };
+        assert_eq!(small_base.upload_bytes(), 3 * 16, "4x4, 2x2 and 1x1");
+        assert!(matches!(small_variant, TexState::Rgba(chain) if chain.width == 4));
         assert!(matches!(base_state, TexState::Compressed(_)));
         assert!(matches!(variant_state, TexState::Rgba(_)));
         assert!(key_of(&base, &source) != key_of(&variant, &source));

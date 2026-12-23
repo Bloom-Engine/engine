@@ -119,6 +119,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let sampled_occlusion = textureSample(occ_tex, occ_samp, occlusion_uv).r;
     let vertex_occlusion = select(1.0, clamp(in.color.a, 0.0, 1.0), lighting.bounce_terms.z > 0.5 && material.metal_rough.w == 0.0);
     let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w) * vertex_occlusion;
+    set_micro_shadow(material.micro_shadow, lighting.spot_light_count.z, mix(1.0, sampled_occlusion, material.uv_transforms[8].w));
 
     // --- Direct lighting ---
     let v = normalize(lighting.camera_pos.xyz - in.world_pos);
@@ -148,7 +149,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     if (alpha_cutoff > 0.0 && strand_strength == 0.0) {
         // A cut-out: Lambert on the sun's side, a leaf's transmission from the other (as core.rs).
         let ndl = dot(n, legacy_dir);
-        lit += light_diffuse / PI * (max(ndl, 0.0) + leaf_through * max(-ndl, 0.0))
+        lit += light_diffuse / PI * (max(ndl, 0.0) * micro_shadow(ndl) + leaf_through * max(-ndl, 0.0))
              * lighting.light_color.rgb * lighting.light_dir.w * direct_shadow;
     } else {
         lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,

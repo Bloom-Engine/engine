@@ -303,19 +303,22 @@ run_component() {
       hr "bloom-shared: cargo test --release"
       if [ "$host_crate" = windows ]; then
         # Bloom's Direct3D 12, Windows' default (issue 329, A5), on the runner's software adapter
-        # (WARP): green, every suite.
-        ( cd native/shared && cargo test --release )
-        # The external-backend seam over the Direct3D 12 base: the stub re-exports the base's names,
-        # so this proves the seam compiles here (the run is the Vulkan base's, on lavapipe). The
-        # folder must be an absolute Windows path: cygpath gives one under Git Bash.
-        hr "bloom-shared: cargo check --features external-backend,d3d12-backend (the stub over Direct3D 12)"
-        (
-          # Windows' runners name their Python `python` (no python3 there).
-          bgpu="$(python tools/bgpu_source.py)" || exit 1
-          cd native/shared
-          stub="$(cygpath -m "$bgpu/tests/external_backend_stub_d3d12" 2>/dev/null || echo "$bgpu/tests/external_backend_stub_d3d12")"
-          BLOOM_EXTERNAL_BACKEND="$stub" cargo check --release --features external-backend,d3d12-backend --lib --tests
-        )
+        # (WARP): green, every suite. One test file at a time, each with a time limit; CI gives the
+        # slowest files a runner of their own (BLOOM_TEST_PART).
+        python tools/ci/shared_tests.py --part "${BLOOM_TEST_PART:-all}"
+        if [[ "${BLOOM_TEST_PART:-all}" =~ ^(all|rest)$ ]]; then
+          # The external-backend seam over the Direct3D 12 base: the stub re-exports the base's names,
+          # so this proves the seam compiles here (the run is the Vulkan base's, on lavapipe). The
+          # folder must be an absolute Windows path: cygpath gives one under Git Bash.
+          hr "bloom-shared: cargo check --features external-backend,d3d12-backend (the stub over Direct3D 12)"
+          (
+            # Windows' runners name their Python `python` (no python3 there).
+            bgpu="$(python tools/bgpu_source.py)" || exit 1
+            cd native/shared
+            stub="$(cygpath -m "$bgpu/tests/external_backend_stub_d3d12" 2>/dev/null || echo "$bgpu/tests/external_backend_stub_d3d12")"
+            BLOOM_EXTERNAL_BACKEND="$stub" cargo check --release --features external-backend,d3d12-backend --lib --tests
+          )
+        fi
       else
         ( cd native/shared && cargo test --release )
         if [ "$host_crate" = linux ]; then

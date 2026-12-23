@@ -1,4 +1,5 @@
 mod device_check;
+mod memory;
 mod pads;
 
 use bloom_shared::audio::{parse_mp3, parse_ogg, parse_wav};

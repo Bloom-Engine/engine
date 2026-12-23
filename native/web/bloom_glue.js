@@ -84,9 +84,14 @@ export async function bootBloomGame() {
     const { requestBloomGpu } = await import('./pkg/bloom_gpu.js');
     const gpu = await requestBloomGpu(document.getElementById('bloom-canvas'), {
       // The features the engine uses where the adapter has them: the engine takes the device as it is
-      // made here. The limits must be those native/web/src/lib.rs asks for.
+      // made here. The limits must be those native/web/src/lib.rs asks for, each at the adapter's
+      // value. An adapter with WebGPU's default of 8 storage buffers per stage gives 8, and the
+      // engine then leaves virtual geometry's shading off (it needs 9).
       features: ['texture-compression-bc', 'texture-compression-astc', 'timestamp-query'],
-      limits: ['maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxTextureArrayLayers'],
+      limits: [
+        'maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxTextureArrayLayers',
+        'maxStorageBuffersPerShaderStage',
+      ],
     });
     if (!gpu) notSupported('WebGPU gave no device');
     globalThis.__bloomGpu = gpu;
@@ -210,6 +215,8 @@ function wantedAssets(files, features) {
     ['.astc.ktx2', features.has('texture-compression-astc')],
     ['.astc-hdr.ktx2', false],
     ['.rgba16f.ktx2', true],
+    ['.bc.fabric', features.has('texture-compression-bc')],
+    ['.astc.fabric', features.has('texture-compression-astc')],
   ];
   const order = [...families.filter(([, sampled]) => sampled), ...families.filter(([, sampled]) => !sampled)]
     .map(([suffix]) => suffix);
@@ -400,6 +407,18 @@ function buildFfiImports() {
       files.push(data);
     }
     return bloom.bloom_register_fabric_bytes(String(name), ...files, ...numbers);
+  };
+
+  // A cooked fabric: the first of its files, in the order the device wants them.
+  imports.bloom_register_cooked_fabric = (name, prefix) => {
+    if (!bloom.bloom_register_cooked_fabric_bytes) return 0;
+    const files = bloom.bloom_cooked_fabric_files_wanted(String(prefix)).split(',');
+    for (const file of files) {
+      const data = syncFetchBytes(file);
+      if (data) return bloom.bloom_register_cooked_fabric_bytes(String(name), data);
+    }
+    console.warn(`[fabric] ${name}: no ${files.join(' and no ')}`);
+    return 0;
   };
 
   // --- Window / title ---

@@ -77,6 +77,15 @@ fn unit(a: [f32; 3]) -> [f32; 3] {
     }
 }
 
+/// The ribbons of a mesh of a skinned model: only a blended one with a named material is looked at.
+#[cfg(feature = "models3d")]
+pub(super) fn of_mesh(mesh: &crate::models::MeshData, vertices: &[Vertex3D]) -> Option<StrandRows> {
+    if mesh.alpha_mode != super::MaterialAlphaMode::Blend || mesh.material_name.is_none() {
+        return None;
+    }
+    analyze(vertices, &mesh.indices)
+}
+
 /// `None` where any part of the mesh is not such a ribbon.
 pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRows> {
     if vertices.is_empty() || indices.is_empty() || indices.len() % 3 != 0 {

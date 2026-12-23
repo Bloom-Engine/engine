@@ -25,6 +25,107 @@ macro_rules! __bloom_ffi_scene {
             })
         }
 
+        // bloom_set_model_build_budget: milliseconds a frame of the geometry of nodes held while
+        // their loadModelAsync model goes up (scene/load_hold.rs)
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_build_budget(ms: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_model_build_budget", move || {
+                if !(ms >= 0.0) {
+                    return 0.0;
+                }
+                engine().scene.set_load_hold_budget_ms(ms);
+                1.0
+            })
+        }
+
+        // bloom_set_model_load_priority: where a loadModelAsync load goes among the others,
+        // lower first (models_async.rs, set_priority); 0 when the model is not loading
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_load_priority(handle: f64, priority: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_model_load_priority", move || {
+                f64::from(engine().async_models.set_priority(handle, priority) as u8)
+            })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_load_priority(_handle: f64, _priority: f64) -> f64 {
+            0.0
+        }
+
+        // bloom_set_streaming_budget: megabytes of scene node geometry kept on the GPU at most,
+        // hidden nodes evicted over it (scene/residency.rs); 0 no limit
+        #[no_mangle]
+        pub extern "C" fn bloom_set_streaming_budget(megabytes: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_streaming_budget", move || {
+                if !(megabytes >= 0.0) {
+                    return 0.0;
+                }
+                engine()
+                    .scene
+                    .set_streaming_budget((megabytes * 1048576.0).min(u64::MAX as f64) as u64);
+                1.0
+            })
+        }
+
+        // bloom_streaming_resident_mb: scene node geometry on the GPU at the last frame, when a
+        // streaming budget is set
+        #[no_mangle]
+        pub extern "C" fn bloom_streaming_resident_mb() -> f64 {
+            $crate::ffi::guard("bloom_streaming_resident_mb", move || {
+                engine().scene.streaming_resident_bytes() as f64 / 1048576.0
+            })
+        }
+
+        // bloom_texture_streaming_{resident,whole}_mb: the streamed textures' levels on the GPU now,
+        // and what the same textures would take whole
+        #[no_mangle]
+        pub extern "C" fn bloom_texture_streaming_resident_mb() -> f64 {
+            $crate::ffi::guard("bloom_texture_streaming_resident_mb", move || {
+                engine().renderer.texture_streaming_bytes().0 as f64 / 1048576.0
+            })
+        }
+        #[no_mangle]
+        pub extern "C" fn bloom_texture_streaming_whole_mb() -> f64 {
+            $crate::ffi::guard("bloom_texture_streaming_whole_mb", move || {
+                engine().renderer.texture_streaming_bytes().1 as f64 / 1048576.0
+            })
+        }
+
+        // bloom_set_texture_budget: megabytes for all textures that hold a picture
+        // (renderer/texture_streaming/memory.rs); 0 none, -1 the device's
+        #[no_mangle]
+        pub extern "C" fn bloom_set_texture_budget(megabytes: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_texture_budget", move || {
+                f64::from(engine().renderer.set_texture_budget(megabytes) as u8)
+            })
+        }
+
+        // bloom_texture_memory: a figure of `TextureMemory` by its number; 0 counts again
+        #[no_mangle]
+        pub extern "C" fn bloom_texture_memory(what: f64) -> f64 {
+            $crate::ffi::guard("bloom_texture_memory", move || {
+                engine().renderer.texture_memory_figure(what as u32)
+            })
+        }
+
+        // bloom_hint_texture_view: the streamed textures of a view to come, asked for ahead
+        // (renderer/texture_streaming/view.rs); the angle in degrees, 0 frames ends it
+        #[no_mangle]
+        pub extern "C" fn bloom_hint_texture_view(x: f64, y: f64, z: f64, fov_y: f64, frames: f64) {
+            $crate::ffi::guard("bloom_hint_texture_view", move || {
+                let eye = [x as f32, y as f32, z as f32];
+                let renderer = &mut engine().renderer;
+                renderer.hint_texture_view(eye, fov_y as f32, frames as u32);
+            })
+        }
+        #[no_mangle]
+        pub extern "C" fn bloom_textures_settled() -> f64 {
+            $crate::ffi::guard("bloom_textures_settled", move || {
+                f64::from(engine().renderer.textures_settled() as u8)
+            })
+        }
+
         // bloom_scene_set_visible  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_scene_set_visible(handle: f64, visible: f64) -> f64 {

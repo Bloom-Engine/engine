@@ -7,7 +7,8 @@
 //! - a cooked array (`loadTextureArray`) keeps its cooked chain from the first level kept down, so
 //!   nothing is cooked twice;
 //! - an array built from image files (`createTextureArrayFromFiles`) has its layers halved as many
-//!   times when they are decoded.
+//!   times when they are decoded;
+//! - a cooked fabric (`registerCookedFabric`) loses the top levels of its three maps alike.
 //!
 //! Arrays a game builds from its own texels (`createTextureArrayFromTexels`, a splat map, say) are
 //! left as they are: their size is the game's data.

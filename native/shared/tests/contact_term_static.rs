@@ -6,7 +6,8 @@
 //! An open wall 0.78 m away, seen face on, obliquely, at a grazing angle and from below, and the
 //! top of a convex dome, take nothing from it: no pixel moves by more than two 8-bit levels
 //! between the term on and off (a uniform volume, so the probe blends agree). A ledge on the wall
-//! does throw a contact shadow, so the term is running. `BLOOM_KEEP_CONTACT=<dir>` saves the
+//! (a 1 cm lip, as up close the term counts only what is that thin) does throw a contact shadow,
+//! so the term is running. `BLOOM_KEEP_CONTACT=<dir>` saves the
 //! pictures.
 
 use bloom_shared::engine::EngineState;
@@ -47,7 +48,7 @@ fn engine() -> Option<EngineState> {
     for (handle, (w, h, d)) in [
         (WALL, (4.0, 4.0, 0.2)),
         (FLOOR, (4.0, 0.2, 4.0)),
-        (LEDGE, (0.6, 0.03, 0.05)),
+        (LEDGE, (0.6, 0.01, 0.012)),
     ] {
         let mesh = models.gen_mesh_cube(w, h, d);
         assert!(eng
@@ -119,7 +120,7 @@ fn frame(eng: &mut EngineState, s: &Shot, contact: bool, shot: bool) -> Option<V
     } else {
         r.draw_model_cached(WALL, [0.0, 0.0, -0.1], 1.0, tint);
         if s.set == Set::Ledge {
-            r.draw_model_cached(LEDGE, [0.0, 0.08, 0.025], 1.0, tint);
+            r.draw_model_cached(LEDGE, [0.0, 0.08, 0.006], 1.0, tint);
         }
     }
     r.screenshot_requested = shot;
@@ -221,7 +222,7 @@ fn the_contact_term_leaves_an_open_wall_and_a_round_top_alone_at_close_range() {
     };
     let most = largest_change(&pictures("ledge", &ledge), whole);
     assert!(
-        most > 20,
+        most > 6,
         "the ledge threw no contact shadow ({most} levels)"
     );
 }

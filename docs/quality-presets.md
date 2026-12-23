@@ -102,6 +102,14 @@ How the table is used:
 - **Lens effects.** On the low class these are chromatic aberration, motion blur and film grain.
   They stay off in every preset the game picks later, too.
 - **Skin LOD.** The low class also sets the skin LOD bias to 0.7.
+- **Volumetric clouds.** Phones, the TV and the web march them at low quality
+  (`setVolumetricCloudQuality`). The low class also keeps them out of the environment
+  (`setVolumetricCloudReflections`): reflections, rough reflections and the sky's light show the
+  clear sky. A game that calls `setVolumetricCloudReflections` keeps its choice.
+- **Texture cap.** The largest edge a model's texture keeps, whatever its file: a PNG, JPEG or DDS
+  is downscaled as it is decoded, a KTX2 texture loads from its first mip level that fits, and
+  texture streaming raises it no further. A game that calls `setMaxTextureSize` keeps its choice
+  (0: no cap).
 - **Texture arrays.** A material's texture arrays get the texture cap too, and the low class drops
   one more top mip level (issue #836): a 4096 array keeps 1024 on a low device under 4.5 GiB,
   2048 on one above, 2048 on mid. A cooked array (`loadTextureArray`) keeps its cooked chain from
@@ -113,6 +121,25 @@ How the table is used:
 - **Virtual geometry.** Each class has its own budget for virtual geometry: the error threshold
   is set with the rest, and the page pool and its other allocations when the game calls
   `enableVirtualGeometry()` without a size. See the table below.
+
+### Texture budget by memory
+
+`setTextureBudget(TEXTURE_BUDGET_AUTO)` takes a budget for all textures from this table
+(`AUTO_TEXTURE_BUDGET_MOBILE` and `AUTO_TEXTURE_BUDGET_DESKTOP` in `device_class.rs`). No class sets a
+budget by itself: a game that doesn't ask has none. The memory decides, not the class: a low-class
+phone with 6 GB gets the row for 6 GB.
+
+| Memory | Phones, tablets, TVs | Desktops |
+|---|---:|---:|
+| 3 GB and less | 370 MB | 1024 MB |
+| 4 GB | 500 MB | 1024 MB |
+| more than 4 GB | 512 MB | 1024 MB |
+| 8 GB and more | 512 MB | 1536 MB |
+| 16 GB and more | 512 MB | 3072 MB |
+
+**All of these are estimates to start from; none is measured on a range of devices.** Where the
+graphics card may have its own memory (Linux, Windows), which the engine doesn't read, a desktop
+gets 2048 MB at most, and 2048 MB when its memory is unknown. A number the game gives counts instead.
 
 ### Interactive foliage per class
 

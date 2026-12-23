@@ -122,6 +122,9 @@ unused, or when the model is unloaded.
 bind-pose vertices: the instance buffer and the arena are uploaded each frame. `BLOOM_MORPH_CPU=1`
 or `Renderer::set_morph_cpu_fallback(true)` forces it; the golden test compares the two.
 
+**Without the CPU copies** (`setModelSkinnedCpuGeometry(false)`) the deltas and bind-pose vertices are on
+the GPU alone. A device that morphs on the CPU keeps both, and says so in the log.
+
 ## Cost
 
 Measured with `bench_morph_pass_eight_faces` (`cargo test --release --test golden_render

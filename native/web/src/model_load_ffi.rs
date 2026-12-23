@@ -21,6 +21,12 @@ pub fn bloom_set_model_cpu_geometry(_keep: f64) -> f64 {
     0.0
 }
 
+/// The web keeps it for skinned and morphed models too: without compute (WebGL2) it morphs from it.
+#[wasm_bindgen]
+pub fn bloom_set_model_skinned_cpu_geometry(_keep: f64) -> f64 {
+    0.0
+}
+
 /// Whether models loaded from now on multiply their glow by KHR_materials_emissive_strength.
 #[wasm_bindgen]
 pub fn bloom_set_emissive_strength_honoured(on: f64) -> f64 {
@@ -65,6 +71,52 @@ pub fn bloom_model_load_progress(handle: f64) -> f64 {
 #[wasm_bindgen]
 pub fn bloom_set_model_upload_budget(_megabytes: f64) -> f64 {
     0.0
+}
+
+/// Nothing loads over frames on the web.
+#[wasm_bindgen]
+pub fn bloom_set_model_build_budget(_ms: f64) -> f64 {
+    0.0
+}
+
+/// Nothing loads over frames on the web.
+#[wasm_bindgen]
+pub fn bloom_set_model_load_priority(_handle: f64, _priority: f64) -> f64 {
+    0.0
+}
+
+/// The web keeps no streaming budget.
+#[wasm_bindgen]
+pub fn bloom_set_streaming_budget(_megabytes: f64) -> f64 {
+    0.0
+}
+
+#[wasm_bindgen]
+pub fn bloom_streaming_resident_mb() -> f64 {
+    0.0
+}
+#[wasm_bindgen]
+pub fn bloom_texture_streaming_resident_mb() -> f64 {
+    0.0
+}
+#[wasm_bindgen]
+pub fn bloom_texture_streaming_whole_mb() -> f64 {
+    0.0
+}
+/// Nothing streams on the web, so there is nothing to keep within a budget; the textures are counted.
+#[wasm_bindgen]
+pub fn bloom_set_texture_budget(_megabytes: f64) -> f64 {
+    0.0
+}
+#[wasm_bindgen]
+pub fn bloom_hint_texture_view(_x: f64, _y: f64, _z: f64, _fov_y: f64, _frames: f64) {}
+#[wasm_bindgen]
+pub fn bloom_textures_settled() -> f64 {
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_texture_memory(what: f64) -> f64 {
+    engine().renderer.texture_memory_figure(what as u32)
 }
 
 // Virtual geometry in the browser: shade mode for virtual geometry alone (the

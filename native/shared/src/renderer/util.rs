@@ -19,14 +19,21 @@ pub const IDENTITY_MAT4: [[f32; 4]; 4] = [
 // Matrix math helpers (column-major for WGSL)
 // ============================================================
 
+/// Right-handed perspective (the camera looks down -Z) into the 0..1 clip depth that every GPU
+/// API the engine targets uses (Metal, Vulkan, D3D12, WebGPU): depth 0 at `near`, 1 at `far`.
+/// It used to be the OpenGL -1..1 matrix, `(far + near) / (near - far)` and
+/// `2 far near / (near - far)`, drawn into a 0..1 depth buffer: the rasteriser then clipped at
+/// clip z = 0, which that matrix puts at `2 far near / (far + near)`, about twice `near`.
+/// Every consumer reads depth through `proj[2][2]` and `proj[3][2]` (view distance
+/// `proj[3][2] / (depth + proj[2][2])`) or through the inverse matrix, so they follow as they are.
 pub fn mat4_perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> [[f32; 4]; 4] {
     let f = 1.0 / (fovy / 2.0).tan();
     let nf = 1.0 / (near - far);
     [
         [f / aspect, 0.0, 0.0, 0.0],
         [0.0, f, 0.0, 0.0],
-        [0.0, 0.0, (far + near) * nf, -1.0],
-        [0.0, 0.0, 2.0 * far * near * nf, 0.0],
+        [0.0, 0.0, far * nf, -1.0],
+        [0.0, 0.0, far * near * nf, 0.0],
     ]
 }
 

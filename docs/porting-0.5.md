@@ -136,7 +136,7 @@ These are new, so they matter only to games that adopt them.
 |---|---|
 | `setSurfaceScale` (iOS, iPadOS, tvOS) | before `initWindow`, or a game that loads before its first frame holds full-size (4K on a TV) targets until then |
 | `setShadowMapSize`, `setHardwareRays(false)`, `requestVirtualGeometry`, `setCharacterShadowCapacity`, `setSkinScatteringCapacity` | before `initWindow` |
-| `setMaxTextureSize`, `setTextureStreaming`, `setModelCpuGeometry`, `setEmissiveStrengthHonoured`, `setSkinLodFirst` | before loading the models they should apply to |
+| `setMaxTextureSize`, `setTextureStreaming`, `setModelCpuGeometry`, `setModelSkinnedCpuGeometry`, `setEmissiveStrengthHonoured`, `setSkinLodFirst` | before loading the models they should apply to |
 
 ## Memory on small devices (phones, TVs)
 
@@ -146,10 +146,35 @@ Each of these is off by default:
 - `setModelCpuGeometry(false)` drops the CPU copy of static meshes, about 60 bytes a vertex.
   Picking, the path tracer, box cuts and (without ray queries) bounced light then pass over those
   meshes.
-- `setMaxTextureSize(1024)` and `setTextureStreaming(budgetMb)`.
+- `setModelSkinnedCpuGeometry(false)` drops the CPU copies of skinned and morphed meshes: about 200
+  bytes a vertex of a drawn figure, and its morph deltas. Register skin profiles
+  (`setSkinMaterialProfile`) before loading the figures; one registered later doesn't reach them.
+- `setMaxTextureSize(1024)` and `setTextureStreaming(budgetMb)`. `getTextureStreamingResidentMb()`
+  says what the streamed textures hold now and `getTextureStreamingWholeMb()` what they would take
+  whole; textures that do not stream are in neither.
+- `setTextureBudget(megabytes)` keeps all textures within one budget, those that can't stream
+  included; `setTextureBudget(TEXTURE_BUDGET_AUTO)` takes an estimate by the device's memory
+  ([quality-presets.md](quality-presets.md#texture-budget-by-memory)). With a budget, the streamed
+  textures give back a quarter of what they hold while the system is short of memory, half when it is
+  critical. With `setTextureStreaming` alone they don't. iOS, tvOS and visionOS tell the engine. On Android the game's Activity has to, from any thread: declare
+  `@JvmStatic external fun nativeOnTrimMemory(level: Int)` in `BloomGameBridge` and call it from
+  `onTrimMemory(level)`, and with 15 (`TRIM_MEMORY_RUNNING_CRITICAL`) from `onLowMemory()`. Only
+  levels 10 to 19 count. Android 14 and later no longer send those; there the Activity can look at
+  `ActivityManager.getMemoryInfo()` every few seconds and pass 10 while its `lowMemory` is true.
 - `setSkinLodFirst(1)` skips the finest level of skinned figures.
 - `setSceneCovered` and the cover budgets behind a loading screen.
-- `BLOOM_MEM_STATS=1` logs where the memory goes.
+- `BLOOM_MEM_STATS=1` logs where the memory goes: a `bloom mem:` line on stderr about once a
+  second, from the end of a frame (and while no frame ends, from a thread of its own). It has the
+  process's footprint (Apple's systems), the GPU memory by kind as `getGpuMemoryMb` gives it (Metal),
+  and the GPU memory of each feature on every backend: shadow cascades, character tiles, lamp
+  shadows, virtual shadow pages, virtual geometry, impulse field and clouds, in MB. Its `static blas` part is
+  the ray scene's static meshes: their memory, how much of it is compacted and what that took before.
+- `setBlasCompactionBudget(mib)`: static meshes' ray-tracing structures are copied into ones that fit
+  once they are built, which gives about half their memory back with the same picture. MiB of copies a
+  frame: 32 by default with Bloom's Metal, 0 (off) by default elsewhere. Set it before the level loads.
+- `setBlasLoadingLimit(mib)`: a static mesh's ray-tracing structure is made in the frame that builds it, no
+  longer when the mesh is uploaded, and builds wait a few frames while this many MiB of built ones are not yet
+  compacted. 512 by default, 0 never waits. The loading peak is about the final size plus this.
 
 ## New APIs, by area
 
@@ -175,9 +200,11 @@ Each of these is off by default:
 - **Text:** `lineBreaks` (Unicode line breaking; Thai by word), `drawTextWrapped`,
   `drawTextWrappedEx`, `measureTextWrapped`, `measureTextWrappedEx`.
 - **Models:**
-  - loading: `isModelReady`, `modelLoadProgress`, `setModelUploadBudget`, `prefetchModel`;
+  - loading: `isModelReady`, `modelLoadProgress`, `setModelUploadBudget`, `setModelBuildBudget`, `setModelLoadPriority`, `setStreamingBudget`, `getStreamingResidentMb`, `prefetchModel`;
   - textures: `raiseModelTextures`, `modelTexturesReady`, `releaseModelTextures`,
-    `loadTextureArray`;
+    `getTextureStreamingResidentMb`, `getTextureStreamingWholeMb`, `loadTextureArray`;
+    `setTextureBudget` and `getTextureMemory` for one budget over all textures;
+    `hintTextureView` and `texturesSettled` before a camera cut;
   - virtual geometry: `requestVirtualGeometry`, `attachVirtualGeometry`, `drawModelVirtual`;
   - draw options: `setDrawShadowCasting`, `setDrawDissolve`.
 - **Animation:**

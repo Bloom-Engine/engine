@@ -1,17 +1,22 @@
 //! Gamepads. The Activity gets the key and motion events and passes on those of
 //! pads (`docs/android/BloomGamepads.kt` is the reference for that side); they
 //! are queued here and applied by the game thread before each frame. The
-//! mapping is `bloom_shared::pad_maps`'s.
+//! mapping is `bloom_shared::pad_maps`'s. Rumble, lights and motion
+//! (`bloom_shared::android_pad_extras`) go through the same Activity, which asks for each pad's
+//! output on a thread of its own.
 
+use bloom_shared::android_pad_extras::AndroidExtras;
 use bloom_shared::input::InputState;
 use bloom_shared::input_events::EventQueue;
 use bloom_shared::pad_maps::{android_takes_key, AndroidAxes, AndroidPadEvent, AndroidPads};
 use std::ffi::c_void;
 use std::sync::{LazyLock, Mutex};
+use std::time::Instant;
 
 /// From the UI thread, in order.
 static EVENTS: LazyLock<Mutex<EventQueue<AndroidPadEvent>>> = LazyLock::new(Default::default);
 static PADS: Mutex<AndroidPads> = Mutex::new(AndroidPads::new());
+static EXTRAS: Mutex<AndroidExtras> = Mutex::new(AndroidExtras::new());
 
 fn queue(event: AndroidPadEvent) {
     if let Ok(mut events) = EVENTS.lock() {
@@ -24,6 +29,13 @@ pub fn poll(input: &mut InputState) {
     if let (Ok(mut events), Ok(mut pads)) = (EVENTS.lock(), PADS.lock()) {
         let records = input.events.receive(&mut *events);
         pads.poll_events(input, records);
+        let now = Instant::now();
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        let last = LAST.lock().ok().and_then(|mut last| last.replace(now));
+        let dt = last.map_or(0.0, |last| now.duration_since(last).as_secs_f32());
+        if let Ok(mut extras) = EXTRAS.lock() {
+            extras.poll(input, &pads.ids(), dt);
+        }
     }
 }
 
@@ -52,6 +64,9 @@ pub extern "C" fn Java_com_bloomengine_game_BloomGameBridge_nativeOnPadLost(
     id: i32,
 ) {
     queue(AndroidPadEvent::Lost { id });
+    if let Ok(mut extras) = EXTRAS.lock() {
+        extras.lost(id);
+    }
 }
 
 /// `nativeOnPadKey(deviceId: Int, keyCode: Int, down: Boolean): Boolean`: true
@@ -115,4 +130,49 @@ pub extern "C" fn Java_com_bloomengine_game_BloomGameBridge_nativeOnPadsReleased
     _class: *mut c_void,
 ) {
     queue(AndroidPadEvent::ReleaseAll);
+}
+
+/// `nativeOnPadFeatures(deviceId: Int, features: Int)`: what the Activity can drive of the pad's extras,
+/// `FEATURE_*` bits of `bloom_shared::pad_extras`. After `nativeOnPadConnected`; may be called again.
+#[no_mangle]
+pub extern "C" fn Java_com_bloomengine_game_BloomGameBridge_nativeOnPadFeatures(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    id: i32,
+    features: i32,
+) {
+    if let Ok(mut extras) = EXTRAS.lock() {
+        extras.features(id, features as u32);
+    }
+}
+
+/// `nativeOnPadMotion(deviceId: Int, gyroX, gyroY, gyroZ, accelX, accelY, accelZ: Float)`: rad/s and m/s2, as
+/// the pad's `SensorManager` gives them.
+#[no_mangle]
+pub extern "C" fn Java_com_bloomengine_game_BloomGameBridge_nativeOnPadMotion(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    id: i32,
+    gyro_x: f32,
+    gyro_y: f32,
+    gyro_z: f32,
+    accel_x: f32,
+    accel_y: f32,
+    accel_z: f32,
+) {
+    if let Ok(mut extras) = EXTRAS.lock() {
+        let gyro = [gyro_x, gyro_y, gyro_z];
+        extras.motion(id, gyro, [accel_x, accel_y, accel_z]);
+    }
+}
+
+/// `nativePadOutput(deviceId: Int): Long`: what the pad shall play and show now; the bits are those of
+/// `bloom_shared::android_pad_extras::pack`.
+#[no_mangle]
+pub extern "C" fn Java_com_bloomengine_game_BloomGameBridge_nativePadOutput(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    id: i32,
+) -> i64 {
+    EXTRAS.lock().map_or(0, |extras| extras.output(id))
 }

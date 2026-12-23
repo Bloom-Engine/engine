@@ -15,6 +15,7 @@
 # exactly), so the red panel over white reads 255 1 1 instead of 255 0 0, and the 2D landscape over the TAA scene
 # moves by one 8-bit step in 2 to 3 pixels between the render scales. Their words pin that size: a difference of
 # more than one step, or another first failing scene, still fails the job.
+# The two SSGI tests left it: from run 50644068040 (6b4a37aa) on they pass, in 29 runs of 29.
 # <test> | <reason> | <numbers, for a measurement> | <words the log must hold>
 fractional_dynamic::fractional_alpha_tested_motion_tracks_native_and_fresh_recovery | temporal bound missed on SwiftShader, issue 443 | 1.249152 1.396011 0.990734
 fractional_dynamic::fractional_emissive_switch_tracks_native_and_fresh_recovery | temporal bound missed on SwiftShader, issue 443 | 0.912165 0.937785 0.992832
@@ -35,8 +36,6 @@ quality_presets::half_scale_glossy_temporal_reconstruction_tracks_supersampled_r
 temporal_history::camera_motion_sequence_bounds_ghosting_flicker_and_cut_residue | temporal bound missed on SwiftShader, issue 443 |  | FOV reprojection diverged materially from a fresh matched history epoch
 temporal_history::fractional_fast_orbit_tracks_native_motion_and_fresh_recovery | temporal bound missed on SwiftShader, issue 443 | 1.468908 1.840871 0.972022
 temporal_history::settled_static_taa_bounds_complete_jitter_cycle_flicker | temporal bound missed on SwiftShader, issue 443 | 1.3392
-temporal_history::ssr_quality::ssgi_quality::ssgi_capture_exposes_probe_history_without_normal_frame_resources | temporal bound missed on SwiftShader, issue 443 |  | SSGI resolve corpus did not exercise a complete coherent footprint with zero strict support
-temporal_history::ssr_quality::ssgi_quality::ssgi_hiz_immediate_scene_produces_finite_indirect_radiance | temporal bound missed on SwiftShader, issue 443; the numbers of run 50061621327, since PR 667 | 0.3603973388671875 0.48052978515625 0.006029329770734258 0.0024928439863422325
 ui::golden_ui_taa_scale_matrix | SwiftShader's opaque 2D is one step short of opaque, issue 443 |  | ui_menu_1280x720: TAA half-resolution changed UI pixels by at most 1 of 255
 ui::sample::golden_ui_full_sample | SwiftShader's opaque 2D is one step short of opaque, issue 443 |  | ui_title_1920x1080 changed with TAA scale by at most 1 of 255
 ui::ui_modal_scrim_covers_viewport_behind_scope | SwiftShader's opaque 2D is one step short of opaque, issue 443 |  | left: [255, 1, 1]

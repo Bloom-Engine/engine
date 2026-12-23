@@ -1336,6 +1336,7 @@ pub extern "C" fn bloom_begin_drawing() {
     // In the background no GPU work may be submitted: the game thread waits here until the app
     // is back in front (app_services::app_state), as on iOS.
     bloom_shared::app_services::app_state::frame_gate_enter(|| {
+        bloom_shared::apple_pad_extras::rest(); // lights, trigger effects and sensors off
         if let Some(eng) = unsafe { ENGINE.get_mut() } {
             let _ = eng.renderer.device.poll(gpu::PollType::Wait {
                 submission_index: None,

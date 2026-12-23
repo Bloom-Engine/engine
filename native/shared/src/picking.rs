@@ -30,7 +30,8 @@ impl PickResult {
 /// Unproject screen coordinates to a world-space ray.
 /// screen_x, screen_y: pixel coordinates (0,0 = top-left)
 /// width, height: viewport dimensions
-/// inv_vp: inverse view-projection matrix
+/// inv_vp: inverse view-projection matrix, in the layout `mat4_mul_vec4` takes
+///   (`Renderer::inverse_vp_matrix()`; not the raw `mat4_invert` result)
 /// camera_pos: camera world position
 pub fn screen_to_ray(
     screen_x: f32,
@@ -44,8 +45,8 @@ pub fn screen_to_ray(
     let ndc_x = (screen_x / width) * 2.0 - 1.0;
     let ndc_y = 1.0 - (screen_y / height) * 2.0; // flip Y
 
-    // Unproject near point (z = -1 in NDC)
-    let near_ndc = [ndc_x, ndc_y, -1.0, 1.0];
+    // Unproject near point (z = 0 in NDC: the projections are 0..1 depth)
+    let near_ndc = [ndc_x, ndc_y, 0.0, 1.0];
     let near_world = mat4_mul_vec4(inv_vp, &near_ndc);
 
     // Unproject far point (z = 1 in NDC)
@@ -320,6 +321,7 @@ fn mat4_transform_dir(m: &[[f32; 4]; 4], d: &[f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// The inverse in the layout this file's `mat4_mul_vec4` takes (`mat4_invert` returns it transposed).
 fn mat4_inverse_local(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
-    crate::renderer::mat4_invert(*m)
+    crate::renderer::mat4_transpose(crate::renderer::mat4_invert(*m))
 }

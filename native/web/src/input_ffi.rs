@@ -3,7 +3,8 @@
 //! listeners. Split from lib.rs (2000-line file policy).
 
 use crate::engine;
-use bloom_shared::pad_maps::{web_frame, web_pad_kind, WebPads};
+use bloom_shared::pad_extras::{index, ExtrasFrame, TriggerEffect, FEATURE_HAPTICS};
+use bloom_shared::pad_maps::{web_frame, web_pad_kind, WebPads, WebRumble, WebRumbleStep};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -205,6 +206,94 @@ pub fn bloom_get_gamepad_axis_count() -> f64 {
     engine().input.get_gamepad_axis_count() as f64
 }
 
+// Pad extras (pad_extras.rs). The Gamepad API has only rumble (`drive_rumble`), so the other requests
+// do nothing on a real pad; injected motion and touches read as on every platform.
+
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_features(pad: f64) -> f64 {
+    engine().input.pad_extras_at(index(pad)).features() as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_gamepad_light(pad: f64, r: f64, g: f64, b: f64) {
+    if let Some(extras) = engine().input.pad_extras.get_mut(index(pad)) {
+        extras.set_light(r, g, b);
+    }
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_gamepad_player_lights(pad: f64, player: f64) {
+    if let Some(extras) = engine().input.pad_extras.get_mut(index(pad)) {
+        extras.set_player_lights(player);
+    }
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_gamepad_trigger_effect(
+    pad: f64,
+    trigger: f64,
+    mode: f64,
+    start: f64,
+    strength: f64,
+    end: f64,
+    frequency: f64,
+) {
+    let effect = TriggerEffect::new(mode, start, strength, end, frequency);
+    if let Some(extras) = engine().input.pad_extras.get_mut(index(pad)) {
+        extras.set_trigger_effect(index(trigger), effect);
+    }
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_gamepad_motion_enabled(pad: f64, on: f64) {
+    if let Some(extras) = engine().input.pad_extras.get_mut(index(pad)) {
+        extras.set_motion_enabled(on != 0.0);
+    }
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_gyro(pad: f64, axis: f64) -> f64 {
+    engine().input.pad_extras_at(index(pad)).gyro(index(axis)) as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_accel(pad: f64, axis: f64) -> f64 {
+    engine().input.pad_extras_at(index(pad)).accel(index(axis)) as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_tilt(pad: f64, axis: f64) -> f64 {
+    engine().input.pad_extras_at(index(pad)).tilt(index(axis)) as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_touch_count(pad: f64) -> f64 {
+    engine().input.pad_extras_at(index(pad)).touch_count() as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_get_gamepad_touch(pad: f64, finger: f64, part: f64) -> f64 {
+    engine()
+        .input
+        .pad_extras_at(index(pad))
+        .touch(index(finger), index(part)) as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_inject_gamepad_motion(pad: f64, gx: f64, gy: f64, gz: f64, ax: f64, ay: f64, az: f64) {
+    if let Some(extras) = engine().input.pad_extras.get_mut(index(pad)) {
+        let (gyro, accel) = ([gx, gy, gz], [ax, ay, az]);
+        extras.inject_motion(gyro.map(|v| v as f32), accel.map(|v| v as f32));
+    }
+}
+
+#[wasm_bindgen]
+pub fn bloom_inject_gamepad_touch(pad: f64, finger: f64, x: f64, y: f64, active: f64) {
+    if let Some(extras) = engine().input.pad_extras.get_mut(index(pad)) {
+        extras.inject_touch(index(finger), x, y, active != 0.0);
+    }
+}
+
 // ============================================================
 // Input - Touch
 // ============================================================
@@ -331,11 +420,7 @@ pub fn bloom_inject_gamepad_button_up(button: f64) {
     engine().input.set_gamepad_button_up(button as usize);
 }
 
-/// EN-031 â€” gamepad rumble. The Gamepad API exposes vibrationActuator, but
-/// only behind a user-gesture requirement and with patchy support, so the web
-/// port records the request (keeping the symbol and the state consistent with
-/// native) without driving a motor. Wire `playEffect` here when the browser
-/// story settles.
+/// EN-031: gamepad rumble. `drive_rumble` plays it where the browser can.
 #[wasm_bindgen]
 pub fn bloom_gamepad_rumble(low: f64, high: f64, seconds: f64) {
     let inp = &mut engine().input;
@@ -387,7 +472,133 @@ pub(crate) fn poll_pads() {
             frames.push((pad.index(), frame));
         }
     }
-    PADS.with(|pads| pads.borrow_mut().report(&mut engine().input, &frames));
+    let indices = PADS.with(|pads| {
+        let mut pads = pads.borrow_mut();
+        pads.report(&mut engine().input, &frames);
+        pads.indices()
+    });
+    drive_rumble(&window, indices);
+}
+
+#[wasm_bindgen]
+extern "C" {
+    /// `Gamepad` with what web-sys leaves out.
+    type PadWithMotors;
+    #[wasm_bindgen(method, getter, js_name = vibrationActuator)]
+    fn vibration_actuator(this: &PadWithMotors) -> Option<HapticActuator>;
+
+    /// `GamepadHapticActuator`.
+    type HapticActuator;
+    #[wasm_bindgen(method, getter)]
+    fn effects(this: &HapticActuator) -> Option<js_sys::Array>;
+    /// Older browsers' word for the one effect there is.
+    #[wasm_bindgen(method, getter, js_name = "type")]
+    fn kind(this: &HapticActuator) -> JsValue;
+    #[wasm_bindgen(method, getter, js_name = playEffect)]
+    fn play_effect_method(this: &HapticActuator) -> JsValue;
+    #[wasm_bindgen(method, catch, js_name = playEffect)]
+    fn play_effect(
+        this: &HapticActuator,
+        kind: &str,
+        effect: &JsValue,
+    ) -> Result<js_sys::Promise, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn reset(this: &HapticActuator) -> Result<js_sys::Promise, JsValue>;
+}
+
+/// A `Gamepad`'s motors, if they play "dual-rumble"; not every browser has that.
+fn dual_rumble_of(pad: &JsValue) -> Option<HapticActuator> {
+    let actuator = pad.unchecked_ref::<PadWithMotors>().vibration_actuator()?;
+    let plays = match actuator.effects() {
+        Some(effects) => effects.iter().any(|effect| effect == "dual-rumble"),
+        None => actuator.kind() == "dual-rumble",
+    };
+    (plays && actuator.play_effect_method().is_function()).then_some(actuator)
+}
+
+/// One pad number's rumble: whose it is, whether that pad has motors, and what they play.
+#[derive(Clone, Copy, Default)]
+struct PadRumble {
+    index: Option<u32>,
+    motors: bool,
+    rumble: WebRumble,
+}
+
+/// Plays the rumble requests on the browser's pads and reports which of them can. The browser itself ends an
+/// effect when the page is hidden or left. Its "trigger-rumble" (motors in the triggers) is not what
+/// `setGamepadTriggerEffect` means, so that stays without effect here.
+fn drive_rumble(window: &web_sys::Window, indices: [Option<u32>; 4]) {
+    thread_local! {
+        static STATE: RefCell<([PadRumble; 4], f64)> = RefCell::default();
+    }
+    if indices == [None; 4] {
+        return STATE.with(|state| state.borrow_mut().0 = Default::default());
+    }
+    let now = window.performance().map_or(0.0, |p| p.now());
+    let input = &mut engine().input;
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let (pads, last) = &mut *state;
+        let dt = ((now - std::mem::replace(last, now)) / 1000.0).max(0.0) as f32;
+        for (number, (index, own)) in indices.into_iter().zip(pads).enumerate() {
+            let Some(index) = index else {
+                *own = PadRumble::default();
+                continue;
+            };
+            let find = || {
+                let list = window.navigator().get_gamepads().ok()?;
+                let pad = list.iter().nth(index as usize)?;
+                if pad.is_null() || pad.is_undefined() {
+                    return None;
+                }
+                dual_rumble_of(&pad)
+            };
+            if own.index != Some(index) {
+                *own = PadRumble {
+                    index: Some(index),
+                    motors: find().is_some(),
+                    ..PadRumble::default()
+                };
+            }
+            let extras = ExtrasFrame {
+                features: if own.motors { FEATURE_HAPTICS } else { 0 },
+                ..ExtrasFrame::default()
+            };
+            input.pad_extras[number].report(&extras, dt);
+            let Some(request) = input.pad_rumble_mut(number) else {
+                continue;
+            };
+            let step = own.rumble.step(request, dt);
+            if let (true, Some(step)) = (own.motors, step) {
+                if let Some(actuator) = find() {
+                    play(&actuator, step);
+                }
+            }
+        }
+    });
+}
+
+fn play(actuator: &HapticActuator, step: WebRumbleStep) {
+    let result = match step {
+        WebRumbleStep::Play { low, high, ms } => {
+            let effect: js_sys::Object = js_sys::Object::new();
+            for (name, value) in [
+                ("duration", f64::from(ms)),
+                ("strongMagnitude", f64::from(low)),
+                ("weakMagnitude", f64::from(high)),
+            ] {
+                let _ = js_sys::Reflect::set(&effect, &name.into(), &value.into());
+            }
+            actuator.play_effect("dual-rumble", &effect)
+        }
+        WebRumbleStep::Stop => actuator.reset(),
+    };
+    // It is refused while the page is hidden, for one; nobody needs to hear of that.
+    if let Ok(promise) = result {
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+        });
+    }
 }
 
 // Several pads: pad 0 is the id-less state above.
@@ -427,8 +638,15 @@ pub fn bloom_is_gamepad_button_released_at(pad: f64, button: f64) -> f64 {
 }
 #[wasm_bindgen]
 pub fn bloom_gamepad_rumble_at(pad: f64, low: f64, high: f64, seconds: f64) {
-    if pad as usize == 0 {
+    let pad = index(pad);
+    if pad == 0 {
         bloom_gamepad_rumble(low, high, seconds);
+    } else if let Some(request) = engine().input.pad_rumble_mut(pad) {
+        *request = [
+            (low as f32).clamp(0.0, 1.0),
+            (high as f32).clamp(0.0, 1.0),
+            (seconds as f32).clamp(0.0, 10.0),
+        ];
     }
 }
 

@@ -25,8 +25,9 @@ fn finite4(value: vec4<f32>) -> bool {
     return all(value == value) && all(abs(value) <= vec4<f32>(1e20));
 }
 
+// As pt.rs `lin_depth`: z_view ~= n / (1 - d) for the 0..1 projection at near 0.01.
 fn linear_depth(depth: f32) -> f32 {
-    return 0.02 / max(1.0 - depth, 1e-6);
+    return 0.01 / max(1.0 - depth, 1e-6);
 }
 
 fn full_pixel(trace_pixel: vec2<i32>) -> vec2<i32> {

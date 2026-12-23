@@ -19,6 +19,7 @@ use super::material_pipeline::{
     compile_material, Bucket, FragmentProfile, MaterialAbiLayouts, MaterialCompileDesc,
     MaterialCompileError, MaterialPipeline,
 };
+use super::material_reactive_mask::ViewPipeline;
 use super::recent_bind_groups::RecentBindGroups;
 use super::types::Vertex3D;
 
@@ -1750,7 +1751,7 @@ impl MaterialSystem {
         F: FnMut(u64, usize) -> Option<(super::MeshDrawRef<'pass>, [f32; 3], [f32; 3])>,
     {
         let bg = &self.per_view_bg;
-        let view = (bg, false, planes, lod_eye, true);
+        let view = (bg, ViewPipeline::Main, planes, lod_eye, true);
         self.dispatch_view(pass, |_| true, view, mesh_fetch);
     }
 
@@ -1772,20 +1773,25 @@ impl MaterialSystem {
         F: FnMut(u64, usize) -> Option<(super::MeshDrawRef<'pass>, [f32; 3], [f32; 3])>,
         A: FnMut(MaterialHandle) -> bool,
     {
-        let view = (per_view_bg, use_reflection_pipeline, planes, lod_eye, false);
+        let pipeline = if use_reflection_pipeline {
+            ViewPipeline::Reflection
+        } else {
+            ViewPipeline::Main
+        };
+        let view = (per_view_bg, pipeline, planes, lod_eye, false);
         self.dispatch_view(pass, accept, view, mesh_fetch);
     }
 
     /// `dispatch_with_view`'s body; `culled`: the main view, whose origin-placed instanced
     /// draws the GPU culled (`instance_cull.rs`) and are drawn from its copies.
     #[allow(clippy::type_complexity)]
-    fn dispatch_view<'pass, F, A>(
+    pub(super) fn dispatch_view<'pass, F, A>(
         &'pass self,
         pass: &mut gpu::RenderPass<'pass>,
         mut accept: A,
-        (per_view_bg, use_reflection_pipeline, planes, lod_eye, culled): (
+        (per_view_bg, view_pipeline, planes, lod_eye, culled): (
             &'pass ViewGroups,
-            bool,
+            ViewPipeline,
             Option<&[[f32; 4]; 6]>,
             Option<[f32; 3]>,
             bool,
@@ -1809,14 +1815,16 @@ impl MaterialSystem {
                 Some(Some(m)) => m,
                 _ => continue,
             };
+            let use_reflection_pipeline = view_pipeline == ViewPipeline::Reflection;
             // Probe passes (use_reflection_pipeline) present the
             // 4-attachment opaque G-buffer layout. Translucent-
             // profile pipelines are single-target — binding one
             // there is a wgpu validation panic — and reads_scene
             // materials expect a group-4 bind the probe pass never
             // provides. Skip both.
-            if use_reflection_pipeline
-                && (matches!(mat.profile, FragmentProfile::Translucent) || mat.reads_scene)
+            if (use_reflection_pipeline
+                && (matches!(mat.profile, FragmentProfile::Translucent) || mat.reads_scene))
+                || (view_pipeline == ViewPipeline::ReactiveMask && mat.reads_scene)
             {
                 continue;
             }
@@ -1827,7 +1835,12 @@ impl MaterialSystem {
                     .flatten();
                 let key = (cmd.material, mesh.layout, shader.is_some(), split.is_some());
                 if bound != Some(key) {
-                    let pipeline = if split.is_some() {
+                    let pipeline = if view_pipeline == ViewPipeline::ReactiveMask {
+                        match mat.reactive_mask_pipeline.as_ref() {
+                            Some(pipeline) => pipeline,
+                            None => continue,
+                        }
+                    } else if split.is_some() {
                         super::instance_cull::material::pipeline(mat)
                     } else if use_reflection_pipeline {
                         mat.reflection_pipeline.as_ref().unwrap_or(&mat.pipeline)

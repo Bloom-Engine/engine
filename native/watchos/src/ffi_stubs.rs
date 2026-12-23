@@ -330,6 +330,7 @@
 }
 #[no_mangle] pub extern "C" fn bloom_prefetch_model(_p0: i64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_model_cpu_geometry(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_model_skinned_cpu_geometry(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_emissive_strength_honoured(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_load_model_async(_p0: i64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_is_model_ready(_p0: f64) -> f64 { 0.0 }
@@ -338,6 +339,16 @@
 #[no_mangle] pub extern "C" fn bloom_release_model_textures(_p0: f64) { }
 #[no_mangle] pub extern "C" fn bloom_model_load_progress(_p0: f64) -> f64 { -1.0 }
 #[no_mangle] pub extern "C" fn bloom_set_model_upload_budget(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_model_build_budget(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_model_load_priority(_p0: f64, _p1: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_streaming_budget(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_streaming_resident_mb() -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_texture_streaming_resident_mb() -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_texture_streaming_whole_mb() -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_texture_budget(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_texture_memory(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_hint_texture_view(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) {}
+#[no_mangle] pub extern "C" fn bloom_textures_settled() -> f64 { 1.0 }
 #[no_mangle] pub extern "C" fn bloom_load_model_animation(_p0: i64) -> f64 {
     0.0
 }
@@ -506,6 +517,9 @@
 #[no_mangle] pub extern "C" fn bloom_set_fog(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_debug_view(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_fog_start(_p0: f64, _p1: f64) -> f64 {
     0.0
 }
@@ -522,6 +536,15 @@
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_set_volumetric_cloud_quality(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_volumetric_cloud_reflections(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_volumetric_cloud_base(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_volumetric_cloud_shape(_p0: f64, _p1: f64, _p2: f64, _p3: f64) -> f64 {
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_set_sharpen_strength(_p0: f64) -> f64 {
@@ -560,6 +583,11 @@
 #[no_mangle] pub extern "C" fn bloom_set_model_leaf_transmission(_handle: f64, _r: f64, _g: f64, _b: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_cutout_reconstruction(_value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_eye_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_material_reactive(_p0: f64, _p1: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_material_reactive_profile(_name: *const u8, _scale: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_material_reactive_value(_name: *const u8, _value: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_material_micro_shadow(_name: *const u8, _strength: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_micro_shadow_default(_strength: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_portrait_shadow_range(_value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_character_shadow_capacity(_tiles: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_character_shadows(_count: f64, _range: f64) -> f64 { 0.0 }
@@ -567,6 +595,7 @@
 #[no_mangle] pub extern "C" fn bloom_set_skin_scattering(_rr: f64, _rg: f64, _rb: f64, _ar: f64, _ag: f64, _ab: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_skin_material_profile(_name: *const u8, _r: f64, _g: f64, _b: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_register_fabric(_name: *const u8, _prefix: *const u8, _tile_m: f64, _yarns_u: f64, _yarns_v: f64, _repeat_u: f64, _repeat_v: f64, _sheen_r: f64, _sheen_g: f64, _sheen_b: f64, _sheen_roughness: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_register_cooked_fabric(_name: *const u8, _prefix: *const u8) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_fabric_material_shift(_name: *const u8, _moved: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_fabric_detail(_level: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_fabrics_ready() -> f64 { 1.0 }
@@ -731,6 +760,12 @@
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_set_blas_build_triangle_budget(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_blas_compaction_budget(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_blas_loading_limit(_p0: f64) -> f64 {
     0.0
 }
 #[no_mangle] pub extern "C" fn bloom_blas_pending() -> f64 {
@@ -1540,6 +1575,36 @@
 }
 #[no_mangle] pub extern "C" fn bloom_gamepad_disconnected_at(_p0: f64) -> f64 {
     0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_features(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_gamepad_light(_p0: f64, _p1: f64, _p2: f64, _p3: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_set_gamepad_player_lights(_p0: f64, _p1: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_set_gamepad_trigger_effect(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_set_gamepad_motion_enabled(_p0: f64, _p1: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_gyro(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_accel(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_tilt(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_touch_count(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_get_gamepad_touch(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_inject_gamepad_motion(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_inject_gamepad_touch(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) {
 }
 #[no_mangle] pub extern "C" fn bloom_scene_set_local_shadow(_p0: f64, _p1: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_draw_local_shadow_casting(_p0: f64) -> f64 { 0.0 }

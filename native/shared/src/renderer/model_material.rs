@@ -56,6 +56,7 @@ impl Renderer {
             record.uv_transforms[5][3],
             record.uv_transforms[6][3],
         ) = (leaf[0], leaf[1], leaf[2]);
+        record.micro_shadow = self.micro_shadow.lane(mesh.material_name.as_deref());
         record
     }
 

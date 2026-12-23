@@ -104,8 +104,17 @@ impl VertexStore {
         }
     }
 
-    pub(super) fn on_gpu(geometry: Arc<GpuOnlyGeometry>) -> Self {
+    /// The store without its vertices, which are in `geometry` now. Centres of rotation stay: the
+    /// renderer uploads them when the model is drawn.
+    pub(super) fn moved_to_gpu(self, geometry: Arc<GpuOnlyGeometry>) -> Self {
         Self {
+            #[cfg(feature = "models3d")]
+            cor: self.cor,
+            #[cfg(feature = "models3d")]
+            cor_levels: self.cor_levels,
+            #[cfg(feature = "models3d")]
+            cor_min_ppm: self.cor_min_ppm,
+            external_buffers: self.external_buffers,
             gpu_only: Some(geometry),
             ..Self::default()
         }
@@ -127,6 +136,9 @@ impl VertexStore {
 
     /// Whether any vertex hangs on a joint.
     pub(crate) fn any_skin(&self) -> bool {
+        if let Some(geometry) = &self.gpu_only {
+            return geometry.figure.as_ref().is_some_and(|f| f.any_skin);
+        }
         let hangs = |w: &[f32; 4]| w.iter().sum::<f32>() > 0.01;
         match &self.weights {
             Column::Same(weight) => hangs(weight),
@@ -218,6 +230,8 @@ impl VertexStore {
     /// Bytes this store holds (for reports).
     pub fn bytes(&self) -> usize {
         let bytes = self.positions.len() * 12;
+        let figure = self.gpu_only.as_ref().and_then(|g| g.figure.as_ref());
+        let bytes = bytes + figure.map_or(0, |f| f.cpu_bytes());
         #[cfg(feature = "models3d")]
         let bytes = bytes
             + self

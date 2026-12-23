@@ -8,6 +8,9 @@ use crate::compressed_texture::{BlockFormat, CompressedImage};
 use crate::engine::EngineState;
 use crate::gpu;
 
+#[path = "models_ktx2_cap_tests.rs"]
+mod ktx2_cap;
+
 fn try_engine() -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
@@ -246,6 +249,12 @@ fn load_async(eng: &mut EngineState, path: &Path) -> (f64, u32) {
 }
 
 fn pump(eng: &mut EngineState) {
+    // held nodes are prepared by a whole frame's scene prepare
+    if !eng.async_models.holding.is_empty() {
+        eng.begin_frame();
+        eng.end_frame();
+        return;
+    }
     let EngineState {
         ref mut async_models,
         ref mut models,
@@ -350,8 +359,21 @@ fn an_async_load_makes_what_load_model_makes() {
             eng.renderer
                 .set_texture_streaming(if streaming { 256.0 } else { 0.0 });
         }
+        let count = |eng: &mut EngineState| {
+            let [blocks, texels, .., images, _] = eng.renderer.texture_memory().owners;
+            (blocks, texels, images)
+        };
+        let images = [count(&mut sync).2, count(&mut asynchronous).2];
         let a = load_sync(&mut sync, &path);
         let (b, _) = load_async(&mut asynchronous, &path);
+        // both note whose the textures are (`getTextureMemory`): the 64 texel KTX2 never streams
+        for (eng, images) in [&mut sync, &mut asynchronous].into_iter().zip(images) {
+            let (blocks, texels, now) = count(eng);
+            assert_eq!(now, images, "none is an image of the game's");
+            assert!(texels > 0, "the mask's PNG");
+            let bc = gpu::Features::TEXTURE_COMPRESSION_BC;
+            assert!(blocks > 0 || !eng.renderer.device_features().contains(bc));
+        }
         assert_eq!(
             describe(&sync, a),
             describe(&asynchronous, b),
@@ -432,6 +454,8 @@ fn textures_are_made_within_the_budget_over_frames() {
     let one = BlockFormat::Bc7.level_bytes(1024, 1024) * 4 / 3; // about a chain's bytes
                                                                 // two textures a frame: a third would pass the budget
     eng.async_models.set_upload_budget(2 * one + one / 2);
+    // no time limit here: the bytes alone end a frame, however slow the machine is
+    eng.scene.set_load_hold_budget_ms(f64::INFINITY);
     let handle = {
         let EngineState {
             ref mut async_models,
@@ -479,6 +503,53 @@ fn textures_are_made_within_the_budget_over_frames() {
     }
     assert_eq!(frames, N as u32 / 2, "N textures, two a frame");
     assert_eq!(eng.async_models.progress(&eng.models, handle), 1.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_frame_time_limit_alone_ends_a_frame_after_one_texture() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("timelimit");
+    const N: usize = 4;
+    let images: Vec<_> = (0..N)
+        .map(|i| (Ok(bc7(1024, 30 + i as u8)), "image/ktx2", ""))
+        .collect();
+    let materials: Vec<String> = (0..N)
+        .map(|i| format!(r#"{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":{i}}}}}}}"#))
+        .collect();
+    let materials: Vec<&str> = materials.iter().map(String::as_str).collect();
+    let path = write_model(&dir, "timed.glb", &images, &materials);
+    // bytes for every texture at once, and a 0 ms frame: the first texture of a
+    // frame always goes, the clock is out for the next
+    eng.async_models.set_upload_budget(usize::MAX / 2);
+    eng.scene.set_load_hold_budget_ms(0.0);
+    let handle = request(&mut eng, &path);
+    let started = std::time::Instant::now();
+    let none = eng.renderer.texture_count();
+    while eng.renderer.texture_count() == none {
+        assert!(started.elapsed().as_secs() < 30, "the threads finish");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        pump(&mut eng);
+    }
+    assert_eq!(eng.renderer.texture_count() - none, 1, "one in the first");
+    let mut frames = 1;
+    while !eng.async_models.is_ready(&eng.models, handle) {
+        let before = eng.renderer.texture_count();
+        pump(&mut eng);
+        frames += 1;
+        if !eng.async_models.is_ready(&eng.models, handle) {
+            assert_eq!(
+                eng.renderer.texture_count() - before,
+                1,
+                "one texture a frame"
+            );
+        }
+        assert!(frames <= N as u32 + 1, "the load ends");
+    }
+    assert!(frames >= N as u32, "a frame a texture, not all at once");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -814,14 +885,28 @@ fn a_models_textures_come_in_when_asked_for_and_stay_until_released() {
     ready(&mut eng, bits);
     assert_eq!(eng.renderer.texture_streaming_bytes(), (whole, whole));
 
-    // Room for one and a half: held, they stay though nothing shows them.
+    // Room for them and no more: held, they stay though nothing shows them.
     let megabytes = |bytes: u64| bytes as f32 / (1024.0 * 1024.0);
+    eng.renderer.set_texture_streaming(megabytes(whole));
+    ticks(&mut eng, 60);
+    assert_eq!(eng.renderer.texture_streaming_bytes().0, whole);
+    // Room for one and a half: still held, as sharp as fits.
     let little = megabytes(whole / 2 + small);
     eng.renderer.set_texture_streaming(little);
     ticks(&mut eng, 60);
+    let held = eng.renderer.texture_streaming_bytes().0;
+    assert!(
+        held > small && held <= whole / 2 + small,
+        "{held} of {whole} held with room for less"
+    );
+    // With room again they are whole again.
+    eng.renderer.set_texture_streaming(256.0);
+    eng.renderer.raise_model_textures(bits, slots.clone(), 0);
+    ready(&mut eng, bits);
     assert_eq!(eng.renderer.texture_streaming_bytes().0, whole);
-    // Released, they go.
+    // Released, they go when there is less.
     eng.renderer.release_model_textures(bits);
+    eng.renderer.set_texture_streaming(little);
     ticks(&mut eng, 60);
     let after = eng.renderer.texture_streaming_bytes().0;
     assert!(
@@ -932,7 +1017,7 @@ fn cor_external_cache_and_late_follower_verify_on_loader() {
         .done
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
-    let Loaded::Model(Some((source, model, textures))) = done.result else {
+    let Loaded::Model(Some((source, model, textures, geometry))) = done.result else {
         panic!()
     };
     assert!(textures.is_empty());
@@ -948,6 +1033,8 @@ fn cor_external_cache_and_late_follower_verify_on_loader() {
         total: 0,
         made: 0,
         waiting: false,
+        geometry,
+        built: 0,
     };
     let view = doc["accessors"][3]["bufferView"].as_u64().unwrap() as usize;
     let offset = doc["bufferViews"][view]["byteOffset"].as_u64().unwrap() as usize + 12;
@@ -983,4 +1070,239 @@ fn cor_external_cache_and_late_follower_verify_on_loader() {
     }
     wait(&mut eng, blocker);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn held_nodes_go_up_within_the_build_budget_and_show_together() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("hold");
+    const N: usize = 4;
+    let materials: Vec<String> = (0..N)
+        .map(|i| {
+            format!(
+                r#"{{"pbrMetallicRoughness":{{"baseColorFactor":[{}, 0.5, 0.5, 1]}}}}"#,
+                i as f32 / N as f32
+            )
+        })
+        .collect();
+    let materials: Vec<&str> = materials.iter().map(String::as_str).collect();
+    let path = write_model(&dir, "held.glb", &[], &materials);
+    // 0 ms: one mesh a frame, the first of a frame always goes
+    eng.scene.set_load_hold_budget_ms(0.0);
+    let handle = request(&mut eng, &path);
+    let nodes: Vec<f64> = (0..N).map(|_| eng.scene.create_node()).collect();
+    for (mesh, &node) in nodes.iter().enumerate() {
+        defer_attach(&mut eng, handle, node, mesh);
+    }
+    // the game hides one while it loads: kept for when the hold ends
+    eng.scene.set_visible(nodes[1], false);
+    let started = std::time::Instant::now();
+    while !eng.async_models.is_holding(handle) {
+        assert!(started.elapsed().as_secs() < 30, "the textures come in");
+        assert!(!eng.async_models.is_ready(&eng.models, handle));
+        eng.begin_frame();
+        eng.end_frame();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let prepared = |eng: &EngineState| {
+        nodes
+            .iter()
+            .filter(|&&n| eng.scene.nodes.get(n).unwrap().gpu_vb.is_some())
+            .count()
+    };
+    assert!(
+        prepared(&eng) <= 1,
+        "one mesh at most in the frame the model comes in"
+    );
+    for &n in &nodes {
+        let node = eng.scene.nodes.get(n).unwrap();
+        assert!(node.load_hold.is_some() && !node.visible, "held hidden");
+    }
+    eng.scene.set_visible(nodes[2], false);
+    eng.scene.set_visible(nodes[2], true);
+    let mut frames = 0;
+    while !eng.async_models.is_ready(&eng.models, handle) {
+        let before = prepared(&eng);
+        eng.begin_frame();
+        if !eng.async_models.is_ready(&eng.models, handle) {
+            for &n in &nodes {
+                assert!(
+                    !eng.scene.nodes.get(n).unwrap().visible,
+                    "no node shows before the rest"
+                );
+            }
+        }
+        eng.end_frame();
+        assert!(
+            prepared(&eng) - before <= 1,
+            "one mesh a frame within a 0 ms budget"
+        );
+        frames += 1;
+        assert!(frames < 100, "the holds end");
+    }
+    assert!(frames >= N, "{frames} frames for {N} meshes, one a frame");
+    for (i, &n) in nodes.iter().enumerate() {
+        let node = eng.scene.nodes.get(n).unwrap();
+        assert!(node.load_hold.is_none());
+        assert_eq!(node.visible, i != 1, "what the game set meanwhile holds");
+        assert!(!node.warm);
+    }
+    assert_eq!(eng.async_models.progress(&eng.models, handle), 1.0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_loader_takes_the_lowest_priority_first_and_a_cancelled_job_at_once() {
+    let jobs = Jobs::default();
+    let job = |priority: f64| {
+        let progress = Arc::new(Progress::default());
+        progress
+            .priority
+            .store(priority.to_bits(), Ordering::Relaxed);
+        Job {
+            handle: priority.to_bits(),
+            path: PathBuf::new(),
+            streaming: None,
+            cap: 0,
+            features: gpu::Features::empty(),
+            ray_queries: false,
+            progress,
+            work: Work::Model {
+                shared: Arc::new(HashSet::new()),
+            },
+        }
+    };
+    let progresses: Vec<Arc<Progress>> = [5.0, 1.0, 3.0, 1.0, 9.0]
+        .into_iter()
+        .map(|p| {
+            let j = job(p);
+            let progress = j.progress.clone();
+            jobs.push(j);
+            progress
+        })
+        .collect();
+    // changed while queued: 9 becomes 2
+    progresses[4]
+        .priority
+        .store(2.0f64.to_bits(), Ordering::Relaxed);
+    // cancelled: taken first, so it ends at once
+    progresses[0].cancelled.store(true, Ordering::Relaxed);
+    let order: Vec<f64> = (0..5)
+        .map(|_| jobs.take().unwrap().progress.priority())
+        .collect();
+    assert_eq!(order, [5.0, 1.0, 1.0, 2.0, 3.0]);
+    jobs.close();
+    assert!(jobs.take().is_none(), "a closed loader ends its threads");
+}
+
+#[test]
+fn loads_go_by_priority_then_in_the_order_asked() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    let dir = scratch("priority");
+    let paths: Vec<PathBuf> = (0..4)
+        .map(|i| write_model(&dir, &format!("p{i}.glb"), &[], &[r#"{}"#]))
+        .collect();
+    let handles: Vec<f64> = paths.iter().map(|p| request(&mut eng, p)).collect();
+    assert!(eng.async_models.set_priority(handles[2], -1.0));
+    assert!(eng.async_models.set_priority(handles[0], 10.0));
+    assert!(!eng.async_models.set_priority(12345.0, 1.0), "not loading");
+    let bits: Vec<u64> = [2, 1, 3, 0].iter().map(|&i| handles[i].to_bits()).collect();
+    assert_eq!(eng.async_models.by_priority(), bits);
+    for &h in &handles {
+        wait(&mut eng, h);
+    }
+    assert!(
+        !eng.async_models.set_priority(handles[0], 1.0),
+        "in: nothing to order"
+    );
+}
+
+/// `set_streaming_budget`: over it, hidden nodes give their geometry back, the
+/// longest hidden first, until it fits; visible and warm nodes never do.
+#[test]
+fn the_streaming_budget_evicts_hidden_nodes_only() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skipped: no non-CPU GPU adapter");
+        return;
+    };
+    use crate::renderer::Vertex3D;
+    // a distinct grid a node: no node shares another's buffers
+    let grid = |seed: f32| {
+        let mut vertices = Vec::new();
+        for i in 0..32 * 32 {
+            vertices.push(Vertex3D {
+                position: [(i % 32) as f32 * 0.1, seed, (i / 32) as f32 * 0.1],
+                normal: [0.0, 1.0, 0.0],
+                ..Default::default()
+            });
+        }
+        let indices: Vec<u32> = (0..31u32)
+            .flat_map(|r| {
+                (0..31u32).flat_map(move |c| {
+                    let a = r * 32 + c;
+                    [a, a + 32, a + 1, a + 1, a + 32, a + 33]
+                })
+            })
+            .collect();
+        (vertices, indices)
+    };
+    let nodes: Vec<f64> = (0..6)
+        .map(|i| {
+            let node = eng.scene.create_node();
+            let (v, ix) = grid(i as f32 * 0.01);
+            eng.scene.update_geometry(node, v, ix);
+            node
+        })
+        .collect();
+    let frame = |eng: &mut EngineState| {
+        eng.begin_frame();
+        eng.renderer
+            .begin_mode_3d(0.0, 4.0, 5.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 50.0, 0.0);
+        eng.end_frame();
+    };
+    frame(&mut eng);
+    let on_gpu = |eng: &EngineState| -> Vec<bool> {
+        nodes
+            .iter()
+            .map(|&n| eng.scene.nodes.get(n).unwrap().gpu_vb.is_some())
+            .collect()
+    };
+    assert_eq!(on_gpu(&eng), [true; 6], "all uploaded while shown");
+    eng.scene.set_streaming_budget(u64::MAX);
+    // 2, 1, 0 hidden in that order (2 longest), 3 warm and hidden, 4 and 5 shown
+    eng.scene.set_visible(nodes[2], false);
+    frame(&mut eng);
+    eng.scene.set_visible(nodes[1], false);
+    frame(&mut eng);
+    eng.scene.set_visible(nodes[0], false);
+    eng.scene.set_visible(nodes[3], false);
+    eng.scene.set_warm(nodes[3], true);
+    frame(&mut eng);
+    frame(&mut eng);
+    let all = eng.scene.streaming_resident_bytes();
+    assert!(all > 0);
+    assert_eq!(on_gpu(&eng), [true; 6], "under the budget nothing goes");
+    // room for five of six: the longest hidden goes
+    eng.scene.set_streaming_budget(all * 5 / 6 + 1);
+    frame(&mut eng);
+    assert_eq!(on_gpu(&eng), [true, true, false, true, true, true]);
+    // room for one: every hidden node goes, the warm and shown ones stay
+    eng.scene.set_streaming_budget(1);
+    frame(&mut eng);
+    assert_eq!(on_gpu(&eng), [false, false, false, true, true, true]);
+    assert!(eng.scene.streaming_resident_bytes() < all);
+    // shown again: uploaded before the frame draws it
+    eng.scene.set_visible(nodes[0], true);
+    frame(&mut eng);
+    assert!(
+        on_gpu(&eng)[0],
+        "a shown node is never left without geometry"
+    );
+    eng.scene.set_streaming_budget(0);
 }

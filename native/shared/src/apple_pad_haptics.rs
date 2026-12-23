@@ -10,15 +10,23 @@
 //! waits for it. An engine the system stopped (the app went to the background) is started again on the
 //! next change.
 //!
+//! An engine may also refuse to start at all: on some Macs the system's haptics service is out of reach
+//! (NSCocoaErrorDomain 4097). The error is logged once per pad. On macOS a PlayStation pad's rumble then goes
+//! over HID (`over_hid`; `native/macos/src/hid_pads_rumble.rs`), and GameController isn't asked again
+//! before the pad connects anew: each try costs time, and the two must never play together.
+//!
 //! Core Haptics and its names are looked up at run time, as GameController's are (`apple_pads.rs`): no
 //! framework is linked, and where it is missing nothing rumbles.
 
+use crate::hid_pads::HidPadModel;
 use crate::input::InputState;
+use crate::pad_hid_match::{model_named, Listed};
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -45,6 +53,13 @@ pub(crate) struct Motors {
 }
 
 impl Motors {
+    /// The levels asked for now, of the `chosen` controllers.
+    fn levels_of(&self, chosen: &[usize]) -> Vec<(usize, (u8, u8))> {
+        let sent = self.sent.iter().copied();
+        sent.filter(|(controller, _)| chosen.contains(controller))
+            .collect()
+    }
+
     /// One frame: `numbered` is this frame's GameController pads, (number, controller). Counts each
     /// request's seconds down by `dt` and pushes what changed onto `out`. A pad not asked to rumble and
     /// not rumbling costs nothing more than the look at its request.
@@ -104,6 +119,52 @@ impl Motors {
     }
 }
 
+/// What a pad's haptics have come to since it was connected.
+#[derive(Default)]
+struct Health {
+    /// GameController is not asked any more.
+    given_up: bool,
+    said: bool,
+}
+
+impl Health {
+    /// They could not play. `other_way`: the pad's rumble can go over HID. `in_front`: whether the game was;
+    /// a refusal in the background may be just that, and is no reason to give up. Whether to log it.
+    fn failed(&mut self, other_way: bool, in_front: bool) -> bool {
+        if other_way && !in_front {
+            return false;
+        }
+        self.given_up |= other_way;
+        !std::mem::replace(&mut self.said, true)
+    }
+}
+
+/// The rumble that GameController can't play (macOS).
+#[derive(Clone, Default)]
+pub struct OverHid {
+    /// Every PlayStation pad GameController lists, with a number or not.
+    pub controllers: Vec<Listed<usize>>,
+    /// The motors' levels (low, high) of those among them whose haptics refused.
+    pub levels: Vec<(usize, (u8, u8))>,
+}
+
+static OVER_HID: Mutex<Option<OverHid>> = Mutex::new(None);
+
+/// Controllers whose haptics the thread has given up on.
+static GIVEN_UP: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// Whether the game was in front when the thread was last sent something.
+static IN_FRONT: AtomicBool = AtomicBool::new(true);
+
+/// What the platform crate has to play this frame, after `apple_pads::poll_pads_and`.
+pub fn over_hid() -> OverHid {
+    OVER_HID
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
 struct State {
     motors: Motors,
     last: Option<Instant>,
@@ -125,8 +186,8 @@ extern "C" {
 }
 
 /// Once a frame, after the pads were numbered: `numbered` is (number, GCController address) for each
-/// GameController pad.
-pub fn frame(input: &mut InputState, numbered: &[(usize, usize)]) {
+/// GameController pad, `sony` every PlayStation pad it lists.
+pub(crate) fn frame(input: &mut InputState, numbered: &[(usize, usize)], sony: Vec<Listed<usize>>) {
     let mut guard = STATE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -145,9 +206,24 @@ pub fn frame(input: &mut InputState, numbered: &[(usize, usize)]) {
     *NUMBERED
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = numbered.to_vec();
+    if cfg!(target_os = "macos") {
+        let levels = {
+            let given_up = GIVEN_UP
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.motors.levels_of(&given_up)
+        };
+        *OVER_HID
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(OverHid {
+            controllers: sony,
+            levels,
+        });
+    }
     if changes.is_empty() {
         return;
     }
+    IN_FRONT.store(crate::apple_pad_extras::app_is_in_front(), Ordering::SeqCst);
     let thread = state.thread.get_or_insert_with(|| {
         let (send, receive) = channel();
         let _ = std::thread::Builder::new()
@@ -212,6 +288,38 @@ struct Motor {
 struct Pad {
     /// Two (left, right) or one; none without haptics.
     motors: Vec<Motor>,
+    /// Its rumble can go over HID.
+    other_way: bool,
+    /// GCController's product category, for the log.
+    category: String,
+    health: Health,
+}
+
+/// Why a motor doesn't play: what was tried, and the NSError's domain and code if there is one.
+struct Refusal {
+    tried: &'static str,
+    error: Option<(String, isize)>,
+}
+
+impl Refusal {
+    /// # Safety
+    /// `error` is an NSError or null.
+    unsafe fn new(tried: &'static str, error: *const AnyObject) -> Self {
+        let error = (!error.is_null()).then(|| {
+            let code: isize = msg_send![error, code];
+            (crate::apple_pads::text(msg_send![error, domain]), code)
+        });
+        Self { tried, error }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.error {
+            Some((domain, code)) => write!(f, "{}: {domain} {code}", self.tried),
+            None => write!(f, "{}: no error given", self.tried),
+        }
+    }
 }
 
 fn run(receive: Receiver<Change>) {
@@ -230,19 +338,70 @@ fn run(receive: Receiver<Change>) {
                         let motors = names
                             .as_ref()
                             .map_or_else(Vec::new, |names| motors_of(controller, names));
-                        Pad { motors }
+                        let category =
+                            crate::apple_pads::product_category(controller as *const AnyObject);
+                        Pad {
+                            motors,
+                            other_way: goes_over_hid(model_named(&category)),
+                            category,
+                            health: Health::default(),
+                        }
                     });
-                    let Some(names) = names.as_ref() else {
+                    if pad.health.given_up {
                         return;
-                    };
+                    }
                     let two = pad.motors.len() == 2;
+                    let mut refusal = None;
+                    // (a pad without haptics is no failure where nothing else could play it)
+                    if pad.motors.is_empty()
+                        && (low, high) != (0, 0)
+                        && (pad.other_way || has_haptics(controller))
+                    {
+                        refusal = Some(Refusal::new("no haptic engine", std::ptr::null()));
+                    }
                     for (index, motor) in pad.motors.iter_mut().enumerate() {
+                        let Some(names) = names.as_ref() else {
+                            break;
+                        };
                         let level = match (two, index) {
                             (true, 0) => low,
                             (true, _) => high,
                             (false, _) => low.max(high),
                         };
-                        drive(motor, f32::from(level) / 255.0, names);
+                        if let Err(why) = drive(motor, f32::from(level) / 255.0, names) {
+                            refusal.get_or_insert(why);
+                            if pad.other_way {
+                                break;
+                            }
+                        }
+                    }
+                    let Some(refusal) = refusal else {
+                        return;
+                    };
+                    if pad
+                        .health
+                        .failed(pad.other_way, IN_FRONT.load(Ordering::SeqCst))
+                    {
+                        eprintln!(
+                            "bloom: {}'s haptics don't play ({refusal}){}",
+                            pad.category,
+                            if pad.other_way {
+                                "; its rumble goes over HID until it is connected again"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                    if pad.health.given_up {
+                        // One handle may be playing. HID gets the pad only after it has stopped.
+                        for motor in &mut pad.motors {
+                            stop(motor);
+                        }
+                        pad.motors.clear();
+                        GIVEN_UP
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .push(controller);
                     }
                 }
                 Change::Forget { controller } => {
@@ -253,6 +412,10 @@ fn run(receive: Receiver<Change>) {
                         FELT.lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .retain(|&c| c != controller);
+                        GIVEN_UP
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .retain(|&c| c != controller);
                         drop(pad);
                         objc_release(controller as *mut c_void);
                     }
@@ -260,6 +423,11 @@ fn run(receive: Receiver<Change>) {
             }
         });
     }
+}
+
+/// Whether a pad's rumble can go over HID when its haptics refuse: a PlayStation pad's, on a Mac.
+fn goes_over_hid(model: Option<HidPadModel>) -> bool {
+    cfg!(target_os = "macos") && model.is_some()
 }
 
 /// Loads Core Haptics and finds the names; None where it or GameController's haptics are missing.
@@ -287,7 +455,7 @@ unsafe fn names() -> Option<Names> {
 }
 
 /// Whether `controller` (a GCController's address) has haptics.
-unsafe fn has_haptics(controller: usize) -> bool {
+pub(crate) unsafe fn has_haptics(controller: usize) -> bool {
     let controller = controller as *const AnyObject;
     let answers: Bool = msg_send![controller, respondsToSelector: objc2::sel!(haptics)];
     if !answers.as_bool() {
@@ -351,35 +519,36 @@ unsafe fn motors_of_default(haptics: *const AnyObject, names: &Names) -> Vec<Mot
 }
 
 /// Plays `motor` at `level` (0..1): starts its engine and player when it was still, stops it at 0.
-unsafe fn drive(motor: &mut Motor, level: f32, names: &Names) {
+unsafe fn drive(motor: &mut Motor, level: f32, names: &Names) -> Result<(), Refusal> {
     if level <= 0.0 {
         stop(motor);
-        return;
+        return Ok(());
     }
+    let fresh = !motor.playing;
     let mut error: *mut AnyObject = std::ptr::null_mut();
     if !motor.playing {
         let started: Bool = msg_send![&*motor.engine, startAndReturnError: &mut error];
         if !started.as_bool() {
-            return;
+            return Err(Refusal::new("starting the engine", error));
         }
         if motor.player.is_none() {
-            motor.player = player(&motor.engine, names);
+            motor.player = player(&motor.engine, names, &mut error);
         }
         let Some(player) = &motor.player else {
-            return;
+            return Err(Refusal::new("making a player", error));
         };
         let started: Bool = msg_send![&**player, startAtTime: 0.0f64, error: &mut error];
         if !started.as_bool() {
             motor.player = None;
-            return;
+            return Err(Refusal::new("starting the player", error));
         }
         motor.playing = true;
     }
     let Some(player) = &motor.player else {
-        return;
+        return Ok(());
     };
     let Some(class) = AnyClass::get(c"CHHapticDynamicParameter") else {
-        return;
+        return Ok(());
     };
     let parameter: Allocated<AnyObject> = msg_send![class, alloc];
     let parameter: Option<Retained<AnyObject>> = msg_send![
@@ -389,7 +558,7 @@ unsafe fn drive(motor: &mut Motor, level: f32, names: &Names) {
         relativeTime: 0.0f64
     ];
     let Some(parameter) = parameter else {
-        return;
+        return Ok(());
     };
     let parameters = array_of(&parameter);
     let sent: Bool =
@@ -398,7 +567,11 @@ unsafe fn drive(motor: &mut Motor, level: f32, names: &Names) {
         // (the system stopped the engine: started afresh on the next change)
         motor.player = None;
         motor.playing = false;
+        if fresh {
+            return Err(Refusal::new("setting the level", error));
+        }
     }
+    Ok(())
 }
 
 unsafe fn stop(motor: &mut Motor) {
@@ -413,7 +586,12 @@ unsafe fn stop(motor: &mut Motor) {
 }
 
 /// A looping player of one continuous event at full intensity, whose intensity control sets the level.
-unsafe fn player(engine: &AnyObject, names: &Names) -> Option<Retained<AnyObject>> {
+/// `error` gets the reason when there is none.
+unsafe fn player(
+    engine: &AnyObject,
+    names: &Names,
+    error: &mut *mut AnyObject,
+) -> Option<Retained<AnyObject>> {
     let full: Allocated<AnyObject> = msg_send![AnyClass::get(c"CHHapticEventParameter")?, alloc];
     let full: Option<Retained<AnyObject>> =
         msg_send![full, initWithParameterID: names.intensity, value: 1.0f32];
@@ -428,17 +606,16 @@ unsafe fn player(engine: &AnyObject, names: &Names) -> Option<Retained<AnyObject
     ];
     let event = event?;
     let empty: *const AnyObject = msg_send![AnyClass::get(c"NSArray")?, array];
-    let mut error: *mut AnyObject = std::ptr::null_mut();
     let pattern: Allocated<AnyObject> = msg_send![AnyClass::get(c"CHHapticPattern")?, alloc];
     let pattern: Option<Retained<AnyObject>> = msg_send![
         pattern,
         initWithEvents: array_of(&event),
         parameters: empty,
-        error: &mut error
+        error: &mut *error
     ];
     let pattern = pattern?;
     let player: Option<Retained<AnyObject>> =
-        msg_send![engine, createAdvancedPlayerWithPattern: &*pattern, error: &mut error];
+        msg_send![engine, createAdvancedPlayerWithPattern: &*pattern, error: &mut *error];
     let player = player?;
     let _: () = msg_send![&*player, setLoopEnabled: Bool::YES];
     Some(player)
@@ -535,5 +712,44 @@ mod tests {
                 first: true
             }]
         );
+    }
+
+    #[test]
+    fn a_given_up_pads_level_follows_the_request_to_its_end() {
+        let (mut motors, mut input) = (Motors::default(), InputState::new());
+        let pads = [(0, 0x100), (1, 0x200)];
+        ask(&mut input, 0, 1.0, 0.0, 0.15);
+        ask(&mut input, 1, 0.0, 1.0, 9.0);
+        step(&mut motors, &mut input, &pads);
+        assert_eq!(motors.levels_of(&[]), []);
+        assert_eq!(motors.levels_of(&[0x100]), [(0x100, (255, 0))]);
+        step(&mut motors, &mut input, &pads);
+        step(&mut motors, &mut input, &pads);
+        assert_eq!(motors.levels_of(&[0x100]), [(0x100, (0, 0))]);
+        // disconnected
+        step(&mut motors, &mut input, &pads[1..]);
+        assert_eq!(motors.levels_of(&[0x100]), []);
+    }
+
+    #[test]
+    fn haptics_are_given_up_only_with_another_way_and_said_once() {
+        let mut pad = Health::default();
+        assert!(!pad.failed(true, false), "in the background");
+        assert!(!pad.given_up);
+        assert!(pad.failed(true, true));
+        assert!(pad.given_up);
+
+        let mut pad = Health::default();
+        assert!(pad.failed(false, true));
+        assert!(!pad.failed(false, true), "said before");
+        assert!(!pad.given_up, "tried again at the next change");
+    }
+
+    #[test]
+    fn only_a_playstation_pad_on_a_mac_goes_over_hid() {
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(goes_over_hid(model_named("DualSense")), mac);
+        assert_eq!(goes_over_hid(model_named("DualShock 4")), mac);
+        assert!(!goes_over_hid(model_named("Xbox One")));
     }
 }

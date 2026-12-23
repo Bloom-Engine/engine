@@ -14,10 +14,15 @@ pub(crate) use web_time::Instant;
 pub mod accessibility;
 #[cfg(any(feature = "image-extras", feature = "models3d"))]
 mod adapter_profile;
+/// Rumble, lights and motion of Android's pads (no I/O).
+pub mod android_pad_extras;
 pub mod app_services;
 /// VoiceOver for the runtime UI in a UIKit game view.
 #[cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))]
 pub mod apple_accessibility;
+/// Lights, trigger effects, motion and touchpad of GameController pads.
+#[cfg(target_vendor = "apple")]
+pub mod apple_pad_extras;
 /// Rumble on GameController pads' own haptics.
 #[cfg(target_vendor = "apple")]
 pub mod apple_pad_haptics;
@@ -56,8 +61,12 @@ mod gpu_interface;
 pub mod handles;
 /// PlayStation pads from raw HID reports (parsing only, no I/O).
 pub mod hid_pads;
+/// Their output reports, written on a thread of their own (no I/O).
+pub mod hid_writer;
 pub mod input;
 pub mod input_events;
+/// Linux evdev nodes: which are pads, and what their events mean (no I/O).
+pub mod linux_pads;
 pub mod locale;
 pub mod logging;
 pub mod minimum;
@@ -103,7 +112,10 @@ pub mod models_async;
 #[cfg(feature = "models3d")]
 pub mod models_cor;
 pub mod morph_targets;
+/// What pads have beyond sticks and buttons, for every platform (no I/O).
+pub mod pad_extras;
 /// Each platform's raw pad values as the one `PadFrame` (mapping only, no I/O).
+pub mod pad_hid_match;
 pub mod pad_maps;
 pub mod pad_maps_hid;
 pub mod particles;

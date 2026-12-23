@@ -20,10 +20,10 @@ use crate::gpu::{
     util, Adapter, AdapterInfo, Backends, BindGroup, BindGroupDescriptor, BindGroupLayout,
     BindGroupLayoutDescriptor, BindingResource, Blas, BlasBuildEntry, BlasGeometrySizeDescriptors,
     Buffer, BufferAsyncError, BufferDescriptor, BufferSlice, BufferUsages, CommandBuffer,
-    CommandEncoder, CommandEncoderDescriptor, ComputePass, ComputePassDescriptor, ComputePipeline,
-    ComputePipelineDescriptor, CreateBlasDescriptor, CreateTlasDescriptor, CurrentSurfaceTexture,
-    Device, DeviceDescriptor, Error, ErrorFilter, Extent3d, Features, IndexFormat, Instance,
-    InstanceDescriptor, InternalCounters, Limits, MapMode, PipelineLayout,
+    CommandEncoder, CommandEncoderDescriptor, CompactBlasError, ComputePass, ComputePassDescriptor,
+    ComputePipeline, ComputePipelineDescriptor, CreateBlasDescriptor, CreateTlasDescriptor,
+    CurrentSurfaceTexture, Device, DeviceDescriptor, Error, ErrorFilter, Extent3d, Features,
+    IndexFormat, Instance, InstanceDescriptor, InternalCounters, Limits, MapMode, PipelineLayout,
     PipelineLayoutDescriptor, PlatformUpscaleInputs, PlatformUpscaler, PlatformUpscalerDescriptor,
     PlatformUpscalerLimits, PollError, PollStatus, PollType, QuerySet, QuerySetDescriptor, Queue,
     RenderPass, RenderPipeline, RenderPipelineDescriptor, RenderTargets, RequestAdapterError,
@@ -367,6 +367,9 @@ mod command_encoder {
     ) {
         encoder.build_acceleration_structures_timed(meshes, scene, timestamp_writes)
     }
+    fn compact_blas(encoder: &mut CommandEncoder, blas: &Blas) -> Result<Blas, CompactBlasError> {
+        encoder.compact_blas(blas)
+    }
     fn push_debug_group(encoder: &mut CommandEncoder, label: &str) {
         encoder.push_debug_group(label)
     }
@@ -416,6 +419,9 @@ mod render_pass {
         instances: Range<u32>,
     ) {
         pass.draw_indexed(indices, base, instances)
+    }
+    fn draw_indirect(pass: &mut RenderPass<'_>, arguments: &Buffer, at: u64) {
+        pass.draw_indirect(arguments, at)
     }
     fn multi_draw_indirect(pass: &mut RenderPass<'_>, arguments: &Buffer, at: u64, count: u32) {
         pass.multi_draw_indirect(arguments, at, count)
@@ -493,6 +499,16 @@ mod tlas {
     }
     fn is_set(tlas: &Tlas, index: usize) -> bool {
         tlas.is_set(index)
+    }
+}
+
+mod blas {
+    use super::*;
+    fn size(blas: &Blas) -> u64 {
+        blas.size()
+    }
+    fn compacted_size(blas: &Blas) -> Option<u64> {
+        blas.compacted_size()
     }
 }
 

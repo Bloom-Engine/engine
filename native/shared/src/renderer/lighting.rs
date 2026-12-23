@@ -21,6 +21,55 @@ pub(super) fn create_lighting_layout(
     clustered: bool,
     virtual_shadows: bool,
 ) -> gpu::BindGroupLayout {
+    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+        label: Some("lighting_layout"),
+        entries: &lighting_layout_entries(device, clustered, virtual_shadows),
+    })
+}
+
+/// Whether virtual geometry's material-bucket shading fits the device's
+/// per-stage texture and sampler limits beside this lighting layout: its
+/// fragment stage binds the lighting group, a bucket's six textures and six
+/// samplers, and the visibility IDs (`renderer/virtual_material_buckets.rs`).
+/// False without `models3d` (no virtual geometry).
+pub(super) fn bucket_shading_fits_or_off(
+    device: &gpu::Device,
+    clustered: bool,
+    virtual_shadows: bool,
+) -> bool {
+    #[cfg(not(feature = "models3d"))]
+    {
+        let _ = (device, clustered, virtual_shadows);
+        false
+    }
+    #[cfg(feature = "models3d")]
+    bucket_shading_fits(device, clustered, virtual_shadows)
+}
+
+#[cfg(feature = "models3d")]
+fn bucket_shading_fits(device: &gpu::Device, clustered: bool, virtual_shadows: bool) -> bool {
+    let entries = lighting_layout_entries(device, clustered, virtual_shadows);
+    let fragment = entries
+        .iter()
+        .filter(|entry| entry.visibility.contains(gpu::ShaderStages::FRAGMENT));
+    let textures = fragment
+        .clone()
+        .filter(|entry| matches!(entry.ty, gpu::BindingType::Texture { .. }))
+        .count() as u32;
+    let samplers = fragment
+        .filter(|entry| matches!(entry.ty, gpu::BindingType::Sampler(_)))
+        .count() as u32;
+    let limits = device.limits();
+    let bucket = super::virtual_material_buckets::BUCKET_ENTRIES as u32;
+    textures + bucket + 1 <= limits.max_sampled_textures_per_shader_stage
+        && samplers + bucket <= limits.max_samplers_per_shader_stage
+}
+
+fn lighting_layout_entries(
+    device: &gpu::Device,
+    clustered: bool,
+    virtual_shadows: bool,
+) -> Vec<gpu::BindGroupLayoutEntry> {
     let tex_float = gpu::BindingType::Texture {
         sample_type: gpu::TextureSampleType::Float { filterable: true },
         view_dimension: gpu::TextureViewDimension::D2,
@@ -166,10 +215,7 @@ pub(super) fn create_lighting_layout(
     if super::local_light_shadows::decide_scene_receivers(device) {
         entries.extend(super::local_light_shadows::scene_layout_entries());
     }
-    device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
-        label: Some("lighting_layout"),
-        entries: &entries,
-    })
+    entries
 }
 
 /// Everything a lighting bind group references besides the env views.

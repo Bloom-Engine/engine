@@ -65,6 +65,9 @@ pub struct SceneMaterialUniforms {
     /// Two affine rows per standard texture slot, ordered base-color,
     /// normal, metallic-roughness, emissive, occlusion.
     pub uv_transforms: [[f32; 4]; 10],
+    /// Micro-shadowing (`micro_shadow.rs`): x = strength, y = 1 when a rule
+    /// set it (0: the renderer's global default applies), zw unused.
+    pub micro_shadow: [f32; 4],
 }
 
 impl SceneMaterialUniforms {
@@ -115,6 +118,7 @@ impl SceneMaterialUniforms {
             ],
             spec_gloss: specular_glossiness_factor.unwrap_or([1.0; 4]),
             uv_transforms,
+            micro_shadow: [0.0; 4],
         }
     }
 }
@@ -1442,6 +1446,8 @@ pub(super) struct CompositeParams {
     /// y = the blue shift's strength.
     pub(super) night: [f32; 4],
     pub(super) white_balance: [[f32; 4]; 3],
+    /// x = proj[2][2], y = proj[3][2]: linear depth for the AO upsample (0 = none).
+    pub(super) depth: [f32; 4],
 }
 #[cfg(test)]
 mod physical_uv_tests {
@@ -1477,7 +1483,7 @@ mod physical_uv_tests {
 
     #[test]
     fn scene_material_uniform_selects_specular_glossiness_without_an_extra_sample() {
-        assert_eq!(std::mem::size_of::<SceneMaterialUniforms>(), 208);
+        assert_eq!(std::mem::size_of::<SceneMaterialUniforms>(), 224);
         let transforms = [crate::models::MaterialTextureAffineTransform::default();
             crate::models::StandardMaterialTextureSlot::COUNT];
         let factors = [0.2, 0.4, 0.8, 0.65];

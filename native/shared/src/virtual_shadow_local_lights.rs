@@ -83,14 +83,19 @@ fn distance_to_influence(request: LocalShadowRequest, camera: [f32; 3]) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt() - request.range
 }
 
+/// The near distance of a local light's face projections.
+pub(crate) fn near_distance(request: LocalShadowRequest) -> f32 {
+    (request.range * 0.002)
+        .clamp(LOCAL_SHADOW_NEAR_MIN, LOCAL_SHADOW_NEAR_MAX)
+        .min(request.range * 0.5)
+}
+
 /// Right-handed local-light projections using WebGPU's `[0, 1]` depth
 /// convention. Point lights use the six shader-major-axis cube faces;
 /// spot lights use face zero and leave the remaining slots as identities.
 pub(super) fn face_vps(request: LocalShadowRequest) -> [[[f32; 4]; 4]; 6] {
     let position = request.position;
-    let near = (request.range * 0.002)
-        .clamp(LOCAL_SHADOW_NEAR_MIN, LOCAL_SHADOW_NEAR_MAX)
-        .min(request.range * 0.5);
+    let near = near_distance(request);
     let far = request.range.max(near + f32::EPSILON);
     let reciprocal_depth = 1.0 / (near - far);
     let projection_scale = match request.projection {

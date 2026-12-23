@@ -51,7 +51,9 @@ fn shade_pbr_f0(
     let h = half_sum * inverseSqrt(max(dot(half_sum, half_sum), 1e-8));
     // The oil film on skin is a dielectric (IOR ~1.4).
     let fresnel = f_schlick(clamp(dot(v, h), 0.0, 1.0), vec3<f32>(0.028));
-    let entering = incident * (1.0 - fresnel) / PI;
+    // (micro-shadowing, core.rs: the wrapped cosine, so the crease darkens the light the wrap brings too)
+    let micro = micro_shadow(nl + max(wrap.r, max(wrap.g, wrap.b)));
+    let entering = incident * (1.0 - fresnel) / PI * micro;
     skin_entering += entering * light_color * (intensity * entering_scale);
     var reflected = diffuse_color * entering;
     if (nl > 0.0) {
@@ -66,7 +68,7 @@ fn shade_pbr_f0(
         let broad_lobe = d_ggx(nh, a*a) * v_smith_ggx_correlated(nl, nv, a*a);
         let oil_lobe = d_ggx(nh, b*b) * v_smith_ggx_correlated(nl, nv, b*b);
         let spec = fresnel * mix(broad_lobe, oil_lobe, 0.16);
-        reflected += nl * spec / (1.0 + dot(spec, vec3<f32>(0.2126, 0.7152, 0.0722)) / 4.0);
+        reflected += (nl * micro) * spec / (1.0 + dot(spec, vec3<f32>(0.2126, 0.7152, 0.0722)) / 4.0);
     }
     let skin = reflected * light_color * intensity;
     if (skin_weight >= 1.0) { return skin; }

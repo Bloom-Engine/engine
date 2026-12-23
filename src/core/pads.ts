@@ -10,6 +10,18 @@ declare function bloom_gamepad_rumble_at(pad: number, low: number, high: number,
 declare function bloom_set_gamepad_deadzone(deadzone: number): void;
 declare function bloom_gamepad_connected_at(pad: number): number;
 declare function bloom_gamepad_disconnected_at(pad: number): number;
+declare function bloom_get_gamepad_features(pad: number): number;
+declare function bloom_set_gamepad_light(pad: number, r: number, g: number, b: number): void;
+declare function bloom_set_gamepad_player_lights(pad: number, player: number): void;
+declare function bloom_set_gamepad_trigger_effect(pad: number, trigger: number, mode: number, start: number, strength: number, end: number, frequency: number): void;
+declare function bloom_set_gamepad_motion_enabled(pad: number, on: number): void;
+declare function bloom_get_gamepad_gyro(pad: number, axis: number): number;
+declare function bloom_get_gamepad_accel(pad: number, axis: number): number;
+declare function bloom_get_gamepad_tilt(pad: number, axis: number): number;
+declare function bloom_get_gamepad_touch_count(pad: number): number;
+declare function bloom_get_gamepad_touch(pad: number, finger: number, part: number): number;
+declare function bloom_inject_gamepad_motion(pad: number, gx: number, gy: number, gz: number, ax: number, ay: number, az: number): void;
+declare function bloom_inject_gamepad_touch(pad: number, finger: number, x: number, y: number, active: number): void;
 
 /**
  * Button numbers, the same on every platform and pad. Named by position, as on
@@ -101,7 +113,141 @@ export function isGamepadButtonReleasedAt(pad: number, button: number): boolean 
   return bloom_is_gamepad_button_released_at(pad, button) !== 0;
 }
 
-/** Rumble one pad. Pad 0 is gamepadRumble; pads 1..3 vibrate on Windows and are stored but not yet driven elsewhere. */
+/**
+ * Rumble one pad; gamepadRumble is pad 0. Every pad with motors that the platform can drive vibrates (docs/gamepads.md,
+ * "Platform status"); on the others the call does nothing.
+ */
 export function gamepadRumbleAt(pad: number, low: number, high: number, seconds: number): void {
   bloom_gamepad_rumble_at(pad, low, high, seconds);
+}
+
+// ---- Extras: what only some pads have (docs/gamepads.md). On a pad or platform without one, a
+// request does nothing and a reading is 0. A pad that disconnects loses its requests: make them
+// again when isGamepadJustConnected says it is back.
+
+/** Bits of getGamepadFeatures. */
+export const GamepadFeature = {
+  /** A light bar: setGamepadLight. */
+  LIGHT: 1,
+  /** Lights that show the player's number: setGamepadPlayerLights. */
+  PLAYER_LIGHTS: 2,
+  /** Adaptive triggers: setGamepadTriggerEffect. */
+  TRIGGER_EFFECTS: 4,
+  /** Gyro and accelerometer: setGamepadMotionEnabled. */
+  MOTION: 8,
+  /** A touchpad that reports fingers: getGamepadTouch. */
+  TOUCHPAD: 16,
+  /** Motors of its own for gamepadRumbleAt. */
+  HAPTICS: 32,
+} as const;
+
+export const GamepadTrigger = { LEFT: 0, RIGHT: 1 } as const;
+
+/** Modes of setGamepadTriggerEffect. */
+export const GamepadTriggerEffect = {
+  OFF: 0,
+  /** The same resistance from `start` on. */
+  RESISTANCE: 1,
+  /** Resistance from `start` that gives way at `end`, like a gun's trigger. */
+  WEAPON: 2,
+  /** The trigger shakes from `start` on. */
+  VIBRATION: 3,
+} as const;
+
+/**
+ * Axes of getGamepadGyro and getGamepadAccel, the same on every platform, for a pad lying in front of
+ * the player: X points right, Y up out of the buttons, Z towards the player (right-handed, as in SDL).
+ */
+export const GamepadMotionAxis = { X: 0, Y: 1, Z: 2 } as const;
+
+/** Axes of getGamepadTilt. */
+export const GamepadTilt = { PITCH: 0, ROLL: 1 } as const;
+
+/** Parts of getGamepadTouch. */
+export const GamepadTouchPart = { X: 0, Y: 1, ACTIVE: 2 } as const;
+
+/** What pad `pad` has beyond sticks and buttons: GamepadFeature bits, 0 when not connected. */
+export function getGamepadFeatures(pad: number): number {
+  return bloom_get_gamepad_features(pad);
+}
+
+/** Light bar colour, 0..255 a channel. Until the first call the light is left to the system. */
+export function setGamepadLight(pad: number, r: number, g: number, b: number): void {
+  bloom_set_gamepad_light(pad, r, g, b);
+}
+
+/** Show player number 1..4 on the pad's player lights; 0 turns them off. */
+export function setGamepadPlayerLights(pad: number, player: number): void {
+  bloom_set_gamepad_player_lights(pad, player);
+}
+
+/**
+ * An adaptive trigger's effect, which stays until the next call. `trigger` is a GamepadTrigger, `mode` a
+ * GamepadTriggerEffect; the rest is 0..1. `start` and `end` are places along the pull (`end` for WEAPON
+ * only, always past `start`), `frequency` is for VIBRATION only. Strength 0 is OFF.
+ */
+export function setGamepadTriggerEffect(pad: number, trigger: number, mode: number, start: number = 0, strength: number = 1, end: number = 1, frequency: number = 0.15): void {
+  bloom_set_gamepad_trigger_effect(pad, trigger, mode, start, strength, end, frequency);
+}
+
+/**
+ * Switch the motion sensors on or off. They are off until a game asks, and drain the pad's battery while
+ * on: switch them off when the game no longer reads them. Off, all motion and tilt reads 0.
+ */
+export function setGamepadMotionEnabled(pad: number, on: boolean): void {
+  bloom_set_gamepad_motion_enabled(pad, on ? 1 : 0);
+}
+
+/**
+ * How the pad is held, in radians, from gyro and accelerometer together. This is what to steer or
+ * aim a slow thing with. 0 and 0 when it lies face up.
+ *
+ * PITCH: the top edge (cable, triggers) raised is positive, and PI/2 is upright, facing you; tipped down and
+ * away is negative. ROLL (-PI/2..PI/2): left side down and right side up is positive, a steering
+ * wheel's left turn, also when the pad is upright. Steering that counts right as positive is -ROLL.
+ *
+ * There is no yaw: a pad cannot feel which way it faces, so a yaw added up from the gyro drifts away.
+ */
+export function getGamepadTilt(pad: number, axis: number): number {
+  return bloom_get_gamepad_tilt(pad, axis);
+}
+
+/**
+ * How fast the pad turns about a GamepadMotionAxis, in rad/s, positive counter-clockwise seen from the
+ * axis' positive end: X = top edge going up, Y = turning to the left, Z = left side going down and right side
+ * up. For fast aiming; use getGamepadTilt for how the pad is held.
+ */
+export function getGamepadGyro(pad: number, axis: number): number {
+  return bloom_get_gamepad_gyro(pad, axis);
+}
+
+/** What the accelerometer feels along a GamepadMotionAxis, in g, gravity included: a pad lying face up reads 0, 1, 0. */
+export function getGamepadAccel(pad: number, axis: number): number {
+  return bloom_get_gamepad_accel(pad, axis);
+}
+
+/** Fingers on the touchpad now (0..2). */
+export function getGamepadTouchCount(pad: number): number {
+  return bloom_get_gamepad_touch_count(pad);
+}
+
+/**
+ * Finger 0 or 1 on the touchpad, by GamepadTouchPart: X and Y are 0..1 from the top left corner, ACTIVE is 1
+ * while it touches. A finger keeps its number, so finger 1 can be down alone. The touchpad's click is GamepadButton.MISC.
+ */
+export function getGamepadTouch(pad: number, finger: number, part: number): number {
+  return bloom_get_gamepad_touch(pad, finger, part);
+}
+
+/**
+ * Test input: one motion sample (rad/s and g, in the GamepadMotionAxis axes), worth 1/60 s to the tilt. The
+ * pad then has GamepadFeature.MOTION; it reads 0 until setGamepadMotionEnabled, as a real one does.
+ */
+export function injectGamepadMotion(pad: number, gx: number, gy: number, gz: number, ax: number, ay: number, az: number): void {
+  bloom_inject_gamepad_motion(pad, gx, gy, gz, ax, ay, az);
+}
+
+/** Test input: a finger on the touchpad, x and y 0..1. The pad then has GamepadFeature.TOUCHPAD. */
+export function injectGamepadTouch(pad: number, finger: number, x: number, y: number, active: boolean): void {
+  bloom_inject_gamepad_touch(pad, finger, x, y, active ? 1 : 0);
 }

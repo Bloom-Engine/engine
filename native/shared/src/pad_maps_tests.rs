@@ -737,6 +737,55 @@ fn web_pad_kinds() {
     }
 }
 
+/// The steps of `frames` frames of a sixtieth of a second.
+fn rumble_frames(r: &mut WebRumble, request: &mut [f32; 3], frames: usize) -> Vec<WebRumbleStep> {
+    (0..frames)
+        .filter_map(|_| r.step(request, 1.0 / 60.0))
+        .collect()
+}
+
+#[test]
+fn web_rumble_is_one_effect_and_ends_by_itself() {
+    let play = |low, high, ms| WebRumbleStep::Play { low, high, ms };
+    let mut r = WebRumble::default();
+    assert_eq!(rumble_frames(&mut r, &mut [0.0; 3], 5), []);
+    let mut request = [0.5, 0.25, 0.5];
+    let steps = rumble_frames(&mut r, &mut request, 20);
+    assert_eq!(steps, [play(0.5, 0.25, 500)]);
+    // Other levels while it plays, then the game ends it early.
+    request = [1.0, 0.0, 1.0];
+    assert_eq!(
+        rumble_frames(&mut r, &mut request, 10),
+        [play(1.0, 0.0, 1000)]
+    );
+    request = [0.0; 3];
+    assert_eq!(
+        rumble_frames(&mut r, &mut request, 10),
+        [WebRumbleStep::Stop]
+    );
+}
+
+#[test]
+fn web_rumble_goes_on_past_the_longest_effect() {
+    let mut r = WebRumble::default();
+    let steps = rumble_frames(&mut r, &mut [1.0, 1.0, 8.0], 8 * 60 + 5);
+    let ms: Vec<u32> = steps
+        .iter()
+        .filter_map(|s| match s {
+            WebRumbleStep::Play { ms, .. } => Some(*ms),
+            WebRumbleStep::Stop => None,
+        })
+        .collect();
+    assert_eq!((ms.len(), ms[0]), (2, 5000));
+    assert!((3000..3200).contains(&ms[1]), "{ms:?}");
+    // A game that asks anew every frame gets an effect now and then, not sixty a second.
+    let mut r = WebRumble::default();
+    let count = (0..60)
+        .filter(|_| r.step(&mut [1.0, 1.0, 0.25], 1.0 / 60.0).is_some())
+        .count();
+    assert!((4..=8).contains(&count), "{count}");
+}
+
 #[test]
 fn web_a_lost_pad_is_reported_even_when_replaced_at_its_index() {
     let (mut web, mut inp) = (WebPads::new(), InputState::new());
@@ -770,4 +819,80 @@ fn web_a_lost_pad_is_reported_even_when_replaced_at_its_index() {
     // An event for a pad that never had a number changes nothing.
     web.disconnected(7);
     assert_eq!(poll(&mut web, &[7], 0), [true, true, false, false]);
+}
+
+#[test]
+fn apple_home_and_touchpad_click() {
+    let home = AppleExtended {
+        button_home: 1.0,
+        ..Default::default()
+    };
+    let click = AppleExtended {
+        touchpad_button: 1.0,
+        ..Default::default()
+    };
+    for (raw, button) in [(home, BUTTON_GUIDE), (click, BUTTON_MISC)] {
+        let frame = apple_extended_frame(GAMEPAD_KIND_PLAYSTATION, &raw);
+        assert_eq!(frame.buttons, 1 << button);
+    }
+}
+
+#[test]
+fn an_apple_pad_lying_face_up_feels_one_g_upwards() {
+    let level = apple_motion(None, [0.0, 0.0, -1.0]);
+    assert_eq!((level.accel, level.has_gyro), ([0.0, 1.0, 0.0], false));
+    // Turned to the left, counter-clockwise from above: positive about Y.
+    let left = apple_motion(Some([0.0, 0.0, 2.0]), [0.0, 0.0, -1.0]);
+    assert_eq!((left.gyro, left.has_gyro), ([0.0, 2.0, 0.0], true));
+}
+
+#[test]
+fn an_apple_pads_turn_and_its_gravity_agree() {
+    let (sin, cos) = 0.5f64.sin_cos();
+    let level = apple_motion(Some([0.0; 3]), [0.0, 0.0, -1.0]);
+    // Half a radian in half a second: (GCRotationRate, where gravity then pulls, pitch, roll)
+    for (rotation, gravity, pitch, roll) in [
+        // the top edge goes up: a turn about GameController's X; gravity leans to the near edge, -Y
+        ([1.0, 0.0, 0.0], [0.0, -sin, -cos], 0.5, 0.0),
+        // left side down, right side up: a turn about the axis to the player, -Y; gravity leans left, -X
+        ([0.0, -1.0, 0.0], [-sin, 0.0, -cos], 0.0, 0.5),
+    ] {
+        let turning = apple_motion(Some(rotation), [0.0, 0.0, -3.0]);
+        let turned = apple_motion(Some([0.0; 3]), gravity);
+        for tilt in crate::pad_extras::tests::by_gyro_and_by_gravity(level, turning, turned) {
+            let off = (tilt.0 - pitch).abs() + (tilt.1 - roll).abs();
+            assert!(off < 1e-3, "{tilt:?} is not {pitch}, {roll}");
+        }
+    }
+}
+
+/// `src/core/pads.ts` has the numbers of `pad_extras`.
+#[test]
+fn the_script_names_the_extras_as_the_engine_does() {
+    use crate::pad_extras::*;
+    let ts = include_str!("../../../src/core/pads.ts");
+    for (name, bit) in [
+        ("LIGHT", FEATURE_LIGHT),
+        ("PLAYER_LIGHTS", FEATURE_PLAYER_LIGHTS),
+        ("TRIGGER_EFFECTS", FEATURE_TRIGGER_EFFECTS),
+        ("MOTION", FEATURE_MOTION),
+        ("TOUCHPAD", FEATURE_TOUCHPAD),
+        ("HAPTICS", FEATURE_HAPTICS),
+    ] {
+        assert!(ts.contains(&format!(" {name}: {bit},")), "{name}: {bit}");
+    }
+    for (mode, number) in [
+        (TriggerMode::Off, 0),
+        (TriggerMode::Resistance, 1),
+        (TriggerMode::Weapon, 2),
+        (TriggerMode::Vibration, 3),
+    ] {
+        let effect = TriggerEffect::new(f64::from(number), 0.5, 1.0, 1.0, 1.0);
+        assert_eq!(effect.mode, mode);
+        let name = format!("{mode:?}").to_uppercase();
+        assert!(
+            ts.contains(&format!(" {name}: {number},")),
+            "{name}: {number}"
+        );
+    }
 }

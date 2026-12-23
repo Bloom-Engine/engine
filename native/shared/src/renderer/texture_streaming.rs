@@ -19,9 +19,10 @@
 //! the camera give the texels one screen pixel covers, and so the level
 //! (`needed_level`). A texture takes the sharpest level asked of it. Once a
 //! frame the scheduler raises the textures furthest below what was asked of
-//! them and, when the budget is full, makes room from the ones out of sight
-//! the longest (`texture_streaming_plan.rs`). A texture nothing asked for
-//! gives levels back only under that pressure, so looking away costs nothing.
+//! them and, when the budget is full, shares it: room comes from the ones out
+//! of sight and from those that hold more than their part
+//! (`texture_streaming_plan.rs`). A texture nothing asked for gives levels
+//! back only under that pressure, so looking away costs nothing.
 //! A game can ask for a model's textures before anything shows them
 //! (`texture_raise.rs`).
 //!
@@ -34,6 +35,9 @@
 //! memory there is to spend is the game's knowledge, not the engine's. For
 //! tests, `BLOOM_TEXTURE_STREAM=1` turns it on without the game and
 //! `BLOOM_TEXTURE_STREAM_MB` sets the budget (default 384).
+//! A budget over all of the game's textures (`setTextureBudget`) turns it on
+//! too: the streamed ones then share what the others leave of it
+//! (`texture_streaming/memory.rs`).
 //! `BLOOM_TEXTURE_STREAM_RAISE=1` is a test driver: it ignores demand and
 //! raises every streamed texture to full size, a few a frame.
 //!
@@ -42,6 +46,21 @@
 //! nodes when the scene next prepares its materials. Materials with
 //! transmission or layered-PBR extensions have further bind groups; their
 //! textures are made whole and not streamed (`pin_special_material_textures`).
+
+mod budget;
+mod cut_shadows;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod cut_shadows_tests;
+pub(super) mod draws;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+pub(super) mod draws_tests;
+pub(super) mod memory;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod memory_tests;
+mod pressure;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod shadow_tests;
+mod view;
 
 use super::texture_streaming_plan as plan;
 use crate::gpu;
@@ -53,7 +72,8 @@ use super::material_indirection::{ResidentTexture, TextureColorSpace, TextureSem
 use super::Renderer;
 use crate::compressed_texture::CompressedImage;
 
-/// Levels this size and smaller stay resident always.
+/// Levels this size and smaller stay resident always; a small `setTextureBudget` keeps fewer
+/// (budget.rs, `floor_dim`).
 pub(crate) const FLOOR_DIM: u32 = 256;
 /// How many textures the test driver raises in one frame.
 const RAISES_PER_FRAME: usize = 2;
@@ -164,6 +184,11 @@ pub(crate) struct StreamSource {
     pub path: PathBuf,
     pub offset: u64,
     pub length: u64,
+    /// The file's level that is level 0 of the texture: the levels above it
+    /// are over the model texture size cap the texture was loaded under
+    /// (`setMaxTextureSize`). Every level number, size and byte count the
+    /// streamer works with starts there, so nothing it does brings them in.
+    pub top_level: u32,
 }
 
 pub(super) struct StreamedTexture {
@@ -181,8 +206,14 @@ pub(super) struct StreamedTexture {
     /// The sharpest level anything on screen asked for since the last tick;
     /// `u32::MAX` when nothing did.
     wanted: u32,
+    /// A skinned figure was among those that asked since the last tick.
+    figure: bool,
+    /// What the last tick took it to be there for.
+    kind: plan::Kind,
     /// What the last tick settled on for it.
     planned: u32,
+    /// The sharpest of those lately.
+    peak: plan::Peak,
     /// The level a read in flight will give it; the scheduler leaves the
     /// texture alone until that read has come back.
     pub(super) pending: Option<u32>,
@@ -227,6 +258,8 @@ pub(crate) struct TextureStreaming {
     /// Slots given another texture since the scene last rebuilt its material
     /// bind groups (`take_replaced_textures`).
     replaced: Vec<u32>,
+    /// Which cached shadows the raised ones make stale.
+    cut_shadows: cut_shadows::CutShadows,
     /// What the game asked for (`set_texture_streaming`); `None` leaves it
     /// to the environment.
     enabled: Option<bool>,
@@ -258,6 +291,14 @@ pub(crate) struct TextureStreaming {
     uploads_per_frame: usize,
     /// The texture being filled (`upload_bytes`).
     uploading: Option<Upload>,
+    /// How the budget is shared now (texture_streaming_plan.rs).
+    plan_state: plan::State,
+    /// The view the game says comes next (`hintTextureView`).
+    hint: Option<view::Hint>,
+    /// Ticks until a new hint has been asked for by a whole frame.
+    unasked_ticks: u32,
+    /// The budget over all textures, and what the others take (texture_streaming/memory.rs).
+    pub(super) memory: memory::Memory,
     /// What the game asked to be raised (texture_raise.rs).
     pub(super) raises: super::texture_raise::Raises,
     /// Bytes of level chains handed to the GPU since launch (the hitch line
@@ -323,23 +364,25 @@ fn load_levels(source: &StreamSource, level: u32) -> Option<(u32, CompressedImag
     let count = u32::from_le_bytes(bytes.get(40..44)?.try_into().ok()?).max(1) as usize;
     let index_end = 80usize.checked_add(count.checked_mul(24)?)?;
     read_at(&mut file, &mut bytes, 80, index_end)?;
-    let shape = CompressedImage::from_ktx2_from(&bytes, u32::MAX)?;
+    let shape =
+        CompressedImage::from_ktx2_from(&bytes, u32::MAX)?.without_top_levels(source.top_level);
     let level = block_aligned_level(&shape, level)?;
+    let first = source.top_level + level; // in the file
     let range = |at: usize| -> Option<usize> {
         usize::try_from(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?)).ok()
     };
     let (mut from, mut to) = (usize::MAX, 0usize);
-    for l in level as usize..count {
+    for l in first as usize..count {
         let (offset, len) = (range(80 + l * 24)?, range(88 + l * 24)?);
         from = from.min(offset);
         to = to.max(offset.checked_add(len)?);
     }
     read_at(&mut file, &mut bytes, from, to)?;
-    Some((level, CompressedImage::from_ktx2_from(&bytes, level)?))
+    Some((level, CompressedImage::from_ktx2_from(&bytes, first)?))
 }
 
-/// The shape of the image at `source` (one empty level per level): its
-/// header and level index are read, nothing else.
+/// The shape of the whole image at `source` (one empty level per level, those
+/// above `top_level` too): its header and level index are read, nothing else.
 fn read_shape(source: &StreamSource) -> Option<CompressedImage> {
     let mut file = std::fs::File::open(&source.path).ok()?;
     let length = usize::try_from(source.length).ok()?;
@@ -502,26 +545,33 @@ impl PreparedCompressed {
     }
 }
 
-/// Read the KTX2 image at `source` for registration: with `streaming` only
-/// its small levels (`FLOOR_DIM` and below), else all of it. `None` when the
+/// Read the KTX2 image at `source` for registration: with `streaming` only its
+/// small levels (that many texels and below, `texture_streaming_floor`), else all of it; either way
+/// nothing above the model texture size cap `cap` (0: none). `None` when the
 /// bytes are not a KTX2 image the engine uploads as blocks (the caller then
 /// decodes it). Touches no renderer: the world streamer calls it on a worker.
 pub(crate) fn prepare_compressed(
     source: &StreamSource,
-    streaming: bool,
+    streaming: Option<u32>,
+    cap: u32,
 ) -> Option<PreparedCompressed> {
     let shape = read_shape(source)?;
+    let source = &StreamSource {
+        top_level: crate::models::capped_ktx2_level(&shape, cap),
+        ..source.clone()
+    };
+    let shape = shape.without_top_levels(source.top_level);
     let level = block_aligned_level(
         &shape,
         floor_level(
             shape.width,
             shape.height,
             shape.levels.len() as u32,
-            FLOOR_DIM,
+            streaming.unwrap_or(FLOOR_DIM),
         ),
     )
     .unwrap_or(0);
-    let streamed = streaming && level > 0 && every_level_is_whole_blocks(&shape, level);
+    let streamed = streaming.is_some() && level > 0 && every_level_is_whole_blocks(&shape, level);
     let (level, resident) = load_levels(source, if streamed { level } else { 0 })?;
     Some(PreparedCompressed {
         source: source.clone(),
@@ -535,11 +585,15 @@ pub(crate) fn prepare_compressed(
 
 impl Renderer {
     /// Whether textures loaded now are streamed (the game's
-    /// `setTextureStreaming`, else the environment).
+    /// `setTextureStreaming`, else its `setTextureBudget`, else the environment).
     pub fn texture_streaming_on(&self) -> bool {
-        self.texture_streaming
-            .enabled
-            .unwrap_or_else(enabled_by_environment)
+        self.texture_streaming_floor().is_some()
+    }
+
+    /// The larger side of the levels a texture loaded now always keeps; `None`
+    /// when it is not streamed. A loader thread is given it with its job.
+    pub(crate) fn texture_streaming_floor(&self) -> Option<u32> {
+        self.texture_streaming.floor_dim()
     }
 
     /// Register an image read by [`prepare_compressed`]. `None` when the
@@ -563,7 +617,10 @@ impl Renderer {
                     chain_bytes: prepared.chain_bytes,
                     full_dim: prepared.full_dim,
                     wanted: u32::MAX,
+                    figure: false,
+                    kind: plan::Kind::Unseen,
                     planned: prepared.level,
+                    peak: plan::Peak::default(),
                     pending: None,
                     surplus_ticks: 0,
                     unseen_ticks: 0,
@@ -578,7 +635,8 @@ impl Renderer {
     /// of the file being imported. With streaming on and the image larger
     /// than the floor, only its small levels are uploaded and the rest stays
     /// on disk: only those levels are copied out of `ktx2` (the larger ones
-    /// were copied and thrown away, most of a model's bytes).
+    /// were copied and thrown away, most of a model's bytes). Levels above
+    /// the model texture size cap are left out, streaming or not.
     pub(crate) fn register_compressed_streamed(
         &mut self,
         ktx2: &[u8],
@@ -587,18 +645,19 @@ impl Renderer {
         file_range: Option<(u64, u64)>,
     ) -> Option<u32> {
         // the shape only (one empty level per level): no level is copied yet
-        let image = &CompressedImage::from_ktx2_from(ktx2, u32::MAX)?;
-        let source = if self
-            .texture_streaming
-            .enabled
-            .unwrap_or_else(enabled_by_environment)
-        {
+        let file = CompressedImage::from_ktx2_from(ktx2, u32::MAX)?;
+        let cap = crate::models::max_model_texture_size();
+        let top_level = crate::models::capped_ktx2_level(&file, cap);
+        let image = &file.without_top_levels(top_level);
+        let floor_dim = self.texture_streaming_floor();
+        let source = if floor_dim.is_some() {
             let path = self.texture_streaming.current_source.clone();
             path.zip(file_range)
                 .map(|(path, (offset, length))| StreamSource {
                     path,
                     offset,
                     length,
+                    top_level,
                 })
         } else {
             None
@@ -609,16 +668,16 @@ impl Renderer {
                 image.width,
                 image.height,
                 image.levels.len() as u32,
-                FLOOR_DIM,
+                floor_dim.unwrap_or(FLOOR_DIM),
             ),
         )
         .unwrap_or(0);
         let streamable = level > 0 && every_level_is_whole_blocks(image, level);
         let Some(source) = source.filter(|_| streamable) else {
-            let whole = CompressedImage::from_ktx2(ktx2)?;
+            let whole = CompressedImage::from_ktx2_from(ktx2, top_level)?;
             return self.register_texture_compressed(&whole, is_normal, srgb);
         };
-        let resident = CompressedImage::from_ktx2_from(ktx2, level)?;
+        let resident = CompressedImage::from_ktx2_from(ktx2, top_level + level)?;
         let index = self.register_texture_compressed(&resident, is_normal, srgb)?;
         self.texture_streaming.entries.insert(
             index,
@@ -631,7 +690,10 @@ impl Renderer {
                 chain_bytes: chain_bytes(image),
                 full_dim: image.width.max(image.height),
                 wanted: u32::MAX,
+                figure: false,
+                kind: plan::Kind::Unseen,
                 planned: level,
+                peak: plan::Peak::default(),
                 pending: None,
                 surplus_ticks: 0,
                 unseen_ticks: 0,
@@ -922,6 +984,9 @@ impl Renderer {
         }
         self.textures[i] = texture;
         self.texture_bind_groups[i] = bind_group;
+        if image.width > self.texture_sizes[i].0 {
+            self.texture_streaming.cut_shadows.raised(idx);
+        }
         self.texture_sizes[i] = (image.width, image.height);
         self.refresh_cached_model_materials(idx);
         self.texture_streaming.replaced.push(idx);
@@ -1031,11 +1096,12 @@ impl Renderer {
     /// The slots given another texture since the last call. The scene rebuilds
     /// the material bind groups of the nodes that show one of them.
     pub(crate) fn take_replaced_textures(&mut self) -> Vec<u32> {
+        self.texture_streaming.cut_shadows.rebound();
         std::mem::take(&mut self.texture_streaming.replaced)
     }
 
-    /// Cached models bind their textures through a bind group made when the
-    /// model was first drawn; it holds the old views. Make those again.
+    /// Cached models bind their textures through bind groups made when the
+    /// model was first drawn; they hold the old views. Make those again.
     fn refresh_cached_model_materials(&mut self, idx: u32) {
         let mut rebuilt = Vec::new();
         for (&key, meshes) in &self.model_gpu_cache {
@@ -1050,15 +1116,23 @@ impl Renderer {
                         t[4],
                         &mesh._material_uniform,
                     );
-                    rebuilt.push((key, at, bg));
+                    // (the shadow of an alpha-cut mesh is cut by the base colour's alpha)
+                    let shadow = (mesh.shadow_cutout_uniform.as_ref())
+                        .filter(|_| t[0] == idx)
+                        .map(|uniform| self.shadow_cutout_bind_group(t[0], uniform));
+                    rebuilt.push((key, at, bg, shadow));
                 }
             }
         }
-        for (key, at, bg) in rebuilt {
+        for (key, at, bg, shadow) in rebuilt {
             if let Some(Some(meshes)) = self.model_gpu_cache.get_mut(&key) {
                 meshes[at].material_bg = bg;
+                if shadow.is_some() {
+                    meshes[at].shadow_cutout_bg = shadow;
+                }
             }
         }
+        self.rebind_fabrics(Some(idx));
     }
 
     /// A material with transmission or layered-PBR extensions binds its
@@ -1107,8 +1181,15 @@ impl Renderer {
 
     /// Something drawn asks for its textures: `slots` are the texture slots
     /// of its material, `density` its texture coordinates per metre in world
-    /// space, `distance` how far it is from the camera.
-    fn want_textures(&mut self, slots: [u32; 5], density: f32, distance: f32, pixel_metres: f32) {
+    /// space, `seen` from how far it is looked at and how closely
+    /// (`sharpest_view`), `figure` whether it is a skinned figure.
+    fn want_textures(
+        &mut self,
+        slots: [u32; 5],
+        density: f32,
+        (distance, pixel_metres): view::Seen,
+        figure: bool,
+    ) {
         for slot in slots {
             if slot == 0 {
                 continue;
@@ -1118,6 +1199,7 @@ impl Renderer {
                 let level = needed_level(entry.full_dim, density, distance, pixel_metres)
                     .max(ceiling_level(entry.full_dim, ceiling));
                 entry.wanted = entry.wanted.min(level);
+                entry.figure |= figure;
             }
         }
     }
@@ -1134,15 +1216,18 @@ impl Renderer {
         )
     }
 
-    /// Every scene node on screen asks for its textures.
+    /// Every scene node on screen asks for its textures, and for a hinted
+    /// view every visible one.
     pub(crate) fn texture_streaming_observe_scene(&mut self, scene: &crate::scene::SceneGraph) {
         if self.texture_streaming.entries.is_empty() {
             return;
         }
         let camera = self.current_camera_pos;
-        let (pixel_metres, orthographic) = self.streaming_pixel_metres();
+        let hinted = self.texture_view_hinted();
         for (_, node) in scene.nodes.iter() {
-            if !node.shown_on_screen() || node.index_count() == 0 {
+            // what is out of this view may be in the hinted one
+            let shown = node.shown_on_screen();
+            if !(shown || hinted && node.visible) || node.index_count() == 0 {
                 continue;
             }
             let material = &node.material;
@@ -1168,86 +1253,12 @@ impl Renderer {
                     Some(geometry) => geometry.uv_density,
                     None => uv_density(&node.vertices(), node.indices()),
                 });
-            let world = node.world_transform();
-            let scale = (0..3)
-                .map(|c| (world[c][0].powi(2) + world[c][1].powi(2) + world[c][2].powi(2)).sqrt())
-                .fold(0.0f32, f32::max)
-                .max(1e-4);
-            let distance = if orthographic {
-                1.0
-            } else if node.world_bounds_min[0] <= node.world_bounds_max[0] {
-                distance_to_box(camera, node.world_bounds_min, node.world_bounds_max)
-            } else {
-                0.0
-            };
-            self.want_textures(slots, local / scale, distance, pixel_metres);
-        }
-    }
-
-    /// A cached model drawn at `position` and `scale` asks for its textures.
-    pub(super) fn texture_streaming_observe_model(
-        &mut self,
-        handle_bits: u64,
-        position: [f32; 3],
-        scale: f32,
-        selection: &super::skin_lod::Selection,
-    ) {
-        if self.texture_streaming.entries.is_empty() {
-            return;
-        }
-        let camera = self.current_camera_pos;
-        let (pixel_metres, orthographic) = self.streaming_pixel_metres();
-        let asks: Vec<([u32; 5], f32, f32)> = match self.model_gpu_cache.get(&handle_bits) {
-            Some(Some(meshes)) => meshes
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| selection.needed(*i))
-                .map(|(_, mesh)| {
-                    // The mesh is drawn through translate(position) * scale *
-                    // its own source transform: bounds and density follow it.
-                    let t = &mesh.source_transform;
-                    let s = scale.abs().max(1e-4);
-                    let source_scale = (0..3)
-                        .map(|c| (t[c][0].powi(2) + t[c][1].powi(2) + t[c][2].powi(2)).sqrt())
-                        .fold(0.0f32, f32::max)
-                        .max(1e-4);
-                    let distance = if orthographic {
-                        1.0
-                    } else if mesh.local_min[0] <= mesh.local_max[0] {
-                        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-                        for corner in 0..8 {
-                            let p = [0, 1, 2].map(|a| {
-                                if corner >> a & 1 == 0 {
-                                    mesh.local_min[a]
-                                } else {
-                                    mesh.local_max[a]
-                                }
-                            });
-                            for a in 0..3 {
-                                let w = position[a]
-                                    + s * (t[0][a] * p[0]
-                                        + t[1][a] * p[1]
-                                        + t[2][a] * p[2]
-                                        + t[3][a]);
-                                lo[a] = lo[a].min(w);
-                                hi[a] = hi[a].max(w);
-                            }
-                        }
-                        distance_to_box(camera, lo, hi)
-                    } else {
-                        0.0
-                    };
-                    (
-                        mesh.material_textures,
-                        mesh.uv_density / (s * source_scale),
-                        distance,
-                    )
-                })
-                .collect(),
-            _ => return,
-        };
-        for (slots, density, distance) in asks {
-            self.want_textures(slots, density, distance, pixel_metres);
+            let scale = draws::largest_stretch(&node.world_transform());
+            let (lo, hi) = (node.world_bounds_min, node.world_bounds_max);
+            let bounds = (lo[0] <= hi[0]).then_some((lo, hi));
+            let distance = bounds.map_or(0.0, |(lo, hi)| distance_to_box(camera, lo, hi));
+            let seen = self.sharpest_view(shown.then_some(distance), bounds);
+            self.want_textures(slots, local / scale, seen, false);
         }
     }
 
@@ -1261,7 +1272,11 @@ impl Renderer {
             UPLOAD_DETAIL[0].fetch_add(self.texture_streaming.uploaded_total - before, Relaxed);
             UPLOAD_DETAIL[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
         }
+        self.count_down_hinted_view();
+        let limit = self.streamed_texture_limit();
         if self.texture_streaming.entries.is_empty() {
+            // the next ones share the budget from the start
+            self.texture_streaming.plan_state = plan::State::default();
             return;
         }
         let streaming = &mut self.texture_streaming;
@@ -1272,6 +1287,13 @@ impl Renderer {
             } else {
                 0
             };
+            entry.kind = match (entry.asked, entry.unseen_ticks) {
+                (Some(_), _) => plan::Kind::Held,
+                (None, 0) if entry.figure => plan::Kind::Figure,
+                (None, 0) => plan::Kind::Scene,
+                _ => plan::Kind::Unseen,
+            };
+            entry.figure = false;
             // Nothing showed it: it could go back to its floor.
             let mut wanted = entry.wanted.min(entry.floor_level);
             entry.wanted = u32::MAX;
@@ -1284,13 +1306,16 @@ impl Renderer {
                 entry.surplus_ticks = 0;
             }
             entry.planned = wanted;
+            entry.peak.note(wanted, entry.kind);
         }
         let in_flight: u64 = streaming
             .entries
             .values()
             .filter_map(|e| e.chain_bytes.get(e.pending? as usize))
             .sum();
-        let most = if self.scene_cover.covered() {
+        // Short of memory, less at once: a lowered texture has both sizes in memory for a moment.
+        let short_of_memory = streaming.memory.pressed();
+        let most = if self.scene_cover.covered() && !short_of_memory {
             COVERED_READ_BYTES_IN_FLIGHT
         } else {
             READ_BYTES_IN_FLIGHT
@@ -1301,13 +1326,15 @@ impl Renderer {
                 .iter()
                 .map(|(&slot, e)| plan::Entry {
                     slot,
+                    kind: e.kind,
                     // A texture with a read in flight counts as what it will be, and is left
                     // alone until the read is back.
                     level: e.pending.unwrap_or(e.resident_level),
                     wanted: e.planned,
+                    peak: e.peak.level,
+                    floor: e.floor_level,
                     surplus: e.surplus_ticks,
                     unseen: e.unseen_ticks,
-                    asked: e.asked.is_some(),
                     busy: e.pending.is_some(),
                     chain: &e.chain_bytes,
                 })
@@ -1315,14 +1342,15 @@ impl Renderer {
             plan::plan(
                 &entries,
                 plan::Limits {
-                    budget: streaming.budget.unwrap_or_else(budget_bytes),
+                    budget: limit,
                     read: most.saturating_sub(in_flight),
                     idle: in_flight == 0,
                     trim: streaming.trim_ticks,
                 },
+                &mut streaming.plan_state,
             )
         };
-        let settled = plan.is_empty() && in_flight == 0;
+        let settled = streaming.plan_state.held_ready;
         streaming.raises.settle(settled, &streaming.entries);
         for (slot, level) in plan {
             if !self.request_texture_resident_level(slot, level) {
@@ -1468,10 +1496,21 @@ mod tests {
             path: path.clone(),
             offset: 37,
             length: ktx2.len() as u64,
+            top_level: 0,
         };
         let (level, tail) = load_levels(&source, 2).unwrap();
         assert_eq!((level, tail.width, tail.height), (2, 256, 256));
         assert_eq!(tail.levels[0], whole.levels[2]);
+        // under a size cap level 0 is the first level that fits
+        let capped = StreamSource {
+            top_level: 1,
+            ..source.clone()
+        };
+        for (asked, dim) in [(0, 512), (2, 128)] {
+            let (level, tail) = load_levels(&capped, asked).unwrap();
+            assert_eq!((level, tail.width), (asked, dim));
+            assert_eq!(tail.levels[..], whole.levels[1 + asked as usize..]);
+        }
 
         let reader = LevelReader::start().expect("threads on native targets");
         reader.requests.send((9, source.clone(), 1)).unwrap();
@@ -1560,6 +1599,7 @@ impl StreamedTexture {
                 path: PathBuf::new(),
                 offset: 0,
                 length: 0,
+                top_level: 0,
             },
             resident_level: 3,
             floor_level: 3,
@@ -1568,7 +1608,10 @@ impl StreamedTexture {
             chain_bytes: vec![4096, 1024, 256, 64],
             full_dim: 2048,
             wanted: u32::MAX,
+            figure: false,
+            kind: plan::Kind::Unseen,
             planned: 3,
+            peak: plan::Peak::default(),
             pending: None,
             surplus_ticks: 0,
             unseen_ticks: 0,

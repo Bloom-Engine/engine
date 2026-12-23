@@ -34,6 +34,9 @@ pub(crate) struct ShadowDrawEntry {
     // frames for static casters, salted with `frame_nonce` for
     // animated ones so their cascades re-render every frame.
     pub(crate) sig: u64,
+    /// Which levels of its base texture cut it (`Renderer::shadow_cut`); 0 = solid or never
+    /// raised. Beside `sig`: the same caster with another outline.
+    pub(crate) cut: u32,
     // Immediate-batch content (animated characters, per-frame
     // primitives). Dynamic casters render into the live cascade
     // texture every frame on top of the cached static depth;
@@ -45,6 +48,8 @@ pub(crate) struct ShadowDrawEntry {
     // 0.0 for everything else — including immediate-batch
     // skinned segments, whose vertex joints are pre-offset.
     pub(crate) joint_offset: f32,
+    /// Drawn with a pose: a figure's mesh, its rigid ones too (a moving prop is `dynamic`, not this).
+    pub(crate) posed: bool,
     // Foliage wind amount for this caster (0 = rigid). Non-zero makes the
     // caster MOVE, which is why it also forces `dynamic` — a swaying tree
     // cannot reuse its cached static shadow depth.
@@ -76,11 +81,29 @@ pub(crate) enum CasterOrigin {
     Immediate(u32),
     /// Mesh `mesh` of the cached model `model` (`drawModel`, material commands).
     Model { model: u64, mesh: u32 },
-    /// A figure's ray proxy, drawn into the lamps' cubes only.
+    /// A figure's proxy, drawn into the lamps' cubes and other figures' shadow tiles only.
     Proxy { model: u64, mesh: u32 },
 }
 
 impl ShadowDrawEntry {
+    /// `sig` with the cut: what a cache holding this caster was drawn from.
+    fn content(&self) -> u64 {
+        match self.cut {
+            0 => self.sig,
+            cut => fnv1a_bytes(self.sig, &cut.to_le_bytes()),
+        }
+    }
+
+    /// The figure's model this is a moving mesh (or the proxy) of, for the character shadow tiles:
+    /// its pose's offset and the model. None without bounds: such a mesh is always drawn itself.
+    fn figure(&self) -> Option<(u32, u64)> {
+        let (CasterOrigin::Model { model, .. } | CasterOrigin::Proxy { model, .. }) = self.origin
+        else {
+            return None;
+        };
+        (self.posed && self.wmin[0] <= self.wmax[0]).then(|| (self.joint_offset.to_bits(), model))
+    }
+
     pub(super) fn cached_skin(
         cmd: &CachedModelDraw,
         mesh: &GpuMesh,
@@ -110,8 +133,10 @@ impl ShadowDrawEntry {
             cor: mesh.skin_group(cmd).cloned(),
             skinned: draw.layout == VertexLayout::Full96,
             sig: nonce,
+            cut: 0,
             dynamic: true,
             joint_offset: cmd.joint_offset,
+            posed: true,
             foliage: 0.0,
             bend: [0.0; 2],
             gpu_opaque_shared: false,
@@ -249,9 +274,22 @@ pub(super) struct Plan<'a> {
     pub virtual_casters: [usize; crate::shadows::NUM_CASCADES],
     /// A virtual-geometry instance that moves this frame reaches the cascade.
     pub virtual_moving: [bool; crate::shadows::NUM_CASCADES],
+    /// Entries of virtual models' stand-in meshes that cast nothing this
+    /// frame (their clusters do), in order; empty without virtual casting.
+    pub stand_ins: &'a [usize],
 }
 
 impl Renderer {
+    /// The caster pipeline of `kind` and `layout` (for tests that draw a caster themselves).
+    #[cfg(test)]
+    pub(super) fn shadow_caster_pipeline(
+        &self,
+        kind: u8,
+        layout: VertexLayout,
+    ) -> &gpu::RenderPipeline {
+        caster_pipeline(&self.shadow_map, kind, layout)
+    }
+
     pub(super) fn cached_cutout<'a>(
         &self,
         cmd: &CachedModelDraw,
@@ -267,14 +305,6 @@ impl Renderer {
         }
         cutouts.push(bg);
         (cutouts.len() - 1) as i32
-    }
-
-    pub(super) fn shadow_caster_pipeline(
-        &self,
-        kind: u8,
-        layout: VertexLayout,
-    ) -> &gpu::RenderPipeline {
-        caster_pipeline(&self.shadow_map, kind, layout)
     }
 
     pub(super) fn record_shadow_pass(
@@ -350,18 +380,13 @@ impl Renderer {
             // cast-shadow node so the ortho volume always covers the
             // scene regardless of what's loaded. No per-scene magic
             // numbers.
-            // Virtual geometry casts its own clusters into the cascades
+            // Virtual geometry casts its own clusters into the cascades, the
+            // character tiles, the virtual shadow pages and the lights' cubes
             // (virtual_geometry_shadows.rs); its stand-in meshes then stay
-            // out of them. The virtual shadow pages draw from the cascades'
-            // caster lists and know no clusters, so with them the stand-ins
-            // keep casting.
+            // out of all of them.
             #[cfg(feature = "models3d")]
             let virtual_casting = self.virtual_geometry.as_mut().is_some_and(|state| {
-                state.begin_shadow_frame(
-                    &self.device,
-                    gpu::TextureFormat::Depth32Float,
-                    !self.shadow_map.virtual_map.requested(),
-                )
+                state.begin_shadow_frame(&self.device, gpu::TextureFormat::Depth32Float)
             });
             #[cfg(not(feature = "models3d"))]
             let virtual_casting = false;
@@ -584,6 +609,7 @@ impl Renderer {
             // even when the immediate batch is empty, which is the norm now
             // that skinned models draw through the cache.
             self.shadow_map.frame_nonce = self.shadow_map.frame_nonce.wrapping_add(1);
+            self.count_cut_shadows();
             let nonce = self.shadow_map.frame_nonce;
 
             let mut shadow_nodes: Vec<ShadowDrawEntry> = Vec::new();
@@ -658,8 +684,10 @@ impl Renderer {
                     cor: None,
                     skinned: false,
                     sig: entry_sig(0, i as u64, index_count as u64, &world_transform),
+                    cut: self.shadow_cut(node.material.texture_idx, cutout_idx),
                     dynamic: false,
                     joint_offset: 0.0,
+                    posed: false,
                     foliage: 0.0,
                     bend: [0.0; 2],
                     gpu_opaque_shared: gpu_shared_draw.is_some() && cutout_idx < 0,
@@ -697,8 +725,10 @@ impl Renderer {
                                 cor: None,
                                 skinned: false,
                                 sig: entry_sig(0, i as u64, lcount as u64, &world_transform),
+                                cut: 0,
                                 dynamic: false,
                                 joint_offset: 0.0,
+                                posed: false,
                                 foliage: 0.0,
                                 bend: [0.0; 2],
                                 gpu_opaque_shared: lshared.is_some(),
@@ -745,8 +775,10 @@ impl Renderer {
                         cor: None,
                         skinned: true,
                         sig: nonce,
+                        cut: 0,
                         dynamic: true,
                         joint_offset: 0.0,
+                        posed: false,
                         foliage: 0.0,
                         bend: [0.0; 2],
                         gpu_opaque_shared: false,
@@ -787,8 +819,10 @@ impl Renderer {
                             } else {
                                 call.content_hash
                             },
+                            cut: 0,
                             dynamic: true,
                             joint_offset: 0.0,
+                            posed: false,
                             foliage: 0.0,
                             bend: [0.0; 2],
                             gpu_opaque_shared: false,
@@ -921,8 +955,10 @@ impl Renderer {
                                 } else {
                                     entry_sig(1, cmd.cache_handle, cmd.mesh_idx as u64, &cmd.model)
                                 },
+                                cut: self.shadow_cut(mesh.material_textures[0], cutout_idx),
                                 dynamic: moving,
                                 joint_offset: 0.0,
+                                posed: false,
                                 foliage: fol,
                                 bend,
                                 gpu_opaque_shared: !moving
@@ -1001,8 +1037,10 @@ impl Renderer {
                             } else {
                                 entry_sig(2, cmd.mesh_handle, cmd.mesh_idx as u64, &cmd.model)
                             },
+                            cut: self.shadow_cut(mesh.material_textures[0], cutout_idx),
                             dynamic: skin.is_some(),
                             joint_offset: skin.map_or(0.0, |s| s.offset),
+                            posed: skin.is_some(),
                             foliage: 0.0,
                             bend: [0.0; 2],
                             gpu_opaque_shared: skin.is_none()
@@ -1053,6 +1091,15 @@ impl Renderer {
                     let (wmin, wmax) =
                         transform_aabb(&node.world_transform(), node.bounds_min, node.bounds_max);
                     push_vsm_receiver(receivers, camera_planes, wmin, wmax);
+                }
+                // Virtual instances receive too: their pixels are shaded with
+                // the pages like any other (a virtual model's stand-in node,
+                // `gi_only` above, is no receiver; its instance is).
+                #[cfg(feature = "models3d")]
+                if let Some(state) = self.virtual_geometry.as_mut() {
+                    for (wmin, wmax) in state.shadow_receiver_bounds() {
+                        push_vsm_receiver(receivers, camera_planes, wmin, wmax);
+                    }
                 }
                 // Immediate geometry has world-space bounds already.
                 for call in self.draw_calls_3d.iter() {
@@ -1207,7 +1254,7 @@ impl Renderer {
                     if shadow_nodes[ei].dynamic {
                         continue;
                     }
-                    h = fnv1a_bytes(h, &shadow_nodes[ei].sig.to_le_bytes());
+                    h = fnv1a_bytes(h, &shadow_nodes[ei].content().to_le_bytes());
                 }
                 // Virtual instances are static casters of the cascade: one
                 // that moves redraws the cascades it is in.
@@ -1231,7 +1278,8 @@ impl Renderer {
                 self.material_system
                     .moving_shadow_casters(c, &cascade_planes[c], instanced_meshes)
             });
-            let dynamic_bounds: Vec<([f32; 3], [f32; 3])> = if vsm_requested {
+            #[allow(unused_mut)] // virtual movers only with models3d
+            let mut dynamic_bounds: Vec<([f32; 3], [f32; 3])> = if vsm_requested {
                 shadow_nodes
                     .iter()
                     .filter(|entry| entry.dynamic)
@@ -1240,6 +1288,15 @@ impl Renderer {
             } else {
                 Vec::new()
             };
+            // Moving virtual instances redraw the pages they touch every
+            // frame, as other movers do; the pages' static content leaves
+            // them out (`shadow_signature`).
+            #[cfg(feature = "models3d")]
+            if vsm_requested && virtual_casting {
+                if let Some(state) = self.virtual_geometry.as_ref() {
+                    dynamic_bounds.extend(state.shadow_moving_bounds());
+                }
+            }
             let prepared_local_lights = if let Some(camera_planes) = camera_planes.as_ref() {
                 let admitted = self
                     .shadow_map
@@ -1287,7 +1344,11 @@ impl Renderer {
                             let page_planes = crate::scene::extract_frustum_planes(&face_vps[face]);
                             let mut signature =
                                 fnv1a_bytes(FNV_OFFSET, bytemuck::bytes_of(&face_vps[face]));
-                            for entry in &shadow_nodes {
+                            for (index, entry) in shadow_nodes.iter().enumerate() {
+                                // (the clusters cast in the stand-ins' place)
+                                if virtual_casting && stand_ins.binary_search(&index).is_ok() {
+                                    continue;
+                                }
                                 if entry.wmin[0] > entry.wmax[0]
                                     || !crate::scene::aabb_outside_frustum(
                                         &page_planes,
@@ -1295,7 +1356,25 @@ impl Renderer {
                                         entry.wmax,
                                     )
                                 {
-                                    signature = fnv1a_bytes(signature, &entry.sig.to_le_bytes());
+                                    signature =
+                                        fnv1a_bytes(signature, &entry.content().to_le_bytes());
+                                }
+                            }
+                            // Virtual instances: those holding still as
+                            // static casters of the face; one that moves
+                            // redraws it every frame, as a moving ordinary
+                            // caster (its signature carries the frame).
+                            #[cfg(feature = "models3d")]
+                            if let Some(state) =
+                                self.virtual_geometry.as_ref().filter(|_| virtual_casting)
+                            {
+                                let (still, _) = state.shadow_signature(&page_planes);
+                                signature = fnv1a_bytes(signature, &still.to_le_bytes());
+                                if state.shadow_moving(&page_planes) {
+                                    signature = fnv1a_bytes(
+                                        signature,
+                                        &self.shadow_map.frame_nonce.to_le_bytes(),
+                                    );
                                 }
                             }
                             signature
@@ -1365,6 +1444,7 @@ impl Renderer {
                 prepared_local_lights: &prepared_local_lights,
                 virtual_casters,
                 virtual_moving,
+                stand_ins: if virtual_casting { &stand_ins } else { &[] },
             };
             #[cfg(feature = "models3d")]
             let virtual_geometry = self
@@ -1399,6 +1479,13 @@ impl Renderer {
             // pages. Static pages persist. Up to four pages touched by bounded
             // dynamic/skinned casters are rebuilt with current-frame geometry;
             // excess work remains dirty and therefore samples live CSM.
+            #[cfg(feature = "models3d")]
+            let page_virtual = self
+                .virtual_geometry
+                .as_mut()
+                .filter(|state| virtual_casting && state.shadows_active());
+            #[cfg(not(feature = "models3d"))]
+            let page_virtual = virtual_casters::NoVirtualCasters;
             virtual_pages::record(
                 &mut self.shadow_map,
                 &mut self.vsm_gpu_casters,
@@ -1406,25 +1493,62 @@ impl Renderer {
                 &plan,
                 encoder,
                 profiler,
+                page_virtual,
+            );
+            // The figures' proxies: casters for the tiles and the lamps' cubes below.
+            let proxies = Self::proxy_casters(
+                &self.morph,
+                &self.proxy_draws,
+                &self.model_gpu_cache,
+                &self.gpu_driven,
             );
             // Character shadow tiles (crate::character_shadows): every frame,
             // after joint_flush (this frame's poses), from the whole caster list.
             if let Some(tiles) = self.shadow_map.character.as_ref() {
                 profiler.begin("character_shadow_tiles");
+                // A tile's caster by its index in the plan's list: the frame's, then the proxies.
+                let caster_at = |i: usize| match i.checked_sub(shadow_nodes.len()) {
+                    None => {
+                        let e = &shadow_nodes[i];
+                        (e, shadow_vbs[e.vb_idx], shadow_ibs[e.ib_idx])
+                    }
+                    Some(i) => {
+                        let e = &proxies.nodes[i];
+                        (e, proxies.vbs[e.vb_idx], proxies.ibs[e.ib_idx])
+                    }
+                };
                 let mut casters = std::mem::take(&mut self.character_shadows.casters);
                 casters.clear();
-                casters.extend(
-                    shadow_nodes
-                        .iter()
-                        .map(|e| crate::character_shadows::Caster {
+                // (with no tile in use the plan is empty: nothing to list)
+                if self.character_shadows.active > 0 {
+                    casters.extend(shadow_nodes.iter().enumerate().map(|(i, e)| {
+                        // Where the clusters cast, a stand-in is in no tile.
+                        if virtual_casting && stand_ins.binary_search(&i).is_ok() {
+                            return crate::character_shadows::Caster::NONE;
+                        }
+                        crate::character_shadows::Caster {
                             wmin: e.wmin,
                             wmax: e.wmax,
                             character: (e.skinned && e.wmin[0] <= e.wmax[0])
                                 .then(|| e.joint_offset.to_bits()),
+                            figure: e.figure(),
+                            stand_in: false,
                             dynamic: e.dynamic,
                             triangles: e.index_count / 3,
-                        }),
-                );
+                        }
+                    }));
+                    casters.extend(proxies.nodes.iter().map(|e| {
+                        crate::character_shadows::Caster {
+                            wmin: e.wmin,
+                            wmax: e.wmax,
+                            character: None,
+                            figure: e.figure(),
+                            stand_in: true,
+                            dynamic: true,
+                            triangles: e.index_count / 3,
+                        }
+                    }));
+                }
                 // The cascades' light direction (it may hold still while the sun
                 // turns a little): the tiles' seed reprojects their static depth,
                 // which needs the same direction.
@@ -1434,13 +1558,20 @@ impl Renderer {
                     self.current_proj_matrix_unjittered,
                     self.current_view_matrix,
                 );
+                // the picture's pixels a metre at 1 m (its output height: TAA resolves to it)
+                let output_h = self.render_extent().1 as f32 / self.render_scale.max(0.01);
+                let pixels_per_m = 0.5 * output_h * self.current_proj_matrix_unjittered[1][1].abs();
                 let plans = self.character_shadows.plan(
                     &casters,
                     cascade_dir,
                     self.current_camera_pos,
                     Some(&camera_vp),
                     crate::shadows::cascade_map_size(),
+                    Some(pixels_per_m),
                 );
+                // No character in range: no tile pass below, and the scene pass keeps the
+                // characters on their own pipelines, without the tiles' lookup.
+                self.character_shadows.assigned = plans.len() as u32;
                 let stride = crate::shadows::SHADOW_UNIFORM_STRIDE as usize;
                 let region = stride * crate::character_shadows::TILE_MAX_CASTERS;
                 self.character_shadows.casters = casters;
@@ -1448,7 +1579,8 @@ impl Renderer {
                 // not the far layer (drawn with an older projection), not one
                 // whose static cache holds only the clear.
                 let tile_size = crate::shadows::cascade_map_size();
-                let seeds: Vec<Option<usize>> = plans
+                // (cascade, and the instances of a seed by cells: 0 for the full-tile triangle)
+                let seeds: Vec<Option<(usize, u32)>> = plans
                     .iter()
                     .enumerate()
                     .map(|(tile, plan)| {
@@ -1460,7 +1592,7 @@ impl Renderer {
                             }
                             let seed = crate::character_shadows::seed_params(
                                 &plan.params.vp,
-                                tile_size,
+                                plan.res,
                                 &self.shadow_map.light_vps[c],
                                 tile_size,
                             )?;
@@ -1469,19 +1601,54 @@ impl Renderer {
                                 tile as u64 * crate::character_shadows::SEED_STRIDE,
                                 bytemuck::bytes_of(&seed),
                             );
-                            Some(c)
+                            Some((c, seed.cell_instances(plan.res)))
                         })
                     })
                     .collect();
                 if sun_log.is_some() {
-                    sun_tiles = Some(sun_log::tiles(&plans, &seeds, &shadow_nodes));
+                    sun_tiles = Some(sun_log::tiles(&plans, &seeds, |i| caster_at(i).0));
                 }
                 let mut uniform_data = std::mem::take(&mut self.character_shadows.uniform_data);
+                // Virtual geometry in a tile, as ordinary casters are: still
+                // instances near the character at the tile's texels (the rest
+                // come with the seed), movers anywhere in the tile; two views
+                // a tile, culled to those parts, error in the tile's texels.
+                #[cfg(feature = "models3d")]
+                let mut tile_virtual = self
+                    .virtual_geometry
+                    .as_mut()
+                    .filter(|state| virtual_casting && state.shadows_active());
+                #[cfg(not(feature = "models3d"))]
+                let mut tile_virtual = virtual_casters::NoVirtualCasters;
                 for (tile, plan) in plans.iter().enumerate() {
+                    let tile_planes = crate::scene::extract_frustum_planes(&plan.params.vp);
+                    let near_planes = virtual_casters::tile_near_planes(
+                        &plan.params.vp,
+                        cascade_dir,
+                        [plan.params.lo[0], plan.params.lo[1], plan.params.lo[2]],
+                        [plan.params.hi[0], plan.params.hi[1], plan.params.hi[2]],
+                        crate::character_shadows::NEAR_STATIC_REACH,
+                    );
+                    let virtual_slot = virtual_casters::FIRST_TILE_SLOT + 2 * tile as u32;
+                    let virtual_still = virtual_casters::signature(&tile_virtual, &near_planes)
+                        .is_some()
+                        && virtual_casters::record_view(
+                            &mut tile_virtual,
+                            &self.queue,
+                            encoder,
+                            profiler,
+                            virtual_slot,
+                            plan.params.vp,
+                            &near_planes,
+                            [0.0; 3],
+                            plan.res,
+                            virtual_casters::ViewKind::Sun,
+                            virtual_casters::Which::Still,
+                        );
                     uniform_data.clear();
                     uniform_data.resize(stride * plan.casters.len().max(1), 0);
                     for (slot, &ei) in plan.casters.iter().enumerate() {
-                        let entry = &shadow_nodes[ei];
+                        let entry = caster_at(ei).0;
                         let uniforms = crate::shadows::ShadowUniforms {
                             light_vp: plan.params.vp,
                             model: entry.transform,
@@ -1517,21 +1684,36 @@ impl Renderer {
                         )),
                         timestamps: tile_ts,
                     });
-                    if let Some(cascade) = seeds[tile] {
-                        tile_pass.set_pipeline(&tiles.seed_pipeline);
+                    // (the tile's corner of the layer: its size follows the character's on screen)
+                    let res = plans[tile].res as f32;
+                    tile_pass.set_viewport(0.0, 0.0, res, res, 0.0, 1.0);
+                    if let Some((cascade, cells)) = seeds[tile] {
+                        tile_pass.set_pipeline(if cells > 0 {
+                            &tiles.seed_cells_pipeline
+                        } else {
+                            &tiles.seed_pipeline
+                        });
                         tile_pass.set_bind_group(
                             0,
                             &tiles.seed_bind_groups[cascade],
                             &[(tile as u64 * crate::character_shadows::SEED_STRIDE) as u32],
                         );
-                        tile_pass.draw(0..3, 0..1);
+                        // (one quad a cascade texel, or the full-tile triangle)
+                        match cells {
+                            0 => tile_pass.draw(0..3, 0..1),
+                            n => tile_pass.draw(0..6, 0..n),
+                        }
                     }
                     let mut current_kind: Option<(u8, VertexLayout)> = None;
                     for (slot, &ei) in plan.casters.iter().enumerate() {
-                        let entry = &shadow_nodes[ei];
+                        let (entry, vertices, indices) = caster_at(ei);
                         let kind = entry.kind();
                         if current_kind != Some((kind, entry.layout)) {
-                            tile_pass.set_pipeline(self.shadow_caster_pipeline(kind, entry.layout));
+                            tile_pass.set_pipeline(caster_pipeline(
+                                &self.shadow_map,
+                                kind,
+                                entry.layout,
+                            ));
                             current_kind = Some((kind, entry.layout));
                         }
                         tile_pass.set_bind_group(
@@ -1541,29 +1723,86 @@ impl Renderer {
                         );
                         entry.bind_caster(
                             &mut tile_pass,
-                            self.joint_page_bind_groups(),
+                            joint_pages::JointPageBindGroups {
+                                first: &self.joint_bind_group,
+                                extra: &self.joint_extra_pages,
+                            },
                             &cutout_bgs,
                         );
-                        tile_pass.set_vertex_buffer(0, shadow_vbs[entry.vb_idx].slice(..));
+                        tile_pass.set_vertex_buffer(0, vertices.slice(..));
                         bind_skin_zero(
                             &mut tile_pass,
                             entry.layout,
                             1,
                             self.gpu_driven.skin_zero(),
                         );
-                        tile_pass.set_index_buffer(
-                            shadow_ibs[entry.ib_idx].slice(..),
-                            shadow_ibs[entry.ib_idx].format(),
-                        );
+                        tile_pass.set_index_buffer(indices.slice(..), indices.format());
                         tile_pass.draw_indexed(
                             entry.index_start..entry.index_start + entry.index_count,
                             entry.base_vertex,
                             0..1,
                         );
                     }
+                    if virtual_still {
+                        virtual_casters::draw(&tile_virtual, &mut tile_pass, virtual_slot);
+                    }
+                    drop(tile_pass);
+                    // The movers' selection replaces the still one: over the
+                    // finished tile, in a pass of their own.
+                    if virtual_casters::moving(&tile_virtual, &tile_planes)
+                        && virtual_casters::record_view(
+                            &mut tile_virtual,
+                            &self.queue,
+                            encoder,
+                            profiler,
+                            virtual_slot + 1,
+                            plan.params.vp,
+                            &tile_planes,
+                            [0.0; 3],
+                            plan.res,
+                            virtual_casters::ViewKind::Sun,
+                            virtual_casters::Which::Moving,
+                        )
+                    {
+                        let mut moving_pass = encoder.begin_render(&gpu::RenderTargets {
+                            label: Some("character_shadow_tile_virtual_movers"),
+                            color: &[],
+                            depth: Some(gpu::DepthTarget::new(
+                                &tiles.tile_views[tile],
+                                gpu::LoadOp::Load,
+                                gpu::StoreOp::Store,
+                            )),
+                            timestamps: profiler.pass_timestamp_writes("character_shadow_tiles"),
+                        });
+                        let res = plan.res as f32;
+                        moving_pass.set_viewport(0.0, 0.0, res, res, 0.0, 1.0);
+                        virtual_casters::draw(&tile_virtual, &mut moving_pass, virtual_slot + 1);
+                    }
                 }
                 self.character_shadows.uniform_data = uniform_data;
-                let params = crate::character_shadows::params_for(&plans, self.taa_enabled);
+                self.character_shadows.drawn_sizes.clear();
+                self.character_shadows
+                    .drawn_sizes
+                    .extend(plans.iter().map(|plan| plan.res));
+                self.character_shadows.seed_cells.clear();
+                (self.character_shadows.seed_cells)
+                    .extend(seeds.iter().map(|seed| seed.map_or(0, |(_, cells)| cells)));
+                self.character_shadows.drawn_load.clear();
+                self.character_shadows
+                    .drawn_load
+                    .extend(plans.iter().map(|plan| {
+                        plan.casters.iter().fold([0u32; 4], |mut load, &i| {
+                            let e = caster_at(i).0;
+                            let k = if e.dynamic { 0 } else { 2 };
+                            load[k] += 1;
+                            load[k + 1] = load[k + 1].saturating_add(e.index_count / 3);
+                            load
+                        })
+                    }));
+                self.character_shadows.drawn_figures.clear();
+                (self.character_shadows.drawn_figures).extend(plans.iter().map(|p| p.figures));
+                let params =
+                    crate::character_shadows::params_for(&plans, self.taa_enabled, tile_size);
                 if self.character_shadows.written != Some(params) {
                     self.queue
                         .write_buffer(&tiles.params_buffer, 0, bytemuck::bytes_of(&params));
@@ -1573,12 +1812,6 @@ impl Renderer {
             }
             // Shadow cubes of the few local lights a game asked for, drawn
             // from the same caster lists (renderer/local_light_shadows.rs).
-            let proxies = Self::lamp_proxies(
-                &self.morph,
-                &self.lamp_proxy_draws,
-                &self.model_gpu_cache,
-                &self.gpu_driven,
-            );
             let local_inputs = local_light_shadows::PassInputs {
                 queue: &self.queue,
                 nodes: &shadow_nodes,
@@ -1647,6 +1880,8 @@ impl Renderer {
             self.shadow_map.dirty = false;
         } else {
             self.shadow_map.local_lights.skip_frame(&self.queue);
+            // (no sun shadow, no tile)
+            self.character_shadows.draw_none();
         }
 
         profiler.end("shadow_pass");

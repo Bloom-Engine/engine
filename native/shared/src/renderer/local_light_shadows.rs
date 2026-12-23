@@ -42,6 +42,7 @@ use super::shadow_pass::{CasterOrigin, ShadowDrawEntry};
 use super::*;
 use crate::gpu;
 
+pub(crate) mod debug_view;
 pub(crate) mod face_log;
 
 /// Lights that can hold a shadow cube at once.
@@ -569,8 +570,8 @@ struct Slot {
     /// The cached layer holds a drawing of the static casters.
     static_ready: [bool; FACES],
     /// The static casters in that drawing, by content signature, with the
-    /// bounds they had.
-    drawn: [std::collections::HashMap<u64, Bounds>; FACES],
+    /// bounds and the cut (`ShadowDrawEntry::cut`) they had.
+    drawn: [std::collections::HashMap<u64, (Bounds, u32)>; FACES],
     /// The virtual-geometry instances in that drawing (`FacePlan`'s
     /// signature when it was drawn).
     virtual_drawn: [Option<u64>; FACES],
@@ -689,8 +690,8 @@ pub(crate) struct PassInputs<'a> {
     pub camera_pos: [f32; 3],
     pub camera_planes: [[f32; 4]; 6],
     pub wind: [f32; 4],
-    /// Casters for the cubes alone: figures' ray proxies (`Renderer::lamp_proxies`).
-    pub proxies: &'a LampProxies<'a>,
+    /// Figures' proxies, not among `nodes` (`Renderer::proxy_casters`).
+    pub proxies: &'a ProxyCasters<'a>,
     /// Where the face log looks up casters' names.
     pub names: CasterNames<'a>,
 }
@@ -702,12 +703,27 @@ pub(crate) struct CasterNames<'a> {
     pub(super) models: &'a std::collections::HashMap<u64, Option<Vec<super::GpuMesh>>>,
 }
 
-/// The frame's ray proxies as lamp-only casters: entries indexing their own buffer lists.
+/// One mesh of a figure's proxy (`RAY_PROXY_MATERIAL`) drawn this frame, as a shadow caster.
+pub(crate) struct ProxyDraw {
+    pub(super) draw: super::PtDynamicDraw,
+    /// Whether the figure casts into the lamps' cubes (`Renderer::set_immediate_local_cast`).
+    pub(super) lamps: bool,
+}
+
+/// The frame's figure proxies as casters for the lamps' cubes and the character shadow tiles:
+/// entries indexing their own buffer lists.
 #[derive(Default)]
-pub(crate) struct LampProxies<'a> {
-    nodes: Vec<ShadowDrawEntry>,
-    vbs: Vec<&'a gpu::Buffer>,
-    ibs: Vec<&'a super::IndexBuffer>,
+pub(crate) struct ProxyCasters<'a> {
+    pub(super) nodes: Vec<ShadowDrawEntry>,
+    pub(super) vbs: Vec<&'a gpu::Buffer>,
+    pub(super) ibs: Vec<&'a super::IndexBuffer>,
+}
+
+impl ProxyCasters<'_> {
+    /// Those whose figures cast into the lamps' cubes.
+    fn for_lamps(&self) -> impl Iterator<Item = &ShadowDrawEntry> {
+        self.nodes.iter().filter(|entry| entry.local_cast)
+    }
 }
 
 /// `inputs`' casters with the proxies after them (their buffer indices moved past the others').
@@ -722,7 +738,7 @@ fn with_proxies<'a>(
     let offset = inputs.vbs.len();
     all.0.extend(inputs.nodes.iter().cloned());
     all.0
-        .extend(inputs.proxies.nodes.iter().cloned().map(|mut entry| {
+        .extend(inputs.proxies.for_lamps().cloned().map(|mut entry| {
             entry.vb_idx += offset;
             entry.ib_idx += offset;
             entry
@@ -792,6 +808,17 @@ pub(crate) struct LocalLightShadows {
 }
 
 impl LocalLightShadows {
+    /// GPU bytes of the cubes, their static caches and their buffers (`BLOOM_MEM_STATS`).
+    pub(crate) fn gpu_bytes(&self) -> u64 {
+        use crate::app_services::memory_figures::texture_bytes;
+        self.gpu.as_ref().map_or(0, |gpu| {
+            texture_bytes(&gpu.maps.live)
+                + texture_bytes(&gpu.maps.cache)
+                + gpu.params_buffer.size()
+                + gpu.draw_buffer.size()
+        })
+    }
+
     /// `uniform_layout` is the shadow pass's per-draw uniform layout
     /// (`ShadowMap::uniform_layout`); the depth pipelines are bound against it.
     pub(crate) fn new(device: &gpu::Device, uniform_layout: &gpu::BindGroupLayout) -> Self {
@@ -1052,7 +1079,7 @@ impl LocalLightShadows {
         if !selected.is_empty() {
             profiler.begin("local_light_shadows");
             self.assign_slots(&selected, resolution);
-            if inputs.proxies.nodes.is_empty() {
+            if inputs.proxies.for_lamps().next().is_none() {
                 self.draw_faces(encoder, profiler, inputs, &mut virtual_geometry);
             } else {
                 let mut all = Default::default();
@@ -1371,6 +1398,7 @@ impl LocalLightShadows {
                 plan.virtual_new = virtual_changed && slot.virtual_drawn[face].is_none();
                 let virtual_gone = virtual_changed && slot.virtual_drawn[face].is_some();
                 current.clear();
+                let mut recut = false;
                 let planes = &slot.face_planes[face];
                 for &index in &near {
                     let entry = &inputs.nodes[index];
@@ -1384,16 +1412,19 @@ impl LocalLightShadows {
                     } else {
                         plan.static_entries.push(index);
                         current.insert(entry.sig);
-                        if !slot.drawn[face].contains_key(&entry.sig) {
-                            plan.new_entries.push(index);
+                        match slot.drawn[face].get(&entry.sig) {
+                            None => plan.new_entries.push(index),
+                            Some((_, cut)) => recut |= *cut != entry.cut,
                         }
                     }
                 }
                 // A drawn caster that is no longer submitted although its
-                // place is on screen has really gone (see `static_work`).
+                // place is on screen has really gone (see `static_work`). So
+                // has the outline of one whose texture was raised, seen or not.
                 plan.gone_in_view = virtual_gone
+                    || recut
                     || slot.drawn[face].len() + plan.new_entries.len() > current.len()
-                        && slot.drawn[face].iter().any(|(signature, bounds)| {
+                        && slot.drawn[face].iter().any(|(signature, (bounds, _))| {
                             !current.contains(signature)
                                 && bounds.0[0] <= bounds.1[0]
                                 && !crate::scene::aabb_outside_frustum(
@@ -1478,7 +1509,7 @@ impl LocalLightShadows {
                     slot.drawn[face].clear();
                     for &index in &plan.static_entries {
                         let entry = &inputs.nodes[index];
-                        slot.drawn[face].insert(entry.sig, (entry.wmin, entry.wmax));
+                        slot.drawn[face].insert(entry.sig, ((entry.wmin, entry.wmax), entry.cut));
                     }
                     self.stats.static_faces += 1;
                     self.faces_built += 1;
@@ -1511,7 +1542,7 @@ impl LocalLightShadows {
                     added_draws += plan.new_entries.len();
                     for &index in &plan.new_entries {
                         let entry = &inputs.nodes[index];
-                        slot.drawn[face].insert(entry.sig, (entry.wmin, entry.wmax));
+                        slot.drawn[face].insert(entry.sig, ((entry.wmin, entry.wmax), entry.cut));
                     }
                     self.stats.added_faces += 1;
                     refreshed = true;
@@ -1697,17 +1728,17 @@ impl Renderer {
     /// `resolution` texels per cube face (0 = 512; 128 to 1024). False when
     /// this build or device does not carry the feature: nothing changes then.
     /// This frame's ray proxies (`RAY_PROXY_MATERIAL`, `model_draw.rs`) as skinned casters for the
-    /// lamps' cubes, in their figures' stead: a few thousand triangles instead of tens of thousands
+    /// lamps' cubes and other figures' shadow tiles, in their figures' stead: a few thousand triangles instead of tens of thousands
     /// in every face a figure stands in.
     // (a free function of the fields it reads: the cubes' pass borrows the rest of the renderer)
-    pub(super) fn lamp_proxies<'a>(
+    pub(super) fn proxy_casters<'a>(
         morph: &'a super::morph_pass::MorphPass,
-        draws: &[super::PtDynamicDraw],
+        draws: &[ProxyDraw],
         cache: &'a std::collections::HashMap<u64, Option<Vec<super::GpuMesh>>>,
         gpu_driven: &'a super::gpu_driven::GpuDrivenRenderer,
-    ) -> LampProxies<'a> {
-        let mut proxies = LampProxies::default();
-        for draw in draws {
+    ) -> ProxyCasters<'a> {
+        let mut proxies = ProxyCasters::default();
+        for ProxyDraw { draw, lamps } in draws {
             let Some(Some(meshes)) = cache.get(&draw.cache_handle) else {
                 continue;
             };
@@ -1725,6 +1756,7 @@ impl Renderer {
             });
             proxies.ibs.push(geometry.index);
             proxies.nodes.push(ShadowDrawEntry {
+                cut: 0,
                 vb_idx,
                 layout: geometry.layout,
                 ib_idx: vb_idx,
@@ -1740,13 +1772,14 @@ impl Renderer {
                 sig: 0,
                 dynamic: true,
                 joint_offset: draw.joint_offset,
+                posed: true,
                 foliage: 0.0,
                 bend: [0.0; 2],
                 gpu_opaque_shared: false,
                 gpu_index_start: geometry.first_index,
                 gpu_base_vertex: geometry.base_vertex,
                 key: 0,
-                local_cast: true,
+                local_cast: *lamps,
                 origin: CasterOrigin::Proxy {
                     model: draw.cache_handle,
                     mesh: draw.mesh_idx as u32,

@@ -10,6 +10,11 @@ use bloom_shared::renderer::Renderer;
 use std::sync::Arc;
 
 const SIZE: u32 = 192;
+/// `set_cpu_geometry_kept` is process-wide: one test at a time sets it. A test holds this from before its
+/// first device to its end. On WARP a test's first device takes the turn to use WARP, and the test's thread
+/// gives that back only when it ends (bgpu's `test_device::warp_turn`): a test that let go of the flag
+/// between two devices still had the turn, the other test had the flag, and both waited for ever.
+static KEPT_FLAG: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const SIDE: usize = 24;
 
 /// Where the bounced light comes from.
@@ -58,6 +63,11 @@ fn try_engine(bounce: Bounce) -> Option<EngineState> {
 
 /// A GLB with one hilly, coloured sheet, placed twice: as it is, and turned and moved.
 fn glb() -> Vec<u8> {
+    glb_meshes(1)
+}
+
+/// `meshes` glTF meshes over the same accessors; mesh 0 is placed twice.
+fn glb_meshes(meshes: usize) -> Vec<u8> {
     let (mut positions, mut normals, mut colors) = (Vec::new(), Vec::new(), Vec::new());
     let height = |x: f32, z: f32| (x * 5.0).sin() * 0.15 + (z * 4.0).cos() * 0.1;
     for row in 0..SIDE {
@@ -93,15 +103,21 @@ fn glb() -> Vec<u8> {
         .collect();
     let count = SIDE * SIDE;
     let mut json = format!(
-        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0,1]}}],
-        "nodes":[{{"mesh":0}},{{"mesh":0,"translation":[0.4,0.9,-0.3],"rotation":[0.0,0.0,0.38268343,0.92387953]}}],
-        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"COLOR_0":2}},"indices":3}}]}}],
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[{}]}}],
+        "nodes":[{{"mesh":0}},{{"mesh":0,"translation":[0.4,0.9,-0.3],"rotation":[0.0,0.0,0.38268343,0.92387953]}}{}],
+        "meshes":[{}],
         "buffers":[{{"byteLength":{}}}],"bufferViews":[{}],
         "accessors":[
         {{"bufferView":0,"componentType":5126,"count":{count},"type":"VEC3","min":[-1.0,-0.25,-1.0],"max":[1.0,0.25,1.0]}},
         {{"bufferView":1,"componentType":5126,"count":{count},"type":"VEC3"}},
         {{"bufferView":2,"componentType":5126,"count":{count},"type":"VEC4"}},
         {{"bufferView":3,"componentType":5125,"count":{},"type":"SCALAR"}}]}}"#,
+        (0..meshes + 1).map(|n| n.to_string()).collect::<Vec<_>>().join(","),
+        (1..meshes)
+            .map(|m| format!(r#",{{"mesh":{m},"translation":[{}.0,0.0,0.0]}}"#, m * 3))
+            .collect::<String>(),
+        vec![r#"{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"COLOR_0":2},"indices":3}]}"#; meshes]
+            .join(","),
         binary.len(),
         views.join(","),
         indices.len()
@@ -135,7 +151,7 @@ struct Shown {
     picture: Vec<u8>,
 }
 
-/// The model as two nodes, as a node's reduced level, and drawn with `drawModel`.
+/// The model as two nodes, as a node's reduced level, and drawn with `drawModel`. The caller holds `KEPT_FLAG`.
 fn show(keep: bool, bounce: Bounce) -> Option<Shown> {
     let mut eng = try_engine(bounce)?;
     set_cpu_geometry_kept(keep);
@@ -215,6 +231,7 @@ fn show(keep: bool, bounce: Bounce) -> Option<Shown> {
 /// without one is missing from it, as the call's documentation says.
 #[test]
 fn a_model_on_the_gpu_alone_looks_the_same() {
+    let _kept = KEPT_FLAG.lock().unwrap_or_else(|e| e.into_inner());
     for bounce in [Bounce::Off, Bounce::Rays] {
         let (Some(kept), Some(dropped)) = (show(true, bounce), show(false, bounce)) else {
             eprintln!("bounced light {bounce:?}: no such device, skipped");
@@ -248,4 +265,55 @@ fn compare(bounce: Bounce, kept: &Shown, dropped: &Shown) {
         worst <= Some(2),
         "bounced light {bounce:?}: the pictures differ by up to {worst:?}"
     );
+}
+
+/// `setModelCpuGeometry(false)` and `loadModelAsync`: the meshes' buffers are made a mesh at a time
+/// within the build budget (encoded on a loader thread), not all in the frame the model comes in.
+#[test]
+fn an_async_load_makes_gpu_only_meshes_over_frames() {
+    let _kept = KEPT_FLAG.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut eng) = try_engine(Bounce::Off) else {
+        eprintln!("no device, skipped");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("bloom-gpu-only-async-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("meshes.glb");
+    std::fs::write(&path, glb_meshes(4)).unwrap();
+    set_cpu_geometry_kept(false);
+    // 0 ms: the first mesh of a frame always goes, no second
+    eng.scene.set_load_hold_budget_ms(0.0);
+    let handle = eng
+        .async_models
+        .request(&path, &mut eng.models, &mut eng.renderer);
+    assert_ne!(handle, 0.0);
+    let started = std::time::Instant::now();
+    let mut steps = Vec::new();
+    while !eng.async_models.is_ready(&eng.models, handle) {
+        assert!(started.elapsed().as_secs() < 30, "the model comes in");
+        eng.begin_frame();
+        eng.end_frame();
+        if let Some(built) = eng.async_models.meshes_built(handle) {
+            steps.push(built);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    set_cpu_geometry_kept(true);
+    let _ = std::fs::remove_dir_all(&dir);
+    // 5 places, 4 meshes: a step a frame (the twin of mesh 0 has nothing of its own to build)
+    let mut last = 0;
+    for &(built, total) in &steps {
+        assert_eq!(total, 5);
+        let made = built - usize::from(built > 1); // place 1 is the twin: nothing to make
+        assert!(made <= last + 1, "{steps:?}: more than one mesh in a frame");
+        last = made;
+    }
+    assert!(steps.len() >= 3, "{steps:?}: built over frames");
+    let model = eng.models.get(handle).unwrap();
+    assert!(
+        Arc::ptr_eq(&model.meshes[0], &model.meshes[1]),
+        "the twin shares its mesh"
+    );
+    let held = cpu_geometry_bytes(&eng.models, &eng.scene);
+    assert!(held < 1024, "{held} bytes are still on the CPU");
 }

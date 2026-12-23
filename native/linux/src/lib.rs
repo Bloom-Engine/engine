@@ -8,6 +8,10 @@ use std::sync::OnceLock;
 
 #[cfg(target_os = "linux")]
 mod joystick;
+#[cfg(target_os = "linux")]
+mod pad_writer;
+#[cfg(target_os = "linux")]
+mod pads;
 
 static mut ENGINE: OnceLock<EngineState> = OnceLock::new();
 
@@ -476,10 +480,20 @@ mod x11_impl {
                 x11::xlib::XNextEvent(DISPLAY, &mut event);
 
                 match event.type_ {
-                    x11::xlib::FocusOut => engine()
-                        .input
-                        .events
-                        .push(bloom_shared::input_events::Event::FocusLost),
+                    x11::xlib::FocusOut => {
+                        // (NotifyInferior: to a child of this same window)
+                        if event.focus_change.detail != x11::xlib::NotifyInferior {
+                            crate::pads::IN_FRONT
+                                .store(false, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        engine()
+                            .input
+                            .events
+                            .push(bloom_shared::input_events::Event::FocusLost)
+                    }
+                    x11::xlib::FocusIn => {
+                        crate::pads::IN_FRONT.store(true, std::sync::atomic::Ordering::Relaxed)
+                    }
                     x11::xlib::KeyPress => {
                         let keysym =
                             x11::xlib::XLookupKeysym(&mut event.key as *mut _ as *mut _, 0);
@@ -799,7 +813,7 @@ pub extern "C" fn bloom_begin_drawing() {
     #[cfg(target_os = "linux")]
     {
         x11_impl::poll_events();
-        joystick::poll(&mut engine().input);
+        pads::poll(&mut engine().input);
         // Apply Q2 cursor shape — mirrors macOS NSCursor calls in its
         // event loop. set_cursor_shape just stores the value; the X11
         // cursor only changes when we actually call XDefineCursor.

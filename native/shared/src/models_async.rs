@@ -23,17 +23,18 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::gpu;
+use crate::models::PreparedRigid;
 use crate::models::{dependencies, unchanged, Dependencies, ModelData, ModelManager, SourceId};
 use crate::renderer::shared_textures::{ModelShares, SharedTextureKey};
 use crate::renderer::texture_store::{block_format_supported, build_rgba_mip_chain, RgbaMipChain};
 use crate::renderer::texture_streaming::{prepare_compressed, PreparedCompressed, StreamSource};
 use crate::renderer::Renderer;
-use crate::scene::SceneGraph;
+use crate::scene::{SceneGeometryKey, SceneGraph};
 use crate::staging::StagedTexture;
 
 /// Upload bytes a frame by default (`setModelUploadBudget`).
@@ -131,14 +132,14 @@ impl Tex {
 }
 
 /// The key an image is shared by, as `loadModel` takes it
-/// (`shared_textures::image_key`): its content hash and use, never for an
+/// (`shared_textures::image_key`): its content hash, use and size cap, never for an
 /// image that feeds an alpha mask.
-fn share_key(staged: &StagedTexture) -> Option<SharedTextureKey> {
+fn share_key(staged: &StagedTexture, cap: u32) -> Option<SharedTextureKey> {
     if staged.feeds_alpha_mask || staged.alpha_coverage_reference.is_some() {
         return None;
     }
     let hash = staged.source.as_ref()?.content_hash?;
-    Some((hash, staged.is_normal, staged.is_srgb))
+    Some((hash, staged.is_normal, staged.is_srgb, cap))
 }
 
 fn read_range(path: &Path, offset: u64, length: u64) -> Option<Vec<u8>> {
@@ -152,12 +153,14 @@ fn read_range(path: &Path, offset: u64, length: u64) -> Option<Vec<u8>> {
 
 /// Prepare one staged image without the renderer. `model` is the model's file
 /// (its images stream where streaming is on, as `loadModel` streams them);
+/// `cap`, the model texture size cap when the load was asked;
 /// `features`, the device's; `shared`, the keys of the textures shared when the
 /// load was asked.
 pub(crate) fn prepare(
     staged: StagedTexture,
     model: &Path,
-    streaming: bool,
+    streaming: Option<u32>,
+    cap: u32,
     features: gpu::Features,
     shared: &HashSet<SharedTextureKey>,
     decoded: &mut HashMap<(PathBuf, u64), Arc<(Vec<u8>, u32, u32)>>,
@@ -177,7 +180,7 @@ pub(crate) fn prepare(
         return Tex::Inline(staged);
     };
     let own = source.path == model;
-    let key = share_key(&staged);
+    let key = share_key(&staged, cap);
     if let Some(key) = key.filter(|key| shared.contains(key)) {
         return Tex::Shared { key, staged };
     }
@@ -186,10 +189,11 @@ pub(crate) fn prepare(
             path: source.path.clone(),
             offset: source.offset,
             length: source.length,
+            top_level: 0,
         };
         // only an image inside the model's own file streams (`loadModel` has no
         // file range for the others); blocks the device does not take are decoded
-        let prepared = prepare_compressed(&stream_source, streaming && own)
+        let prepared = prepare_compressed(&stream_source, streaming.filter(|_| own), cap)
             .filter(|prepared| block_format_supported(features, prepared.format()));
         if let Some(prepared) = prepared {
             return Tex::Compressed {
@@ -211,7 +215,7 @@ pub(crate) fn prepare(
                 return Tex::Failed;
             };
             let name = source.path.to_string_lossy();
-            let Some(image) = crate::models::decode_image_rgba(&bytes, &name) else {
+            let Some(image) = crate::models::decode_image_rgba(&bytes, &name, cap) else {
                 return Tex::Failed;
             };
             let image = Arc::new(image);
@@ -234,8 +238,12 @@ pub(crate) fn prepare(
 struct Job {
     handle: u64,
     path: PathBuf,
-    streaming: bool,
+    streaming: Option<u32>,
+    /// The model texture size cap when the load was asked (`setMaxTextureSize`).
+    cap: u32,
     features: gpu::Features,
+    /// The renderer has a ray scene, which reads the parts of figures.
+    ray_queries: bool,
     progress: Arc<Progress>,
     work: Work,
 }
@@ -253,12 +261,21 @@ enum Work {
     },
 }
 
-/// How far a loader thread is with a model; also how it is told to stop.
+/// How far a loader thread is with a model; also how it is told to stop, and
+/// where its work goes in the loader's queue (`priority`, the bits of an f64:
+/// lower first; `set_priority`).
 #[derive(Default)]
 struct Progress {
     cancelled: AtomicBool,
     images: AtomicU32,
     prepared: AtomicU32,
+    priority: AtomicU64,
+}
+
+impl Progress {
+    fn priority(&self) -> f64 {
+        f64::from_bits(self.priority.load(Ordering::Relaxed))
+    }
 }
 
 struct Done {
@@ -270,7 +287,7 @@ enum Loaded {
     Verified(Option<Dependencies>),
     /// The file read (as identified when it was opened) and its images. (The model is boxed: it is
     /// large, and it goes on boxed into `State::Committing`.)
-    Model(Option<(SourceId, Box<ModelData>, Vec<Tex>)>),
+    Model(Option<(SourceId, Box<ModelData>, Vec<Tex>, Geometry)>),
     Image {
         index: usize,
         tex: Box<Tex>,
@@ -288,11 +305,13 @@ fn run_job(job: Job) -> Done {
             load_model(
                 &job.path,
                 job.streaming,
+                job.cap,
                 job.features,
+                job.ray_queries,
                 &shared,
                 &job.progress,
             )
-            .map(|(source, model, textures)| (source, Box::new(model), textures)),
+            .map(|(source, model, textures, keys)| (source, Box::new(model), textures, keys)),
         ),
         Work::Image { index, staged } => Loaded::Image {
             index,
@@ -300,6 +319,7 @@ fn run_job(job: Job) -> Done {
                 *staged,
                 &job.path,
                 job.streaming,
+                job.cap,
                 job.features,
                 &HashSet::new(),
                 &mut HashMap::new(),
@@ -311,11 +331,13 @@ fn run_job(job: Job) -> Done {
 
 fn load_model(
     path: &Path,
-    streaming: bool,
+    streaming: Option<u32>,
+    cap: u32,
     features: gpu::Features,
+    ray_queries: bool,
     shared: &HashSet<SharedTextureKey>,
     progress: &Progress,
-) -> Option<(SourceId, ModelData, Vec<Tex>)> {
+) -> Option<(SourceId, ModelData, Vec<Tex>, Geometry)> {
     if progress.cancelled.load(Ordering::Relaxed) {
         return None;
     }
@@ -335,18 +357,125 @@ fn load_model(
             texture,
             path,
             streaming,
+            cap,
             features,
             shared,
             &mut decoded,
         ));
         progress.prepared.fetch_add(1, Ordering::Relaxed);
     }
-    Some((SourceId::of_file(&meta), staged.model, textures))
+    if progress.cancelled.load(Ordering::Relaxed) {
+        return None;
+    }
+    let keys = geometry_keys(&staged.model, ray_queries);
+    Some((SourceId::of_file(&meta), staged.model, textures, keys))
+}
+
+/// Each mesh's scene geometry key, by mesh index (`None`: one the scene does
+/// not hash, as its geometry is on the GPU alone or empty): hashed here, on a
+/// loader thread, instead of in the frame that first shows the mesh.
+type Keys = Vec<Option<SceneGeometryKey>>;
+
+/// What the loader thread made of a model's meshes for the frames that build it.
+struct Geometry {
+    keys: Keys,
+    /// By mesh index, with `setModelCpuGeometry(false)`: a static mesh's GPU-only
+    /// geometry, encoded here so the frames only make its buffers, a mesh at a
+    /// time within the build budget (`State::Committing::built`).
+    rigid: Vec<Option<PreparedRigid>>,
+}
+
+fn geometry_keys(model: &ModelData, ray_queries: bool) -> Geometry {
+    // a mesh placed more than once is one Arc: prepared at its first place
+    let mut seen = HashSet::new();
+    let figure = model.is_figure();
+    let rigid: Vec<Option<PreparedRigid>> = model
+        .meshes
+        .iter()
+        .map(|mesh| {
+            if !seen.insert(Arc::as_ptr(mesh)) {
+                None
+            } else if mesh.skinned_releasable(figure) {
+                Some(mesh.prepare_skinned(figure))
+            } else {
+                mesh.releasable()
+                    .then(|| mesh.prepare_static(figure, ray_queries))
+            }
+        })
+        .collect();
+    let keys = model
+        .meshes
+        .iter()
+        .zip(&rigid)
+        .map(|(mesh, rigid)| {
+            if rigid.is_some() {
+                return None; // GPU-only once built: the scene reads its key there
+            }
+            (mesh.gpu_only().is_none() && !mesh.indices.is_empty() && !mesh.vertices.is_empty())
+                .then(|| SceneGraph::geometry_key_of(&mesh.vertices.to_vertices(), &mesh.indices))
+        })
+        .collect();
+    Geometry { keys, rigid }
+}
+
+/// The loader threads' work: each takes the job of the lowest priority value
+/// (the first asked among equals) when it is free, so a priority changed while
+/// a model waits counts, and a cancelled one is passed over at once.
+#[derive(Default)]
+struct Jobs {
+    queue: Mutex<(Vec<(u64, Job)>, bool)>,
+    more: Condvar,
+}
+
+impl Jobs {
+    fn push(&self, job: Job) {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        queue.0.push((ASKED.fetch_add(1, Ordering::Relaxed), job));
+        self.more.notify_one();
+    }
+
+    /// The next job, `None` when the loader is closed.
+    fn take(&self) -> Option<Job> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if queue.1 {
+                return None;
+            }
+            let next = queue
+                .0
+                .iter()
+                .enumerate()
+                .min_by(|(_, (a, x)), (_, (b, y))| {
+                    // a cancelled job first: it ends at once
+                    let live = |job: &Job| !job.progress.cancelled.load(Ordering::Relaxed);
+                    (live(x), x.progress.priority(), a)
+                        .partial_cmp(&(live(y), y.progress.priority(), b))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|(index, _)| index);
+            if let Some(index) = next {
+                return Some(queue.0.remove(index).1);
+            }
+            queue = self.more.wait(queue).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn close(&self) {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+        self.more.notify_all();
+    }
 }
 
 struct Loader {
-    jobs: Sender<Job>,
+    jobs: Arc<Jobs>,
     done: Receiver<Done>,
+}
+
+impl Drop for Loader {
+    fn drop(&mut self) {
+        self.jobs.close();
+    }
 }
 
 impl Loader {
@@ -355,20 +484,17 @@ impl Loader {
         if cfg!(target_arch = "wasm32") {
             return None;
         }
-        let (jobs, inbox) = channel::<Job>();
+        let jobs = Arc::new(Jobs::default());
         let (outbox, done) = channel::<Done>();
-        let inbox = Arc::new(Mutex::new(inbox));
         for index in 0..THREADS {
-            let (inbox, outbox) = (inbox.clone(), outbox.clone());
+            let (inbox, outbox) = (jobs.clone(), outbox.clone());
             std::thread::Builder::new()
                 .name(format!("bloom-model-load-{index}"))
-                .spawn(move || loop {
-                    let job = match inbox.lock().unwrap().recv() {
-                        Ok(job) => job,
-                        Err(_) => break,
-                    };
-                    if outbox.send(run_job(job)).is_err() {
-                        break;
+                .spawn(move || {
+                    while let Some(job) = inbox.take() {
+                        if outbox.send(run_job(job)).is_err() {
+                            break;
+                        }
                     }
                 })
                 .ok()?;
@@ -433,6 +559,9 @@ enum State {
         made: usize,
         /// The next texture is with a loader thread again (`Work::Image`).
         waiting: bool,
+        geometry: Geometry,
+        /// Meshes past the build step (their buffers made, or none to make).
+        built: usize,
     },
 }
 
@@ -458,6 +587,15 @@ pub struct AsyncModels {
     /// Attaches deferred so far.
     asked: u64,
     budget: usize,
+    /// Models in whose nodes are held while their geometry goes up
+    /// (scene/load_hold.rs): not ready until every one is prepared.
+    holding: HashMap<u64, Hold>,
+}
+
+/// A model's held nodes, and how many of them were prepared at the last pump.
+struct Hold {
+    nodes: Vec<f64>,
+    ready: usize,
 }
 
 impl Default for AsyncModels {
@@ -469,6 +607,7 @@ impl Default for AsyncModels {
             order: VecDeque::new(),
             asked: 0,
             budget: DEFAULT_UPLOAD_BUDGET,
+            holding: HashMap::new(),
         }
     }
 }
@@ -494,7 +633,43 @@ impl AsyncModels {
     /// Whether the model is in: false while it loads, and for a failed or
     /// unknown handle.
     pub fn is_ready(&self, models: &ModelManager, handle: f64) -> bool {
-        !self.is_pending(handle) && models.get(handle).is_some()
+        !self.is_pending(handle)
+            && !self.holding.contains_key(&handle.to_bits())
+            && models.get(handle).is_some()
+    }
+
+    /// While the model's textures and buffers are being made: the meshes past
+    /// the build step (`setModelCpuGeometry(false)`) and its mesh count. For tests.
+    #[doc(hidden)]
+    pub fn meshes_built(&self, handle: f64) -> Option<(usize, usize)> {
+        match &self.pending.get(&handle.to_bits())?.state {
+            State::Committing { model, built, .. } => Some((*built, model.meshes.len())),
+            _ => None,
+        }
+    }
+
+    /// The model's nodes are held while their geometry goes up (`load_hold.rs`).
+    pub fn is_holding(&self, handle: f64) -> bool {
+        self.holding.contains_key(&handle.to_bits())
+    }
+
+    /// The holds whose nodes are all prepared end now, at the start of a frame,
+    /// each model's at once; their models are ready.
+    fn end_holds(&mut self, scene: &mut SceneGraph) {
+        self.holding.retain(|_, hold| {
+            hold.ready = hold
+                .nodes
+                .iter()
+                .filter(|&&node| scene.hold_ready(node))
+                .count();
+            if hold.ready < hold.nodes.len() {
+                return true;
+            }
+            for &node in &hold.nodes {
+                scene.release_hold(node);
+            }
+            false
+        });
     }
 
     /// 0 to 1 while loading (reading and preparing the images is the first
@@ -502,6 +677,9 @@ impl AsyncModels {
     /// unknown handle.
     pub fn progress(&self, models: &ModelManager, handle: f64) -> f64 {
         let Some(pending) = self.pending.get(&handle.to_bits()) else {
+            if let Some(hold) = self.holding.get(&handle.to_bits()) {
+                return 0.9 + 0.1 * hold.ready as f64 / hold.nodes.len().max(1) as f64;
+            }
             return if models.get(handle).is_some() {
                 1.0
             } else {
@@ -525,13 +703,13 @@ impl AsyncModels {
                     .get(leader)
                     .map_or(0.0, |leader| match &leader.state {
                         State::Committing { total, made, .. } => {
-                            0.5 + 0.5 * (*made as f64 / (*total).max(1) as f64)
+                            0.5 + 0.4 * (*made as f64 / (*total).max(1) as f64)
                         }
                         _ => 0.0,
                     })
             }
             State::Committing { total, made, .. } => {
-                0.5 + 0.5 * (*made as f64 / (*total).max(1) as f64)
+                0.5 + 0.4 * (*made as f64 / (*total).max(1) as f64)
             }
         }
     }
@@ -627,9 +805,10 @@ impl AsyncModels {
         deferred: Vec<(u64, Deferred)>,
         models: &ModelManager,
         scene: &mut SceneGraph,
-    ) {
+    ) -> Vec<f64> {
+        let mut attached = Vec::new();
         let Some(model) = models.get(handle) else {
-            return;
+            return attached;
         };
         let count = model.meshes.len();
         let mut last: HashMap<Place, u64> = HashMap::new();
@@ -658,6 +837,7 @@ impl AsyncModels {
                         set.load(Ordering::Relaxed),
                     );
                     scene.set_node_joint(*node, model.mesh_joint(*mesh));
+                    attached.push(*node);
                 }
                 Deferred::AttachLod {
                     node,
@@ -672,6 +852,19 @@ impl AsyncModels {
                 ),
             }
             self.forget(d.place(), asked);
+        }
+        attached
+    }
+
+    /// Hold the nodes a model just went into until their geometry is up
+    /// (`load_hold.rs`); the model is not ready meanwhile.
+    fn hold(&mut self, bits: u64, nodes: Vec<f64>, scene: &mut SceneGraph) {
+        let nodes: Vec<f64> = nodes
+            .into_iter()
+            .filter(|&node| scene.hold_node(node))
+            .collect();
+        if !nodes.is_empty() {
+            self.holding.insert(bits, Hold { nodes, ready: 0 });
         }
     }
 
@@ -703,6 +896,8 @@ impl AsyncModels {
             self.started = true;
             self.loader = Loader::start();
         }
+        // the pipelines its first draws use build now, on the prewarm threads
+        crate::renderer::lazy_pipeline::expect_scene_loads();
         if self.loader.is_none() {
             // SAFETY: an asset file, not rewritten while one model loads from it.
             let Ok(data) = (unsafe { crate::file_map::read(path) }) else {
@@ -769,9 +964,52 @@ impl AsyncModels {
         }
     }
 
-    /// The models that waited their turn, in the order they were asked, while there is room.
+    /// Where a load goes among the others: lower first (`loadModelAsync`'s
+    /// default is 0), the first asked first among equals. Changeable while it
+    /// loads: the loader threads take their next model by it, and the frames
+    /// start and make the loads' textures and meshes in its order. A model that
+    /// shares another's import (the same file) lends that load its priority when
+    /// lower. False when `handle` is not loading.
+    pub fn set_priority(&mut self, handle: f64, priority: f64) -> bool {
+        let bits = handle.to_bits();
+        let Some(pending) = self.pending.get(&bits) else {
+            return false;
+        };
+        let priority = if priority.is_nan() { 0.0 } else { priority };
+        pending
+            .progress
+            .priority
+            .store(priority.to_bits(), Ordering::Relaxed);
+        if let State::Following { leader } = pending.state {
+            if let Some(leader) = self.pending.get(&leader) {
+                if priority < leader.progress.priority() {
+                    leader
+                        .progress
+                        .priority
+                        .store(priority.to_bits(), Ordering::Relaxed);
+                }
+            }
+        }
+        true
+    }
+
+    /// The loads by priority, then in the order asked.
+    fn by_priority(&self) -> Vec<u64> {
+        let mut order: Vec<u64> = self.order.iter().copied().collect();
+        order.sort_by(|a, b| {
+            let priority = |bits| {
+                self.pending
+                    .get(bits)
+                    .map_or(0.0, |p| p.progress.priority())
+            };
+            priority(a).total_cmp(&priority(b))
+        });
+        order
+    }
+
+    /// The models that waited their turn, by priority, while there is room.
     fn start_queued(&mut self, renderer: &Renderer) {
-        for &bits in &self.order {
+        for bits in self.by_priority() {
             let pending = &self.pending[&bits];
             let State::Queued(verify) = &pending.state else {
                 continue;
@@ -801,14 +1039,15 @@ impl AsyncModels {
         let job = Job {
             handle,
             path: path.to_path_buf(),
-            streaming: renderer.texture_streaming_on(),
+            streaming: renderer.texture_streaming_floor(),
+            cap: crate::models::max_model_texture_size(),
             features: renderer.device_features(),
+            ray_queries: renderer.hw_rt_enabled,
             progress: progress.clone(),
             work,
         };
         if let Some(loader) = &self.loader {
-            // the threads live as long as the loader; a send fails only if one panicked
-            let _ = loader.jobs.send(job);
+            loader.jobs.push(job);
         }
     }
 
@@ -922,7 +1161,7 @@ impl AsyncModels {
                         );
                     }
                 }
-                Loaded::Model(Some((source, model, textures))) => {
+                Loaded::Model(Some((source, model, textures, geometry))) => {
                     pending.source = source;
                     let count = textures.len();
                     pending.state = State::Committing {
@@ -933,6 +1172,8 @@ impl AsyncModels {
                         shares: ModelShares::default(),
                         made: 0,
                         waiting: false,
+                        geometry,
+                        built: 0,
                     };
                 }
                 Loaded::Model(None) => self.fail(done.handle, models, renderer),
@@ -947,6 +1188,7 @@ impl AsyncModels {
                 }
             }
         }
+        self.end_holds(scene);
         if self.pending.is_empty() {
             scene.no_attach_waits();
             return;
@@ -956,21 +1198,27 @@ impl AsyncModels {
         // progress; none is, so the note is cleared again at the end
         renderer.shared_import_begin();
         let budget = self.budget;
+        // the frame's main-thread share for loads, shared with the held nodes' uploads
+        let ms = scene.load_hold_budget_ms();
+        let frame = crate::Instant::now();
+        let over = |frame: crate::Instant| frame.elapsed().as_secs_f64() * 1000.0 >= ms;
         let mut spent = 0usize;
         let mut made_any = false;
         let mut finished_now = 0;
-        let order: Vec<u64> = self.order.iter().copied().collect();
-        'models: for bits in order {
+        'models: for bits in self.by_priority() {
             let Some(pending) = self.pending.get_mut(&bits) else {
                 continue;
             };
             let State::Committing {
+                model,
                 textures,
                 slots,
                 shares,
                 total,
                 made,
                 waiting,
+                geometry,
+                built,
                 ..
             } = &mut pending.state
             else {
@@ -982,14 +1230,17 @@ impl AsyncModels {
                 }
                 let index = slots.len();
                 let cost = textures[index].cost(renderer);
-                if cost > 0 && made_any && spent.saturating_add(cost) > budget {
+                if cost > 0 && made_any && (spent.saturating_add(cost) > budget || over(frame)) {
                     break 'models; // the budget is spent: on next frame
                 }
                 let tex = std::mem::replace(&mut textures[index], Tex::Failed);
                 // (a texture read again was not in the total)
                 *made = (*made + tex.upload_bytes()).min(*total);
                 match commit(tex, renderer, shares) {
-                    Ok(slot) => slots.push(slot),
+                    Ok(slot) => {
+                        renderer.note_model_texture(slot, Some(&pending.path));
+                        slots.push(slot);
+                    }
                     Err(staged) => {
                         *waiting = true;
                         let (path, progress) = (pending.path.clone(), pending.progress.clone());
@@ -1006,6 +1257,34 @@ impl AsyncModels {
                 spent += cost;
                 made_any |= cost > 0;
             }
+            // then the meshes' buffers (setModelCpuGeometry(false), and the skinned meshes' switch), a
+            // mesh at a time
+            while *built < model.meshes.len() {
+                if made_any && over(frame) {
+                    break 'models;
+                }
+                let index = *built;
+                *built += 1;
+                let Some(prepared) = geometry.rigid[index].take() else {
+                    continue;
+                };
+                let old = Arc::clone(&model.meshes[index]);
+                let left_out =
+                    prepared.skinned_switch && model.left_out(&old, renderer.skin_lod_first());
+                if left_out || !old.takes(&prepared, renderer) {
+                    continue; // it keeps its CPU geometry
+                }
+                let mut mesh = Arc::clone(&old);
+                // (the model's places of it, and `old`, share it: one copy, its CPU geometry dropped below)
+                let data = Arc::make_mut(&mut mesh);
+                data.upload_prepared(renderer, prepared);
+                made_any = true;
+                for place in model.meshes.iter_mut() {
+                    if Arc::ptr_eq(place, &old) {
+                        *place = Arc::clone(&mesh);
+                    }
+                }
+            }
             self.finish(bits, models, renderer, scene);
             give_back_freed();
             finished_now += 1;
@@ -1014,6 +1293,7 @@ impl AsyncModels {
             }
         }
         renderer.shared_import_end(true);
+        scene.load_hold_spent(frame.elapsed().as_secs_f64() * 1000.0);
         // the room the finished models left
         self.start_queued(renderer);
     }
@@ -1029,14 +1309,23 @@ impl AsyncModels {
             return;
         };
         self.order.retain(|&h| h != bits);
-        let State::Committing { model, slots, .. } =
-            std::mem::replace(&mut pending.state, State::Reading)
+        let State::Committing {
+            model,
+            slots,
+            geometry,
+            ..
+        } = std::mem::replace(&mut pending.state, State::Reading)
         else {
             return;
         };
         let mut model = *model;
         remap_textures(&mut model, &slots);
         model.release_cpu_geometry(renderer);
+        for (mesh, key) in model.meshes.iter().zip(geometry.keys) {
+            if let Some(key) = key.filter(|_| mesh.gpu_only().is_none()) {
+                scene.note_geometry_key(mesh, key);
+            }
+        }
         models.remember_source(&pending.path, pending.source, &model);
         self.publish(bits, pending, model, models, renderer, scene);
     }
@@ -1053,7 +1342,8 @@ impl AsyncModels {
         let inputs = dependencies(&model);
         let handle = f64::from_bits(bits);
         if models.models.fill(handle, model) {
-            self.attach_deferred(handle, pending.deferred, models, scene);
+            let nodes = self.attach_deferred(handle, pending.deferred, models, scene);
+            self.hold(bits, nodes, scene);
         }
         // A follower may have arrived after the worker read an older buffer.
         let followers: Vec<u64> = self
@@ -1086,7 +1376,8 @@ impl AsyncModels {
             };
             self.order.retain(|&h| h != follower);
             if models.models.fill(follower_handle, shared) {
-                self.attach_deferred(follower_handle, waiting.deferred, models, scene);
+                let nodes = self.attach_deferred(follower_handle, waiting.deferred, models, scene);
+                self.hold(follower, nodes, scene);
             }
         }
     }
@@ -1166,3 +1457,7 @@ pub(crate) fn remap_textures(model: &mut ModelData, slots: &[u32]) {
 #[cfg(test)]
 #[path = "models_async_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "models_async_stall_bench.rs"]
+mod stall_bench;

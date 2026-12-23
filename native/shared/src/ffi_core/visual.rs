@@ -357,6 +357,46 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
+        // bloom_set_volumetric_cloud_shape: sizes in metres (0 follows the layer), detail 0..1, softness.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_volumetric_cloud_shape(
+            size: f64,
+            detail_size: f64,
+            detail_strength: f64,
+            softness: f64,
+        ) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_volumetric_cloud_shape", move || {
+                engine().renderer.set_volumetric_cloud_shape(
+                    size as f32,
+                    detail_size as f32,
+                    detail_strength as f32,
+                    softness as f32,
+                );
+            })
+        }
+
+        // bloom_set_volumetric_cloud_base: flat undersides 0..1, the base's edge softness (<= 0: as the shape's).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_volumetric_cloud_base(flatness: f64, softness: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_volumetric_cloud_base", move || {
+                engine()
+                    .renderer
+                    .set_volumetric_cloud_base(flatness as f32, softness as f32);
+            })
+        }
+
+        // bloom_set_volumetric_cloud_reflections: the clouds in the environment (reflections,
+        // probes, the sky's light); pinned, so the device class leaves the game's choice.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_volumetric_cloud_reflections(on: f64) -> f64 {
+            $crate::quality_pins::pin($crate::quality_pins::Knob::CloudReflections);
+            $crate::ffi::guard_applied("bloom_set_volumetric_cloud_reflections", move || {
+                engine()
+                    .renderer
+                    .set_volumetric_cloud_reflections(on != 0.0);
+            })
+        }
+
         // bloom_set_volumetric_cloud_light
         #[no_mangle]
         pub extern "C" fn bloom_set_volumetric_cloud_light(
@@ -1326,6 +1366,16 @@ macro_rules! __bloom_ffi_visual {
                 let open = stream.open.then_some(stream.config.blas_triangles);
                 let triangles = triangles.clamp(0.0, u32::MAX as f64) as u32;
                 eng.renderer.set_blas_build_triangle_budget(triangles, open);
+            })
+        }
+
+        // bloom_set_blas_compaction_budget  [scene/blas_compaction.rs]: MiB of compacted static
+        // BLASes made a frame (0: off).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_blas_compaction_budget(mib: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_blas_compaction_budget", move || {
+                let bytes = (mib.max(0.0) * 1048576.0) as u64;
+                engine().scene.set_blas_compaction_budget(bytes);
             })
         }
 

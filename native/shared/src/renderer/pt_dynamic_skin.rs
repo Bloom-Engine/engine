@@ -19,6 +19,10 @@ pub(super) struct PtSkinBindGroup {
 /// was sized (and, with refit, first built) for.
 pub(super) struct PtDynBlas {
     pub(super) blas: gpu::Blas,
+    /// Unique to this BLAS (`next_dyn_blas_id`): the ray scene's skip key tells BLASes apart by it.
+    pub(super) id: u64,
+    /// Refits since it was built (`DYN_BLAS_REBUILD_INTERVAL`).
+    refits: u32,
     v_count: u32,
     i_count: u32,
     cache_handle: u64,
@@ -30,10 +34,48 @@ pub(super) struct PtDynBlas {
 /// Apple's systems only, as when the patched wgpu-core did it (gone with wgpu,
 /// issue 402); a backend asked for a refit it does not do still renders
 /// correctly, with full rebuilds.
-const DYN_BLAS_REFIT: bool = cfg!(target_vendor = "apple");
+pub(super) const DYN_BLAS_REFIT: bool = cfg!(target_vendor = "apple");
 
-/// Frames between full rebuilds of a refitted dynamic BLAS.
-const DYN_BLAS_REBUILD_INTERVAL: u32 = 240;
+/// Refits between full rebuilds of a refitted dynamic BLAS (frames, with
+/// `BLOOM_RAY_REBUILD_BY_FRAMES=1`).
+pub(super) const DYN_BLAS_REBUILD_INTERVAL: u32 = 240;
+
+/// The profiler row of the pre-skin: `accel_rebuild`, with the builds; its own `accel_skin` with
+/// `BLOOM_RAY_SKIN_ROW=1`, to tell the two apart.
+fn skin_row() -> &'static str {
+    static OWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OWN.get_or_init(|| std::env::var("BLOOM_RAY_SKIN_ROW").is_ok_and(|v| v == "1")) {
+        "accel_skin"
+    } else {
+        "accel_rebuild"
+    }
+}
+
+fn rebuild_by_frames() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BLOOM_RAY_REBUILD_BY_FRAMES").is_ok_and(|v| v == "1"))
+}
+
+/// A new dynamic BLAS's id: never given twice in a process.
+fn next_dyn_blas_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Slot `i`'s BLAS id (`PtDynBlas::id`): its pool window's or the slot's own.
+pub(super) fn dyn_blas_id(
+    windows: &[super::PtDynWindow],
+    pool: &super::pt_dyn_pool::PtDynPool,
+    slots: &[PtDynBlas],
+    i: usize,
+) -> u64 {
+    let p = windows[i].pool;
+    if p != super::pt_dyn_pool::NO_POOL {
+        pool.wins[p].blas.as_ref().map_or(0, |b| b.id)
+    } else {
+        slots.get(i).map_or(0, |b| b.id)
+    }
+}
 
 /// Slot `i`'s BLAS: its pool window's (`pt_dyn_pool.rs`) or the slot's own.
 pub(super) fn dyn_blas<'a>(
@@ -255,27 +297,41 @@ impl Renderer {
             // Past the ray-scene cut a window is not refitted, so it needs no periodic rebuild.
             // (nor between its turns: its rebuild falls on a turn some later frame)
             let cut = self.pt_dyn_still.cuts(&w.model, w.pose, stagger);
-            let stale = DYN_BLAS_REFIT
-                && !cut
+            // The periodic rebuild counts the refits since the build, not frames: a window refitted
+            // one frame in N (turns) or kept still is not rebuilt N times as often as it drifts.
+            // (`BLOOM_RAY_REBUILD_BY_FRAMES=1`: by frames, as before, for A/B measurements)
+            let by_frames = rebuild_by_frames()
                 && (self.pt_dyn_blas_frame.wrapping_add(stagger as u32 * 37))
                     % DYN_BLAS_REBUILD_INTERVAL
                     == 0;
+            let stale = |slot: &PtDynBlas| {
+                DYN_BLAS_REFIT
+                    && !cut
+                    && (by_frames
+                        || (!rebuild_by_frames() && slot.refits >= DYN_BLAS_REBUILD_INTERVAL))
+            };
             let current = if pooled {
                 self.pt_dyn_pool.wins[w.pool].blas.as_ref()
             } else {
                 self.pt_dyn_blas.get(i)
             };
-            let need_new = match current {
-                Some(slot) => {
-                    slot.v_count != w.v_count
-                        || slot.i_count != w.i_count
-                        || slot.cache_handle != w.cache_handle
-                        || slot.mesh_idx != w.mesh_idx
-                        || stale
-                        || w.fresh
+            use super::ray_build_log::BuildWhy;
+            let why = match current {
+                None if pooled && self.pt_dyn_pool.wins[w.pool].dropped => Some(BuildWhy::Idle),
+                None => Some(BuildWhy::New),
+                Some(slot)
+                    if slot.cache_handle != w.cache_handle || slot.mesh_idx != w.mesh_idx =>
+                {
+                    Some(BuildWhy::Order)
                 }
-                None => true,
+                Some(slot) if slot.v_count != w.v_count || slot.i_count != w.i_count => {
+                    Some(BuildWhy::Size)
+                }
+                Some(_) if w.fresh => Some(BuildWhy::Moved),
+                Some(slot) if stale(slot) => Some(BuildWhy::Rebuild),
+                Some(_) => None,
             };
+            let need_new = why.is_some();
             if need_new {
                 // Without refit the BLAS is rebuilt from scratch every frame,
                 // so build time dominates: on an M1 Max five characters (72k
@@ -309,8 +365,23 @@ impl Renderer {
                         }],
                     },
                 );
+                let material = self
+                    .model_gpu_cache
+                    .get(&w.cache_handle)
+                    .and_then(|m| m.as_ref()?.get(w.mesh_idx)?.material_name.clone());
+                self.ray_build_log.note(super::ray_build_log::Built {
+                    why: why.unwrap_or(BuildWhy::New),
+                    handle: w.cache_handle,
+                    mesh: w.mesh_idx,
+                    material: material.as_deref(),
+                    tris: w.i_count / 3,
+                    at: if pooled { w.pool } else { i },
+                });
                 let slot = PtDynBlas {
                     blas,
+                    id: next_dyn_blas_id(),
+                    // Staggered, so windows built on one frame are not all rebuilt on one frame.
+                    refits: (stagger as u32).wrapping_mul(37) % DYN_BLAS_REBUILD_INTERVAL,
                     v_count: w.v_count,
                     i_count: w.i_count,
                     cache_handle: w.cache_handle,
@@ -318,6 +389,7 @@ impl Renderer {
                 };
                 if pooled {
                     self.pt_dyn_pool.wins[w.pool].blas = Some(slot);
+                    self.pt_dyn_pool.wins[w.pool].dropped = false;
                 } else if i < self.pt_dyn_blas.len() {
                     self.pt_dyn_blas[i] = slot;
                 } else {
@@ -372,6 +444,17 @@ impl Renderer {
             if kept {
                 continue;
             }
+            // Skinned and built this frame: a refit unless just made.
+            if !need_new {
+                let slot = if pooled {
+                    self.pt_dyn_pool.wins[w.pool].blas.as_mut()
+                } else {
+                    self.pt_dyn_blas.get_mut(i)
+                };
+                if let Some(slot) = slot {
+                    slot.refits = slot.refits.saturating_add(1);
+                }
+            }
             let page = super::joint_pages::joint_page_of(w.joint_offset);
             if cor.is_some() && self.cor.as_ref().unwrap().ray.is_none() {
                 self.cor.as_mut().unwrap().ray = Some(skin_pipeline(&self.device, true));
@@ -413,10 +496,12 @@ impl Renderer {
             dispatches.push((i, w.v_count));
         }
 
+        if dispatches.is_empty() {
+            return; // every window kept as it was: nothing to skin
+        }
         let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("pt_skin"),
-            timestamp_writes: profiler
-                .and_then(|p| p.compute_pass_timestamp_writes("accel_rebuild")),
+            timestamp_writes: profiler.and_then(|p| p.compute_pass_timestamp_writes(skin_row())),
         });
         let mut active = None;
         for (slot, vc) in dispatches {

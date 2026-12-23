@@ -45,7 +45,8 @@ pub use residency::{
     VirtualGeometryResidency,
 };
 pub use shading::GpuVirtualVisibilityShading;
-pub use shadow_raster::GpuVirtualShadowRaster;
+pub(crate) use shading::VirtualShadingMaterials;
+pub use shadow_raster::{GpuVirtualShadowRaster, VirtualShadowRasterFilter};
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::{
     ResolvedVirtualGeometryAsset, VirtualGeometryAssetProfile, VirtualGeometrySelectionKind,
@@ -61,8 +62,8 @@ pub use traversal::{
     GpuSelectedVirtualCluster, GpuVirtualHierarchySelector, GpuVirtualInstance,
     GpuVirtualPageRequest, GpuVirtualPageUse, GpuVirtualTraversalConfig,
     GpuVirtualTraversalCounters, VirtualGeometryTraversalDispatch, VirtualGeometryTraversalError,
-    VirtualGeometryView, VirtualShadowCasters, VIRTUAL_CUBE_FACE_FLAG_SHIFT,
-    VIRTUAL_SHADOW_VIEW_SLOTS,
+    VirtualGeometryView, VirtualShadowCasters, VIRTUAL_CUBE_FACE_FLAG_SHIFT, VIRTUAL_PAGE_GRID_MAX,
+    VIRTUAL_PAGE_RANGE_FLAG_SHIFT, VIRTUAL_SHADOW_VIEW_SLOTS,
 };
 pub use visibility::{
     GpuVirtualVisibilityFrame, GpuVirtualVisibilityRaster, VirtualGeometryVisibilityError,

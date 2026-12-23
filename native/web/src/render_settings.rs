@@ -76,6 +76,35 @@ pub fn bloom_set_volumetric_cloud_quality(quality: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_volumetric_cloud_shape(
+    size: f64,
+    detail_size: f64,
+    detail_strength: f64,
+    softness: f64,
+) -> f64 {
+    engine().renderer.set_volumetric_cloud_shape(
+        size as f32,
+        detail_size as f32,
+        detail_strength as f32,
+        softness as f32,
+    );
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_volumetric_cloud_base(flatness: f64, softness: f64) -> f64 {
+    engine()
+        .renderer
+        .set_volumetric_cloud_base(flatness as f32, softness as f32);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_volumetric_cloud_reflections(on: f64) -> f64 {
+    engine()
+        .renderer
+        .set_volumetric_cloud_reflections(on != 0.0);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_volumetric_cloud_light(ambient: f64, sun: f64, range: f64) -> f64 {
     engine()
         .renderer
@@ -326,6 +355,42 @@ pub fn bloom_set_eye_material_profile(name: String, value: f64) -> f64 {
         .renderer
         .set_eye_material_profile(&name, value as f32) as u8 as f64
 }
+/// Temporal-reactive coverage of a custom material: 0 off, 1 the default.
+#[wasm_bindgen]
+pub fn bloom_set_material_reactive(material: f64, mode: f64) -> f64 {
+    let applied = mode >= 0.0
+        && mode.fract() == 0.0
+        && engine()
+            .renderer
+            .set_material_reactive(material as u32, mode as u32);
+    f64::from(u8::from(applied))
+}
+/// Temporal-reactive coverage scale of imported materials by name suffix.
+#[wasm_bindgen]
+pub fn bloom_set_material_reactive_profile(name: String, scale: f64) -> f64 {
+    engine()
+        .renderer
+        .set_material_reactive_profile(&name, scale as f32) as u8 as f64
+}
+/// Platform-upscaler reactive mask value of opaque and cut-out materials by name suffix.
+#[wasm_bindgen]
+pub fn bloom_set_material_reactive_value(name: String, value: f64) -> f64 {
+    engine()
+        .renderer
+        .set_material_reactive_value(&name, value as f32) as u8 as f64
+}
+/// Micro-shadowing strength of imported materials by name suffix (a negative strength removes the rule).
+#[wasm_bindgen]
+pub fn bloom_set_material_micro_shadow(name: String, strength: f64) -> f64 {
+    engine()
+        .renderer
+        .set_material_micro_shadow(&name, strength as f32) as u8 as f64
+}
+/// Micro-shadowing strength of every material no rule names.
+#[wasm_bindgen]
+pub fn bloom_set_micro_shadow_default(strength: f64) -> f64 {
+    engine().renderer.set_micro_shadow_default(strength as f32) as u8 as f64
+}
 #[wasm_bindgen]
 pub fn bloom_set_portrait_shadow_range(value: f64) -> f64 {
     engine().renderer.set_portrait_shadow_range(value as f32);
@@ -428,6 +493,32 @@ pub fn bloom_register_fabric_bytes(
             0.0
         }
     }
+}
+/// No files on the web: the page's glue asks `bloom_cooked_fabric_files_wanted` and calls
+/// `bloom_register_cooked_fabric_bytes`; this form exists for the FFI manifest and returns 0.
+#[wasm_bindgen]
+pub fn bloom_register_cooked_fabric(_name: String, _prefix: String) -> f64 {
+    0.0
+}
+/// The files of a cooked fabric, comma between, in the order this device wants them.
+#[wasm_bindgen]
+pub fn bloom_cooked_fabric_files_wanted(prefix: &str) -> String {
+    engine().renderer.cooked_fabric_files(prefix).join(",")
+}
+/// `bloom_register_cooked_fabric` with the file's bytes. 1 when registered.
+#[wasm_bindgen]
+pub fn bloom_register_cooked_fabric_bytes(name: String, file: &[u8]) -> f64 {
+    let (registered, line) = match engine().renderer.register_cooked_fabric(&name, file) {
+        Ok(note) => (1.0, note),
+        Err(error) => (
+            0.0,
+            Some(format!("fabric {name:?} not registered: {error:?}")),
+        ),
+    };
+    if let Some(line) = line {
+        web_sys::console::warn_1(&format!("[bloom] {line}").into());
+    }
+    registered
 }
 #[wasm_bindgen]
 pub fn bloom_set_fabric_material_shift(name: String, moved: f64) -> f64 {
@@ -757,6 +848,18 @@ pub fn bloom_set_blas_build_triangle_budget(triangles: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_blas_compaction_budget(mib: f64) -> f64 {
+    let bytes = (mib.max(0.0) * 1048576.0) as u64;
+    engine().scene.set_blas_compaction_budget(bytes);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_blas_loading_limit(mib: f64) -> f64 {
+    let bytes = (mib.max(0.0) * 1048576.0) as u64;
+    engine().scene.set_blas_loading_limit(bytes);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_blas_pending() -> f64 {
     bloom_shared::renderer::blas_pending() as f64
 }
@@ -1082,5 +1185,14 @@ pub fn bloom_add_point_light_with_shadow(
         g as f32,
         b as f32,
         intensity as f32,
+    ))
+}
+/// Debug views (renderer/debug_view.rs): the local-light ones need local-light
+/// shadows, which web does not carry, so this answers 0 for them.
+#[wasm_bindgen]
+pub fn bloom_set_debug_view(mode: f64, index: f64) -> f64 {
+    let mode = if mode >= 0.0 { mode as u32 } else { u32::MAX };
+    f64::from(u8::from(
+        engine().renderer.set_debug_view(mode, index as i32),
     ))
 }

@@ -576,6 +576,9 @@ pub struct GpuMaterialRecord {
     /// Two affine UV rows per standard texture slot. The normal rows' W lanes
     /// carry XY normal scale; the occlusion row-0 W lane carries AO strength.
     pub uv_transforms: [[f32; 4]; 10],
+    /// Micro-shadowing: x = strength, y = 1 when a rule set it (0: the global
+    /// default applies), zw unused. See `micro_shadow.rs`.
+    pub micro_shadow: [f32; 4],
 }
 
 impl Default for GpuMaterialRecord {
@@ -608,6 +611,7 @@ impl Default for GpuMaterialRecord {
             sampler_ids_0: [0; 4],
             sampler_ids_1: [0; 4],
             uv_transforms,
+            micro_shadow: [0.0; 4],
         }
     }
 }
@@ -902,7 +906,17 @@ pub struct MaterialIndirection {
     last_tier_b_pages: u32,
     last_tier_b_switches: u32,
     last_tier_b_fallbacks: u32,
+    /// Counts the flushes that changed what a texture or sampler slot holds,
+    /// or recreated the material buffer, so bind groups built from the tables
+    /// outside tier A's global one (virtual geometry's material buckets) know
+    /// when to rebuild. Material records alone do not count: a bucket plan
+    /// reads those itself.
+    binding_generation: u64,
 }
+
+#[cfg(feature = "models3d")]
+#[path = "material_indirection_buckets.rs"]
+mod buckets;
 
 impl MaterialIndirection {
     pub fn new(device: &gpu::Device) -> Self {
@@ -944,6 +958,7 @@ impl MaterialIndirection {
             last_tier_b_pages: 0,
             last_tier_b_switches: 0,
             last_tier_b_fallbacks: 0,
+            binding_generation: 0,
         }
     }
 
@@ -1125,6 +1140,9 @@ impl MaterialIndirection {
         self.resources_dirty |= reclaimed > 0;
         let material_buffer_changed = self.materials.buffer_recreated;
         self.materials.flush(queue);
+        if self.resources_dirty || material_buffer_changed {
+            self.binding_generation += 1;
+        }
         if self.resources_dirty {
             self.flush_resource_generations(queue);
         }
@@ -1537,7 +1555,7 @@ mod tests {
     #[test]
     fn gpu_record_layout_is_storage_buffer_safe() {
         assert_eq!(std::mem::align_of::<GpuMaterialRecord>(), 16);
-        assert_eq!(std::mem::size_of::<GpuMaterialRecord>(), 352);
+        assert_eq!(std::mem::size_of::<GpuMaterialRecord>(), 368);
         let record = GpuMaterialRecord::default();
         assert_eq!(record.base_color, [1.0; 4]);
         assert_eq!(

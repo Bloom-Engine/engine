@@ -1478,6 +1478,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_model_skinned_cpu_geometry",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_emissive_strength_honoured",
           "params": [
             "f64"
@@ -1532,6 +1539,73 @@
           "params": [
             "f64"
           ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_model_build_budget",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_model_load_priority",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_streaming_budget",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_streaming_resident_mb",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_texture_streaming_resident_mb",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_texture_streaming_whole_mb",
+          "params": [],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_texture_budget",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_texture_memory",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_hint_texture_view",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_textures_settled",
+          "params": [],
           "returns": "f64"
         },
         {
@@ -2691,6 +2765,14 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_debug_view",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_fog_start",
           "params": [
             "f64",
@@ -2734,6 +2816,31 @@
         },
         {
           "name": "bloom_set_volumetric_cloud_quality",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_volumetric_cloud_shape",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_volumetric_cloud_base",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_volumetric_cloud_reflections",
           "params": [
             "f64"
           ],
@@ -2904,6 +3011,31 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_material_reactive",
+          "params": ["f64","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_material_reactive_profile",
+          "params": ["string","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_material_reactive_value",
+          "params": ["string","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_material_micro_shadow",
+          "params": ["string","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_micro_shadow_default",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_character_shadow_capacity",
           "params": ["f64"],
           "returns": "f64"
@@ -2936,6 +3068,11 @@
         {
           "name": "bloom_register_fabric",
           "params": ["string", "string", "f64", "f64", "f64", "f64", "f64", "f64", "f64", "f64", "f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_register_cooked_fabric",
+          "params": ["string", "string"],
           "returns": "f64"
         },
         {
@@ -3705,6 +3842,20 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_blas_compaction_budget",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_blas_loading_limit",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_blas_pending",
           "params": [],
           "returns": "f64"
@@ -4354,6 +4505,116 @@
             "f64"
           ],
           "returns": "f64"
+        },
+        {
+          "name": "bloom_get_gamepad_features",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_gamepad_light",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_set_gamepad_player_lights",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_set_gamepad_trigger_effect",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_set_gamepad_motion_enabled",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_get_gamepad_gyro",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_gamepad_accel",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_gamepad_tilt",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_gamepad_touch_count",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_get_gamepad_touch",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_inject_gamepad_motion",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_inject_gamepad_touch",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
         },
         {
           "name": "bloom_toggle_fullscreen",

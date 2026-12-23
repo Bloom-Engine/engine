@@ -76,6 +76,22 @@ struct Config {
     /// height falloff.
     fog: foliage_crowd::Fog,
     workload: Workload,
+    /// `--character-tiles COUNT,RANGE`: reserve COUNT character shadow tiles before the
+    /// renderer exists and use them for the characters within RANGE metres
+    /// (`setCharacterShadowCapacity`, `setCharacterShadows`).
+    character_tiles: Option<(u32, f32)>,
+    /// `--figure-at D` (crowd workloads): one figure alone, D metres ahead of a still camera.
+    figure_at: Option<f32>,
+    /// `--figures N`: N figures together at `--figure-at`.
+    figures: u32,
+    /// `--wall PIECES`: a 1.2 M-triangle town block beside the figure, in PIECES meshes.
+    wall: u32,
+    /// `--figure-detail N`: the figure's triangles cut into N² each.
+    figure_detail: u32,
+    /// `--figure-proxy`: the figure with a coarse proxy for other figures' shadow tiles and the lamps.
+    figure_proxy: bool,
+    /// `--sun X,Y,Z`: the direction toward the sun.
+    sun: Option<[f64; 3]>,
     output: PathBuf,
     /// Gets one more frame after the measured ones, as raw pixels.
     capture: Option<PathBuf>,
@@ -110,7 +126,11 @@ struct FrameTiming {
 }
 
 /// What `thread_instructions` counts on this system.
-const THREAD_COUNTER: &str = if cfg!(windows) { "cycles" } else { "instructions" };
+const THREAD_COUNTER: &str = if cfg!(windows) {
+    "cycles"
+} else {
+    "instructions"
+};
 
 /// Instructions this thread has retired, where the system tells (macOS). Machine load does not
 /// change them, unlike times. On Windows, which tells instructions only to an administrator,
@@ -155,7 +175,10 @@ fn thread_cpu_ns() -> u64 {
         }
         // CLOCK_THREAD_CPUTIME_ID
         let clock = if cfg!(target_vendor = "apple") { 16 } else { 3 };
-        let mut time = Timespec { seconds: 0, nanoseconds: 0 };
+        let mut time = Timespec {
+            seconds: 0,
+            nanoseconds: 0,
+        };
         if unsafe { clock_gettime(clock, &mut time) } == 0 {
             return time.seconds as u64 * 1_000_000_000 + time.nanoseconds as u64;
         }
@@ -186,6 +209,18 @@ fn parse_f32(value: Option<String>, flag: &str) -> Result<f32, String> {
         .map_err(|_| format!("{flag} must be a number"))
 }
 
+/// `X,Y,Z`: exactly three finite numbers, and a direction (not all zero).
+fn parse_sun(value: &str) -> Result<[f64; 3], String> {
+    let bad = || format!("--sun takes X,Y,Z, a direction toward the sun (got {value})");
+    let parts = (value.split(','))
+        .map(|part| part.trim().parse::<f64>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| bad())?;
+    let sun = <[f64; 3]>::try_from(parts).map_err(|_| bad())?;
+    let usable = sun.iter().all(|v| v.is_finite()) && sun.iter().any(|v| *v != 0.0);
+    usable.then_some(sun).ok_or_else(bad)
+}
+
 fn config() -> Result<Config, String> {
     let mut width = 1920;
     let mut height = 1080;
@@ -198,6 +233,13 @@ fn config() -> Result<Config, String> {
     let mut folded_mobile = false;
     let mut fog = foliage_crowd::Fog::default();
     let mut workload = Workload::StaticUltra;
+    let mut character_tiles = None;
+    let mut figure_at = None;
+    let mut figures = 1;
+    let mut wall = 0;
+    let mut figure_detail = 0;
+    let mut figure_proxy = false;
+    let mut sun = None;
     let mut output = None;
     let mut capture: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
@@ -230,6 +272,32 @@ fn config() -> Result<Config, String> {
                 };
                 fog.start = [d0, ramp];
             }
+            "--character-tiles" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "missing value for --character-tiles".to_owned())?;
+                let bad = || format!("--character-tiles takes COUNT,RANGE (got {value})");
+                let (count, range) = value.split_once(',').ok_or_else(bad)?;
+                character_tiles = Some((
+                    count.trim().parse::<u32>().map_err(|_| bad())?,
+                    range.trim().parse::<f32>().map_err(|_| bad())?,
+                ));
+            }
+            "--figure-at" => figure_at = Some(parse_f32(args.next(), "--figure-at")?),
+            "--figures" => figures = parse_u32(args.next(), "--figures")?,
+            "--wall" => wall = parse_u32(args.next(), "--wall")?,
+            "--figure-detail" => figure_detail = parse_u32(args.next(), "--figure-detail")?,
+            // the tiles' seed as before the seed by cells: the full-tile triangle
+            "--figure-proxy" => figure_proxy = true,
+            "--sun" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "missing value for --sun".to_owned())?;
+                sun = Some(parse_sun(&value)?);
+            }
+            // (every figure whole in every tile, and a tile for a figure out of the picture)
+            "--full-tiles" => bloom_shared::character_shadows::set_full_tiles(true),
+            "--tile-seed-triangle" => bloom_shared::character_shadows::set_seed_by_cells(false),
             "--fog-falloff" => fog.falloff = parse_f32(args.next(), "--fog-falloff")?,
             "--workload" => {
                 workload = Workload::parse(
@@ -239,9 +307,11 @@ fn config() -> Result<Config, String> {
                 )?;
             }
             "--trace-dir" => {
-                return Err("--trace-dir is gone with wgpu's API trace (issue 402): every report \
+                return Err(
+                    "--trace-dir is gone with wgpu's API trace (issue 402): every report \
                             has its uploads, counted by the backend"
-                    .to_owned());
+                        .to_owned(),
+                );
             }
             "--capture" => {
                 capture = Some(PathBuf::from(
@@ -273,6 +343,13 @@ fn config() -> Result<Config, String> {
         folded_mobile,
         fog,
         workload,
+        character_tiles,
+        figure_at,
+        figures,
+        wall,
+        figure_detail,
+        figure_proxy,
+        sun,
         output: output.ok_or_else(|| "--out is required".to_owned())?,
         capture,
     })
@@ -601,6 +678,12 @@ fn render_frame(engine: &mut EngineState, workload: Workload, scene: &mut Scene)
 }
 
 fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
+    if let Some((count, _)) = config.character_tiles {
+        // (before the shadow maps exist, as setCharacterShadowCapacity before initWindow)
+        if !bloom_shared::character_shadows::store_capacity(count) {
+            return Err("the character shadow capacity came too late".to_owned());
+        }
+    }
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         // BGPU_BACKEND=vulkan|dx12|metal narrows the pick, as in the golden tests.
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::PRIMARY),
@@ -647,6 +730,13 @@ fn create_engine(config: &Config) -> Result<(EngineState, String), String> {
     let adapter_snapshot = renderer.quality_adapter_json();
     let mut engine = EngineState::new(renderer);
     setup_retained_visibility_workload(&mut engine, config.workload.retained_layers());
+    if let Some((count, range)) = config.character_tiles {
+        if !engine.renderer.set_character_shadows(count, range) {
+            return Err(format!(
+                "{count} character shadow tiles are not available on this device"
+            ));
+        }
+    }
     if config.reactive_transparency {
         setup_reactive_transparency(&mut engine);
     }
@@ -661,7 +751,11 @@ fn upload_stats(frames: &[[u64; 2]]) -> UploadStats {
         measured_frames: frames.len(),
         buffer_total_bytes: frames.iter().map(|[buffer, _]| buffer).sum(),
         texture_total_bytes: frames.iter().map(|[_, texture]| texture).sum(),
-        per_frame: percentiles(frames.iter().map(|[buffer, texture]| (buffer + texture) as f64)),
+        per_frame: percentiles(
+            frames
+                .iter()
+                .map(|[buffer, texture]| (buffer + texture) as f64),
+        ),
     }
 }
 
@@ -690,23 +784,23 @@ fn write_report(
     });
     let value = measurements.uploads;
     let upload_json = format!(
-            concat!(
-                "{{\"measured_frames\":{},",
-                "\"buffer_total_bytes\":{},\"texture_total_bytes\":{},",
-                "\"total_bytes\":{},\"per_frame_mean_bytes\":{:.3},",
-                "\"per_frame_p50_bytes\":{:.3},\"per_frame_p95_bytes\":{:.3},",
-                "\"per_frame_p99_bytes\":{:.3},\"per_frame_max_bytes\":{:.3}}}"
-            ),
-            value.measured_frames,
-            value.buffer_total_bytes,
-            value.texture_total_bytes,
-            value.buffer_total_bytes + value.texture_total_bytes,
-            value.per_frame.mean,
-            value.per_frame.p50,
-            value.per_frame.p95,
-            value.per_frame.p99,
-            value.per_frame.max,
-        );
+        concat!(
+            "{{\"measured_frames\":{},",
+            "\"buffer_total_bytes\":{},\"texture_total_bytes\":{},",
+            "\"total_bytes\":{},\"per_frame_mean_bytes\":{:.3},",
+            "\"per_frame_p50_bytes\":{:.3},\"per_frame_p95_bytes\":{:.3},",
+            "\"per_frame_p99_bytes\":{:.3},\"per_frame_max_bytes\":{:.3}}}"
+        ),
+        value.measured_frames,
+        value.buffer_total_bytes,
+        value.texture_total_bytes,
+        value.buffer_total_bytes + value.texture_total_bytes,
+        value.per_frame.mean,
+        value.per_frame.p50,
+        value.per_frame.p95,
+        value.per_frame.p99,
+        value.per_frame.max,
+    );
     let pass_profile_json = measurements.pass_profile.as_deref().unwrap_or("null");
     let report = format!(
         concat!(
@@ -717,6 +811,7 @@ fn write_report(
             "  \"resolution\":[{},{}],\n",
             "  \"quality_preset\":{},\n",
             "  \"workload\":\"{}\",\n",
+            "  \"character_tiles\":{},\n",
             "  \"render_scale\":{:.6},\n",
             "  \"reactive_transparency_workload\":{},\n",
             "  \"pass_profile\":{},\n",
@@ -738,6 +833,11 @@ fn write_report(
         config.height,
         config.quality_preset,
         config.workload.label(),
+        config
+            .character_tiles
+            .map_or("null".to_owned(), |(count, range)| format!(
+                "{{\"count\":{count},\"range\":{range}}}"
+            )),
         measurements.actual_render_scale,
         config.reactive_transparency,
         pass_profile_json,
@@ -782,7 +882,20 @@ fn run() -> Result<(), String> {
         Workload::MaterialDraws => scene.material = setup_material_draws(&mut engine)?,
         Workload::FoliageCrowd | Workload::Crowd => {
             let grass = config.workload == Workload::FoliageCrowd;
-            scene.foliage_crowd = Some(foliage_crowd::setup(&mut engine, grass, config.fog)?);
+            let mut crowd = foliage_crowd::setup(&mut engine, grass, config.fog)?;
+            crowd.figure_at = config.figure_at;
+            crowd.figures = config.figures;
+            crowd.sun = config.sun.unwrap_or(crowd.sun);
+            if config.figure_proxy {
+                foliage_crowd::proxy_figure(&mut engine, &crowd);
+            }
+            if config.figure_detail > 1 {
+                foliage_crowd::detail_figure(&mut engine, &crowd, config.figure_detail);
+            }
+            if config.wall > 0 {
+                foliage_crowd::add_wall(&mut engine, &mut crowd, config.wall)?;
+            }
+            scene.foliage_crowd = Some(crowd);
         }
         _ => {}
     }
@@ -814,6 +927,18 @@ fn run() -> Result<(), String> {
         std::fs::write(file, pixels).map_err(|error| error.to_string())?;
     }
     let measurement_wall_ms = measurement_start.elapsed().as_secs_f64() * 1000.0;
+    if config.character_tiles.is_some() {
+        println!(
+            "character tiles drawn {}, texels a side {:?}, load [moving, triangles, still, \
+             triangles] {:?}, triangles [its figure, others in full, others by proxy] {:?}, seed \
+             cells {:?}",
+            engine.renderer.character_shadow_tiles_drawn(),
+            engine.renderer.character_shadow_tile_sizes(),
+            engine.renderer.character_shadow_tile_load(),
+            engine.renderer.character_shadow_tile_figures(),
+            engine.renderer.character_shadow_seed_cells()
+        );
+    }
     let _ = engine.renderer.device.poll(gpu::PollType::Wait {
         submission_index: None,
         timeout: None,
@@ -847,7 +972,11 @@ fn run() -> Result<(), String> {
         end_frame.p50
     );
     memory.sample();
-    println!("peak memory {} {}", config.workload.label(), memory.report());
+    println!(
+        "peak memory {} {}",
+        config.workload.label(),
+        memory.report()
+    );
     let renderer_paths = engine.renderer.quality_runtime_paths_json();
     let pass_profile = config.profile_passes.then(|| {
         engine.profiler.quality_report_json(
@@ -897,7 +1026,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::Workload;
+    use super::{parse_sun, Workload};
 
     #[test]
     fn workload_names_are_stable_and_reject_unknown_values() {
@@ -914,6 +1043,25 @@ mod tests {
             assert_eq!(workload.retained_layers(), expected_layers);
         }
         assert!(Workload::parse("visibility").is_err());
+    }
+
+    #[test]
+    fn a_sun_is_three_numbers_or_an_error() {
+        assert_eq!(parse_sun("-0.9,0.25,0.3"), Ok([-0.9, 0.25, 0.3]));
+        assert_eq!(parse_sun("1, 2, 3"), Ok([1.0, 2.0, 3.0]));
+        for bad in [
+            "1,bad,2,3",
+            "1,,2,3",
+            "1,2,3,",
+            "1,2",
+            "1,2,3,4",
+            "",
+            "0,0,0",
+            "nan,1,2",
+            "1,inf,2",
+        ] {
+            assert!(parse_sun(bad).is_err(), "{bad}");
+        }
     }
 }
 
@@ -935,14 +1083,19 @@ mod memory {
                 use windows::Win32::Graphics::Dxgi::*;
                 let found = (|| {
                     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
-                    (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()).find_map(|a| {
-                        let desc = unsafe { a.GetDesc1() }.ok()?;
-                        let end = desc.Description.iter().position(|c| *c == 0).unwrap_or(128);
-                        let name = String::from_utf16_lossy(&desc.Description[..end]);
-                        (name == adapter).then(|| windows::core::Interface::cast(&a).ok())?
-                    })
+                    (0..)
+                        .map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok())
+                        .find_map(|a| {
+                            let desc = unsafe { a.GetDesc1() }.ok()?;
+                            let end = desc.Description.iter().position(|c| *c == 0).unwrap_or(128);
+                            let name = String::from_utf16_lossy(&desc.Description[..end]);
+                            (name == adapter).then(|| windows::core::Interface::cast(&a).ok())?
+                        })
                 })();
-                Self { adapter: found, gpu: 0 }
+                Self {
+                    adapter: found,
+                    gpu: 0,
+                }
             }
             #[cfg(not(windows))]
             Self { gpu: 0 }
@@ -954,7 +1107,10 @@ mod memory {
             if let Some(adapter) = &self.adapter {
                 use windows::Win32::Graphics::Dxgi::*;
                 let mut used = 0;
-                for group in [DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL] {
+                for group in [
+                    DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
+                    DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
+                ] {
                     let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
                     if unsafe { adapter.QueryVideoMemoryInfo(0, group, &mut info) }.is_ok() {
                         used += info.CurrentUsage;

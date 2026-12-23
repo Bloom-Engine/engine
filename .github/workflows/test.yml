@@ -56,6 +56,9 @@ jobs:
       matrix:
         os: [macos-15, ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.os }}
+    # A hang costs this, not GitHub's 6 hours. macOS takes about 20 minutes, Linux 6. Windows draws on WARP, a
+    # software adapter: about 50 minutes without the two slowest test files, which are the next job's.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 60 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,6 +87,9 @@ jobs:
           restore-keys: ${{ runner.os }}-shared-
 
       - name: quick / shared-tests
+        env:
+          # Read on Windows only (tools/ci/shared_tests.py).
+          BLOOM_TEST_PART: rest
         run: |
           ./scripts/ci-check.sh --quick --component shared-tests
           node tools/ci-ran.js --quick shared-tests
@@ -93,6 +99,53 @@ jobs:
         uses: ./.github/actions/upload-ci-failure
         with:
           name: shared-tests-${{ runner.os }}
+
+  # ---------------------------------------------------------------------------
+  # The two test files that take WARP longest, each on a runner of its own: with them the Windows row
+  # above took 136 minutes. The list is APART in tools/ci/shared_tests.py; the row above runs every
+  # other file.
+  # ---------------------------------------------------------------------------
+  shared-tests-windows-slow:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [contact_face_rows, volumetric_clouds_pan]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      # The row above saves this cache; these only read it.
+      - name: Cache cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/shared/target
+          key: ${{ runner.os }}-shared-${{ hashFiles('native/shared/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-shared-
+
+      - name: quick / shared-tests
+        env:
+          BLOOM_TEST_PART: ${{ matrix.part }}
+        run: |
+          ./scripts/ci-check.sh --quick --component shared-tests
+          node tools/ci-ran.js --quick shared-tests
+
+      - name: Upload failure evidence
+        if: failure()
+        uses: ./.github/actions/upload-ci-failure
+        with:
+          name: shared-tests-windows-${{ matrix.part }}
 
   # ---------------------------------------------------------------------------
   # The backends on Windows that are not its default (Bloom's Direct3D 12, which

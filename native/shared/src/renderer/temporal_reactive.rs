@@ -212,8 +212,10 @@ pub(super) fn taa_reactive_shader_source() -> String {
     );
     let source = source.replacen(
         "    let reactive = 0.0;",
-        "    // Union current coverage with the prior footprint. The encoded\n\
-         // bit clears after this frame, so it cannot extend a trail.\n\
+        "    // Union current coverage with the prior footprint, both as\n\
+         // fractions: a still 20% layer rejects 20% of the history each\n\
+         // frame, not all of it. The footprint is rewritten from current\n\
+         // coverage every frame, so it cannot extend a trail.\n\
          let reactive = max(current_reactive, history_reactive);",
         1,
     );
@@ -234,7 +236,7 @@ pub(super) fn taa_reactive_shader_source() -> String {
 }
 
 pub(super) fn scene_transparent_reactive_shader_source(base_scene_shader: &str) -> String {
-    let mut source = String::with_capacity(base_scene_shader.len() + 700);
+    let mut source = String::with_capacity(base_scene_shader.len() + 900);
     source.push_str(base_scene_shader);
     source.push_str(
         r#"
@@ -250,7 +252,10 @@ fn fs_transparent_scene_reactive(
     @builtin(front_facing) front_facing: bool,
 ) -> TransparentReactiveOut {
     let color = shade_main_scene(in, front_facing).color;
-    return TransparentReactiveOut(color, clamp(color.a, 0.0, 1.0));
+    // A material the game marked (`set_material_reactive_profile`) scales its
+    // coverage by 1 - cut; the cut is 0, the full alpha, by default.
+    let cut = material.uv_transforms[7].w;
+    return TransparentReactiveOut(color, clamp(color.a, 0.0, 1.0) * (1.0 - cut));
 }
 "#,
     );

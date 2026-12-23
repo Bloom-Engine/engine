@@ -111,5 +111,70 @@ macro_rules! __bloom_ffi_quality {
                 engine().renderer.output_scale() as f64
             })
         }
+
+        // Temporal-reactive coverage per material (docs/temporal-reactive-coverage.md).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_material_reactive(material: f64, mode: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_material_reactive", move || {
+                let applied = mode >= 0.0
+                    && mode.fract() == 0.0
+                    && engine()
+                        .renderer
+                        .set_material_reactive(material as u32, mode as u32);
+                f64::from(u8::from(applied))
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_material_reactive_profile(name: *const u8, scale: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_material_reactive_profile", move || {
+                let applied = engine().renderer.set_material_reactive_profile(
+                    $crate::string_header::str_from_header(name),
+                    scale as f32,
+                );
+                f64::from(u8::from(applied))
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_material_reactive_value(name: *const u8, value: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_material_reactive_value", move || {
+                let applied = engine().renderer.set_material_reactive_value(
+                    $crate::string_header::str_from_header(name),
+                    value as f32,
+                );
+                f64::from(u8::from(applied))
+            })
+        }
+
+        // Micro-shadowing: a material's AO also occludes direct light (renderer/micro_shadow.rs).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_material_micro_shadow(name: *const u8, strength: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_material_micro_shadow", move || {
+                let applied = engine().renderer.set_material_micro_shadow(
+                    $crate::string_header::str_from_header(name),
+                    strength as f32,
+                );
+                f64::from(u8::from(applied))
+            })
+        }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_set_micro_shadow_default(strength: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_micro_shadow_default", move || {
+                let applied = engine().renderer.set_micro_shadow_default(strength as f32);
+                f64::from(u8::from(applied))
+            })
+        }
+
+        // bloom_set_blas_loading_limit  [scene/blas_compaction.rs]: MiB of built static BLASes still
+        // at full size past which builds wait (0: never).
+        #[no_mangle]
+        pub extern "C" fn bloom_set_blas_loading_limit(mib: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_blas_loading_limit", move || {
+                let bytes = (mib.max(0.0) * 1048576.0) as u64;
+                engine().scene.set_blas_loading_limit(bytes);
+            })
+        }
     };
 }

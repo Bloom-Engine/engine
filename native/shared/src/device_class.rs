@@ -288,6 +288,65 @@ pub fn physical_memory_bytes() -> Option<u64> {
     None
 }
 
+/// The texture budget `setTextureBudget(TEXTURE_BUDGET_AUTO)` gives a device: the megabytes of the
+/// first row whose memory (MiB, the least that counts as that size: the system keeps a part) the
+/// device has. It goes by the memory: the class says only which of the two tables.
+///
+/// Every number here is an ESTIMATE to start from, none is measured on a range of devices. A game that
+/// knows its own needs gives a number instead.
+const AUTO_TEXTURE_BUDGET_MOBILE: [(u64, u32); 3] = [
+    (4_608, 512), // more than 4 GB
+    (3_584, 500), // 4 GB
+    (0, 370),     // 3 GB and less
+];
+const AUTO_TEXTURE_BUDGET_DESKTOP: [(u64, u32); 3] = [
+    (14_336, 3_072), // 16 GB and more
+    (7_168, 1_536),  // 8 GB
+    (0, 1_024),
+];
+/// A desktop whose memory is unknown, and the most where the graphics card may have its own, which the
+/// engine doesn't read.
+const AUTO_TEXTURE_BUDGET_CARD: u32 = 2_048;
+
+/// That table's megabytes; `shared_memory`: the GPU uses the device's memory.
+fn auto_texture_budget_for(class: DeviceClass, memory: Option<u64>, shared_memory: bool) -> u32 {
+    let row = |table: [(u64, u32); 3], memory: u64| {
+        let mib = memory >> 20;
+        let row = table.iter().find(|(least, _)| mib >= *least);
+        row.map_or(table[2].1, |(_, budget)| *budget)
+    };
+    match (class.is_mobile(), memory) {
+        (true, memory) => row(AUTO_TEXTURE_BUDGET_MOBILE, memory.unwrap_or(0)),
+        (false, None) => AUTO_TEXTURE_BUDGET_CARD,
+        (false, Some(memory)) => {
+            let budget = row(AUTO_TEXTURE_BUDGET_DESKTOP, memory);
+            if shared_memory {
+                budget
+            } else {
+                budget.min(AUTO_TEXTURE_BUDGET_CARD)
+            }
+        }
+    }
+}
+
+/// The megabytes for this device, `None` on a system the table is not made for: the game gives a
+/// number there.
+pub fn auto_texture_budget() -> Option<u32> {
+    let known = cfg!(any(
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "linux",
+        target_os = "windows"
+    ));
+    known.then(|| {
+        auto_texture_budget_for(
+            device_class(),
+            physical_memory_bytes(),
+            cfg!(target_vendor = "apple"),
+        )
+    })
+}
+
 /// What a class sets. `None`: left as the engine has it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClassSettings {
@@ -308,6 +367,9 @@ pub struct ClassSettings {
     /// Chromatic aberration, motion blur and film grain off (they cost a low GPU most at the
     /// full output resolution: 6.5 ms for the aberration alone on an Adreno 618).
     pub lens_effects_off: bool,
+    /// The volumetric clouds drawn into the environment (reflections, probes, the sky's light):
+    /// `Some(false)` keeps them out where a game turns the clouds on.
+    pub cloud_reflections: Option<bool>,
     /// The frame rate the class aims at (the run-time governor's target).
     pub target_hz: f32,
     /// Virtual geometry's budgets on this class (its error threshold is set on the renderer
@@ -456,6 +518,7 @@ pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<C
             ),
             skin_lod_bias: Some(0.7),
             lens_effects_off: true,
+            cloud_reflections: Some(false),
             target_hz: 30.0,
             virtual_geometry: virtual_geometry_budget(DeviceClass::MobileLow),
         }),
@@ -472,6 +535,7 @@ pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<C
             ),
             skin_lod_bias: None,
             lens_effects_off: false,
+            cloud_reflections: None,
             target_hz: 60.0,
             virtual_geometry: virtual_geometry_budget(DeviceClass::MobileMid),
         }),
@@ -488,6 +552,7 @@ pub fn class_settings(class: DeviceClass, memory_bytes: Option<u64>) -> Option<C
             ),
             skin_lod_bias: None,
             lens_effects_off: false,
+            cloud_reflections: None,
             target_hz: 60.0,
             virtual_geometry: virtual_geometry_budget(DeviceClass::MobileHigh),
         }),
@@ -520,6 +585,7 @@ pub trait QualitySink {
     fn set_motion_blur_enabled(&mut self, on: bool);
     fn set_film_grain(&mut self, strength: f32);
     fn set_virtual_geometry_error_pixels(&mut self, pixels: f32);
+    fn set_volumetric_cloud_reflections(&mut self, on: bool);
 }
 
 /// The settings needed before the renderer is built (the shadow maps' size, and the texture
@@ -609,6 +675,15 @@ pub fn apply_to(
             said.push("film-grain off".to_owned());
         }
     }
+    if let Some(on) = settings.cloud_reflections {
+        if !pins.is_pinned(Knob::CloudReflections) {
+            sink.set_volumetric_cloud_reflections(on);
+            said.push(format!(
+                "cloud-reflections {}",
+                if on { "on" } else { "off" }
+            ));
+        }
+    }
     if !pins.is_pinned(Knob::VirtualGeometryError) {
         let px = settings.virtual_geometry.error_pixels;
         sink.set_virtual_geometry_error_pixels(px);
@@ -656,6 +731,29 @@ pub fn renderer_built(sink: &mut impl QualitySink) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_texture_budget_goes_by_the_memory() {
+        // what devices of these sizes report: a little less
+        let gib = |gib: f64| Some((gib * 0.93 * (1u64 << 30) as f64) as u64);
+        for (size, mobile, desktop) in [
+            (3.0, 370, 1024),
+            (4.0, 500, 1024),
+            (6.0, 512, 1024),
+            (8.0, 512, 1536),
+            (16.0, 512, 3072),
+            (64.0, 512, 3072),
+        ] {
+            for class in [DeviceClass::MobileLow, DeviceClass::MobileHigh] {
+                assert_eq!(auto_texture_budget_for(class, gib(size), true), mobile);
+            }
+            let of = |shared| auto_texture_budget_for(DeviceClass::Desktop, gib(size), shared);
+            assert_eq!((of(true), of(false)), (desktop, desktop.min(2048)));
+        }
+        let unknown = |class| auto_texture_budget_for(class, None, true);
+        assert_eq!(unknown(DeviceClass::MobileMid), 370);
+        assert_eq!(unknown(DeviceClass::Desktop), 2048);
+    }
 
     fn phone(gpu: &str, gib: f64) -> DeviceFacts {
         DeviceFacts {
@@ -851,6 +949,9 @@ mod tests {
         fn set_virtual_geometry_error_pixels(&mut self, pixels: f32) {
             self.calls.push(format!("vg-error {pixels}"));
         }
+        fn set_volumetric_cloud_reflections(&mut self, on: bool) {
+            self.calls.push(format!("cloud-reflections {on}"));
+        }
     }
 
     #[test]
@@ -889,6 +990,7 @@ mod tests {
                 "ca 0",
                 "motion false",
                 "grain 0",
+                "cloud-reflections false",
                 "vg-error 2"
             ]
         );
@@ -919,7 +1021,7 @@ mod tests {
             ..Default::default()
         };
         apply_to(&low, &pins, &mut seen);
-        assert_eq!(seen.calls.len(), 10);
+        assert_eq!(seen.calls.len(), 11);
     }
 
     #[test]
@@ -938,7 +1040,7 @@ mod tests {
             .calls
             .iter()
             .any(|c| c.starts_with("output") || c.starts_with("ca")));
-        assert_eq!(seen.calls.len(), 8);
+        assert_eq!(seen.calls.len(), 9);
     }
 
     #[test]
@@ -1051,7 +1153,7 @@ mod tests {
         assert!(!seen.calls.iter().any(|c| c.starts_with("vg-error")));
         assert!(!said.contains("virtual-geometry-error"));
         // the rest of the class is still set
-        assert_eq!(seen.calls.len(), 9);
+        assert_eq!(seen.calls.len(), 10);
         // unpinned, the mid class sets its own
         let mid = class_settings(DeviceClass::MobileMid, Some(4 << 30)).unwrap();
         let mut seen = Seen {
@@ -1061,5 +1163,36 @@ mod tests {
         let said = apply_to(&mid, &Pins::new(), &mut seen);
         assert_eq!(seen.calls.last().unwrap(), "vg-error 1.5");
         assert!(said.ends_with("virtual-geometry-error 1.5"));
+    }
+
+    /// The low class keeps the volumetric clouds out of the environment unless the game chose.
+    #[test]
+    fn the_low_class_keeps_the_clouds_out_of_reflections_unless_the_game_chose() {
+        use crate::quality_pins::{Knob, Pins};
+        let low = class_settings(DeviceClass::MobileLow, Some(6 << 30)).unwrap();
+        let mut seen = Seen::default();
+        let said = apply_to(&low, &Pins::new(), &mut seen);
+        assert!(seen.calls.iter().any(|c| c == "cloud-reflections false"));
+        assert!(said.contains("cloud-reflections off"));
+        let pins = Pins::new();
+        pins.pin(Knob::CloudReflections);
+        let mut seen = Seen::default();
+        apply_to(&low, &pins, &mut seen);
+        assert!(!seen
+            .calls
+            .iter()
+            .any(|c| c.starts_with("cloud-reflections")));
+        for class in [DeviceClass::MobileMid, DeviceClass::MobileHigh] {
+            let mut seen = Seen::default();
+            apply_to(
+                &class_settings(class, Some(6 << 30)).unwrap(),
+                &Pins::new(),
+                &mut seen,
+            );
+            assert!(!seen
+                .calls
+                .iter()
+                .any(|c| c.starts_with("cloud-reflections")));
+        }
     }
 }

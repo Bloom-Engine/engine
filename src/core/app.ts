@@ -119,6 +119,8 @@ export function getFrameCounter(what: number): number { return bloom_get_device_
  * outside 0..1 or a normal longer than 1; near 0 is right. It looks at every model and node: for a readout.
  * On every backend, for setSceneHiddenResidency: 9 MiB of hidden nodes' geometry given back so far, 10 MiB uploaded
  * again when they showed, 11 nodes uploaded again last frame (thrash: 10 climbing while 11 is often above 0).
+ * On every backend but the web, the static meshes' acceleration structures (setBlasCompactionBudget; 7 has the skinned
+ * ones' too): 15 all of them, 16 the compacted ones among them, 17 what those took before, 18 how many (not MiB) wait.
  */
 export function getGpuMemoryMb(what: number): number { return bloom_get_device_metric(20 + what); }
 

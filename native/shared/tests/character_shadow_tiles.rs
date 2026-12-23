@@ -604,6 +604,87 @@ fn hat_out_of_view(eng: &mut EngineState) -> f32 {
     band(H / 8, H * 3 / 8) / band(H * 7 / 8, H - 4)
 }
 
+/// The render passes `frames` frames recorded, each, and the last frame's picture.
+fn passes_and_picture(eng: &mut EngineState, frames: u32) -> (Vec<u64>, Vec<u8>) {
+    let mut passes = Vec::new();
+    let mut rgba = Vec::new();
+    for _ in 0..frames {
+        let before = gpu::totals()[2];
+        rgba = render(eng, 1, false);
+        passes.push(gpu::totals()[2] - before);
+    }
+    (passes, rgba)
+}
+
+/// The darkest of the rod's shadow across the slab, as a share of the row's median (the rows of
+/// the main test).
+fn rod_darkness(rgba: &[u8]) -> f32 {
+    let (left, top) = project([SLAB_MIN[0], SLAB_MAX[1], SLAB_MAX[2]]);
+    let (right, bottom) = project([SLAB_MAX[0], SLAB_MIN[1], SLAB_MAX[2]]);
+    (1..4)
+        .map(|k| {
+            let y = (top + (bottom - top) * k as f32 / 4.0) as u32;
+            let (min, mid) = row_profile(rgba, y, left as u32 + 6, right as u32 - 6);
+            min / mid.max(1.0)
+        })
+        .fold(f32::MAX, f32::min)
+}
+
+/// Tiles in use with no character within their range (the camera 1.5 m off, the range 1 m): no
+/// tile pass, the same passes and the same picture as with the tiles off. Then the character comes
+/// within range, and the very first frame has its tile: the rod's shadow, with one more pass.
+fn idle_tiles_cost_nothing(eng: &mut EngineState) {
+    assert!(eng.renderer.set_character_shadows(0, 10.0));
+    let (off_passes, off) = passes_and_picture(eng, 4);
+    // (the frame's own dither moves a few character pixels by a step or two from frame to frame:
+    // two runs with the tiles off are the measure)
+    let (_, off_again) = passes_and_picture(eng, 4);
+    assert!(eng.renderer.set_character_shadows(2, 1.0));
+    let (idle_passes, idle) = passes_and_picture(eng, 4);
+    assert_eq!(eng.renderer.character_shadow_tiles_drawn(), 0);
+    eprintln!("passes a frame: tiles off {off_passes:?}, idle {idle_passes:?}");
+    assert_eq!(
+        idle_passes[1..],
+        off_passes[1..],
+        "tiles with no character in range ran passes of their own"
+    );
+    let most = |a: &[u8], b: &[u8]| {
+        a.chunks(4)
+            .zip(b.chunks(4))
+            .map(|(p, q)| (0..3).map(|c| p[c].abs_diff(q[c])).max().unwrap_or(0))
+            .max()
+            .unwrap_or(0)
+    };
+    let (noise, idle_off) = (most(&off, &off_again), most(&off_again, &idle));
+    eprintln!("largest step: tiles off twice {noise}, off and idle {idle_off}");
+    assert!(
+        idle_off <= noise.max(1),
+        "tiles with no character in range change the picture: {idle_off} against {noise}"
+    );
+    assert!(eng.renderer.set_character_shadows(2, 10.0));
+    let (near_passes, first) = passes_and_picture(eng, 1);
+    assert_eq!(eng.renderer.character_shadow_tiles_drawn(), 1);
+    let (first_dark, off_dark) = (rod_darkness(&first), rod_darkness(&off));
+    eprintln!(
+        "first frame in range: {near_passes:?} passes, rod {first_dark:.2} (cascades {off_dark:.2}), \
+         tile {:?} texels",
+        eng.renderer.character_shadow_tile_sizes()
+    );
+    assert_eq!(
+        near_passes[0],
+        off_passes[3] + 1,
+        "the first frame in range has not drawn its one tile"
+    );
+    // and as dark as the frames after it: no pop as the tile comes in
+    let steady = rod_darkness(&passes_and_picture(eng, 3).1);
+    eprintln!("then {steady:.2}");
+    assert!(
+        first_dark < off_dark - 0.1 && (first_dark - steady).abs() < 0.03,
+        "the first frame in range lacks the tile's shadow: {first_dark:.2}, then {steady:.2}, \
+         cascades {off_dark:.2}"
+    );
+}
+
 #[test]
 fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     assert!(bloom_shared::character_shadows::store_capacity(2));
@@ -800,6 +881,8 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
         "the cloth's shadow crawls as the camera moves: {orbit:.2} and {zoom:.2} mm a frame"
     );
 
+    idle_tiles_cost_nothing(&mut eng);
+
     // A caster out of the picture still shadows what is in it.
     let hat = hat_out_of_view(&mut eng);
     eprintln!("hat out of view: its shadow's band has {hat:.2} of the lit face's light");
@@ -808,5 +891,46 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     assert!(
         hat < 0.8,
         "the hat out of view does not shadow the face: {hat:.2}"
+    );
+
+    seed_by_cells_is_the_same_picture(&mut eng);
+}
+
+/// The seed drawn as one quad a cascade texel gives the picture the full-tile triangle gives,
+/// with the far plank (seeded) and the near wall (drawn) shading the slab.
+fn seed_by_cells_is_the_same_picture(eng: &mut EngineState) {
+    use bloom_shared::character_shadows::set_seed_by_cells;
+    assert!(eng.renderer.set_character_shadows(2, 10.0));
+    set_seed_by_cells(false);
+    let triangle = render_with(eng, 4, true, true);
+    assert_eq!(eng.renderer.character_shadow_seed_cells(), &[0]);
+    set_seed_by_cells(true);
+    let cells = render_with(eng, 4, true, true);
+    let drawn = eng.renderer.character_shadow_seed_cells().to_vec();
+    if let Some(directory) = std::env::var_os("BLOOM_KEEP_CHARACTER_TILES") {
+        for (name, rgba) in [("seed-triangle", &triangle), ("seed-cells", &cells)] {
+            let path = std::path::Path::new(&directory).join(format!("character-tiles-{name}.png"));
+            image::save_buffer(&path, rgba, W, H, image::ColorType::Rgba8).unwrap();
+        }
+    }
+    let (mut sum, mut over) = (0.0f64, 0usize);
+    for (a, b) in triangle.chunks_exact(4).zip(cells.chunks_exact(4)) {
+        let d = (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0);
+        sum += f64::from(d);
+        over += usize::from(d > 24);
+    }
+    let pixels = (W * H) as usize;
+    let mean = sum / pixels as f64;
+    eprintln!(
+        "seed by cells ({drawn:?} cells): mean {mean:.4}, {:.3} % over 24",
+        100.0 * over as f64 / pixels as f64
+    );
+    assert!(
+        drawn.len() == 1 && drawn[0] > 0,
+        "no seed by cells: {drawn:?}"
+    );
+    assert!(
+        mean < 0.5 && (over as f64) < 0.005 * pixels as f64,
+        "the seed by cells changes the picture: mean {mean:.4}, {over} pixels over 24"
     );
 }

@@ -1161,7 +1161,7 @@ impl ShadowMap {
             // (affine, well-conditioned) view inverse.
             //
             // We deliberately do NOT invert the perspective projection here.
-            // `mat4_perspective` uses the OpenGL [-1,1] NDC-z convention, so
+            // `mat4_perspective` used the OpenGL [-1,1] NDC-z convention then, so
             // unprojecting its NDC clip corners handed the near plane a NEGATIVE
             // homogeneous w — every corner then divided down onto the z=-1 plane
             // and the frustum bounding sphere collapsed to ~0.12 m. The cascade

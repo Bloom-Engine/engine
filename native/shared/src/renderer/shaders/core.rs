@@ -65,7 +65,7 @@ struct Lighting {
     cloud: vec4<f32>,  // x=shadow strength, y=deck height, z=scale, w=drift m/s
     frame_misc: vec4<f32>, // x=delta_time (prev-frame wind, for motion vectors); y,z=cut-out edge fade; w=cut-out env specular removed
     weather: vec4<f32>, // x=cloud cover (<0 = unset), y=surface wetness
-    spot_light_count: vec4<f32>, // x=count, y=diffuse coupling off, w=dissolve phase (frame % 64)
+    spot_light_count: vec4<f32>, // x=count, y=diffuse coupling off, z=global micro-shadow strength, w=dissolve phase (frame % 64)
     spot_lights: array<SpotLight, 32>,
     probe_origin: vec4<f32>,
     probe_step: vec4<f32>,
@@ -160,6 +160,7 @@ fn bounce_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
 "#,
     include_str!("../../../shaders/common/room_light.wgsl"),
     include_str!("../../../shaders/common/lobe_energy.wgsl"),
+    include_str!("../../../shaders/common/micro_shadow.wgsl"),
     r#"
 struct MaterialFactors {
     metal_rough: vec4<f32>, // x=metallic, y=roughness
@@ -167,6 +168,7 @@ struct MaterialFactors {
     spec_gloss:  vec4<f32>, // rgb=specular factor, a=glossiness factor
     // Two affine rows per texture: base, normal, MR, emissive, occlusion.
     uv_transforms: array<vec4<f32>, 10>,
+    micro_shadow: vec4<f32>, // x = strength, y = 1: a rule set it, else the global default (micro_shadow.wgsl)
 };
 
 fn material_uv(uv: vec2<f32>, row_0: vec4<f32>, row_1: vec4<f32>) -> vec2<f32> {
@@ -380,7 +382,7 @@ fn vs_main_scene(in: VertexInputScene) -> VertexOutputScene {
         prev_local = foliage_wind_local(in.position, u.model, w_prev, u.misc.z, is_leaf);
     }
     // The impulse field's bend, this frame and last (setModelImpulseBend: u.fade.zw).
-    if (u.fade.z > 0.0) {
+    if (BLOOM_BEND && u.fade.z > 0.0) {
         let bent = impulse_bend_local(local, prev_local, u.model, u.fade.zw);
         local = bent[0]; prev_local = bent[1];
     }
@@ -1155,7 +1157,7 @@ fn shade_pbr_f0(
     let h_len2 = dot(h_raw, h_raw);
     if (h_len2 <= 1e-12) {
         let kd0 = vec3<f32>(1.0) - authored_f0;
-        return (kd0 * diffuse_color / PI * n_dot_l + transmission) * light_color * intensity;
+        return (kd0 * diffuse_color / PI * (n_dot_l * micro_shadow(n_dot_l)) + transmission) * light_color * intensity;
     }
     let h = h_raw * inverseSqrt(h_len2);
     let n_dot_h = clamp(dot(n, h), 0.0, 1.0);
@@ -1192,7 +1194,7 @@ fn shade_pbr_f0(
         specular += -strand_strength * sqrt(diffuse_color) * pow(1.0-n_dot_v, 2.0) * 0.32;
     }
     let diffuse = diffuse_keep(f, authored_f0, n_dot_l, roughness) * diffuse_color / PI;
-    return ((diffuse + specular) * n_dot_l + transmission) * light_color * intensity;
+    return ((diffuse + specular) * (n_dot_l * micro_shadow(n_dot_l)) + transmission) * light_color * intensity;
 }
 
 struct SceneOut {
@@ -1605,14 +1607,12 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let em_tex_sample = textureSample(em_tex, em_samp, emissive_uv);
     let emissive = srgb_to_linear_v(em_tex_sample.rgb) * material.emissive.rgb;
 
-    // glTF occlusion: R channel, attenuates indirect lighting (IBL
-    // diffuse + ambient) only — direct lights and specular IBL are
-    // unchanged per spec. Default texture is white (idx 0) so the
-    // sample is 1.0 for materials without an occlusion map.
+    // glTF occlusion (R; 1 without a map): indirect light, and direct light by micro-shadowing (micro_shadow.wgsl).
     let sampled_occlusion = textureSample(occ_tex, occ_samp, occlusion_uv).r;
     // (set_vertex_occlusion: an opaque draw's vertex alpha is an occlusion of its indirect light, a room's dark baked per vertex)
     let vertex_occlusion = select(1.0, clamp(in.color.a, 0.0, 1.0), lighting.bounce_terms.z > 0.5 && material.metal_rough.w == 0.0);
     let occlusion = mix(1.0, sampled_occlusion, material.uv_transforms[8].w) * vertex_occlusion;
+    set_micro_shadow(material.micro_shadow, lighting.spot_light_count.z, mix(1.0, sampled_occlusion, material.uv_transforms[8].w));
 
     // --- PBR direct lighting ---
     let v = normalize(lighting.camera_pos.xyz - in.world_pos);
@@ -1685,7 +1685,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         // and a lobe pow(v.-l, 3) * 0.85 without 1/pi: looking into the sun, 2.7 times the leaf's
         // full diffuse light.)
         let ndl = dot(n, legacy_dir);
-        lit += light_diffuse / PI * (max(ndl, 0.0) + leaf_through * max(-ndl, 0.0))
+        lit += light_diffuse / PI * (max(ndl, 0.0) * micro_shadow(ndl) + leaf_through * max(-ndl, 0.0))
              * lighting.light_color.rgb * lighting.light_dir.w * direct_shadow;
     } else {
         lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,

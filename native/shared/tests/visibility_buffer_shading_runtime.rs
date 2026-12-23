@@ -25,10 +25,16 @@ use bloom_shared::{
 use std::path::Path;
 use std::sync::Arc;
 
+#[path = "support/warp.rs"]
+mod warp;
+
 #[test]
 fn opt_in_visibility_shading_replaces_eligible_forward_pixels() {
     unsafe { std::env::set_var("BLOOM_VISIBILITY_BUFFER", "shade") };
     unsafe { std::env::set_var("BLOOM_SKIP_SKY", "1") };
+    if warp::virtual_geometry_skips() {
+        return;
+    }
     let mut engine =
         match bloom_shared::attach::attach_headless_engine(gpu::Backends::PRIMARY, 128, 128) {
             Ok(engine) => engine,

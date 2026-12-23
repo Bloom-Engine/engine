@@ -71,6 +71,8 @@ struct MaterialFactors {
     emissive: vec4<f32>,
     spec_gloss: vec4<f32>,
     uv_transforms: array<vec4<f32>, 10>,
+    // x = micro-shadow strength, y = 1 when a rule set it (else the global default; micro_shadow.rs).
+    micro_shadow: vec4<f32>,
 };
 
 struct TransmissionFactors {

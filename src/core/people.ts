@@ -53,6 +53,8 @@ export function setCharacterShadowCapacity(tiles: number): boolean {
 declare function bloom_set_character_shadows(count: number, range: number): number;
 /** Give the nearest `count` characters within `range` metres their own sun shadow tile (about 1 mm texels at 2048),
  * drawn every frame with everything over them; receivers on and near them sample it instead of the cascades.
+ * A character out of the picture takes no tile. Another figure over a character is drawn into its tile from the figure's
+ * `_ray_proxy` mesh, if its model has one (all but the nearest within 0.25 m), else from its full meshes, which costs.
  * Sun only: local lights keep their own shadows. 0 turns it off. False above the capacity reserved before initWindow. */
 export function setCharacterShadows(count: number, range: number): boolean {
   return bloom_set_character_shadows(count, range) !== 0;
@@ -81,6 +83,7 @@ export function setSkinScattering(radiusRed: number, radiusGreen: number, radius
 
 declare function bloom_register_fabric(name: string, filePrefix: string, tileMetres: number, yarnsU: number, yarnsV: number,
   weaveRepeatU: number, weaveRepeatV: number, sheenRed: number, sheenGreen: number, sheenBlue: number, sheenRoughness: number): number;
+declare function bloom_register_cooked_fabric(name: string, filePrefix: string): number;
 declare function bloom_set_fabric_material_shift(nameSuffix: string, moved: number): number;
 declare function bloom_set_fabric_detail(level: number): number;
 declare function bloom_fabrics_ready(): number;
@@ -103,6 +106,17 @@ export function registerFabric(name: string, filePrefix: string, tileMetres: num
   weaveRepeatU: number, weaveRepeatV: number, sheenRed: number, sheenGreen: number, sheenBlue: number, sheenRoughness: number): boolean {
   return bloom_register_fabric(name, filePrefix, tileMetres, yarnsU, yarnsV, weaveRepeatU, weaveRepeatV,
     sheenRed, sheenGreen, sheenBlue, sheenRoughness) !== 0;
+}
+
+/** `registerFabric` from a fabric cooked with `bloom-cook fabric`: `filePrefix` + `.bc.fabric` or `.astc.fabric`,
+ * whichever the device samples (docs/cooked-asset-store.md). The file holds the tile, the yarns, the weave and the
+ * sheen, and every mip level, so nothing is decoded or worked out at start and the maps take less memory.
+ * A device that samples neither format, or whose file is missing beside the other, gets it decoded at half the size,
+ * with a line in the log. `setTextureArrayDetail` and the device class leave out top levels as for a cooked texture
+ * array. A name registered before is replaced, however it was registered.
+ * Returns false, with a line in the log, when no file is there or it is broken or of another cooker version. */
+export function registerCookedFabric(name: string, filePrefix: string): boolean {
+  return bloom_register_cooked_fabric(name, filePrefix) !== 0;
 }
 
 /** Whether the cells of a fabric are moved on materials whose name ends in `nameSuffix` (default: moved).

@@ -36,7 +36,7 @@ export {
 } from './textures/index';
 
 export {
-  loadModel, setModelCpuGeometry, setEmissiveStrengthHonoured, prefetchModel, drawModel, drawModelRotated, drawModelTransform, unloadModel, getModelBounds, genMeshSplineRibbon,
+  loadModel, setModelCpuGeometry, setModelSkinnedCpuGeometry, setEmissiveStrengthHonoured, prefetchModel, drawModel, drawModelRotated, drawModelTransform, unloadModel, getModelBounds, genMeshSplineRibbon,
   setModelFoliageWind, setFoliageShadowMotion, setCutoutEdgeFade, setCutoutEnvSpecular,
   requestVirtualGeometry, enableVirtualGeometry, attachVirtualGeometry, drawModelVirtual,
   setVirtualGeometryErrorPixels, virtualGeometryStat, setVirtualGeometryProxyError,
@@ -59,6 +59,20 @@ export {
 } from './models/index';
 
 export { setTextureArrayDetail } from './models/texture_array_detail';
+export { setModelBuildBudget } from './models/build_budget';
+export {
+  setModelLoadPriority, setStreamingBudget, getStreamingResidentMb,
+  getTextureStreamingResidentMb, getTextureStreamingWholeMb,
+} from './models/streaming';
+export {
+  setTextureBudget, getTextureMemory, TEXTURE_BUDGET_AUTO, hintTextureView, texturesSettled,
+} from './textures/budget';
+export type { TextureMemory } from './textures/budget';
+export {
+  setMaterialReactive, setMaterialReactiveProfile, setMaterialReactiveValue,
+  MATERIAL_REACTIVE_OFF, MATERIAL_REACTIVE_DEFAULT,
+} from './models/material_reactive';
+export { setMaterialMicroShadow, setMicroShadowDefault } from './models/micro_shadow';
 export type { DrawCubeOpts, ProceduralSkyOptions } from './models/index';
 export type { LineBreak } from './text/index';
 
@@ -168,3 +182,7 @@ export {
 export { setModelImpulseBend } from './models/impulse_bend';
 // Where the height fog begins (core/fog_start.ts).
 export { setFogStart } from './core/fog_start';
+// Debug views over the finished picture (core/debug_view.ts).
+export {
+  setDebugView, DEBUG_VIEW_OFF, DEBUG_VIEW_LOCAL_SHADOWS, DEBUG_VIEW_LOCAL_SHADOW_FACES,
+} from './core/debug_view';

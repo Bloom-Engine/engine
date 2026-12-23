@@ -60,8 +60,8 @@ use bake::{
     shared_or_owned_instance,
 };
 use texture_io::{
-    base64_decode, decode_texture_bytes, register_compressed_image, stage_texture_bytes,
-    swap_extension,
+    base64_decode, decode_texture_bytes, decode_texture_bytes_capped, register_compressed_image,
+    stage_texture_bytes, swap_extension,
 };
 use texture_semantics::srgb_material_image_indices;
 
@@ -241,7 +241,10 @@ pub(super) fn load_gltf_with_textures(
     source_label: Option<&str>,
 ) -> Option<ModelData> {
     renderer.shared_import_begin();
-    let model = import_gltf_with_textures(data, renderer, base_dir, source_label);
+    let mut model = import_gltf_with_textures(data, renderer, base_dir, source_label);
+    if let Some(model) = model.as_mut() {
+        model.release_cpu_geometry(renderer);
+    }
     renderer.shared_import_end(model.is_some());
     model
 }
@@ -289,6 +292,7 @@ fn import_gltf_with_textures(
             is_normal,
             is_srgb,
             mask,
+            crate::models::max_model_texture_size(),
         );
         if let Some(slot) = renderer.shared_texture_hold(&mut shares, shared_key) {
             texture_indices.push(slot);
@@ -775,7 +779,9 @@ fn import_gltf_with_textures(
                     morph,
                 };
                 // Even an entirely weightless CoR primitive needs its fallback flags.
+                // (a figure's parts go once it is whole: the ray scene wants its rigid ones in its layout)
                 if source.releasable()
+                    && gltf.skins().next().is_none()
                     && !(weight_vals.is_some() && cor_skins.uses_mesh(mesh.index()))
                 {
                     // The model's box is taken from its positions, so before they go.
@@ -783,7 +789,7 @@ fn import_gltf_with_textures(
                         let (low, high) = &mut released_bounds;
                         grow_bounds(low, high, &source, &placement.transform);
                     }
-                    source.release(renderer);
+                    source.release(renderer, false);
                 }
                 let source = Arc::new(source);
                 primitive_cache[primitive_index] = Some(Arc::clone(&source));
@@ -836,10 +842,10 @@ fn import_gltf_with_textures(
 /// Like load_gltf_with_textures but decodes textures to RGBA without GPU registration.
 /// Returns a StagedModel with decoded textures that can later be committed on the main thread.
 /// Decode an image file's bytes (PNG, JPEG, DDS, ...) to RGBA8, capped to
-/// the model texture size, as the model loaders do. For the world streamer's
-/// workers.
-pub(crate) fn decode_image_rgba(bytes: &[u8], name: &str) -> Option<(Vec<u8>, u32, u32)> {
-    decode_texture_bytes(bytes, name)
+/// `cap` (the model texture size when the load was asked), as the model
+/// loaders do. For the loader threads.
+pub(crate) fn decode_image_rgba(bytes: &[u8], name: &str, cap: u32) -> Option<(Vec<u8>, u32, u32)> {
+    decode_texture_bytes_capped(bytes, name, cap)
 }
 
 pub fn load_gltf_staged(data: &[u8]) -> Option<crate::staging::StagedModel> {

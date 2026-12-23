@@ -112,10 +112,11 @@ impl Renderer {
         if self.character_shadows.active > 0 {
             self.ensure_character_tile_pipelines();
         }
+        // (the tiles' pipelines are their own, detailed always: the rest of the scene does not
+        // switch to the detailed surface for them)
         let detailed = self.weather_params[2] > 0.
             || self.weather_params[3] > 0.
             || self.lighting_uniforms.probe_step[3] > 0.
-            || self.character_shadows.active > 0
             || self
                 .surface_profiles
                 .iter()
@@ -155,5 +156,36 @@ impl Renderer {
         self.character_shadows.range = range;
         self.select_surface_passes();
         true
+    }
+
+    /// How many character shadow tiles the last frame drew: 0 while no character was within the
+    /// range, and then the tiles cost no GPU work.
+    pub fn character_shadow_tiles_drawn(&self) -> u32 {
+        self.character_shadows.assigned
+    }
+
+    /// The texels a side of each tile the last frame drew: the layer's size in a close-up, less as
+    /// the character's share of the picture shrinks (`character_shadows::tile_resolution`).
+    pub fn character_shadow_tile_sizes(&self) -> &[u32] {
+        &self.character_shadows.drawn_sizes
+    }
+
+    /// What each tile the last frame drew holds: [moving casters, their triangles, still
+    /// casters, their triangles] (ordinary casters; virtual clusters are not counted).
+    pub fn character_shadow_tile_load(&self) -> &[[u32; 4]] {
+        &self.character_shadows.drawn_load
+    }
+
+    /// The figures in each tile the last frame drew, in triangles: [its own, other figures' full
+    /// meshes, other figures' proxies]. Another figure without a proxy (`RAY_PROXY_MATERIAL`) is
+    /// drawn whole into every tile it shadows.
+    pub fn character_shadow_tile_figures(&self) -> &[[u32; 3]] {
+        &self.character_shadows.drawn_figures
+    }
+
+    /// The cascade texels each tile the last frame drew was seeded with, one quad each
+    /// (`character_shadows::SeedParams::cell_instances`); 0 where the full-tile triangle seeded it.
+    pub fn character_shadow_seed_cells(&self) -> &[u32] {
+        &self.character_shadows.seed_cells
     }
 }

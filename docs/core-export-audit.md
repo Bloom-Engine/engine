@@ -66,7 +66,7 @@ stay root-only. No working root export was removed.
 | Values | Why a game uses them |
 | --- | --- |
 | `loadModel`, `prefetchModel`, `unloadModel`, `getModelBounds` | Manage model lifetime and determine placement bounds. |
-| `setModelCpuGeometry`, `setEmissiveStrengthHonoured` | Choose CPU geometry retention and emissive import behavior. |
+| `setModelCpuGeometry`, `setModelSkinnedCpuGeometry`, `setEmissiveStrengthHonoured` | Choose CPU geometry retention and emissive import behavior. |
 | `drawModel`, `drawModelRotated`, `drawModelTransform` | Render placed or rotated models. |
 | `genMeshSplineRibbon`, `genMeshCube`, `genMeshHeightmap`, `createMesh`, `createMeshExplicit` | Generate trails, terrain and custom geometry at runtime. |
 | `setModelFoliageWind`, `setFoliageShadowMotion` | Animate vegetation and its shadows. |
@@ -82,10 +82,16 @@ stay root-only. No working root export was removed.
 | `compileMaterialInstanced`, `createInstanceBuffer`, `createInstanceBufferLod`, `drawMeshWithMaterialInstanced`, `destroyInstanceBuffer` | Batch repeated objects and manage instance data. |
 | `createPlanarReflection`, `setMaterialReflectionProbe`, `setMaterialProbeVisible` | Configure reflected surfaces and probe visibility. |
 | `setMaterialCastsShadow` | Choose shadow casting per material. |
+| `setMaterialReactive`, `setMaterialReactiveProfile`, `MATERIAL_REACTIVE_OFF`, `MATERIAL_REACTIVE_DEFAULT` | Keep TAA history under thin overlays that move with the surface below. |
+| `setMaterialReactiveValue` | Mark opaque and cut-out materials (leaf cards) reactive for the platform upscaler. |
+| `setMaterialMicroShadow`, `setMicroShadowDefault` | Let a material's AO map occlude direct light too (micro-shadows in mouths and cloth folds). |
 | `loadModelAnimation`, `instantiateAnimation`, `updateModelAnimation` | Load clips and animate individual characters. |
 | `setAmbientLight`, `setDirectionalLight`, `setProceduralSky`, `setSunDirection` | Light a level and update daylight. |
-| `loadModelAsync`, `isModelReady`, `modelLoadProgress`, `setModelUploadBudget` | Stream models, display progress and limit work per frame. |
+| `loadModelAsync`, `isModelReady`, `modelLoadProgress`, `setModelUploadBudget`, `setModelBuildBudget`, `setModelLoadPriority`, `setStreamingBudget`, `getStreamingResidentMb` | Stream models, display progress and limit work per frame. |
 | `raiseModelTextures`, `modelTexturesReady`, `releaseModelTextures` | Manage model texture residency. |
+| `setTextureBudget`, `TEXTURE_BUDGET_AUTO`, `getTextureMemory`, `TextureMemory` | Keep all textures within one budget and show what takes it. |
+| `hintTextureView`, `texturesSettled` | Have a camera cut's textures in place before the cut. |
+| `getTextureStreamingResidentMb`, `getTextureStreamingWholeMb` | Show what streamed textures hold and what streaming saves. |
 | `stageModels`, `stageModelsSync`, `commitModel` | Prepare model batches with or without workers and commit them. |
 
 ### Math and collision
