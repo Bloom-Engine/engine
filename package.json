@@ -3044,6 +3044,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_register_cooked_fabric",
+          "params": ["string", "string"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_fabric_material_shift",
           "params": ["string", "f64"],
           "returns": "f64"

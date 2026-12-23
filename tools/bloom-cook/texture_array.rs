@@ -26,8 +26,8 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 const BLOCK: u32 = 4;
-const BC7: BlockFormat = BlockFormat::Bc7;
-const ASTC: BlockFormat = BlockFormat::Astc {
+pub(crate) const BC7: BlockFormat = BlockFormat::Bc7;
+pub(crate) const ASTC: BlockFormat = BlockFormat::Astc {
     width: BLOCK as u8,
     height: BLOCK as u8,
 };
@@ -50,13 +50,13 @@ enum Kind {
 }
 
 #[derive(Clone, Copy)]
-struct Quality {
+pub(crate) struct Quality {
     bc: image_dds::Quality,
     astc: ctt_astcenc::Preset,
 }
 
 impl Quality {
-    fn named(name: &str) -> Option<Self> {
+    pub(crate) fn named(name: &str) -> Option<Self> {
         use ctt_astcenc::Preset;
         use image_dds::Quality as Bc;
         let (bc, astc) = match name {
@@ -479,6 +479,37 @@ fn encode(
     .map_err(|error| format!("{image_format:?} encoder: {error}"))
 }
 
+/// One square level of colour or data as 4x4 blocks. The BC7 encoder runs on one thread, so rows of
+/// blocks are shared out.
+pub(crate) fn encode_square(
+    texels: &[u8],
+    edge: u32,
+    srgb: bool,
+    format: BlockFormat,
+    quality: Quality,
+) -> Result<Vec<u8>, String> {
+    let kind = if srgb { Kind::Color } else { Kind::Data };
+    if format != BC7 || edge < 64 {
+        return Ok(encode(texels, edge, edge, kind, format, quality)?.0);
+    }
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8) as u32);
+    let rows = (edge / BLOCK).div_ceil(workers) * BLOCK;
+    std::thread::scope(|scope| {
+        let bands: Vec<_> = texels
+            .chunks((rows * edge * 4) as usize)
+            .map(|band| {
+                let height = band.len() as u32 / (edge * 4);
+                scope.spawn(move || encode(band, edge, height, kind, format, quality))
+            })
+            .collect();
+        let mut blocks = Vec::with_capacity(format.level_bytes(edge, edge));
+        for band in bands {
+            blocks.extend(band.join().map_err(|_| "the encoder stopped")??.0);
+        }
+        Ok(blocks)
+    })
+}
+
 /// x in red, green and blue, and y in alpha. A shader knows this layout from BC5's by its blue, which
 /// is never 0 here (shaders/common/normal_xy.wgsl): x starts a little above 0, and a block where the
 /// encoder rounded one away is encoded again with a larger smallest x of its own.
@@ -611,7 +642,12 @@ fn whole_blocks(texels: &[u8], width: u32, height: u32) -> (Vec<u8>, u32, u32) {
     (out, to_width, to_height)
 }
 
-fn decode(blocks: &[u8], width: u32, height: u32, format: BlockFormat) -> Result<Vec<u8>, String> {
+pub(crate) fn decode(
+    blocks: &[u8],
+    width: u32,
+    height: u32,
+    format: BlockFormat,
+) -> Result<Vec<u8>, String> {
     let bc = |image_format| {
         image_dds::Surface {
             width,
