@@ -242,6 +242,8 @@ struct Job {
     /// The model texture size cap when the load was asked (`setMaxTextureSize`).
     cap: u32,
     features: gpu::Features,
+    /// The renderer has a ray scene, which reads the parts of figures.
+    ray_queries: bool,
     progress: Arc<Progress>,
     work: Work,
 }
@@ -305,6 +307,7 @@ fn run_job(job: Job) -> Done {
                 job.streaming,
                 job.cap,
                 job.features,
+                job.ray_queries,
                 &shared,
                 &job.progress,
             )
@@ -331,6 +334,7 @@ fn load_model(
     streaming: Option<u32>,
     cap: u32,
     features: gpu::Features,
+    ray_queries: bool,
     shared: &HashSet<SharedTextureKey>,
     progress: &Progress,
 ) -> Option<(SourceId, ModelData, Vec<Tex>, Geometry)> {
@@ -363,7 +367,7 @@ fn load_model(
     if progress.cancelled.load(Ordering::Relaxed) {
         return None;
     }
-    let keys = geometry_keys(&staged.model);
+    let keys = geometry_keys(&staged.model, ray_queries);
     Some((SourceId::of_file(&meta), staged.model, textures, keys))
 }
 
@@ -381,7 +385,7 @@ struct Geometry {
     rigid: Vec<Option<PreparedRigid>>,
 }
 
-fn geometry_keys(model: &ModelData) -> Geometry {
+fn geometry_keys(model: &ModelData, ray_queries: bool) -> Geometry {
     // a mesh placed more than once is one Arc: prepared at its first place
     let mut seen = HashSet::new();
     let figure = model.is_figure();
@@ -394,7 +398,8 @@ fn geometry_keys(model: &ModelData) -> Geometry {
             } else if mesh.skinned_releasable(figure) {
                 Some(mesh.prepare_skinned(figure))
             } else {
-                mesh.releasable().then(|| mesh.prepare_rigid())
+                mesh.releasable()
+                    .then(|| mesh.prepare_static(figure, ray_queries))
             }
         })
         .collect();
@@ -1037,6 +1042,7 @@ impl AsyncModels {
             streaming: renderer.texture_streaming_floor(),
             cap: crate::models::max_model_texture_size(),
             features: renderer.device_features(),
+            ray_queries: renderer.hw_rt_enabled,
             progress: progress.clone(),
             work,
         };

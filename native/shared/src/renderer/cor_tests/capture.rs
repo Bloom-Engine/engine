@@ -1217,7 +1217,8 @@ fn cor_rigid_accessory_keeps_packed_layout_and_bounds() {
         v.weights = [0.; 4];
     }
     rigid.vertices = vertices.into();
-    rigid.upload_rigid(&r);
+    let prepared = rigid.prepare_static(true, false);
+    rigid.upload_prepared(&r, prepared);
     r.cache_model_if_static(3, &[rigid, linear, mesh]);
     let mat = r.compile_material(SKIN_MATERIAL).unwrap();
     r.begin_frame();

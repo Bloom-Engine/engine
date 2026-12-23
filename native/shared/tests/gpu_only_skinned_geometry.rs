@@ -5,7 +5,9 @@
 use bloom_shared::app_services::memory_figures::{cpu_geometry_bytes, skinned_cpu_geometry_bytes};
 use bloom_shared::engine::EngineState;
 use bloom_shared::gpu;
-use bloom_shared::models::{set_skinned_cpu_geometry_kept, skinned_cpu_geometry_kept};
+use bloom_shared::models::{
+    set_cpu_geometry_kept, set_skinned_cpu_geometry_kept, skinned_cpu_geometry_kept,
+};
 use bloom_shared::renderer::{Renderer, IDENTITY_MAT4};
 use serde_json::json;
 use std::io::Write;
@@ -44,6 +46,15 @@ struct Case {
     /// `set_skin_lod_first`.
     first: u32,
     cpu_morphs: bool,
+    /// The figure has a part that hangs on no joint, too.
+    rigid: bool,
+}
+
+/// What stays on the CPU: `setModelSkinnedCpuGeometry` and `setModelCpuGeometry`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Keep {
+    skinned: bool,
+    rigid: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,8 +106,9 @@ fn try_engine(rays: bool) -> Result<EngineState, &'static str> {
 }
 
 /// A sheet of 2 x 2 m that hangs on two joints, with a target that pushes a dome out of its middle,
-/// and the same sheet with fewer triangles as its detail level.
-fn figure_glb() -> Vec<u8> {
+/// and the same sheet with fewer triangles as its detail level. `rigid`: a smaller sheet beside it that
+/// hangs on no joint.
+fn figure_glb(rigid: bool) -> Vec<u8> {
     let side = CELLS + 1;
     let (mut positions, mut normals, mut colors) = (Vec::new(), Vec::new(), Vec::new());
     let (mut joints, mut weights, mut deltas) = (Vec::<u16>::new(), Vec::new(), Vec::new());
@@ -170,9 +182,18 @@ fn figure_glb() -> Vec<u8> {
         "meshes":[mesh(6), mesh(7)],
         "buffers":[{"byteLength":binary.len()}],
         "bufferViews":views, "accessors":accessors
-    })
-    .to_string()
-    .into_bytes();
+    });
+    if rigid {
+        document["meshes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"primitives":[{"material":0,"indices":7,
+            "attributes":{"POSITION":0,"NORMAL":1,"COLOR_0":2}}]}));
+        let nodes = document["nodes"].as_array_mut().unwrap();
+        nodes.push(json!({"mesh":2,"translation":[-1.3,0.2,0.5],"scale":[0.5,0.5,0.5]}));
+        nodes[0]["children"].as_array_mut().unwrap().push(json!(5));
+    }
+    let mut document = document.to_string().into_bytes();
     while document.len() % 4 != 0 {
         document.push(b' ');
     }
@@ -196,8 +217,38 @@ struct Shown {
     picture: Vec<u8>,
 }
 
-/// The figure, posed and morphed, in front of a white wall and on a white floor. The test holds `one`.
+/// `loadModelAsync`, and the frames until the model is in.
+fn load_async(eng: &mut EngineState, glb: &[u8]) -> f64 {
+    let name = format!("bloom-gpu-only-skinned-{}.glb", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, glb).unwrap();
+    let handle = eng
+        .async_models
+        .request(&path, &mut eng.models, &mut eng.renderer);
+    let started = std::time::Instant::now();
+    while handle != 0.0
+        && !eng.async_models.is_ready(&eng.models, handle)
+        && started.elapsed().as_secs() < 30
+    {
+        eng.begin_frame();
+        eng.end_frame();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let _ = std::fs::remove_file(&path);
+    handle
+}
+
+/// The figure with its skinned geometry kept or not, loaded by `loadModel`.
 fn show(kept: bool, case: Case) -> Result<Shown, &'static str> {
+    let keep = Keep {
+        skinned: kept,
+        rigid: true,
+    };
+    show_loaded(keep, false, case)
+}
+
+/// The figure, posed and morphed, in front of a white wall and on a white floor. The test holds `one`.
+fn show_loaded(keep: Keep, in_frames: bool, case: Case) -> Result<Shown, &'static str> {
     let mut eng = try_engine(case.rays)?;
     let profile = |eng: &mut EngineState, when| {
         if case.profile == Some(when) {
@@ -211,14 +262,19 @@ fn show(kept: bool, case: Case) -> Result<Shown, &'static str> {
         assert!(!eng.renderer.set_morph_cpu_fallback(true));
     }
     profile(&mut eng, When::BeforeLoad);
-    set_skinned_cpu_geometry_kept(kept);
-    let handle = eng
-        .models
-        .load_model_with_textures(&figure_glb(), &mut eng.renderer);
+    set_skinned_cpu_geometry_kept(keep.skinned);
+    set_cpu_geometry_kept(keep.rigid);
+    let glb = figure_glb(case.rigid);
+    let handle = if in_frames {
+        load_async(&mut eng, &glb)
+    } else {
+        eng.models.load_model_with_textures(&glb, &mut eng.renderer)
+    };
     set_skinned_cpu_geometry_kept(true);
+    set_cpu_geometry_kept(true);
     assert_ne!(handle, 0.0, "the model did not load");
-    let model = eng.models.get(handle).unwrap();
-    assert_eq!(model.meshes.len(), 2);
+    let model = eng.models.get(handle).expect("the model comes in");
+    assert_eq!(model.meshes.len(), 2 + usize::from(case.rigid));
     assert_eq!(model.skin_lod.thresholds.len(), 1);
     for (mesh, indices) in model.meshes.iter().zip([FINE, COARSE]) {
         assert_eq!(
@@ -287,7 +343,7 @@ fn show(kept: bool, case: Case) -> Result<Shown, &'static str> {
         in_rays += eng.renderer.ray_scene_skinned_meshes() as usize;
         picture = eng.renderer.screenshot_data.take();
     }
-    if !kept && !case.cpu_morphs {
+    if !keep.skinned && !case.cpu_morphs {
         // Deltas that are on the GPU alone can't be morphed on the CPU: it stays as it is.
         assert!(eng.renderer.set_morph_cpu_fallback(true));
     }
@@ -350,6 +406,7 @@ const MORPHED: Case = Case {
     size: 1.0,
     first: 0,
     cpu_morphs: false,
+    rigid: false,
 };
 
 #[test]
@@ -379,6 +436,70 @@ fn a_figure_on_the_gpu_alone_looks_the_same() {
         level: 1,
         ..MORPHED
     });
+}
+
+/// The parts of a figure that hang on no joint go with either switch, the others with
+/// `setModelSkinnedCpuGeometry(false)`; the ray scene has them all whatever the two say.
+#[test]
+fn rays_hit_the_rigid_parts_of_a_figure_with_either_switch() {
+    let _one = one();
+    for pool in [false, true] {
+        let case = Case {
+            rays: true,
+            pool,
+            rigid: true,
+            ..MORPHED
+        };
+        let kept = match show(true, case) {
+            Ok(kept) => kept,
+            Err(lacks) => {
+                say(format_args!("skip: {lacks}: {case:?}"));
+                return;
+            }
+        };
+        let bare = show(
+            true,
+            Case {
+                rigid: false,
+                ..case
+            },
+        )
+        .unwrap();
+        assert_eq!(kept.in_rays, 2 * bare.in_rays, "the figure and its part");
+        let part = kept.held.0 - bare.held.0;
+        assert!(part > (VERTICES * 24 + COARSE * 4) as u64, "{part}");
+        for (skinned, rigid) in [(true, true), (true, false), (false, true), (false, false)] {
+            for in_frames in [false, true] {
+                let keep = Keep { skinned, rigid };
+                let shown = show_loaded(keep, in_frames, case).unwrap();
+                let what = format!("{keep:?}, in frames {in_frames}, pool {pool}");
+                assert_eq!(shown.bounds, kept.bounds, "{what}");
+                assert_eq!(shown.in_rays, kept.in_rays, "{what}: in the ray scene");
+                // what is left is the skinned meshes' copies, where they are kept, and some boxes
+                let figure = match (skinned, rigid) {
+                    (true, true) => kept.held.0,
+                    (true, false) => bare.held.0,
+                    (false, _) => 0,
+                };
+                assert!(
+                    (figure..figure + 2048).contains(&shown.held.0),
+                    "{what}: {:?} held, of {:?}, {:?} without the part",
+                    shown.held,
+                    kept.held,
+                    bare.held
+                );
+                assert_eq!(shown.held.1 > 0, skinned, "{what}");
+                let (worst, pixels) = difference(&shown.picture, &kept.picture);
+                say(format_args!(
+                    "ran: {what}: {:?} bytes held, {pixels} pixels differ, up to {worst}",
+                    shown.held
+                ));
+                // (the frames an async load takes, never the same number, move the rays' noise on:
+                // its picture differs by a few pixels with everything kept, too)
+                assert!(in_frames || worst <= 2, "{what}: {pixels}, up to {worst}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -480,24 +601,9 @@ fn an_async_load_drops_a_figures_copy() {
             return;
         }
     };
-    let name = format!("bloom-gpu-only-skinned-{}.glb", std::process::id());
-    let path = std::env::temp_dir().join(name);
-    std::fs::write(&path, figure_glb()).unwrap();
     set_skinned_cpu_geometry_kept(false);
-    let handle = eng
-        .async_models
-        .request(&path, &mut eng.models, &mut eng.renderer);
-    let started = std::time::Instant::now();
-    while handle != 0.0
-        && !eng.async_models.is_ready(&eng.models, handle)
-        && started.elapsed().as_secs() < 30
-    {
-        eng.begin_frame();
-        eng.end_frame();
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    let handle = load_async(&mut eng, &figure_glb(false));
     set_skinned_cpu_geometry_kept(true);
-    let _ = std::fs::remove_file(&path);
     let model = eng.models.get(handle).expect("the model comes in");
     assert_eq!(model.meshes.len(), 2);
     assert!(model.meshes.iter().all(|m| m.indices.is_empty()));
