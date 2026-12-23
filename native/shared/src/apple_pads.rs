@@ -8,6 +8,7 @@
 
 use crate::input::{classify_gamepad, InputState, PadFrame, MAX_GAMEPADS};
 use crate::pad_extras::ExtrasFrame;
+use crate::pad_hid_match::{model_named, Listed};
 use crate::pad_maps::{
     apple_extended_frame, apple_remote_frame, AppleExtended, ApplePad, ApplePadNumbers,
 };
@@ -48,12 +49,16 @@ unsafe fn value(input: *const AnyObject) -> f32 {
     msg_send![input, value]
 }
 
+pub(crate) unsafe fn product_category(controller: *const AnyObject) -> String {
+    text(msg_send![controller, productCategory])
+}
+
 unsafe fn product_kind(controller: *const AnyObject) -> u8 {
-    classify_gamepad(&text(msg_send![controller, productCategory]))
+    classify_gamepad(&product_category(controller))
 }
 
 /// An NSString's text; "" for none.
-unsafe fn text(string: *const AnyObject) -> String {
+pub(crate) unsafe fn text(string: *const AnyObject) -> String {
     if string.is_null() {
         return String::new();
     }
@@ -156,6 +161,8 @@ pub fn poll_pads_and(
         };
         let mut connected: Vec<ApplePad> = Vec::new();
         let mut listed: Vec<(String, u8)> = Vec::new();
+        // The PlayStation pads among them, for a rumble that has to go over HID.
+        let mut sony: Vec<Listed<usize>> = Vec::new();
         for i in 0..count {
             let Some(controllers) = &controllers else {
                 break;
@@ -167,7 +174,17 @@ pub fn poll_pads_and(
             // A full pad has the remote's profile too, so this one is asked first.
             let is_extended = !extended(c).is_null();
             if is_extended {
-                listed.push((text(msg_send![c, vendorName]), product_kind(c)));
+                let name = text(msg_send![c, vendorName]);
+                let category = product_category(c);
+                let kind = classify_gamepad(&category);
+                if let Some(model) = model_named(&category) {
+                    sony.push(Listed {
+                        id: c as usize,
+                        model,
+                        name: name.clone(),
+                    });
+                }
+                listed.push((name, kind));
             }
             if is_extended || (rule == Pad0Rule::FirstExtendedElseMicro && !micro(c).is_null()) {
                 connected.push(ApplePad {
@@ -199,7 +216,7 @@ pub fn poll_pads_and(
             gc_pads.push((number, pad.id));
             read_frame(pad, KINDS[number])
         });
-        crate::apple_pad_haptics::frame(input, &gc_pads);
+        crate::apple_pad_haptics::frame(input, &gc_pads, sony);
         let gc_pads: Vec<(usize, usize, u8)> = gc_pads
             .iter()
             .map(|&(number, controller)| (number, controller, KINDS[number]))

@@ -215,7 +215,7 @@ extern "C" fn at_exit() {
 }
 
 /// HID and GameController go on while another Mac app is in front; the effects and the sensors do not.
-fn app_is_in_front() -> bool {
+pub(crate) fn app_is_in_front() -> bool {
     #[cfg(target_os = "macos")]
     if let Some(class) = AnyClass::get(c"NSApplication") {
         unsafe {

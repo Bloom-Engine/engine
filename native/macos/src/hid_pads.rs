@@ -9,7 +9,8 @@
 //! A thread with a run loop of its own looks for pads, opens the ones the game thread asks for, and takes
 //! their values. **Opening a device can make macOS ask the player for "Input Monitoring"**, so no device is
 //! opened before it is certain that GameController leaves it out: a player whose pads all come from
-//! GameController is never asked. Looking for pads opens nothing. A sandboxed app also needs the entitlement
+//! GameController is never asked, unless GameController can't play a PlayStation pad's rumble
+//! (`hid_pads_rumble.rs`). Looking for pads opens nothing. A sandboxed app also needs the entitlement
 //! `com.apple.security.device.usb`, and `com.apple.security.device.bluetooth` for wireless pads.
 //!
 //! `BLOOM_PAD_HID_DUMP=1` prints, once for each pad HID lists, what it is, its report descriptor and
@@ -24,13 +25,19 @@ use bloom_shared::input::{
     InputState, PadFrame, GAMEPAD_KIND_OTHER, GAMEPAD_KIND_PLAYSTATION, GAMEPAD_KIND_UNKNOWN,
 };
 use bloom_shared::pad_extras::{ExtrasFrame, MotionMean, PadOutputs, PadTouch, PAD_FINGERS};
+use bloom_shared::pad_hid_match::Outlet;
 use bloom_shared::pad_maps_hid::{not_handed_out, HidElement, HidIdentity, HidPadState, HidSeen};
 use objc2::msg_send;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2_foundation::NSString;
 use std::ffi::{c_char, c_void};
-use std::sync::{Mutex, Once};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, Once, TryLockError};
+use std::time::{Duration, Instant};
+
+#[path = "hid_pads_rumble.rs"]
+mod rumble;
+pub use rumble::rumble_beside_gamecontroller;
 
 type Ref = *const c_void;
 
@@ -169,6 +176,8 @@ struct Pad {
     open: bool,
     /// It could not be opened, and is not tried again until it is plugged in anew.
     refused: bool,
+    /// Whether it is open for rumble alone, GameController having the rest.
+    outlet: Outlet,
     /// What was last written, and the count Bluetooth DualSense reports carry.
     sent: HidOutput,
     seq: u8,
@@ -176,8 +185,25 @@ struct Pad {
 
 static PADS: Mutex<Vec<Pad>> = Mutex::new(Vec::new());
 
-fn pad_list() -> std::sync::MutexGuard<'static, Vec<Pad>> {
+/// Held while the writer's thread writes a report.
+static WRITING: Mutex<()> = Mutex::new(());
+/// The process is ending: the writer's thread writes and opens nothing any more.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+fn pad_list() -> MutexGuard<'static, Vec<Pad>> {
     PADS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The lock, or nothing after a tenth of a second: as the process ends, another thread may hold it for good.
+fn lock_soon<T>(mutex: &'static Mutex<T>) -> Option<MutexGuard<'static, T>> {
+    for _ in 0..100 {
+        match mutex.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    None
 }
 
 /// The pads that are ours to report this frame. `listed`: what GameController has.
@@ -311,20 +337,28 @@ pub fn outputs(input: &mut InputState, numbered: &[(u32, usize)], dt: f32) {
         pad.seq = pad.seq.wrapping_add(1);
         if first_light {
             if let Some(report) = light_setup_report(model, bluetooth, pad.seq) {
-                write_later(pad.device, report);
+                hand_over(pad.device, Job::Write(report));
                 pad.seq = pad.seq.wrapping_add(1);
             }
         }
-        write_later(pad.device, output_report(model, bluetooth, pad.seq, &want));
+        let report = output_report(model, bluetooth, pad.seq, &want);
+        hand_over(pad.device, Job::Write(report));
     }
 }
 
-/// Hand a report to the writer's thread.
-fn write_later(device: usize, report: Vec<u8>) {
-    // (kept until written: the pad may go from the list meanwhile)
+/// Something for the writer's thread to do with a device.
+enum Job {
+    Write(Vec<u8>),
+    /// Open it for rumble; the pad's id.
+    Open(u32),
+}
+
+/// Give the writer's thread a job.
+fn hand_over(device: usize, job: Job) {
+    // (kept until done: the pad may go from the list meanwhile)
     unsafe { CFRetain(device as Ref) };
-    if let Err(unsent) = writer().send((device, report)) {
-        // no writer thread: nothing will write it or let go of the device
+    if let Err(unsent) = writer().send((device, job)) {
+        // no writer thread: nothing will do it or let go of the device
         unsafe { CFRelease(unsent.0 .0 as Ref) };
     }
 }
@@ -349,11 +383,14 @@ fn rest_report(pad: &mut Pad) -> Option<Vec<u8>> {
 /// At exit: every pad with an effect running is told to stop, on this thread (the writer's may not run
 /// again). A pad keeps its last report and would rumble on until it is switched off.
 extern "C" fn stop_at_exit() {
-    // (not waiting for a lock another thread may hold while the process ends)
-    let Ok(mut pads) = PADS.try_lock() else {
+    ENDING.store(true, Ordering::SeqCst);
+    let Some(mut pads) = lock_soon(&PADS) else {
         return;
     };
-    for pad in pads.iter_mut().filter(|pad| pad.open) {
+    // The report the writer is at comes first; it writes none after that.
+    let _writing = lock_soon(&WRITING);
+    let open = |pad: &&mut Pad| pad.open || pad.outlet == Outlet::Open;
+    for pad in pads.iter_mut().filter(open) {
         if let Some(report) = rest_report(pad) {
             // SAFETY: the list holds the device until the pad is removed, and the lock is held.
             unsafe { write_report(pad.device, &report) };
@@ -376,19 +413,19 @@ unsafe fn write_report(device: usize, report: &[u8]) -> i32 {
     )
 }
 
-/// The thread that writes output reports, and lets go of each device once written to.
-fn writer() -> &'static std::sync::mpsc::Sender<(usize, Vec<u8>)> {
-    static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<(usize, Vec<u8>)>> =
+/// The thread that writes output reports, and lets go of each device when done with it.
+fn writer() -> &'static std::sync::mpsc::Sender<(usize, Job)> {
+    static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<(usize, Job)>> =
         std::sync::OnceLock::new();
     WRITER.get_or_init(|| {
-        let (send, receive) = std::sync::mpsc::channel::<(usize, Vec<u8>)>();
+        let (send, receive) = std::sync::mpsc::channel::<(usize, Job)>();
         let _ = std::thread::Builder::new()
             .name("bloom-hid-rumble".into())
             .spawn(move || {
                 let mut said = false;
-                for (device, report) in receive {
-                    // SAFETY: retained by `write_later` until released just below.
-                    let result = unsafe { write_report(device, &report) };
+                for (device, job) in receive {
+                    // SAFETY: retained by `hand_over` until released just below.
+                    let result = unsafe { work(device, &job) };
                     unsafe { CFRelease(device as Ref) };
                     if result != 0 && !said {
                         said = true;
@@ -401,6 +438,30 @@ fn writer() -> &'static std::sync::mpsc::Sender<(usize, Vec<u8>)> {
             });
         send
     })
+}
+
+/// One job; the result of a write that failed, else 0.
+///
+/// # Safety
+/// `device` is an IOHIDDeviceRef the caller holds.
+unsafe fn work(device: usize, job: &Job) -> i32 {
+    match job {
+        Job::Write(report) => {
+            let _writing = WRITING
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if ENDING.load(Ordering::SeqCst) {
+                return 0;
+            }
+            write_report(device, report)
+        }
+        Job::Open(id) => {
+            if !ENDING.load(Ordering::SeqCst) {
+                rumble::open_for_rumble(*id, device);
+            }
+            0
+        }
+    }
 }
 
 fn app_is_active() -> bool {
@@ -538,6 +599,8 @@ unsafe fn look(manager: Ref, next_id: &mut u32, buffers: &mut Vec<Buffer>) {
     for pad in gone {
         if pad.open {
             close(pad.device as Ref, buffers);
+        } else if pad.outlet == Outlet::Open {
+            IOHIDDeviceClose(pad.device as Ref, 0);
         }
         CFRelease(pad.device as Ref);
     }
@@ -603,6 +666,7 @@ unsafe fn describe(device: Ref, next_id: &mut u32) -> Option<Pad> {
         wanted: false,
         open: false,
         refused: false,
+        outlet: Outlet::Closed,
         sent: HidOutput::default(),
         seq: 0,
     })
@@ -735,6 +799,8 @@ unsafe fn open_and_close(buffers: &mut Vec<Buffer>) {
     let changes: Vec<(u32, usize, bool, bool)> = pad_list()
         .iter()
         .filter(|pad| pad.wanted != pad.open && !(pad.wanted && pad.refused))
+        // (the writer's thread is opening it: next time)
+        .filter(|pad| pad.outlet != Outlet::Opening)
         .map(|pad| {
             let reports = matches!(pad.reader, Reader::Reports { .. });
             (pad.id, pad.device, pad.wanted, reports)
@@ -743,6 +809,7 @@ unsafe fn open_and_close(buffers: &mut Vec<Buffer>) {
     for (id, device, wanted, reports) in changes {
         // Not under the lock: opening can wait for the player's answer.
         let result = if wanted {
+            close_outlet(id, device);
             let result = open(id, device as Ref, reports, buffers);
             if result == 0 {
                 calibrate(id, device as Ref);
@@ -796,6 +863,25 @@ unsafe fn open_and_close(buffers: &mut Vec<Buffer>) {
             }
         }
     }
+}
+
+/// GameController let go of a pad that was open for its rumble: rest, and close it, to be opened for reading.
+unsafe fn close_outlet(id: u32, device: usize) {
+    let report = {
+        let mut pads = pad_list();
+        let Some(pad) = pads.iter_mut().find(|pad| pad.id == id) else {
+            return;
+        };
+        if pad.outlet != Outlet::Open {
+            return;
+        }
+        pad.outlet = Outlet::Closed;
+        rest_report(pad)
+    };
+    if let Some(report) = report {
+        write_report(device, &report);
+    }
+    IOHIDDeviceClose(device as Ref, 0);
 }
 
 unsafe fn open(id: u32, device: Ref, reports: bool, buffers: &mut Vec<Buffer>) -> i32 {
