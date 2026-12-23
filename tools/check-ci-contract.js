@@ -191,7 +191,7 @@ for (const evidencePath of [
     failures += 1;
   }
 }
-if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 17) {
+if ((testWorkflow.match(/uses: \.\/\.github\/actions\/upload-ci-failure/g) || []).length !== 18) {
   console.error("FAIL  every Tests job must upload failure evidence");
   failures += 1;
 }
@@ -243,6 +243,18 @@ if (releaseWorkflow.includes("bypassing test gate")) {
       console.error(`FAIL  test.yml: the browser job must keep: ${part.trim()}`);
       failures += 1;
     }
+  }
+}
+
+// The Windows row of shared-tests leaves the files in APART to shared-tests-windows-slow: the two lists
+// must agree, or a file runs nowhere on Windows.
+{
+  const names = (text) => (text ? text[1].split(",").map((name) => name.trim().replace(/"/g, "")).sort().join(" ") : "none");
+  const apart = names(read("tools/ci/shared_tests.py").match(/^APART = \[(.*)\]$/m));
+  const parts = names(testWorkflow.match(/^        part: \[(.*)\]$/m));
+  if (apart === "none" || apart !== parts) {
+    console.error(`FAIL  test.yml's shared-tests-windows-slow runs ${parts}, tools/ci/shared_tests.py leaves out ${apart}`);
+    failures += 1;
   }
 }
 
