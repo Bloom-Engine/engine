@@ -1168,6 +1168,7 @@ fn the_loader_takes_the_lowest_priority_first_and_a_cancelled_job_at_once() {
             streaming: None,
             cap: 0,
             features: gpu::Features::empty(),
+            ray_queries: false,
             progress,
             work: Work::Model {
                 shared: Arc::new(HashSet::new()),

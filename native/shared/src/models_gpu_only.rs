@@ -14,6 +14,9 @@
 //! queries the renderer also leaves out its own bind-pose copy of each skinned mesh that is not
 //! morphed, which only the ray scene and a skin profile registered later read
 //! (renderer/mod.rs, `keep_cpu_copy`).
+//!
+//! A skinned model's rigid parts follow this switch. The ray scene reads them as it reads the figure, so
+//! on a device with ray queries their buffers have the figure's layout (`prepare_static`).
 
 use super::{MeshData, ModelData};
 use crate::gpu::{self, util::DeviceExt, BufferUsages};
@@ -79,27 +82,24 @@ impl MeshData {
     }
 
     /// Make the mesh's buffers and drop its vertices and indices, if the game asked for that and
-    /// the mesh is static.
-    pub(crate) fn release(&mut self, renderer: &Renderer) {
+    /// the mesh is static. `figure`: it is a rigid part of a skinned model.
+    pub(crate) fn release(&mut self, renderer: &Renderer, figure: bool) {
         if !self.releasable() {
             return;
         }
-        self.upload_rigid(renderer);
-    }
-
-    pub(crate) fn upload_rigid(&mut self, renderer: &Renderer) {
-        let prepared = self.prepare_rigid();
+        let prepared = self.prepare_static(figure, renderer.hw_rt_enabled);
         self.upload_prepared(renderer, prepared);
     }
 
-    /// The CPU half of `upload_rigid`: the encoded vertices, the geometry key
-    /// and the sums the scene reads. Runs anywhere (a loader thread), so the
-    /// frame that makes the buffers only copies bytes (`upload_prepared`).
-    pub(crate) fn prepare_rigid(&self) -> PreparedRigid {
-        self.prepare(false)
+    /// The CPU half of `release`: the encoded vertices, the geometry key and the sums the scene
+    /// reads. Runs anywhere (a loader thread), so the frame that makes the buffers only copies bytes
+    /// (`upload_prepared`). The ray scene copies a figure's parts from their buffers, in the
+    /// figure's layout (96 bytes a vertex, not 40), so with ray queries a rigid part has it too.
+    pub(crate) fn prepare_static(&self, figure: bool, ray_queries: bool) -> PreparedRigid {
+        self.prepare(figure && ray_queries)
     }
 
-    /// `prepare_rigid`, for a mesh of a skinned model too (`figure`).
+    /// `figure`: for the renderer, as a mesh of a skinned model.
     pub(super) fn prepare(&self, figure: bool) -> PreparedRigid {
         #[cfg_attr(not(feature = "models3d"), allow(unused_mut))]
         let mut whole = self.vertices.to_vertices();
@@ -127,7 +127,7 @@ impl MeshData {
         }
     }
 
-    /// Make the buffers of `prepare_rigid` and drop the CPU geometry.
+    /// Make the buffers of `prepare_static` and drop the CPU geometry.
     pub(crate) fn upload_prepared(&mut self, renderer: &Renderer, prepared: PreparedRigid) {
         let (device, queue) = (&renderer.device, &renderer.queue);
         crate::upload_gate::relieve(device, queue);
@@ -181,7 +181,7 @@ impl MeshData {
     }
 }
 
-/// A mesh's GPU-only geometry, made ready off the frame (`prepare_rigid`, `prepare_skinned`).
+/// A mesh's GPU-only geometry, made ready off the frame (`prepare_static`, `prepare_skinned`).
 pub(crate) struct PreparedRigid {
     /// `setModelSkinnedCpuGeometry(false)` asked for it, not `setModelCpuGeometry(false)`.
     #[cfg(feature = "models3d")]
@@ -203,11 +203,14 @@ impl ModelData {
     /// `MeshData::release` on every mesh of a model whose import is complete.
     /// (`pub`: `define_core_ffi` expands a call to it in the platform crates.)
     pub fn release_cpu_geometry(&mut self, renderer: &Renderer) {
-        // (first: a rigid part of a figure goes up in the figure's layout, which the ray scene reads)
         #[cfg(feature = "models3d")]
         self.release_skinned(renderer);
         if !KEPT.load(Relaxed) {
-            self.map_meshes(|mesh| mesh.release(renderer));
+            #[cfg(feature = "models3d")]
+            let figure = self.is_figure();
+            #[cfg(not(feature = "models3d"))]
+            let figure = false;
+            self.map_meshes(|mesh| mesh.release(renderer, figure));
         }
     }
 }

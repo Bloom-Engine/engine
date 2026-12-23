@@ -242,10 +242,7 @@ pub(super) fn load_gltf_with_textures(
 ) -> Option<ModelData> {
     renderer.shared_import_begin();
     let mut model = import_gltf_with_textures(data, renderer, base_dir, source_label);
-    if let Some(model) = model
-        .as_mut()
-        .filter(|_| !super::skinned_cpu_geometry_kept())
-    {
+    if let Some(model) = model.as_mut() {
         model.release_cpu_geometry(renderer);
     }
     renderer.shared_import_end(model.is_some());
@@ -782,9 +779,9 @@ fn import_gltf_with_textures(
                     morph,
                 };
                 // Even an entirely weightless CoR primitive needs its fallback flags.
-                // (with setModelSkinnedCpuGeometry(false) a figure's parts all go once it is whole)
+                // (a figure's parts go once it is whole: the ray scene wants its rigid ones in its layout)
                 if source.releasable()
-                    && (super::skinned_cpu_geometry_kept() || gltf.skins().next().is_none())
+                    && gltf.skins().next().is_none()
                     && !(weight_vals.is_some() && cor_skins.uses_mesh(mesh.index()))
                 {
                     // The model's box is taken from its positions, so before they go.
@@ -792,7 +789,7 @@ fn import_gltf_with_textures(
                         let (low, high) = &mut released_bounds;
                         grow_bounds(low, high, &source, &placement.transform);
                     }
-                    source.release(renderer);
+                    source.release(renderer, false);
                 }
                 let source = Arc::new(source);
                 primitive_cache[primitive_index] = Some(Arc::clone(&source));
