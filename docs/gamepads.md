@@ -178,7 +178,7 @@ thread that writes: the latest wish only, and a `rest` at exit that waits until 
 | Platform | Source | Pads | Kind | Rumble |
 |---|---|---|---|---|
 | Windows | XInput (Xbox-style pads) + HID (DualShock 4, DualSense) | 4 | yes | yes |
-| macOS | GameController + HID (pads it leaves out, below) | 4 | yes | pads with haptics, and PlayStation pads read over HID (below) |
+| macOS | GameController + HID (pads it leaves out, below) | 4 | yes | pads with haptics, and every DualShock 4 and DualSense, over HID where need be (below) |
 | iOS | GameController | 4 | yes | pads with haptics; else pad 0 as taps of the phone |
 | tvOS / visionOS | GameController, remotes too | 4 | yes | pads with haptics (below) |
 | Linux | evdev (`/dev/input/event*`); `/dev/input/js0` where that may not be read | 4 (js0: 1) | from its name | pads whose driver has force feedback |
@@ -222,11 +222,28 @@ thread that writes: the latest wish only, and a `rest` at exit that waits until 
   descriptor and its output and feature elements (what rumble would be written
   to). It opens nothing, so it asks for no permission.
   **Permissions:** opening a HID device can make macOS ask the player for "Input
-  Monitoring". The engine opens only a pad that GameController leaves out, so
-  nobody else is asked. If the player refuses, the pad stays silent and the log
-  says where to allow it. A sandboxed app (the Mac App Store) also needs the
+  Monitoring". The engine opens only a pad that GameController leaves out, and a
+  PlayStation pad whose rumble GameController can't play, at its first rumble (next
+  point), so nobody else is asked. If the player refuses, the pad stays silent and the log
+  says where to allow it, once; nothing is opened again for rumble before the app's next start. A sandboxed app (the Mac App Store) also needs the
   entitlements `com.apple.security.device.usb` and, for wireless pads,
   `com.apple.security.device.bluetooth`.
+- **macOS, rumble when the system's haptics refuse**: on some Macs no haptic engine of any pad starts
+  (`NSCocoaErrorDomain` 4097: the system's haptics service can't be reached), in any app. The log gives the
+  error, once per pad. A DualShock 4 or DualSense then rumbles through its own output reports
+  (`native/macos/src/hid_pads_rumble.rs`); other pads stay still.
+  - GameController comes first. After a refusal while the game is in front it isn't asked again until the pad
+    connects anew, so the two never play together and no request waits for another failure.
+  - The pad is opened beside GameController, not seized, and nothing is read from it. The reports name the motors
+    only, so light, player lights and trigger effects stay. The rumble ends as that of the pads above does: at its
+    time, while another app is in front, and at exit.
+  - Which HID device a GCController is, is worked out by model, then name, once both lists have been the same for two
+    seconds (`native/shared/src/pad_hid_match.rs`); a rumble before that is not felt. Equal pads
+    are told apart when they were connected one after the other. **Equal pads that were all there when the
+    game started, or came together, do not rumble**, since it could be the wrong player's; the log says to
+    unplug one and connect it again.
+  - Tried by hand: a DualSense over USB takes such reports while GameController has it, in an app that already had
+    the permission. Not tried: Bluetooth, a DualShock 4, two equal pads, an app without the permission.
 - **Apple rumble**: a GameController pad with haptics of its own (`GCController.haptics`, Core
   Haptics; DualSense, Xbox and other current pads) plays its rumble there
   (`native/shared/src/apple_pad_haptics.rs`). With left and right handle haptics the low motor plays

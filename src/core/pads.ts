@@ -113,7 +113,10 @@ export function isGamepadButtonReleasedAt(pad: number, button: number): boolean 
   return bloom_is_gamepad_button_released_at(pad, button) !== 0;
 }
 
-/** Rumble one pad. Pad 0 is gamepadRumble; pads 1..3 vibrate on Windows and are stored but not yet driven elsewhere. */
+/**
+ * Rumble one pad; gamepadRumble is pad 0. Every pad with motors that the platform can drive vibrates (docs/gamepads.md,
+ * "Platform status"); on the others the call does nothing.
+ */
 export function gamepadRumbleAt(pad: number, low: number, high: number, seconds: number): void {
   bloom_gamepad_rumble_at(pad, low, high, seconds);
 }

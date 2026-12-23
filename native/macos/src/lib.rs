@@ -972,6 +972,8 @@ pub extern "C" fn bloom_begin_drawing() {
         // Rumble, lights and trigger effects for the PlayStation pads read over HID.
         let dt = engine().delta_time as f32;
         hid_pads::outputs(&mut engine().input, &numbered, dt);
+        // And the rumble of those GameController has but can't rumble.
+        hid_pads::rumble_beside_gamecontroller(dt);
     }
 
     engine().begin_frame();
