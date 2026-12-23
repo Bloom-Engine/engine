@@ -146,6 +146,59 @@ The report gives each layer's relative error at full size. On a test glow from 0
 window frames, at `--quality fast`, ASTC HDR is off by 1.1% on average and BC6H by 3.5%; their worst
 hundredth, where a frame and the glow share a block, by 4% and 20%. RGBA16F is off by 0.02%.
 
+## Tiling fabrics
+
+`fabric` cooks a fabric of the tiling fabric layer from the six images `registerFabric` reads:
+
+```shell
+cargo run --release --manifest-path tools/bloom-cook/Cargo.toml -- \
+  fabric art/fabrics/linen_2048 out/fabrics/linen \
+  --tile 0.04 --yarns 44,36 --repeat 2,2 --sheen 0.39,0.31,0.21,0.4
+```
+
+It reads `linen_2048_albedo.png`, `_ao.png`, `_rough.png`, `_height.png`, `_sheen.png` and
+`_normal.png`, and writes `linen.bc.fabric` and `linen.astc.fabric`. The flags are `registerFabric`'s
+numbers in its order: the tile's edge in metres, the yarns on it, those of one repeat of the weave, and
+the sheen's colour and roughness. The files hold them, so the game only names the fabric:
+`registerCookedFabric('linen', 'assets/fabrics/linen')`. Changing one means cooking again.
+A name already registered is replaced, whichever call registered it.
+
+The levels are the engine's own: the tool runs the code `registerFabric` runs at start, and compresses
+each level from its RGBA8 texels.
+
+| Map | BC file | ASTC file | At 2048 with mips |
+|---|---|---|---|
+| colour (sRGB), occlusion in alpha | BC7 sRGB | ASTC 4x4 sRGB | 5.3 MiB, was 21.3 |
+| roughness, height, fuzz, the warp's share | BC7 | ASTC 4x4 | 5.3 MiB, was 21.3 |
+| normals: mean slopes and their spread | RGBA8 | RGBA8 | 21.3 MiB, as before |
+
+A fabric takes half its memory: 32 MiB instead of 64 at 2048.
+
+The normals stay as they are because blocks showed. A plain weave, a twill and two real cloths were
+drawn from both forms at a quarter of a millimetre a pixel (2160 lines, 0.78 m away), under a front
+light and one 78 degrees off. Differences are in steps of an 8-bit screen:
+
+| In blocks | Weave's contrast, raking light | Largest pixel difference |
+|---|---|---|
+| colour | 0.0 to -0.7 % | 16 |
+| packed | 0.0 % | 2 |
+| normals, one BC7 or ASTC texture | -0.9 to -12 % | 54 |
+| normals, two BC5 textures (means, spreads) | +0.1 to +0.6 % | 14 |
+
+`--raw` names the maps that stay RGBA8 (`--raw normal` is the default, `--raw none` compresses all
+three for 16 MiB); the report gives each map's error. `--family` and `--quality` are `texture-array`'s.
+Two BC5 textures would come to 21 MiB, but cost every pixel of cloth two more texture reads.
+
+The device's first file is read. A device that samples neither, or whose own file is not there, gets
+the blocks decoded on the CPU at half the resolution, with a line in the log: softer yarns close up.
+A web package must ship both files. A file that is cut short, changed, or of another version of the
+cooker is refused, with a line in the log; cook the fabrics again with the engine you ship.
+`setTextureArrayDetail` and the device class leave out top levels here as they do for cooked arrays;
+`registerFabric` keeps every level.
+
+To measure a fabric of your own, run the test `measure_the_formats` of `tools/bloom-cook` (its comment
+says how).
+
 ### Store/cache location
 
 The final positional argument is the complete store and cache root. There is

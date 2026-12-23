@@ -79,6 +79,12 @@ pub enum FabricError {
     Maps,
     /// A fabric's file that is missing, is no image, or is not the size of the others.
     Files,
+    /// A cooked fabric (`bloom-cook fabric`) that is missing, broken or cut short.
+    Cooked,
+    /// A cooked fabric of another engine version's cooker: cook it again.
+    CookedVersion,
+    /// A cooked fabric this device cannot sample, nor this build decode.
+    CookedFormat,
 }
 
 struct Fabric {
@@ -573,11 +579,13 @@ fn upload(
         usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    let bytes_per_texel = format.block_copy_size(None).unwrap();
+    // Copies of a compressed level are whole blocks, also where the level is smaller than one.
+    let (block_width, block_height) = format.block_dimensions();
+    let block_bytes = format.block_copy_size(None).unwrap();
     for (level, data) in levels.iter().enumerate() {
-        let width = (width >> level).max(1);
-        let height = (height >> level).max(1);
-        debug_assert_eq!(data.len(), (width * height * bytes_per_texel) as usize);
+        let columns = (width >> level).max(1).div_ceil(block_width);
+        let rows = (height >> level).max(1).div_ceil(block_height);
+        debug_assert_eq!(data.len(), (columns * rows * block_bytes) as usize);
         queue.write_texture(
             gpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -588,12 +596,12 @@ fn upload(
             data,
             gpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(bytes_per_texel * width),
-                rows_per_image: Some(height),
+                bytes_per_row: Some(columns * block_bytes),
+                rows_per_image: Some(rows),
             },
             gpu::Extent3d {
-                width,
-                height,
+                width: columns * block_width,
+                height: rows * block_height,
                 depth_or_array_layers: 1,
             },
         );
@@ -601,22 +609,8 @@ fn upload(
     texture.create_view(&gpu::TextureViewDescriptor::default())
 }
 
-/// The levels of a chain `build_rgba_mip_chain` built, largest first.
-fn chain_levels(chain: &super::texture_store::RgbaMipChain) -> Vec<&[u8]> {
-    (0..chain.mip_count as usize)
-        .map(|level| {
-            let edge = (chain.width >> level).max(1) as usize;
-            let start = chain.offsets[level];
-            &chain.data[start..start + edge * edge * 4]
-        })
-        .collect()
-}
-
-/// What `register_fabric` refuses, before anything is built; else the weave's repeats in a tile.
-fn checked(name: &str, desc: &FabricDesc, maps: &FabricMaps<'_>) -> Result<[f32; 2], FabricError> {
-    if name.is_empty() {
-        return Err(FabricError::Name);
-    }
+/// What of a description is refused, before anything is built; else the weave's repeats in a tile.
+fn checked(desc: &FabricDesc) -> Result<[f32; 2], FabricError> {
     if !(desc.tile_m.is_finite() && desc.tile_m > 0.0) {
         return Err(FabricError::Tile);
     }
@@ -632,14 +626,6 @@ fn checked(name: &str, desc: &FabricDesc, maps: &FabricMaps<'_>) -> Result<[f32;
         || !(0.0..=1.0).contains(&desc.sheen_roughness)
     {
         return Err(FabricError::Values);
-    }
-    let texels = (maps.size as usize).pow(2) * 4;
-    if !maps.size.is_power_of_two()
-        || [maps.colour, maps.packed, maps.normal]
-            .iter()
-            .any(|map| map.len() != texels)
-    {
-        return Err(FabricError::Maps);
     }
     Ok([
         (desc.yarns[0] / desc.weave_repeat[0]) as f32,
@@ -657,109 +643,23 @@ impl Renderer {
         desc: &FabricDesc,
         maps: &FabricMaps<'_>,
     ) -> Result<(), FabricError> {
-        let repeats = checked(name, desc, maps)?;
-        let texels = (maps.size as usize).pow(2) * 4;
-        let colour = colour_mips(maps.size, maps.colour);
-        let colour: Vec<&[u8]> = colour.iter().map(Vec::as_slice).collect();
-        let packed = super::texture_store::build_rgba_mip_chain(
-            maps.size,
-            maps.size,
-            &packed_with_warp(maps, desc.yarns),
-            false,
-            false,
-            None,
-        );
-        let normal = normal_moment_mips(maps.size, maps.normal);
-        let normal_levels: Vec<&[u8]> = normal.iter().map(Vec::as_slice).collect();
-        // (the last level is the whole tile's)
-        let whole = normal.last().expect("a level");
-        let mean_occlusion = maps
-            .colour
-            .chunks_exact(4)
-            .map(|t| t[3] as f64)
-            .sum::<f64>()
-            / (texels / 4) as f64
-            / 255.0;
-        let mean_roughness = maps
-            .packed
-            .chunks_exact(4)
-            .map(|t| t[0] as f64)
-            .sum::<f64>()
-            / (texels / 4) as f64
-            / 255.0;
-        let views = [
-            upload(
-                &self.device,
-                &self.queue,
-                "fabric_colour",
-                gpu::TextureFormat::Rgba8UnormSrgb,
-                [maps.size; 2],
-                &colour,
-            ),
-            upload(
-                &self.device,
-                &self.queue,
-                "fabric_packed",
-                gpu::TextureFormat::Rgba8Unorm,
-                [maps.size; 2],
-                &chain_levels(&packed),
-            ),
-            upload(
-                &self.device,
-                &self.queue,
-                "fabric_normal",
-                gpu::TextureFormat::Rgba8Unorm,
-                [maps.size; 2],
-                &normal_levels,
-            ),
-        ];
-        // (a fabric that brings no lobe of its own has the default at its roughness)
-        let sheen_fit = desc
-            .sheen_fit
-            .unwrap_or_else(|| fuzz_fit(desc.sheen_roughness));
-        let brightness = |t: usize| {
-            [0.2126, 0.7152, 0.0722]
-                .iter()
-                .enumerate()
-                .map(|(c, part)| {
-                    part * srgb_to_linear(maps.colour[t * 4 + c] as f32 / 255.0) * desc.range[c]
-                })
-                .sum::<f32>()
-        };
-        // (the garment's colour is not known here: cloth between wool and linen)
-        let seen = visible::visible_yarns(
-            maps.size as usize,
-            brightness,
-            maps.packed,
-            maps.normal,
-            0.2,
-            0.2126 * desc.sheen[0] + 0.7152 * desc.sheen[1] + 0.0722 * desc.sheen[2],
-            &sheen_fit,
-        );
-        let mean = [whole[0] as f32 / 127.5 - 1.0, whole[1] as f32 / 127.5 - 1.0];
-        let relief = [whole[2] as f32 / 255.0, whole[3] as f32 / 255.0];
-        self.fabric_layer.fabrics.insert(
-            name.to_owned(),
-            Fabric {
-                tile_m: desc.tile_m,
-                yarns: desc.yarns.map(|n| n as f32),
-                repeats,
-                range: desc.range,
-                mean_roughness: (mean_roughness as f32).max(0.01),
-                mean_occlusion: mean_occlusion as f32,
-                sheen: [
-                    desc.sheen[0],
-                    desc.sheen[1],
-                    desc.sheen[2],
-                    desc.sheen_roughness,
-                ],
-                sheen_fit,
-                relief,
-                light: tile_light(mean, relief, &sheen_fit),
-                seen,
-                views,
-            },
-        );
+        if name.is_empty() {
+            return Err(FabricError::Name);
+        }
+        let built = build_fabric(desc, maps)?;
+        let views = built.upload(&self.device, &self.queue);
+        self.insert_fabric(name, built.facts, views)
+    }
+
+    /// The registered fabric `name` from here on: `facts` and its three maps.
+    fn insert_fabric(
+        &mut self,
+        name: &str,
+        facts: FabricFacts,
+        views: [gpu::TextureView; 3],
+    ) -> Result<(), FabricError> {
+        let fabric = Fabric::new(facts, views)?;
+        self.fabric_layer.fabrics.insert(name.to_owned(), fabric);
         if self.fabric_layer.pipelines.is_none() {
             self.fabric_layer.layout = Some(layout(&self.device));
             self.fabric_layer.thread_shade = Some(thread_shade::table(&self.device, &self.queue));
@@ -1587,6 +1487,10 @@ pub(super) fn fabric_shader_source(base: &str, lamps: bool, level: u8) -> String
 #[path = "fabric_tile_light.rs"]
 mod tile_light;
 use tile_light::{tile_light, TileLight};
+#[path = "fabric_build.rs"]
+mod build;
+#[path = "fabric_cooked.rs"]
+mod cooked;
 #[path = "fabric_files.rs"]
 mod files;
 #[path = "fabric_fuzz_fit.rs"]
@@ -1595,8 +1499,11 @@ mod fuzz_fit;
 mod thread_shade;
 #[path = "fabric_visible.rs"]
 mod visible;
-pub use files::FabricFiles;
+pub use build::{build_fabric, BuiltFabric, FabricFacts};
+pub use cooked::{CookedFabric, CookedMap, MapFormat, COOKED_SUFFIXES};
+pub use files::{FabricFiles, PackedFiles};
 pub use fuzz_fit::fuzz_fit;
+pub use visible::VisibleYarns;
 
 #[cfg(test)]
 #[path = "fabric_layer_cost_tests.rs"]
@@ -1946,35 +1853,33 @@ mod tests {
             sheen_roughness: 0.55,
             sheen_fit: None,
         };
-        let map = vec![128u8; 4 * 4 * 4];
-        let maps = FabricMaps {
-            size: 4,
-            colour: &map,
-            packed: &map,
-            normal: &map,
-        };
-        assert_eq!(checked("wool", &wool, &maps), Ok([14.0, 26.0]));
+        assert_eq!(checked(&wool), Ok([14.0, 26.0]));
         let twill = FabricDesc {
             yarns: [40, 40],
             weave_repeat: [4, 4],
             ..wool.clone()
         };
-        assert_eq!(checked("twill", &twill, &maps), Ok([10.0, 10.0]));
+        assert_eq!(checked(&twill), Ok([10.0, 10.0]));
         for yarns in [[27, 52], [28, 51]] {
             let cut = FabricDesc {
                 yarns,
                 ..wool.clone()
             };
-            assert_eq!(checked("wool", &cut, &maps), Err(FabricError::Weave));
+            assert_eq!(checked(&cut), Err(FabricError::Weave));
         }
-        assert_eq!(checked("", &wool, &maps), Err(FabricError::Name));
         let flat = FabricDesc {
             tile_m: 0.0,
             ..wool.clone()
         };
-        assert_eq!(checked("wool", &flat, &maps), Err(FabricError::Tile));
-        let short = FabricMaps { size: 8, ..maps };
-        assert_eq!(checked("wool", &wool, &short), Err(FabricError::Maps));
+        assert_eq!(checked(&flat), Err(FabricError::Tile));
+        let map = vec![128u8; 4 * 4 * 4];
+        let short = FabricMaps {
+            size: 8,
+            colour: &map,
+            packed: &map,
+            normal: &map,
+        };
+        assert_eq!(build_fabric(&wool, &short).err(), Some(FabricError::Maps));
     }
 }
 

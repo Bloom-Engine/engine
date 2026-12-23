@@ -20,6 +20,7 @@
 //!   bloom-cook cor <in.glb> <out.glb> [--all-skins]
 //!   bloom-cook glb-compress <in.glb> <out.glb> [--astc WxH] [--normal-astc WxH|keep] [--mask-astc WxH] [--quality Q]
 //!   bloom-cook texture-array <out> <layer>... [--linear|--normal|--normal-xy|--hdr] [--family bc,astc[,rgba16f]] [--quality Q]
+//!   bloom-cook fabric <prefix> <out> --tile METRES --yarns U,V --repeat U,V --sheen R,G,B,ROUGHNESS [--raw MAPS] [--family bc,astc] [--quality Q]
 //!   bloom-cook geometry <in.(glb|gltf)> <out.bgeo> [geometry limits] [--displace EDGE [height flags]]
 //!   bloom-cook geometry-inspect <in.bgeo>
 //!   bloom-cook geometry-store <logical-id> <in.(glb|gltf)> <store> [profile] [limits] [--displace EDGE [height flags]]
@@ -45,6 +46,7 @@ mod asset_store;
 mod cor;
 mod displace;
 mod displace_source;
+mod fabric;
 mod geometric_error;
 mod geometry_cook;
 mod geometry_format;
@@ -158,6 +160,18 @@ fn main() -> ExitCode {
         }
         Some("texture-array") if args.len() >= 3 => {
             match texture_array::texture_array_command(Path::new(&args[1]), &args[2..]) {
+                Ok(report) => {
+                    println!("{report}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("bloom-cook: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("fabric") if args.len() >= 3 => {
+            match fabric::fabric_command(&args[1], &args[2], &args[3..]) {
                 Ok(report) => {
                     println!("{report}");
                     ExitCode::SUCCESS
@@ -365,6 +379,13 @@ fn main() -> ExitCode {
                  since the browser's device decides which is used\n\
                  \x20        --hdr (EXR or Radiance HDR layers): BC6H in <out>.bc.ktx2, \
                  <out>.astc-hdr.ktx2 and <out>.rgba16f.ktx2, which every device samples"
+            );
+            eprintln!(
+                "       bloom-cook fabric <prefix> <out> --tile METRES --yarns U,V --repeat U,V \
+                 --sheen R,G,B,ROUGHNESS [--raw colour,packed,normal|none] [--family bc,astc] \
+                 [--quality fast|medium|thorough|exhaustive]\n\
+                 \x20        reads registerFabric's six images; writes <out>.bc.fabric and \
+                 <out>.astc.fabric for registerCookedFabric; a web package must ship both"
             );
             eprintln!(
                 "       bloom-cook geometry <in.glb|gltf> <out.bgeo> \

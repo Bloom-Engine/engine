@@ -494,6 +494,32 @@ pub fn bloom_register_fabric_bytes(
         }
     }
 }
+/// No files on the web: the page's glue asks `bloom_cooked_fabric_files_wanted` and calls
+/// `bloom_register_cooked_fabric_bytes`; this form exists for the FFI manifest and returns 0.
+#[wasm_bindgen]
+pub fn bloom_register_cooked_fabric(_name: String, _prefix: String) -> f64 {
+    0.0
+}
+/// The files of a cooked fabric, comma between, in the order this device wants them.
+#[wasm_bindgen]
+pub fn bloom_cooked_fabric_files_wanted(prefix: &str) -> String {
+    engine().renderer.cooked_fabric_files(prefix).join(",")
+}
+/// `bloom_register_cooked_fabric` with the file's bytes. 1 when registered.
+#[wasm_bindgen]
+pub fn bloom_register_cooked_fabric_bytes(name: String, file: &[u8]) -> f64 {
+    let (registered, line) = match engine().renderer.register_cooked_fabric(&name, file) {
+        Ok(note) => (1.0, note),
+        Err(error) => (
+            0.0,
+            Some(format!("fabric {name:?} not registered: {error:?}")),
+        ),
+    };
+    if let Some(line) = line {
+        web_sys::console::warn_1(&format!("[bloom] {line}").into());
+    }
+    registered
+}
 #[wasm_bindgen]
 pub fn bloom_set_fabric_material_shift(name: String, moved: f64) -> f64 {
     engine()

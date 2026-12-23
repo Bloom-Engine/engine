@@ -28,6 +28,10 @@ meshopt = "0.6.2"
 serde_json = "1"
 sha2 = "0.10"
 
+[dev-dependencies]
+# The cooked fabrics' tests draw them.
+pollster = "0.4"
+
 [features]
 # `bloom-cook shaders --target vulkan`: the SPIR-V cooker (naga's SPIR-V writer).
 shader-cook = ["bloom-shared/shader-cook"]

@@ -215,6 +215,8 @@ function wantedAssets(files, features) {
     ['.astc.ktx2', features.has('texture-compression-astc')],
     ['.astc-hdr.ktx2', false],
     ['.rgba16f.ktx2', true],
+    ['.bc.fabric', features.has('texture-compression-bc')],
+    ['.astc.fabric', features.has('texture-compression-astc')],
   ];
   const order = [...families.filter(([, sampled]) => sampled), ...families.filter(([, sampled]) => !sampled)]
     .map(([suffix]) => suffix);
@@ -402,6 +404,18 @@ function buildFfiImports() {
       files.push(data);
     }
     return bloom.bloom_register_fabric_bytes(String(name), ...files, ...numbers);
+  };
+
+  // A cooked fabric: the first of its files, in the order the device wants them.
+  imports.bloom_register_cooked_fabric = (name, prefix) => {
+    if (!bloom.bloom_register_cooked_fabric_bytes) return 0;
+    const files = bloom.bloom_cooked_fabric_files_wanted(String(prefix)).split(',');
+    for (const file of files) {
+      const data = syncFetchBytes(file);
+      if (data) return bloom.bloom_register_cooked_fabric_bytes(String(name), data);
+    }
+    console.warn(`[fabric] ${name}: no ${files.join(' and no ')}`);
+    return 0;
   };
 
   // --- Window / title ---
