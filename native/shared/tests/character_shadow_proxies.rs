@@ -19,6 +19,7 @@ const H: u32 = 640;
 const FIGURE: u64 = 0xC4A3_0001;
 const BARE: u64 = 0xC4A3_0002;
 const COARSE: u64 = 0xC4A3_0003;
+const PROP: u64 = 0xC4A3_0004;
 const SUN: [f64; 3] = [0.9, 0.25, 0.35];
 const SHOULDER_HEIGHT: f32 = 1.38;
 
@@ -359,6 +360,95 @@ fn other_figures_cast_into_a_tile_from_their_proxies() {
         eng.renderer.character_shadow_tile_figures(),
         &[[full_count, 0, 0]]
     );
+
+    near_figure_is_held_in_any_order(&mut eng, line);
+    props_are_no_figures(&mut eng, full_count);
+    no_tiles_without_shadows(&mut eng);
+}
+
+/// One frame of the figure and, each if given, its neighbour, a third figure far off to the side
+/// that is drawn before them, and a prop at a place: the first tile's figures.
+fn frame_with(
+    eng: &mut EngineState,
+    who: Option<Neighbour>,
+    first: bool,
+    prop: Option<[f32; 3]>,
+) -> Vec<[u32; 3]> {
+    eng.begin_frame();
+    let r = &mut eng.renderer;
+    r.begin_mode_3d(0.0, 1.45, 1.5, 0.0, 1.35, 0.0, 0.0, 1.0, 0.0, 40.0, 0.0);
+    r.set_directional_light(SUN[0], SUN[1], SUN[2], 255.0, 245.0, 230.0, 3.0);
+    if first {
+        let at = [-6.0, 0.0, 0.0];
+        r.set_joint_matrices_scaled(0x10_0003, &pose(0.0), 1.0, at, 0.0, 1.0);
+        r.draw_model_cached_skinned(FIGURE, at, 1.0, [1.0; 4]);
+    }
+    r.set_joint_matrices_scaled(0x10_0001, &pose(0.0), 1.0, [0.0; 3], 0.0, 1.0);
+    r.draw_model_cached_skinned(FIGURE, [0.0; 3], 1.0, [0.8, 0.7, 0.6, 1.0]);
+    if let Some(n) = who {
+        r.set_joint_matrices_scaled(0x10_0002, &pose(n.arm), 1.0, n.at, 0.0, 1.0);
+        r.draw_model_cached_skinned(n.model, n.at, 1.0, [0.6, 0.7, 0.8, 1.0]);
+    }
+    if let Some(at) = prop {
+        r.draw_model_cached(PROP, at, 1.0, [1.0; 4]);
+    }
+    eng.end_frame();
+    eng.renderer.character_shadow_tile_figures().to_vec()
+}
+
+/// A near figure is held to 0.1 m past the line, also when a figure drawn before it moves its pose
+/// in the joint buffer.
+fn near_figure_is_held_in_any_order(eng: &mut EngineState, line: f32) {
+    let at = |distance: f32| {
+        Some(Neighbour {
+            model: FIGURE,
+            at: [distance, 0.0, distance * (SUN[2] / SUN[0]) as f32],
+            arm: 0.0,
+        })
+    };
+    assert!(frame_with(eng, at(line - 0.02), false, None)[0][1] > 0);
+    let held = at(line + 0.05);
+    assert!(frame_with(eng, held, false, None)[0][1] > 0, "not held");
+    for first in [true, false, true] {
+        let figures = frame_with(eng, held, first, None);
+        assert!(figures[0][1] > 0, "another before it {first}: {figures:?}");
+    }
+}
+
+/// A prop that moves is cast into the tile and is no figure's.
+fn props_are_no_figures(eng: &mut EngineState, full_count: u32) {
+    let mut prop = body("prop", 16, 8, 0.0);
+    let mut vertices = prop.vertices.to_vertices();
+    vertices.iter_mut().for_each(|v| v.weights = [0.0; 4]);
+    prop.vertices = vertices.into();
+    let count = prop.indices.len() as u32 / 3;
+    assert!(eng.renderer.cache_model_if_static(PROP, &[prop]));
+    let mut moving = Vec::new();
+    for i in 0..4 {
+        let at = [0.5 + 0.01 * i as f32, 0.0, 0.2];
+        let figures = frame_with(eng, None, false, Some(at));
+        assert_eq!(
+            figures,
+            [[full_count, 0, 0]],
+            "the prop counted as a figure"
+        );
+        moving.push(eng.renderer.character_shadow_tile_load()[0][1]);
+    }
+    assert_eq!(moving[3], full_count + count, "the prop is not in the tile");
+}
+
+/// With the shadows off the last frame drew no tile: nothing is reported of an earlier one.
+fn no_tiles_without_shadows(eng: &mut EngineState) {
+    assert_eq!(frame_with(eng, None, false, None).len(), 1);
+    eng.renderer.set_shadows_enabled(false);
+    assert!(frame_with(eng, None, false, None).is_empty());
+    let r = &eng.renderer;
+    assert_eq!(r.character_shadow_tiles_drawn(), 0);
+    assert!(r.character_shadow_tile_sizes().is_empty());
+    assert!(r.character_shadow_tile_load().is_empty());
+    assert!(r.character_shadow_seed_cells().is_empty());
+    eng.renderer.set_shadows_enabled(true);
+    assert_eq!(frame_with(eng, None, false, None).len(), 1);
 }
 
 fn render_without_sun_cast(eng: &mut EngineState, who: Neighbour) {

@@ -209,6 +209,18 @@ fn parse_f32(value: Option<String>, flag: &str) -> Result<f32, String> {
         .map_err(|_| format!("{flag} must be a number"))
 }
 
+/// `X,Y,Z`: exactly three finite numbers, and a direction (not all zero).
+fn parse_sun(value: &str) -> Result<[f64; 3], String> {
+    let bad = || format!("--sun takes X,Y,Z, a direction toward the sun (got {value})");
+    let parts = (value.split(','))
+        .map(|part| part.trim().parse::<f64>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| bad())?;
+    let sun = <[f64; 3]>::try_from(parts).map_err(|_| bad())?;
+    let usable = sun.iter().all(|v| v.is_finite()) && sun.iter().any(|v| *v != 0.0);
+    usable.then_some(sun).ok_or_else(bad)
+}
+
 fn config() -> Result<Config, String> {
     let mut width = 1920;
     let mut height = 1080;
@@ -280,12 +292,8 @@ fn config() -> Result<Config, String> {
             "--sun" => {
                 let value = args
                     .next()
-                    .ok_or_else(|| "--sun requires a value".to_owned())?;
-                let parts: Vec<f64> = value.split(',').filter_map(|v| v.parse().ok()).collect();
-                sun = Some(
-                    <[f64; 3]>::try_from(parts)
-                        .map_err(|_| format!("--sun takes X,Y,Z (got {value})"))?,
-                );
+                    .ok_or_else(|| "missing value for --sun".to_owned())?;
+                sun = Some(parse_sun(&value)?);
             }
             // (every figure whole in every tile, and a tile for a figure out of the picture)
             "--full-tiles" => bloom_shared::character_shadows::set_full_tiles(true),
@@ -1018,7 +1026,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::Workload;
+    use super::{parse_sun, Workload};
 
     #[test]
     fn workload_names_are_stable_and_reject_unknown_values() {
@@ -1035,6 +1043,25 @@ mod tests {
             assert_eq!(workload.retained_layers(), expected_layers);
         }
         assert!(Workload::parse("visibility").is_err());
+    }
+
+    #[test]
+    fn a_sun_is_three_numbers_or_an_error() {
+        assert_eq!(parse_sun("-0.9,0.25,0.3"), Ok([-0.9, 0.25, 0.3]));
+        assert_eq!(parse_sun("1, 2, 3"), Ok([1.0, 2.0, 3.0]));
+        for bad in [
+            "1,bad,2,3",
+            "1,,2,3",
+            "1,2,3,",
+            "1,2",
+            "1,2,3,4",
+            "",
+            "0,0,0",
+            "nan,1,2",
+            "1,inf,2",
+        ] {
+            assert!(parse_sun(bad).is_err(), "{bad}");
+        }
     }
 }
 

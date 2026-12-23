@@ -1767,6 +1767,7 @@ impl Renderer {
                 sig: 0,
                 dynamic: true,
                 joint_offset: draw.joint_offset,
+                posed: true,
                 foliage: 0.0,
                 bend: [0.0; 2],
                 gpu_opaque_shared: false,
