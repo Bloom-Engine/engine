@@ -19,8 +19,15 @@ const FINE: usize = CELLS * CELLS * 6;
 const COARSE: usize = FINE / 4;
 /// The pose's key.
 const KEY: u64 = 0x5C1;
-/// The switch is the process's: one test at a time sets it.
+/// The switch is the process's: one test at a time sets it. A test holds this from before its first device
+/// to its end (`one`): on WARP its first device takes the turn to use WARP, which the test's thread gives
+/// back only when it ends (bgpu's `test_device::warp_turn`), so a test that let go of the switch between
+/// two devices would wait for ever for the test that then took it and waits for the turn.
 static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn one() -> std::sync::MutexGuard<'static, ()> {
+    SWITCH.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Case {
@@ -189,9 +196,8 @@ struct Shown {
     picture: Vec<u8>,
 }
 
-/// The figure, posed and morphed, in front of a white wall and on a white floor.
+/// The figure, posed and morphed, in front of a white wall and on a white floor. The test holds `one`.
 fn show(kept: bool, case: Case) -> Result<Shown, &'static str> {
-    let _switch = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
     let mut eng = try_engine(case.rays)?;
     let profile = |eng: &mut EngineState, when| {
         if case.profile == Some(when) {
@@ -348,11 +354,8 @@ const MORPHED: Case = Case {
 
 #[test]
 fn a_figure_on_the_gpu_alone_looks_the_same() {
-    {
-        // (another test may be loading with it off)
-        let _switch = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(skinned_cpu_geometry_kept(), "kept is the default");
-    }
+    let _one = one();
+    assert!(skinned_cpu_geometry_kept(), "kept is the default");
     let Some((kept, dropped)) = compare(MORPHED) else {
         return;
     };
@@ -380,6 +383,7 @@ fn a_figure_on_the_gpu_alone_looks_the_same() {
 
 #[test]
 fn rays_hit_a_figure_on_the_gpu_alone_as_before() {
+    let _one = one();
     for pool in [false, true] {
         for morph in [0.0, 0.8] {
             let case = Case {
@@ -400,6 +404,7 @@ fn rays_hit_a_figure_on_the_gpu_alone_as_before() {
 /// is there and nobody sees it; at a fiftieth it is as wide as it gets.
 #[test]
 fn a_skin_profile_reaches_a_figure_loaded_after_it() {
+    let _one = one();
     let small = Case {
         size: 0.02,
         ..MORPHED
@@ -432,6 +437,7 @@ fn a_skin_profile_reaches_a_figure_loaded_after_it() {
 
 #[test]
 fn a_level_left_out_keeps_its_copy() {
+    let _one = one();
     let case = Case {
         first: 1,
         level: 1,
@@ -453,6 +459,7 @@ fn a_level_left_out_keeps_its_copy() {
 
 #[test]
 fn a_figure_morphed_on_the_cpu_keeps_its_copy() {
+    let _one = one();
     let case = Case {
         cpu_morphs: true,
         ..MORPHED
@@ -465,7 +472,7 @@ fn a_figure_morphed_on_the_cpu_keeps_its_copy() {
 /// `loadModelAsync` makes the figure's buffers over frames and drops the copy as the plain load does.
 #[test]
 fn an_async_load_drops_a_figures_copy() {
-    let _switch = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = one();
     let mut eng = match try_engine(false) {
         Ok(eng) => eng,
         Err(lacks) => {
