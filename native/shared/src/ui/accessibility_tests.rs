@@ -346,6 +346,112 @@ fn accessibility_focus_never_moves_the_controller_focus_or_seats() {
     assert_eq!(u.query(50, 0, 0), 0.);
 }
 
+/// Three buttons in a column, the controller focus on the first.
+fn ring_screen(u: &mut Ui) {
+    u.declare(9, COLUMN, "", 0, 0, 0., 0., 0., 0.);
+    for id in 1..=3 {
+        w(u, id, BUTTON, "b");
+    }
+    u.pop();
+}
+fn ring_ui(reader: bool) -> (Ui, InputState) {
+    let (mut u, mut p) = (ui(8), InputState::new());
+    u.input.ax.reader = reader;
+    frame(&mut u, &mut p, ring_screen);
+    u.input.set_focus(1);
+    frame(&mut u, &mut p, ring_screen);
+    (u, p)
+}
+
+#[test]
+fn ring_hides_while_a_screen_reader_drives_and_returns_when_it_stops() {
+    let (mut u, mut p) = ring_ui(false);
+    assert!(u.input.ax.ring_shown());
+    // Navigation before the reader starts does not count.
+    p.set_key_down(257);
+    p.set_key_up(257);
+    frame(&mut u, &mut p, ring_screen);
+    assert_eq!(u.input.focus, 2);
+    u.input.ax.reader = true;
+    frame(&mut u, &mut p, ring_screen);
+    assert!(!u.input.ax.ring_shown());
+    act(&mut p, key(&u, 3), SemanticOperation::FocusGained);
+    frame(&mut u, &mut p, ring_screen);
+    assert!(!u.input.ax.ring_shown());
+    // Only the drawing changes: the focus and its published state stay.
+    assert_eq!(u.query(9, 0, 0), 2.);
+    assert_ne!(tree(&u)[1].state & AX_UI_FOCUSED, 0);
+    u.input.ax.reader = false;
+    frame(&mut u, &mut p, ring_screen);
+    assert!(u.input.ax.ring_shown());
+    // Started again: hidden again.
+    u.input.ax.reader = true;
+    frame(&mut u, &mut p, ring_screen);
+    assert!(!u.input.ax.ring_shown());
+}
+
+#[test]
+fn ring_returns_for_keys_and_pads_beside_a_screen_reader() {
+    type Send = fn(&mut InputState);
+    let sources: [Send; 3] = [
+        |p| p.set_key_down(257),
+        |p| p.events.push(Event::Button(0, 11, true)),
+        |p| p.events.push(Event::Axis(0, 1, 1.)),
+    ];
+    for send in sources {
+        let (mut u, mut p) = ring_ui(true);
+        assert!(!u.input.ax.ring_shown());
+        send(&mut p);
+        frame(&mut u, &mut p, ring_screen);
+        assert_eq!(u.input.focus, 2);
+        assert!(u.input.ax.ring_shown());
+        // It stays without further input, until the reader moves again.
+        frame(&mut u, &mut p, ring_screen);
+        assert!(u.input.ax.ring_shown());
+        act(&mut p, key(&u, 3), SemanticOperation::FocusGained);
+        frame(&mut u, &mut p, ring_screen);
+        assert!(!u.input.ax.ring_shown());
+    }
+    // A key the UI does not take (gameplay), a small stick drift and a
+    // pointer do not bring it back.
+    let (mut u, mut p) = ring_ui(true);
+    p.set_key_down(87);
+    p.events.push(Event::Axis(0, 1, 0.2));
+    p.events.push(Event::Pointer(
+        crate::input_events::MOUSE,
+        Phase::Move,
+        [1., 1.],
+    ));
+    frame(&mut u, &mut p, ring_screen);
+    assert!(!u.input.ax.ring_shown());
+}
+
+#[test]
+fn ring_survives_the_readers_echo_of_a_modal_opened_with_a_pad() {
+    let (mut u, mut p) = ring_ui(true);
+    let modal = |u: &mut Ui| {
+        ring_screen(u);
+        u.declare(20, SCOPE, "", 0, focus::MODAL, 0., 0., 0., 0.);
+        w(u, 21, BUTTON, "Yes");
+        w(u, 22, BUTTON, "No");
+        u.pop();
+    };
+    p.events.push(Event::Button(0, BUTTON_SOUTH, true));
+    frame(&mut u, &mut p, modal);
+    assert_eq!(u.query(50, 0, 0), 21.);
+    // The bridge reports the focus the UI gave it.
+    act(&mut p, key(&u, 21), SemanticOperation::FocusGained);
+    frame(&mut u, &mut p, modal);
+    assert!(u.input.ax.ring_shown());
+    // A refused action changes nothing; the person's own swipe hides it.
+    act(&mut p, key(&u, 1), SemanticOperation::Activate);
+    frame(&mut u, &mut p, modal);
+    assert!(u.input.ax.ring_shown());
+    act(&mut p, key(&u, 22), SemanticOperation::FocusGained);
+    frame(&mut u, &mut p, modal);
+    assert!(!u.input.ax.ring_shown());
+}
+
 #[test]
 fn modal_saves_and_restores_accessibility_focus_nested() {
     let (mut u, mut p) = (ui(12), InputState::new());

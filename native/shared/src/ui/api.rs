@@ -165,6 +165,7 @@ impl EngineState {
     }
     pub fn ui_begin(&mut self, h: f64, dt: f64) {
         if let Some(ui) = self.uis.get_mut(h) {
+            ui.input.ax.reader = crate::accessibility::screen_reader_running();
             ui.begin(
                 Metrics::read(&self.renderer, ui.tv),
                 if dt < 0. { self.delta_time } else { dt },
@@ -185,6 +186,7 @@ impl EngineState {
                 &mut self.text,
                 &self.textures,
                 ui.input.debug,
+                ui.input.ax.ring_shown(),
             );
         }
     }

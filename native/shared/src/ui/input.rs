@@ -423,6 +423,7 @@ impl Interaction {
         self.frame = q.frame();
         self.overflow = q.overflow();
         self.remote_confirm = false;
+        self.ax.poll_ring();
         self.wants_pointer = f.modal != 0;
         if let Some(point) = self.mouse {
             let (hover, scroll) = f.hit(point);
@@ -502,6 +503,14 @@ impl Interaction {
                 _ => {}
             }
             self.no_back = false;
+            if match r.event {
+                Event::Key(k, true) | Event::Remote(k, true) => self.key(k),
+                Event::Button(p, b, true) if p < 4 && b < 16 => self.consumed(p, b),
+                Event::Axis(p, ..) if p < 4 => self.nav(p).stick.is_some(),
+                _ => false,
+            } {
+                self.ax.navigated();
+            }
             if self.debug & 4 != 0 {
                 let (target, handled) = match r.event {
                     Event::Pointer(id, _, point) if id < 18 => {

@@ -242,7 +242,10 @@ Menu reports the same press). A node removed or replaced by another under
 the same id refuses an action that was meant for the old one:
 `UiField.GENERATION` changes when an id is reused.
 
-VoiceOver has its own focus. It never moves the controller ring or a seat.
+VoiceOver has its own focus. It never moves the controller focus or a seat.
+While VoiceOver runs, the controller ring is not drawn, so only VoiceOver's
+frame shows. Navigating the UI with a key or pad brings the ring back until
+VoiceOver next moves or acts. Without VoiceOver the ring always follows focus.
 `uiAccessibilityFocused(ui)` is the id it is on (`uiFocused(ui)` stays the
 controller's), and `uiAccessibilityFocus(ui, id)` moves it at the next
 `uiEnd`. Opening a modal moves it into the modal; closing it returns it to

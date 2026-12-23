@@ -45,11 +45,28 @@ pub(super) struct AxState {
     /// Accessibility focus before each open modal, innermost last.
     restore: Vec<(u32, Option<(u32, u64)>)>,
     last_back: Option<(f64, bool)>,
+    /// A screen reader runs (read at `ui_begin`).
+    pub reader: bool,
+    /// While it runs: a key or pad drove this UI last, not the screen reader.
+    navigated: bool,
     pub accepted: u32,
     pub rejected: u32,
 }
 
 impl AxState {
+    /// Whether the controller focus is drawn. The screen reader draws its own
+    /// frame, so while it drives the UI a second outline only misleads.
+    pub fn ring_shown(&self) -> bool {
+        !self.reader || self.navigated
+    }
+    /// A key or pad event this UI took: the person needs to see its focus.
+    pub fn navigated(&mut self) {
+        self.navigated = self.reader;
+    }
+    /// Before each poll, so that a reader starting later starts without a ring.
+    pub fn poll_ring(&mut self) {
+        self.navigated &= self.reader;
+    }
     /// Zero is never a generation.
     pub fn generation(&mut self, keep: Option<u64>) -> u64 {
         match keep {
@@ -350,6 +367,9 @@ impl Interaction {
             && n.generation == a.target.generation
             && role.is_some();
         let actions = n.actions();
+        // The bridge also reports the focus this UI gave it (a modal opened
+        // with a pad): an echo, not the person moving the screen reader.
+        let echo = self.ax.focus == Some((n.id, n.generation));
         let applied = ok
             && match a.operation {
                 SemanticOperation::Activate if actions & 6 != 0 => {
@@ -397,6 +417,11 @@ impl Interaction {
             };
         if applied {
             self.ax.accepted += 1;
+            match a.operation {
+                SemanticOperation::FocusLost | SemanticOperation::Escape => {}
+                SemanticOperation::FocusGained if echo => {}
+                _ => self.ax.navigated = false,
+            }
         } else {
             self.ax.rejected += 1;
         }

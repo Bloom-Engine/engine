@@ -76,6 +76,7 @@ struct Painter<'a> {
     atlas: u32,
     uv: f32,
     metrics: Metrics,
+    ring: bool,
 }
 impl Painter<'_> {
     fn fill(&mut self, rect: Rect, rgba: u32, opacity: f32) {
@@ -223,7 +224,7 @@ impl Painter<'_> {
                 fg,
             );
         }
-        if n.state & FOCUSED != 0 {
+        if self.ring && n.state & FOCUSED != 0 {
             let d = self.metrics.ring;
             self.border(n.rect, d, 0x080f1aff);
             self.border(n.rect.inset(d), d, 0xffffeeff);
@@ -237,6 +238,7 @@ impl Frame {
         text: &mut TextRenderer,
         textures: &TextureManager,
         debug: u8,
+        ring: bool,
     ) {
         if self.count == 0 {
             return;
@@ -249,6 +251,7 @@ impl Frame {
                 atlas,
                 uv,
                 metrics: self.metrics,
+                ring,
             };
             for n in self.active() {
                 painter.paint(n, textures);
