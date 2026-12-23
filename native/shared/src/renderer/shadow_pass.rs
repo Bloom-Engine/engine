@@ -34,6 +34,9 @@ pub(crate) struct ShadowDrawEntry {
     // frames for static casters, salted with `frame_nonce` for
     // animated ones so their cascades re-render every frame.
     pub(crate) sig: u64,
+    /// Which levels of its base texture cut it (`Renderer::shadow_cut`); 0 = solid or never
+    /// raised. Beside `sig`: the same caster with another outline.
+    pub(crate) cut: u32,
     // Immediate-batch content (animated characters, per-frame
     // primitives). Dynamic casters render into the live cascade
     // texture every frame on top of the cached static depth;
@@ -83,6 +86,14 @@ pub(crate) enum CasterOrigin {
 }
 
 impl ShadowDrawEntry {
+    /// `sig` with the cut: what a cache holding this caster was drawn from.
+    fn content(&self) -> u64 {
+        match self.cut {
+            0 => self.sig,
+            cut => fnv1a_bytes(self.sig, &cut.to_le_bytes()),
+        }
+    }
+
     /// The figure's model this is a moving mesh (or the proxy) of, for the character shadow tiles:
     /// its pose's offset and the model. None without bounds: such a mesh is always drawn itself.
     fn figure(&self) -> Option<(u32, u64)> {
@@ -122,6 +133,7 @@ impl ShadowDrawEntry {
             cor: mesh.skin_group(cmd).cloned(),
             skinned: draw.layout == VertexLayout::Full96,
             sig: nonce,
+            cut: 0,
             dynamic: true,
             joint_offset: cmd.joint_offset,
             posed: true,
@@ -597,6 +609,7 @@ impl Renderer {
             // even when the immediate batch is empty, which is the norm now
             // that skinned models draw through the cache.
             self.shadow_map.frame_nonce = self.shadow_map.frame_nonce.wrapping_add(1);
+            self.count_cut_shadows();
             let nonce = self.shadow_map.frame_nonce;
 
             let mut shadow_nodes: Vec<ShadowDrawEntry> = Vec::new();
@@ -671,6 +684,7 @@ impl Renderer {
                     cor: None,
                     skinned: false,
                     sig: entry_sig(0, i as u64, index_count as u64, &world_transform),
+                    cut: self.shadow_cut(node.material.texture_idx, cutout_idx),
                     dynamic: false,
                     joint_offset: 0.0,
                     posed: false,
@@ -711,6 +725,7 @@ impl Renderer {
                                 cor: None,
                                 skinned: false,
                                 sig: entry_sig(0, i as u64, lcount as u64, &world_transform),
+                                cut: 0,
                                 dynamic: false,
                                 joint_offset: 0.0,
                                 posed: false,
@@ -760,6 +775,7 @@ impl Renderer {
                         cor: None,
                         skinned: true,
                         sig: nonce,
+                        cut: 0,
                         dynamic: true,
                         joint_offset: 0.0,
                         posed: false,
@@ -803,6 +819,7 @@ impl Renderer {
                             } else {
                                 call.content_hash
                             },
+                            cut: 0,
                             dynamic: true,
                             joint_offset: 0.0,
                             posed: false,
@@ -938,6 +955,7 @@ impl Renderer {
                                 } else {
                                     entry_sig(1, cmd.cache_handle, cmd.mesh_idx as u64, &cmd.model)
                                 },
+                                cut: self.shadow_cut(mesh.material_textures[0], cutout_idx),
                                 dynamic: moving,
                                 joint_offset: 0.0,
                                 posed: false,
@@ -1019,6 +1037,7 @@ impl Renderer {
                             } else {
                                 entry_sig(2, cmd.mesh_handle, cmd.mesh_idx as u64, &cmd.model)
                             },
+                            cut: self.shadow_cut(mesh.material_textures[0], cutout_idx),
                             dynamic: skin.is_some(),
                             joint_offset: skin.map_or(0.0, |s| s.offset),
                             posed: skin.is_some(),
@@ -1235,7 +1254,7 @@ impl Renderer {
                     if shadow_nodes[ei].dynamic {
                         continue;
                     }
-                    h = fnv1a_bytes(h, &shadow_nodes[ei].sig.to_le_bytes());
+                    h = fnv1a_bytes(h, &shadow_nodes[ei].content().to_le_bytes());
                 }
                 // Virtual instances are static casters of the cascade: one
                 // that moves redraws the cascades it is in.
@@ -1337,7 +1356,8 @@ impl Renderer {
                                         entry.wmax,
                                     )
                                 {
-                                    signature = fnv1a_bytes(signature, &entry.sig.to_le_bytes());
+                                    signature =
+                                        fnv1a_bytes(signature, &entry.content().to_le_bytes());
                                 }
                             }
                             // Virtual instances: those holding still as

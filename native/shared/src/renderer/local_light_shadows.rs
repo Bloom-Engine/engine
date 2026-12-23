@@ -570,8 +570,8 @@ struct Slot {
     /// The cached layer holds a drawing of the static casters.
     static_ready: [bool; FACES],
     /// The static casters in that drawing, by content signature, with the
-    /// bounds they had.
-    drawn: [std::collections::HashMap<u64, Bounds>; FACES],
+    /// bounds and the cut (`ShadowDrawEntry::cut`) they had.
+    drawn: [std::collections::HashMap<u64, (Bounds, u32)>; FACES],
     /// The virtual-geometry instances in that drawing (`FacePlan`'s
     /// signature when it was drawn).
     virtual_drawn: [Option<u64>; FACES],
@@ -1398,6 +1398,7 @@ impl LocalLightShadows {
                 plan.virtual_new = virtual_changed && slot.virtual_drawn[face].is_none();
                 let virtual_gone = virtual_changed && slot.virtual_drawn[face].is_some();
                 current.clear();
+                let mut recut = false;
                 let planes = &slot.face_planes[face];
                 for &index in &near {
                     let entry = &inputs.nodes[index];
@@ -1411,16 +1412,19 @@ impl LocalLightShadows {
                     } else {
                         plan.static_entries.push(index);
                         current.insert(entry.sig);
-                        if !slot.drawn[face].contains_key(&entry.sig) {
-                            plan.new_entries.push(index);
+                        match slot.drawn[face].get(&entry.sig) {
+                            None => plan.new_entries.push(index),
+                            Some((_, cut)) => recut |= *cut != entry.cut,
                         }
                     }
                 }
                 // A drawn caster that is no longer submitted although its
-                // place is on screen has really gone (see `static_work`).
+                // place is on screen has really gone (see `static_work`). So
+                // has the outline of one whose texture was raised, seen or not.
                 plan.gone_in_view = virtual_gone
+                    || recut
                     || slot.drawn[face].len() + plan.new_entries.len() > current.len()
-                        && slot.drawn[face].iter().any(|(signature, bounds)| {
+                        && slot.drawn[face].iter().any(|(signature, (bounds, _))| {
                             !current.contains(signature)
                                 && bounds.0[0] <= bounds.1[0]
                                 && !crate::scene::aabb_outside_frustum(
@@ -1505,7 +1509,7 @@ impl LocalLightShadows {
                     slot.drawn[face].clear();
                     for &index in &plan.static_entries {
                         let entry = &inputs.nodes[index];
-                        slot.drawn[face].insert(entry.sig, (entry.wmin, entry.wmax));
+                        slot.drawn[face].insert(entry.sig, ((entry.wmin, entry.wmax), entry.cut));
                     }
                     self.stats.static_faces += 1;
                     self.faces_built += 1;
@@ -1538,7 +1542,7 @@ impl LocalLightShadows {
                     added_draws += plan.new_entries.len();
                     for &index in &plan.new_entries {
                         let entry = &inputs.nodes[index];
-                        slot.drawn[face].insert(entry.sig, (entry.wmin, entry.wmax));
+                        slot.drawn[face].insert(entry.sig, ((entry.wmin, entry.wmax), entry.cut));
                     }
                     self.stats.added_faces += 1;
                     refreshed = true;
@@ -1752,6 +1756,7 @@ impl Renderer {
             });
             proxies.ibs.push(geometry.index);
             proxies.nodes.push(ShadowDrawEntry {
+                cut: 0,
                 vb_idx,
                 layout: geometry.layout,
                 ib_idx: vb_idx,
