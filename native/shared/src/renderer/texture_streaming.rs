@@ -48,6 +48,9 @@
 //! textures are made whole and not streamed (`pin_special_material_textures`).
 
 mod budget;
+mod cut_shadows;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod cut_shadows_tests;
 pub(super) mod draws;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 pub(super) mod draws_tests;
@@ -255,6 +258,8 @@ pub(crate) struct TextureStreaming {
     /// Slots given another texture since the scene last rebuilt its material
     /// bind groups (`take_replaced_textures`).
     replaced: Vec<u32>,
+    /// Which cached shadows the raised ones make stale.
+    cut_shadows: cut_shadows::CutShadows,
     /// What the game asked for (`set_texture_streaming`); `None` leaves it
     /// to the environment.
     enabled: Option<bool>,
@@ -979,6 +984,9 @@ impl Renderer {
         }
         self.textures[i] = texture;
         self.texture_bind_groups[i] = bind_group;
+        if image.width > self.texture_sizes[i].0 {
+            self.texture_streaming.cut_shadows.raised(idx);
+        }
         self.texture_sizes[i] = (image.width, image.height);
         self.refresh_cached_model_materials(idx);
         self.texture_streaming.replaced.push(idx);
@@ -1088,6 +1096,7 @@ impl Renderer {
     /// The slots given another texture since the last call. The scene rebuilds
     /// the material bind groups of the nodes that show one of them.
     pub(crate) fn take_replaced_textures(&mut self) -> Vec<u32> {
+        self.texture_streaming.cut_shadows.rebound();
         std::mem::take(&mut self.texture_streaming.replaced)
     }
 

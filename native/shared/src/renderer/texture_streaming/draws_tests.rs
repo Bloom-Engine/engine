@@ -15,7 +15,7 @@ type Matrix = [[f32; 4]; 4];
 const HEIGHT: u32 = 512;
 const TEXELS: u32 = 2048;
 /// The 256 texel level a texture starts at and never goes below.
-const FLOOR: u32 = 3;
+pub(in crate::renderer) const FLOOR: u32 = 3;
 /// BC7 is one byte a texel in blocks of 16. From level n down: the sum of 4^i for i = 2 to 11 - n,
 /// and 16 each for the 2x2 and 1x1 levels.
 const WHOLE: u64 = 5_592_432;
@@ -67,16 +67,17 @@ pub(in crate::renderer) struct Texture {
 
 /// A 2048 texel BC7 texture that streams from its own file (when `r` streams).
 pub(in crate::renderer) fn texture(r: &mut Renderer, test: &str) -> Texture {
+    texture_with(r, test, 0x3fff << 42) // the full size black
+}
+
+/// The same with the two end colours of the full size's blocks given.
+pub(in crate::renderer) fn texture_with(r: &mut Renderer, test: &str, full: u128) -> Texture {
     let levels = (0..=TEXELS.ilog2())
         .map(|level| {
             let dim = (TEXELS >> level).max(1);
             let blocks = BlockFormat::Bc7.level_bytes(dim, dim) / 16;
-            // one colour a block (BC7's mode 6): the full size black, the smaller levels white
-            let ends: u128 = if level == 0 {
-                0x3fff << 42
-            } else {
-                (1 << 58) - 1
-            };
+            // one colour a block (BC7's mode 6): the smaller levels white
+            let ends = if level == 0 { full } else { (1 << 58) - 1 };
             (0x40 | ends << 7).to_le_bytes().repeat(blocks)
         })
         .collect();
@@ -212,7 +213,7 @@ fn streaming(r: &mut Renderer) {
     r.set_texture_streaming_trim(1);
 }
 
-const WHITE: [f32; 4] = [1.0; 4];
+pub(in crate::renderer) const WHITE: [f32; 4] = [1.0; 4];
 
 #[test]
 fn a_model_drawn_rotated_asks_for_its_textures() {

@@ -23,10 +23,19 @@ impl SceneGraph {
             batch_materials.retain(|key, _| !key.textures.iter().any(|t| replaced.contains(t)));
         }
         for (_handle, node) in self.nodes.iter_mut() {
-            if !replaced.is_empty() && node.material.shows_any_texture(&replaced) {
+            let swapped = !replaced.is_empty() && node.material.shows_any_texture(&replaced);
+            if swapped {
                 node.mat_dirty = true;
             }
             if !(node.visible || node.warm) || node.index_count() == 0 {
+                if swapped {
+                    // Not made again before it is shown: until then its bind
+                    // groups would keep the old textures in memory.
+                    node.gpu_material_bg = None;
+                    node.gpu_shadow_cutout_bg = None;
+                    node.gpu_refractive_material_bg = None;
+                    node.gpu_layered_material_bg = None;
+                }
                 continue;
             }
             let material_changed = node.mat_dirty;
