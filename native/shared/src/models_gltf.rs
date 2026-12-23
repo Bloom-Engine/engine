@@ -241,7 +241,13 @@ pub(super) fn load_gltf_with_textures(
     source_label: Option<&str>,
 ) -> Option<ModelData> {
     renderer.shared_import_begin();
-    let model = import_gltf_with_textures(data, renderer, base_dir, source_label);
+    let mut model = import_gltf_with_textures(data, renderer, base_dir, source_label);
+    if let Some(model) = model
+        .as_mut()
+        .filter(|_| !super::skinned_cpu_geometry_kept())
+    {
+        model.release_cpu_geometry(renderer);
+    }
     renderer.shared_import_end(model.is_some());
     model
 }
@@ -776,7 +782,9 @@ fn import_gltf_with_textures(
                     morph,
                 };
                 // Even an entirely weightless CoR primitive needs its fallback flags.
+                // (with setModelSkinnedCpuGeometry(false) a figure's parts all go once it is whole)
                 if source.releasable()
+                    && (super::skinned_cpu_geometry_kept() || gltf.skins().next().is_none())
                     && !(weight_vals.is_some() && cor_skins.uses_mesh(mesh.index()))
                 {
                     // The model's box is taken from its positions, so before they go.

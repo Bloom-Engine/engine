@@ -330,6 +330,7 @@
 }
 #[no_mangle] pub extern "C" fn bloom_prefetch_model(_p0: i64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_model_cpu_geometry(_p0: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_model_skinned_cpu_geometry(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_emissive_strength_honoured(_p0: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_load_model_async(_p0: i64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_is_model_ready(_p0: f64) -> f64 { 0.0 }

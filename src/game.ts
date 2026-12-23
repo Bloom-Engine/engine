@@ -36,7 +36,7 @@ export {
 } from './textures/index';
 
 export {
-  loadModel, setModelCpuGeometry, setEmissiveStrengthHonoured, prefetchModel, drawModel, drawModelRotated, drawModelTransform, unloadModel, getModelBounds, genMeshSplineRibbon,
+  loadModel, setModelCpuGeometry, setModelSkinnedCpuGeometry, setEmissiveStrengthHonoured, prefetchModel, drawModel, drawModelRotated, drawModelTransform, unloadModel, getModelBounds, genMeshSplineRibbon,
   setModelFoliageWind, setFoliageShadowMotion, setCutoutEdgeFade, setCutoutEnvSpecular,
   requestVirtualGeometry, enableVirtualGeometry, attachVirtualGeometry, drawModelVirtual,
   setVirtualGeometryErrorPixels, virtualGeometryStat, setVirtualGeometryProxyError,

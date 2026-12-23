@@ -21,6 +21,12 @@ pub fn bloom_set_model_cpu_geometry(_keep: f64) -> f64 {
     0.0
 }
 
+/// The web keeps it for skinned and morphed models too: without compute (WebGL2) it morphs from it.
+#[wasm_bindgen]
+pub fn bloom_set_model_skinned_cpu_geometry(_keep: f64) -> f64 {
+    0.0
+}
+
 /// Whether models loaded from now on multiply their glow by KHR_materials_emissive_strength.
 #[wasm_bindgen]
 pub fn bloom_set_emissive_strength_honoured(on: f64) -> f64 {

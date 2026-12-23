@@ -26,6 +26,7 @@
 //! A figure with a ray proxy holds the proxy's BLAS, so the saving is smaller
 //! there.
 
+use super::figure_geometry::{RayCopy, RayGeometry};
 use super::pt_dynamic_skin::PtDynBlas;
 use super::*;
 use crate::gpu;
@@ -216,13 +217,11 @@ impl Renderer {
             let Some(mesh) = meshes.get(d.mesh_idx) else {
                 continue;
             };
-            let (Some(cv), Some(ci)) = (&mesh.cpu_vertices, &mesh.cpu_indices) else {
+            let Some(source) = mesh.ray_geometry() else {
                 continue;
             };
-            if cv.is_empty() || ci.is_empty() {
-                continue;
-            }
-            let key = (d.cache_handle, d.mesh_idx, cv.as_ptr() as usize);
+            let (vertices, indices) = (source.vertex_count(), source.index_count());
+            let key = (d.cache_handle, d.mesh_idx, source.identity());
             let at = draw_at(d);
             let mut best = NO_POOL;
             let mut best_d = f32::MAX;
@@ -231,8 +230,8 @@ impl Renderer {
                     for &w in list {
                         let win = &pool.wins[w];
                         if win.used != frame
-                            && win.v_count as usize == cv.len()
-                            && win.i_count as usize == ci.len()
+                            && win.v_count as usize == vertices
+                            && win.i_count as usize == indices
                         {
                             let dd = dist_sq(win.at, at);
                             if dd < best_d {
@@ -249,7 +248,7 @@ impl Renderer {
                 win.at = at;
                 out[k] = Some((best, best_d > OCCUPANT_MOVED_SQ));
             } else {
-                pending.push((k, key, cv.len() as u32, ci.len() as u32, at));
+                pending.push((k, key, vertices as u32, indices as u32, at));
             }
         }
         // Windows not drawn for a while give their BLAS back; the windows
@@ -304,9 +303,7 @@ impl Renderer {
                 pool.i_end += ic;
                 out[k] = Some((w, true));
             }
-            for w in start..self.pt_dyn_pool.wins.len() {
-                self.pool_write(w);
-            }
+            self.pool_write(start);
             return Some(out);
         }
         // Lay the pool out again: this frame's windows (kept with their
@@ -427,34 +424,45 @@ impl Renderer {
             self.pt_bg = [None, None];
         }
         self.pt_dyn_pool.valid = true;
-        for w in 0..self.pt_dyn_pool.wins.len() {
-            self.pool_write(w);
-        }
+        self.pool_write(0);
         Some(out)
     }
 
-    /// Write window `w`'s bind-pose vertices and its indices to the megabuffers.
-    fn pool_write(&mut self, w: usize) {
-        let win = &self.pt_dyn_pool.wins[w];
-        let Some(Some(meshes)) = self.model_gpu_cache.get(&win.handle) else {
-            return;
-        };
-        let Some(mesh) = meshes.get(win.mesh) else {
-            return;
-        };
-        let (Some(cv), Some(ci)) = (&mesh.cpu_vertices, &mesh.cpu_indices) else {
-            return;
-        };
-        if cv.len() != win.v_count as usize || ci.len() != win.i_count as usize {
-            return;
-        }
+    /// Write the bind-pose vertices and the indices of every window from `start` on to the
+    /// megabuffers.
+    fn pool_write(&self, start: usize) {
         let (Some(vb), Some(ib)) = (&self.pt_geo_vertex_buffer, &self.pt_geo_index_buffer) else {
             return;
         };
-        self.queue
-            .write_buffer(vb, u64::from(win.v_base) * 96, bytemuck::cast_slice(cv));
-        self.queue
-            .write_buffer(ib, u64::from(win.i_base) * 4, bytemuck::cast_slice(ci));
+        let mut copies = Vec::new();
+        for win in &self.pt_dyn_pool.wins[start..] {
+            let Some(source) = (self.model_gpu_cache.get(&win.handle))
+                .and_then(Option::as_ref)
+                .and_then(|meshes| meshes.get(win.mesh))
+                .and_then(GpuMesh::ray_geometry)
+                .filter(|source| {
+                    source.vertex_count() == win.v_count as usize
+                        && source.index_count() == win.i_count as usize
+                })
+            else {
+                continue;
+            };
+            match source {
+                RayGeometry::Kept(vertices, indices) => {
+                    let (v_at, i_at) = (u64::from(win.v_base) * 96, u64::from(win.i_base) * 4);
+                    self.queue
+                        .write_buffer(vb, v_at, bytemuck::cast_slice(vertices));
+                    self.queue
+                        .write_buffer(ib, i_at, bytemuck::cast_slice(indices));
+                }
+                RayGeometry::OnGpu(geometry) => copies.push(RayCopy {
+                    geometry: geometry.clone(),
+                    v_base: win.v_base,
+                    i_base: win.i_base,
+                }),
+            }
+        }
+        self.copy_ray_windows(&copies);
     }
 }
 

@@ -1451,6 +1451,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_model_skinned_cpu_geometry",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_emissive_strength_honoured",
           "params": [
             "f64"

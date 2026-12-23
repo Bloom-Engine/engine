@@ -9,6 +9,23 @@
 #[macro_export]
 macro_rules! __bloom_ffi_assets {
     () => {
+        // bloom_set_model_skinned_cpu_geometry  [models3d]: whether models loaded from now on
+        // keep their skinned and morphed geometry on the CPU (crate::models,
+        // models_gpu_only_skinned.rs). `bloom_set_model_cpu_geometry` is in models.rs.
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_skinned_cpu_geometry(keep: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_model_skinned_cpu_geometry", move || {
+                $crate::models::set_skinned_cpu_geometry_kept(keep != 0.0);
+            })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_model_skinned_cpu_geometry(_keep: f64) -> f64 {
+            $crate::ffi::feature_off_warn_once("bloom_set_model_skinned_cpu_geometry", "models3d");
+            0.0
+        }
+
         // bloom_take_screenshot  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_take_screenshot(path_ptr: *const u8) {
