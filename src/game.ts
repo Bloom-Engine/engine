@@ -166,6 +166,8 @@ export {
   uiPointerConsumed, uiRemainingWheel, uiActivationCount, uiBackScope, uiSeatFocused,
   uiPromptRevision, uiQueueOverflow, uiCapturing, uiDropdownOpen, uiGameKeyDown,
   uiGamePadButtonPressed, uiBeginScope, uiBeginList, uiListRow, uiKeyBinding, uiDropdown, uiDropdownPopup,
+  UiAccessibility, uiAccessibility, uiAnnounce, uiAccessibilityFocus, uiAccessibilityFocused,
+  AccessibilityPreference, AccessibilityCapability, getAccessibilityPreference,
 } from './ui/index';
 export type { UiStyle } from './ui/index';
 // The temporal path (core/temporal_upscale.ts).

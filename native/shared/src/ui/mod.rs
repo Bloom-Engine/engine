@@ -6,8 +6,11 @@ mod input;
 mod layout;
 mod paint;
 mod scroll;
+mod semantics;
 #[cfg(test)]
 mod tests;
+
+pub use semantics::AxPublisher;
 
 use crate::{input::InputState, text_renderer::TextRenderer};
 use input::Interaction;
@@ -115,6 +118,8 @@ struct Node {
     limit: f32,
     intrinsic: [f32; 2],
     lines: Lines,
+    generation: u64,
+    ax: semantics::AxMeta,
 }
 impl Node {
     fn visible(&self) -> bool {
@@ -302,6 +307,12 @@ impl Ui {
             &self.front.nodes[self.front.index(id)]
         };
         let same = old.role == role;
+        // Same id and role as in the previous tree: the same node to a
+        // screen reader. New, reappearing or changed role: a new generation.
+        let generation = self
+            .input
+            .ax
+            .generation((same && old.id == id).then_some(old.generation));
         let active = same && state == 0;
         let result = if active { self.input.result(id) } else { None };
         let clicks = result.map_or(0, |r| r.clicks);
@@ -315,14 +326,9 @@ impl Ui {
             value = result.and_then(|r| r.selection).unwrap_or(value);
         }
         if role == SLIDER || role == PROGRESS {
-            if let Some(r) = result {
-                if let Some(t) = r.drag {
-                    value = min + t * (max - min);
-                    if step > 0. && t < 1. {
-                        value = min + ((value - min) / step).round() * step;
-                    }
-                }
-                value += r.adjust * step.max(0.);
+            // Drags, steps and set values were applied in arrival order.
+            if let Some(v) = result.and_then(|r| r.slider) {
+                value = v;
             }
             value = value.max(min).min(max);
         }
@@ -358,6 +364,12 @@ impl Ui {
             scroll,
             label: std::mem::take(&mut n.label),
             lines: std::mem::take(&mut n.lines),
+            generation,
+            ax: {
+                let mut ax = std::mem::take(&mut n.ax);
+                ax.reset();
+                ax
+            },
             ..Node::default()
         };
         if container {
@@ -431,7 +443,8 @@ impl Ui {
                 }
             }
         }
-        let mut reveal = [0; 5];
+        let mut reveal = [0; 6];
+        reveal[5] = std::mem::take(&mut input.ax.reveal);
         for (i, s) in std::iter::once(&mut input.main)
             .chain(&mut input.split)
             .enumerate()
@@ -442,6 +455,7 @@ impl Ui {
             }
         }
         f.layout(text, reveal);
+        input.ax.reconcile(&self.front, f);
         input.motions.retain_mut(|m| {
             let n = &f.nodes[f.index(m.id)];
             if !n.scrollable() {

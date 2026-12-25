@@ -393,6 +393,8 @@ pub extern "C" fn bloom_init_window(
     let content_view = window.contentView().expect("No content view");
     unsafe {
         let _: () = msg_send![&content_view, setWantsLayer: true];
+        // VoiceOver: the runtime UI's elements on the content view.
+        accessibility::install(&content_view);
     }
 
     // Build the wgpu Metal surface on the content view and bring up the
@@ -478,6 +480,7 @@ pub extern "C" fn bloom_init_window(
     }
 }
 
+mod accessibility;
 mod hid_pads;
 
 /// The displays (NSScreen), which one the window is on, and moving it there.
@@ -769,6 +772,7 @@ pub extern "C" fn bloom_attach_hwnd(_hwnd_bits: f64, _width: f64, _height: f64) 
 
 #[no_mangle]
 pub extern "C" fn bloom_close_window() {
+    accessibility::detach();
     unsafe {
         WINDOW = None;
     }
@@ -959,6 +963,9 @@ pub extern "C" fn bloom_begin_drawing() {
         _ => {}
     }
 
+    // Screen-reader actions AppKit delivered during the pump, in order.
+    bloom_shared::input_events::drain_platform(&mut engine().input);
+
     // Read the pads (no-op without one) before begin_frame snapshots input
     // for the edge detectors.
     if *POLL_PHYSICAL_PADS.get_or_init(|| {
@@ -991,6 +998,8 @@ pub extern "C" fn bloom_end_drawing() {
     }
 
     engine().end_frame();
+    // What a screen reader sees now (published by end_frame).
+    accessibility::pump();
 }
 
 // ============================================================

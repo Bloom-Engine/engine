@@ -52,7 +52,6 @@ static mut UI_WINDOW: Option<Retained<AnyObject>> = None;
 static mut UI_VIEW: Option<Retained<AnyObject>> = None;
 static TOUCHES: LazyLock<TouchQueue> = LazyLock::new(TouchQueue::default);
 static mut BUNDLE_PATH: Option<String> = None;
-static mut SCREEN_SCALE: f64 = 1.0;
 static SCENE_PTR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 // Atomic key event buffer: main thread writes, game thread reads before begin_frame
@@ -497,6 +496,8 @@ fn register_metal_view_class() {
         let press_types = b"v32@0:8@16@24\0".as_ptr();
         class_addMethod(cls, sel!(pressesBegan:withEvent:), bloom_presses_began as *const c_void, press_types);
         class_addMethod(cls, sel!(pressesEnded:withEvent:), bloom_presses_ended as *const c_void, press_types);
+        // Size and display scale, published from the main thread for the frame loop.
+        bloom_shared::apple_ui::add_view_metrics_methods(cls);
 
         objc_registerClassPair(cls);
     }
@@ -524,7 +525,6 @@ unsafe extern "C" fn scene_will_connect(
     let scale: f64 = msg_send![&*screen, scale];
     let pixel_width = (bounds.size.width * scale) as u32;
     let pixel_height = (bounds.size.height * scale) as u32;
-    SCREEN_SCALE = scale;
     bloom_shared::display::set_display_scale(scale);
 
     // Create BloomWindow (captures press events) attached to the scene
@@ -579,6 +579,7 @@ unsafe extern "C" fn scene_will_connect(
     let _: () = msg_send![&*window, makeKeyAndVisible];
 
     UI_VIEW = Some(view.clone());
+    bloom_shared::apple_ui::publish_view_metrics(&view);
     // Pause the game thread in the background, as on iOS (app_services::app_state).
     bloom_shared::app_services::apple::install_uikit_lifecycle();
     UI_WINDOW = Some(window);
@@ -768,7 +769,6 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
     let scale: f64 = msg_send![&*screen, scale];
     let pixel_width = (bounds.size.width * scale) as u32;
     let pixel_height = (bounds.size.height * scale) as u32;
-    SCREEN_SCALE = scale;
     bloom_shared::display::set_display_scale(scale);
 
     // Create window WITH the scene (required on tvOS for visibility)
@@ -815,6 +815,7 @@ unsafe extern "C" fn deferred_init(_ctx: *mut c_void) {
     let _: () = msg_send![&*window, makeKeyAndVisible];
 
     UI_VIEW = Some(view.clone());
+    bloom_shared::apple_ui::publish_view_metrics(&view);
     // Pause the game thread in the background, as on iOS (app_services::app_state).
     bloom_shared::app_services::apple::install_uikit_lifecycle();
     UI_WINDOW = Some(window.clone());
@@ -927,8 +928,6 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
     let pixel_width = (bounds.size.width * scale) as u32;
     let pixel_height = (bounds.size.height * scale) as u32;
 
-    // Store scale for touch coordinate conversion (points → pixels)
-    SCREEN_SCALE = scale;
     bloom_shared::display::set_display_scale(scale);
 
     // Create BloomWindow — attached to scene if available, otherwise plain
@@ -982,6 +981,7 @@ pub unsafe extern "C" fn perry_scene_will_connect(scene: *const c_void) {
 
     // Store references
     UI_VIEW = Some(view.clone());
+    bloom_shared::apple_ui::publish_view_metrics(&view);
     // Pause the game thread in the background, as on iOS (app_services::app_state).
     bloom_shared::app_services::apple::install_uikit_lifecycle();
     UI_WINDOW = Some(window);
@@ -1306,6 +1306,7 @@ pub extern "C" fn bloom_attach_hwnd(_hwnd_bits: f64, _width: f64, _height: f64) 
 
 #[no_mangle]
 pub extern "C" fn bloom_close_window() {
+    bloom_shared::view_metrics::clear();
     unsafe { UI_VIEW = None; UI_WINDOW = None; }
 }
 
@@ -1315,33 +1316,18 @@ pub extern "C" fn bloom_window_should_close() -> f64 {
 }
 
 /// The drawable follows the view: a window in the Shared Space can be resized, and its display
-/// scale can change. As the iOS crate does each frame, from the view's bounds and its trait
-/// collection's display scale.
+/// scale can change. From the view's bounds and its trait collection's display scale, as the main
+/// thread last published them (apple_ui); the game thread does not message the view. Configuring
+/// the surface sets the layer's drawable size.
 fn follow_view_size() {
-    unsafe {
-        let Some(view) = &UI_VIEW else { return };
-        let view_ptr = Retained::as_ptr(view);
-        let traits: *const AnyObject = msg_send![&*view_ptr, traitCollection];
-        if !traits.is_null() {
-            let display_scale: f64 = msg_send![&*traits, displayScale];
-            if display_scale.is_finite() && display_scale > 0.0 {
-                SCREEN_SCALE = display_scale;
-            }
-        }
-        bloom_shared::display::set_display_scale(SCREEN_SCALE);
-        let bounds: CGRect = msg_send![&*view_ptr, bounds];
-        let pw = (bounds.size.width * SCREEN_SCALE) as u32;
-        let ph = (bounds.size.height * SCREEN_SCALE) as u32;
-        let Some(eng) = ENGINE.get_mut() else { return };
-        if pw > 0 && ph > 0 && (pw != eng.renderer.width() || ph != eng.renderer.height()) {
-            let layer: Retained<AnyObject> = msg_send![&*view_ptr, layer];
-            let size = CGSize {
-                width: pw as f64,
-                height: ph as f64,
-            };
-            let _: () = msg_send![&*layer, setDrawableSize: size];
-            eng.renderer.resize(pw, ph, pw, ph);
-        }
+    let Some(s) = bloom_shared::view_metrics::current().and_then(|m| m.surface(1.0)) else {
+        return;
+    };
+    bloom_shared::display::set_display_scale(s.scale);
+    let [pw, ph] = s.pixels;
+    let Some(eng) = (unsafe { ENGINE.get_mut() }) else { return };
+    if pw != eng.renderer.width() || ph != eng.renderer.height() {
+        eng.renderer.resize(pw, ph, pw, ph);
     }
 }
 

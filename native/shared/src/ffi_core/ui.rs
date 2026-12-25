@@ -84,6 +84,36 @@ macro_rules! __bloom_ffi_ui {
             })
         }
         #[no_mangle]
+        pub extern "C" fn bloom_ui_accessibility(
+            h: f64,
+            id: f64,
+            label: *const u8,
+            value: *const u8,
+            hint: *const u8,
+            flags: f64,
+        ) {
+            $crate::ffi::guard("bloom_ui_accessibility", move || {
+                engine().ui_accessibility(
+                    h,
+                    id,
+                    $crate::string_header::str_from_header(label),
+                    $crate::string_header::str_from_header(value),
+                    $crate::string_header::str_from_header(hint),
+                    flags,
+                )
+            })
+        }
+        #[no_mangle]
+        pub extern "C" fn bloom_ui_announce(h: f64, message: *const u8) {
+            $crate::ffi::guard("bloom_ui_announce", move || {
+                engine().ui_announce(h, $crate::string_header::str_from_header(message))
+            })
+        }
+        #[no_mangle]
+        pub extern "C" fn bloom_get_accessibility_preference(field: f64) -> f64 {
+            $crate::accessibility::preference(field as u32)
+        }
+        #[no_mangle]
         pub extern "C" fn bloom_ui_label(h: f64, index: f64) -> *const u8 {
             $crate::ffi::guard("bloom_ui_label", move || {
                 $crate::string_header::alloc_perry_string(engine().ui_label(h, index))

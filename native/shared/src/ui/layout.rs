@@ -147,7 +147,7 @@ fn align(mode: u8, free: f32) -> f32 {
 impl Frame {
     // Width first so wrapped line counts determine intrinsic heights. Preorder
     // and sibling links avoid recursive layout and temporary child vectors.
-    pub fn layout(&mut self, text: &mut TextRenderer, reveal: [u32; 5]) {
+    pub fn layout(&mut self, text: &mut TextRenderer, reveal: [u32; 6]) {
         self.nodes[0].rect = self.metrics.root();
         for a in 0..2 {
             for i in (1..=self.count).rev() {

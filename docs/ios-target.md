@@ -33,14 +33,46 @@ The handshake between the two, both implemented in `native/ios/src/lib.rs`:
 - `perry_register_native_classes()` — registers `BloomMetalView` (a `UIView`
   whose `+layerClass` is `CAMetalLayer`) before `UIApplicationMain` starts.
 - `perry_scene_will_connect()` — creates the `UIWindow`, the view, the wgpu
-  surface and the engine, on the main thread, from `didFinishLaunching`.
+  surface and the engine, on the main thread, when the window scene connects.
 - `bloom_init_window()` — runs on the *game* thread and waits for the engine
   the scene delegate is building. It panics after 10s if that never happened,
   which in practice means `ios-game-loop` was omitted.
 
-Perry omits `UIApplicationSceneManifest` from the plist in game-loop mode; older
-build notes told you to strip it by hand afterwards, and that is no longer
-needed.
+### Scene manifest (required since iOS 27)
+
+An app linked against the iOS 27 SDK must adopt the scene lifecycle. Its
+`Info.plist` needs a `UIApplicationSceneManifest` that names
+`PerrySceneDelegate`, the delegate the engine registers in
+`perry_register_native_classes()`. Without it the screen stays white (the empty
+launch screen), or iOS ends the app at launch.
+
+Perry omits the manifest in game-loop mode. Until it writes one, add this to
+`Game.app/Info.plist` after `perry compile` and **sign the app again**, because
+the change invalidates the signature:
+
+```xml
+<key>UIApplicationSceneManifest</key>
+<dict>
+  <key>UIApplicationSupportsMultipleScenes</key>
+  <false/>
+  <key>UISceneConfigurations</key>
+  <dict>
+    <key>UIWindowSceneSessionRoleApplication</key>
+    <array>
+      <dict>
+        <key>UISceneConfigurationName</key>
+        <string>Default Configuration</string>
+        <key>UISceneDelegateClassName</key>
+        <string>PerrySceneDelegate</string>
+      </dict>
+    </array>
+  </dict>
+</dict>
+```
+
+With the manifest, the window comes from the scene delegate and the sceneless
+call from `didFinishLaunching` does nothing. Without it, that call still creates
+the window, which is enough only for apps linked against an older SDK.
 
 ## Assets
 

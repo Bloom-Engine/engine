@@ -31,6 +31,7 @@ pub enum Pad0Rule {
 static mut NUMBERS: ApplePadNumbers = ApplePadNumbers::new();
 static mut LAST_POLL: Option<Instant> = None;
 static mut KINDS: [u8; MAX_GAMEPADS] = [0; MAX_GAMEPADS];
+static mut REMOTE_GATE: crate::accessibility::RemoteGate = crate::accessibility::RemoteGate::Free;
 
 // GameController's `value`s are ObjC floats: read as f64 they come back as
 // garbage.
@@ -117,11 +118,14 @@ unsafe fn read_frame(pad: ApplePad, kind: u8) -> PadFrame {
         return apple_extended_frame(kind, &read_extended(extended(controller)));
     }
     let m = micro(controller);
-    apple_remote_frame(
+    // While VoiceOver owns the remote (tvOS) its directions and Select are
+    // VoiceOver's, until the remote is neutral again.
+    let (dpad, select) = REMOTE_GATE.filter(
+        crate::accessibility::owns_remote(),
         axis2(msg_send![m, dpad]),
         value(msg_send![m, buttonA]),
-        value(msg_send![m, buttonX]),
-    )
+    );
+    apple_remote_frame(dpad, select, value(msg_send![m, buttonX]))
 }
 
 /// Read every pad into `input`. Call once a frame, before `begin_frame` (the

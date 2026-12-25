@@ -52,6 +52,29 @@ impl Ui {
         }
     }
 
+    /// `uiAccessibility`: metadata for a node declared this frame.
+    pub fn accessibility(&mut self, id: u32, label: &str, value: &str, hint: &str, flags: u8) {
+        let i = if self.building && self.skipped == 0 {
+            self.work.ids.get(&id).copied()
+        } else {
+            None
+        };
+        let Some(i) = i else {
+            self.errors += 1;
+            return;
+        };
+        let m = &mut self.work.nodes[i].ax;
+        for (to, from) in [
+            (&mut m.label, label),
+            (&mut m.value, value),
+            (&mut m.hint, hint),
+        ] {
+            to.clear();
+            to.push_str(from);
+        }
+        m.flags = flags & 7;
+    }
+
     pub fn label(&self, index: usize) -> &str {
         self.front.active().get(index).map_or("", |n| &n.label)
     }
@@ -96,6 +119,7 @@ impl Ui {
             28 => input.overflow as f64,
             29 => input.binding as f64,
             45 => input.dropdown as f64,
+            50 => input.ax.focus.map_or(0., |(id, _)| id as f64),
             _ => {
                 let Some(n) = f.active().get(index) else {
                     return 0.;
@@ -116,6 +140,8 @@ impl Ui {
                     42 => n.rect.size[1] as f64,
                     43 => n.scroll as f64,
                     44 => n.limit as f64,
+                    48 => n.generation as f64,
+                    49 => (input.ax.focus == Some((n.id, n.generation))).into(),
                     _ => 0.,
                 }
             }
@@ -125,16 +151,21 @@ impl Ui {
 
 impl EngineState {
     pub fn ui_create(&mut self, capacity: f64, tv: f64) -> f64 {
-        self.uis.alloc(Ui::new(
+        let h = self.uis.alloc(Ui::new(
             capacity.clamp(1., 65536.) as usize,
             tv != 0. || cfg!(target_os = "tvos"),
-        ))
+        ));
+        if let Some(ui) = self.uis.get_mut(h) {
+            ui.input.ax.context = h as u64;
+        }
+        h
     }
     pub fn ui_destroy(&mut self, h: f64) {
         self.uis.free(h);
     }
     pub fn ui_begin(&mut self, h: f64, dt: f64) {
         if let Some(ui) = self.uis.get_mut(h) {
+            ui.input.ax.reader = crate::accessibility::screen_reader_running();
             ui.begin(
                 Metrics::read(&self.renderer, ui.tv),
                 if dt < 0. { self.delta_time } else { dt },
@@ -149,11 +180,13 @@ impl EngineState {
     }
     pub fn ui_draw(&mut self, h: f64) {
         if let Some(ui) = self.uis.get(h) {
+            self.ax.presented(h);
             ui.front.draw(
                 &mut self.renderer,
                 &mut self.text,
                 &self.textures,
                 ui.input.debug,
+                ui.input.ax.ring_shown(),
             );
         }
     }
@@ -232,6 +265,7 @@ impl EngineState {
                     .find(|s| s.scope != 0 && ui.front.allowed(ui.front.index(list), s.scope));
                 seat.unwrap_or(&mut input.main).row = Some((list, arg as usize));
             }
+            5 => input.ax.request = id as u32,
             _ => ui.errors += 1,
         }
     }
@@ -248,6 +282,31 @@ impl EngineState {
                 _ => u.query(field as u32, i, b),
             }
         })
+    }
+    pub fn ui_accessibility(
+        &mut self,
+        h: f64,
+        id: f64,
+        label: &str,
+        value: &str,
+        hint: &str,
+        flags: f64,
+    ) {
+        if let Some(ui) = self.uis.get_mut(h) {
+            ui.accessibility(id as u32, label, value, hint, flags as u8);
+        }
+    }
+    /// Spoken by the screen reader in order, when a bridge is attached.
+    pub fn ui_announce(&mut self, h: f64, message: &str) {
+        if self.uis.get(h).is_some() {
+            crate::accessibility::MAILBOX.announce(message);
+        }
+    }
+    /// What `end_frame` does for screen readers, alone (benchmarks). True
+    /// when it published.
+    #[doc(hidden)]
+    pub fn ui_publish_accessibility(&mut self) -> bool {
+        self.ax.end_frame(&self.uis, &crate::accessibility::MAILBOX)
     }
     pub fn ui_label(&self, h: f64, index: f64) -> &str {
         self.uis.get(h).map_or("", |u| u.label(index as usize))

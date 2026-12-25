@@ -692,6 +692,33 @@
           "returns": "string"
         },
         {
+          "name": "bloom_ui_accessibility",
+          "params": [
+            "f64",
+            "f64",
+            "string",
+            "string",
+            "string",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_ui_announce",
+          "params": [
+            "f64",
+            "string"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_get_accessibility_preference",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_draw_text",
           "params": [
             "string",

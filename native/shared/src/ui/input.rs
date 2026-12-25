@@ -101,8 +101,8 @@ impl Seat {
 pub(super) struct Outcome {
     pub id: u32,
     pub clicks: u32,
-    pub adjust: f64,
-    pub drag: Option<f64>,
+    /// The slider value after this frame's drags and steps, in arrival order.
+    pub slider: Option<f64>,
     pub selection: Option<f64>,
 }
 
@@ -135,6 +135,8 @@ pub(super) struct Interaction {
     remote_confirm: bool,
     mouse: Option<[f32; 2]>,
     pub modal_active: bool,
+    pub ax: super::semantics::AxState,
+    no_back: bool,
 }
 
 impl std::ops::Deref for Interaction {
@@ -244,7 +246,10 @@ impl Interaction {
         }
     }
 
-    fn go_back(&mut self, f: &Frame, scope: u32) {
+    pub(super) fn go_back(&mut self, f: &Frame, scope: u32) {
+        if self.no_back {
+            return;
+        }
         if self.binding != 0 {
             self.binding = 0;
             return;
@@ -268,7 +273,11 @@ impl Interaction {
         }
         let n = &f.nodes[f.index(id)];
         if d >= 2 && n.role == SLIDER {
-            self.outcome(id).adjust += if d == 2 { -1. } else { 1. };
+            self.slide(
+                f,
+                id,
+                super::semantics::Slide::Step(if d == 2 { -1. } else { 1. }),
+            );
         } else {
             let next = if seat.scope == 0 {
                 f.neighbour(id, d)
@@ -414,6 +423,7 @@ impl Interaction {
         self.frame = q.frame();
         self.overflow = q.overflow();
         self.remote_confirm = false;
+        self.ax.poll_ring();
         self.wants_pointer = f.modal != 0;
         if let Some(point) = self.mouse {
             let (hover, scroll) = f.hit(point);
@@ -423,6 +433,16 @@ impl Interaction {
         self.advance_scroll(f, dt);
         for r in q.records() {
             let before = self.focus;
+            // One Back when a key or the remote's Menu and a screen reader's
+            // Escape both report the same press.
+            let back = match r.event {
+                Event::Key(27, true) | Event::Remote(27, true) | Event::Back => Some(false),
+                Event::Semantic(a) => {
+                    (a.operation == crate::accessibility::SemanticOperation::Escape).then_some(true)
+                }
+                _ => None,
+            };
+            self.no_back = back.is_some_and(|s| self.ax.duplicate_back(r.seconds, s));
             match r.event {
                 Event::Key(k, down) => self.key_event(f, k, down),
                 Event::Remote(k, down) => {
@@ -479,7 +499,17 @@ impl Interaction {
                     }
                 }
                 Event::FocusLost => self.cancel(),
+                Event::Semantic(a) => self.semantic(f, a),
                 _ => {}
+            }
+            self.no_back = false;
+            if match r.event {
+                Event::Key(k, true) | Event::Remote(k, true) => self.key(k),
+                Event::Button(p, b, true) if p < 4 && b < 16 => self.consumed(p, b),
+                Event::Axis(p, ..) if p < 4 => self.nav(p).stick.is_some(),
+                _ => false,
+            } {
+                self.ax.navigated();
             }
             if self.debug & 4 != 0 {
                 let (target, handled) = match r.event {
