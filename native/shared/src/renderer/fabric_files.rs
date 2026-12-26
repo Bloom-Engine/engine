@@ -145,9 +145,21 @@ impl Renderer {
         desc: &FabricDesc,
         prefix: &str,
     ) -> Result<(), FabricError> {
-        let read = |what: &str| {
-            std::fs::read(format!("{prefix}_{what}.png")).map_err(|_| FabricError::Files)
-        };
+        self.register_fabric_prefix_with(name, desc, prefix, |file| std::fs::read(file))
+    }
+
+    /// `register_fabric_prefix` with the caller's way to read a file, which is given each
+    /// file's whole name.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn register_fabric_prefix_with(
+        &mut self,
+        name: &str,
+        desc: &FabricDesc,
+        prefix: &str,
+        read: impl Fn(&str) -> std::io::Result<Vec<u8>>,
+    ) -> Result<(), FabricError> {
+        let read =
+            |what: &str| read(&format!("{prefix}_{what}.png")).map_err(|_| FabricError::Files);
         let (albedo, occlusion, roughness, height, sheen, normal) = (
             read("albedo")?,
             read("ao")?,
