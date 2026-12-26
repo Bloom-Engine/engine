@@ -42,13 +42,15 @@ The handshake between the two, both implemented in `native/ios/src/lib.rs`:
 
 An app linked against the iOS 27 SDK must adopt the scene lifecycle. Its
 `Info.plist` needs a `UIApplicationSceneManifest` that names
-`PerrySceneDelegate`, the delegate the engine registers in
-`perry_register_native_classes()`. Without it the screen stays white (the empty
-launch screen), or iOS ends the app at launch.
+`PerrySceneDelegate`. Perry writes it into every iOS bundle, game-loop apps
+included, since [PerryTS/perry#18328](https://github.com/PerryTS/perry/pull/18328);
+there is nothing to add. The window then comes from the scene delegate, and the
+sceneless call from `didFinishLaunching` does nothing.
 
-Perry omits the manifest in game-loop mode. Until it writes one, add this to
-`Game.app/Info.plist` after `perry compile` and **sign the app again**, because
-the change invalidates the signature:
+An older Perry omits the manifest in game-loop mode, and on iOS 27 the screen
+then stays white (the empty launch screen), or iOS ends the app at launch. With
+such a Perry, add this to `Game.app/Info.plist` after `perry compile` and **sign
+the app again**, because the change invalidates the signature:
 
 ```xml
 <key>UIApplicationSceneManifest</key>
@@ -69,10 +71,6 @@ the change invalidates the signature:
   </dict>
 </dict>
 ```
-
-With the manifest, the window comes from the scene delegate and the sceneless
-call from `didFinishLaunching` does nothing. Without it, that call still creates
-the window, which is enough only for apps linked against an older SDK.
 
 ## Assets
 
