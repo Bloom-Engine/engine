@@ -132,6 +132,16 @@ impl Renderer {
         }
     }
 
+    /// The size of what the 2D overlay is drawn into: the bound render target, else the screen.
+    /// Text is rasterised for it.
+    pub(crate) fn overlay_size(&self) -> (u32, u32) {
+        if self.rt_color_view.is_some() {
+            (self.rt_width, self.rt_height)
+        } else {
+            self.screen_size()
+        }
+    }
+
     /// Whether the swapchain has to be configured again for `screen_size`.
     pub(super) fn screen_size_changed(&self) -> bool {
         self.screen_scale.configured != self.screen_size()

@@ -579,7 +579,7 @@ impl TextRenderer {
         // (which stays in logical units) remains consistent with the
         // drawn advances.
         let dpi = if renderer.logical_width > 0 {
-            (renderer.surface_config.width as f32 / renderer.logical_width as f32).max(0.25)
+            (renderer.overlay_size().0 as f32 / renderer.logical_width as f32).max(0.25)
         } else {
             1.0
         };
