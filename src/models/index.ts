@@ -827,6 +827,7 @@ export function setMaterialProbeVisible(material: number, visible: boolean): boo
 /// Leave models that start further than `metres` from the mirrored camera out of a planar
 /// reflection (0, the default: no limit). A forest is drawn a second time for the reflection, at
 /// full detail; let the water's shader stand in for what lies past the distance.
+/// Returns false when `probe` is not a live probe.
 export function setPlanarReflectionDistance(probe: number, metres: number): boolean {
   return bloom_set_planar_reflection_distance(probe, metres) !== 0;
 }

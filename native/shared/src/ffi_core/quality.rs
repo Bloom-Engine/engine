@@ -13,10 +13,11 @@ macro_rules! __bloom_ffi_quality {
         // bloom_set_planar_reflection_distance  [source: shared]
         #[no_mangle]
         pub extern "C" fn bloom_set_planar_reflection_distance(probe: f64, metres: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_planar_reflection_distance", move || {
+            $crate::ffi::guard("bloom_set_planar_reflection_distance", move || {
                 engine()
                     .renderer
-                    .set_planar_reflection_distance(probe as u32, metres as f32);
+                    .set_planar_reflection_distance(probe as u32, metres as f32) as u8
+                    as f64
             })
         }
 

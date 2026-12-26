@@ -303,6 +303,19 @@ fn the_screen_keeps_its_size_below_an_output_scale_of_one() {
     assert_eq!(r.screen_size(), (150, 100));
 }
 
+/// The setter says whether there was a probe to set.
+#[test]
+fn planar_reflection_distance_reports_a_missing_probe() {
+    let Some(mut r) = try_renderer() else {
+        eprintln!("no GPU adapter — skipping");
+        return;
+    };
+    assert!(!r.set_planar_reflection_distance(0, 50.0));
+    assert!(!r.set_planar_reflection_distance(1, 50.0));
+    let probe = r.create_planar_reflection(0.0, [0.0, 1.0, 0.0], 64);
+    assert!(r.set_planar_reflection_distance(probe, 50.0));
+}
+
 /// Dropping a renderer releases every GPU object it made. The material system
 /// once `mem::forget`-ed a stub depth texture, two views and a sampler; each
 /// handle holds the device, so no renderer's device or memory heaps were ever
