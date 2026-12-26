@@ -21,6 +21,8 @@ struct TaaParams {
     /// Previous-frame view-projection — projects world pos into
     /// history UV.
     prev_vp: mat4x4<f32>,
+    /// x = 1: outlines keep their history (setTaaOutlineHistory; off by default).
+    outline: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: TaaParams;
@@ -611,7 +613,8 @@ fn fs_main(in: VsOut) -> TaaOut {
     // lost its history on every frame a breath of wind moved it. At most 0.15
     // of an output pixel a frame, so nothing that visibly moves can trail.
     let output_px = f32(textureDimensions(history_tex).x);
-    let trembling = !camera_moving
+    let keep_outlines = u.outline.x > 0.5;
+    let trembling = keep_outlines && !camera_moving
         && vel_len * output_px < 0.15
         && velocity_divergence * output_px < 0.15;
     // An outline against something of another colour (a trunk or a roof before a bright sky): the
@@ -628,9 +631,9 @@ fn fs_main(in: VsOut) -> TaaOut {
     // round it (closest_coord), the ground's history there fails the depth test, and each such cross
     // showed one raw frame: thin grass and leaf edges broke up into plus-shaped blocks at every step.
     // Only below forty pixels a frame: past that nobody sees it.
-    let panning = camera_moving && reprojection_motion * output_px < 40.0
+    let panning = keep_outlines && camera_moving && reprojection_motion * output_px < 40.0
         && depth < TAA_SKY_DEPTH;
-    if ((static_zero_velocity || trembling || panning) && history_in_bounds && current_weight < 0.999
+    if (keep_outlines && (static_zero_velocity || trembling || panning) && history_in_bounds && current_weight < 0.999
         && reconstruction_scale < 0.95 && perspective) {
         let at = clamp(vec2<i32>(floor(src_uv * vec2<f32>(depth_dims))), vec2<i32>(0), depth_max_coord);
         var near_depth = 1.0;
@@ -769,7 +772,7 @@ fn fs_main(in: VsOut) -> TaaOut {
     );
     let alpha = select(
         moving_alpha,
-        min(moving_alpha, max(bootstrap_running_alpha, select(0.041666667, 0.14, panning))),
+        min(moving_alpha, max(max(bootstrap_running_alpha, select(0.041666667, 0.14, panning)), reactive)),
         outline_phase,
     );
     let accepted_history = select(0.0, 1.0 - temporal_rejection, history_usable);

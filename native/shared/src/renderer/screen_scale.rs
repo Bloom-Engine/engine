@@ -102,6 +102,11 @@ impl ScreenScale {
 }
 
 impl Renderer {
+    /// Thin outlines keep their temporal history below native scale (off by default).
+    pub fn set_taa_outline_history(&mut self, on: bool) {
+        self.taa_outline_history = on;
+    }
+
     /// For tests: a headless renderer keeps its small target unless told otherwise.
     #[doc(hidden)]
     pub fn set_screen_scale(&mut self, on: bool) {

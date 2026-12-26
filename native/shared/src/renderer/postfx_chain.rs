@@ -855,6 +855,7 @@ impl Renderer {
                 // cameras, rejecting every history sample on the next frame.
                 inv_vp: mat4_transpose(self.current_inv_vp_matrix),
                 prev_vp: self.prev_vp_matrix,
+                outline: [f32::from(u8::from(self.taa_outline_history)), 0.0, 0.0, 0.0],
             };
             self.taa_uniform_buffer.write(&self.queue, &tp);
 

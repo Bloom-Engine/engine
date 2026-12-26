@@ -1047,6 +1047,7 @@ pub struct Renderer {
     /// Metres of air over which a shaft gains its strength in front of a
     /// surface. 0 (default) adds it alike at every distance.
     pub sun_shaft_reach: f32,
+    taa_outline_history: bool,
     /// Sun shaft tint (rgb 0..1).
     pub sun_shaft_color: [f32; 3],
     /// EN-005 Phase 3 — `true` once the user has called
@@ -8168,6 +8169,7 @@ impl Renderer {
             sun_shaft_strength: 0.0,
             sun_shaft_decay: 0.96,
             sun_shaft_reach: 0.0,
+            taa_outline_history: false,
             sun_shaft_color: [1.0, 0.92, 0.78],
             ssr_rt_texture,
             ssr_rt_view,

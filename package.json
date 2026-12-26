@@ -3606,6 +3606,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_taa_outline_history",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_sun_shaft_reach",
           "params": [
             "f64"
