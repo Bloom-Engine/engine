@@ -143,6 +143,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Coefficients sum to 1 → DC preserved.
     let sharpened = c * (1.0 + 4.0 * lobe) - lobe * (n + s + w + e);
 
-    return vec4<f32>(max(sharpened, vec3<f32>(0.0)), center.a);
+    // Never past the neighbourhood's own extremes: this runs on scene light, where a leaf before a
+    // bright sky went below zero (black dots along the outline) and the sky beside it wore a pale rim.
+    let floor_rgb = min(c, min(min(n, s), min(w, e)));
+    let ceil_rgb = max(c, max(max(n, s), max(w, e)));
+    return vec4<f32>(clamp(sharpened, floor_rgb, ceil_rgb), center.a);
 }
 ";

@@ -169,6 +169,7 @@ declare function bloom_set_transparency_composition_mode(mode: number): number;
 declare function bloom_get_transparency_composition_mode(): number;
 declare function bloom_get_active_transparency_composition_mode(): number;
 declare function bloom_set_material_binding_tier_override(tier: number): number;
+declare function bloom_set_sun_shaft_reach(metres: number): number;
 declare function bloom_set_sun_shafts(strength: number, decay: number, r: number, g: number, b: number): number;
 declare function bloom_set_auto_exposure(on: number): number;
 declare function bloom_set_camera_clip_planes(near: number, far: number): number;
@@ -756,6 +757,12 @@ export function setMaterialBindingTierOverride(
 /** Screen-space sun shafts (god rays). strength 0 = off. */
 export function setSunShafts(strength: number, decay: number, r: number, g: number, b: number): boolean {
   return bloom_set_sun_shafts(strength, decay, r, g, b) !== 0;
+}
+
+/** Metres of air a sun shaft needs in front of a surface to show: a near figure is not veiled by
+ * the glow behind it. 0 (the default) adds the shafts alike at every distance. */
+export function setSunShaftReach(metres: number): boolean {
+  return bloom_set_sun_shaft_reach(metres) !== 0;
 }
 
 /** Toggle physically-based auto-exposure. 18% gray target, log-average metered. */

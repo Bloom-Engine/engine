@@ -605,10 +605,65 @@ fn fs_main(in: VsOut) -> TaaOut {
         && vel_len < 0.0000001
         && velocity_divergence < 0.0000001;
     let jitter_coverage_compatible = gross_color_dist <= reject_hi;
+    // Leaves that tremble by hundredths of a pixel are the same case: the
+    // jitter, not their motion, decides which of two neighbouring clumps owns
+    // the pixel. Asked for a velocity of exactly zero, every edge inside a crown
+    // lost its history on every frame a breath of wind moved it. At most 0.15
+    // of an output pixel a frame, so nothing that visibly moves can trail.
+    let output_px = f32(textureDimensions(history_tex).x);
+    let trembling = !camera_moving
+        && vel_len * output_px < 0.15
+        && velocity_divergence * output_px < 0.15;
+    // An outline against something of another colour (a trunk or a roof before a bright sky): the
+    // jitter puts the pixel on one side of it in one frame and on the other in the next. Neither
+    // the depth nor the colour of the last frame fits then, and the pixel threw its history away
+    // and blinked. Here the history is held against everything within one input texel instead: as
+    // long as its depth lies between the nearest and the farthest surface there and its colour
+    // among theirs, both sides of the outline are still where they were and may be averaged.
+    // What really changed (a figure that left, a lamp that went out) is in neither range.
+    var outline_phase = false;
+    var outline_lo = vec3<f32>(0.0);
+    var outline_hi = vec3<f32>(0.0);
+    // The same with the camera on the move. A blade of grass lends its depth to the cross of pixels
+    // round it (closest_coord), the ground's history there fails the depth test, and each such cross
+    // showed one raw frame: thin grass and leaf edges broke up into plus-shaped blocks at every step.
+    // Only below forty pixels a frame: past that nobody sees it.
+    let panning = camera_moving && reprojection_motion * output_px < 40.0
+        && depth < TAA_SKY_DEPTH;
+    if ((static_zero_velocity || trembling || panning) && history_in_bounds && current_weight < 0.999
+        && reconstruction_scale < 0.95 && perspective) {
+        let at = clamp(vec2<i32>(floor(src_uv * vec2<f32>(depth_dims))), vec2<i32>(0), depth_max_coord);
+        var near_depth = 1.0;
+        var far_depth = 0.0;
+        outline_lo = vec3<f32>(1.0e9);
+        outline_hi = vec3<f32>(-1.0e9);
+        for (var y = -1; y <= 1; y = y + 1) {
+            for (var x = -1; x <= 1; x = x + 1) {
+                let c = clamp(at + vec2<i32>(x, y), vec2<i32>(0), depth_max_coord);
+                let d = textureLoad(depth_tex, c, 0);
+                near_depth = min(near_depth, d);
+                far_depth = max(far_depth, d);
+                let s = rgb_to_ycocg(textureLoad(composed_tex, c, 0).rgb);
+                outline_lo = min(outline_lo, s);
+                outline_hi = max(outline_hi, s);
+            }
+        }
+        // Distance along the view, by the w of the inverse projection (linear in depth).
+        let w0 = world_h.w - depth * u.inv_vp[2].w;
+        let near_key = 1.0 / max(abs(w0 + near_depth * u.inv_vp[2].w), 0.000001);
+        let far_key = select(1.0 / max(abs(w0 + far_depth * u.inv_vp[2].w), 0.000001), 10000.0,
+            far_depth >= TAA_SKY_DEPTH);
+        // (what a running player nears or leaves in a frame, in metres)
+        let outline_walk = select(0.0, 0.25, panning);
+        let slack = (outline_hi - outline_lo) * 0.15 + vec3<f32>(0.01);
+        outline_phase = far_key > near_key * 1.03
+            && history_depth > near_key * 0.97 - outline_walk && history_depth < far_key * 1.03 + outline_walk
+            && all(history_ycocg >= outline_lo - slack) && all(history_ycocg <= outline_hi + slack);
+    }
     let depth_disocclusion = select(
         raw_depth_disocclusion,
         0.0,
-        static_zero_velocity && jitter_coverage_compatible,
+        outline_phase || ((static_zero_velocity || trembling) && jitter_coverage_compatible),
     );
 
     // Divergent neighbor motion marks a silhouette/disocclusion footprint.
@@ -708,9 +763,14 @@ fn fs_main(in: VsOut) -> TaaOut {
     );
     // Slow motion (a pixel or two a frame) sits below the ramp above while
     // every frame resamples the history: shorten the window once it moves.
-    let alpha = max(
+    let moving_alpha = max(
         ramped_alpha,
         0.25 * smoothstep(0.1, 1.0, max(object_motion_px, native_camera_motion_px)),
+    );
+    let alpha = select(
+        moving_alpha,
+        min(moving_alpha, max(bootstrap_running_alpha, select(0.041666667, 0.14, panning))),
+        outline_phase,
     );
     let accepted_history = select(0.0, 1.0 - temporal_rejection, history_usable);
     let next_history_confidence =
@@ -733,7 +793,8 @@ fn fs_main(in: VsOut) -> TaaOut {
     );
     let rectification_lock = max(settled_static_phase_lock, protected_feature_lock);
     let stable_history = mix(clamped_history, history, rectification_lock);
-    var blended = mix(stable_history, current, alpha);
+    let outline_history = ycocg_to_rgb(clamp(history_ycocg, outline_lo, outline_hi));
+    var blended = mix(select(stable_history, outline_history, outline_phase), current, alpha);
     // The temporal average suppresses some of the reconstruction's
     // source-phase residual. On a settled stationary surface, feed a bounded
     // part of that already-computed current-vs-linear residual through the

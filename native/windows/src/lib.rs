@@ -144,6 +144,8 @@ fn resolve_modifier_vk(vk: u32, lparam: isize) -> u32 {
 // death with no output at all narrows to fail-fast / TerminateProcess.
 #[cfg(windows)]
 mod hid_pads;
+#[cfg(windows)]
+mod hid_pads_generic;
 
 #[cfg(windows)]
 mod crash_report {
@@ -1305,6 +1307,23 @@ fn poll_gamepads() {
                 Default::default()
             };
             p.show((lo * 255.0) as u8, (hi * 255.0) as u8, &asked);
+            true
+        });
+    }
+
+    // Any other gamepad, over HID as well. Their ids are of the same count.
+    if let Ok(mut pads) = hid_pads_generic::PADS.lock() {
+        pads.retain_mut(|p| {
+            if !p.alive {
+                if let Some(pad) = slots.release(&PadSource::Hid(p.id)) {
+                    eng.input.set_pad(pad, None);
+                }
+                return false;
+            }
+            let Some(frame) = p.frame() else { return true };
+            let Some(pad) = slots.claim(PadSource::Hid(p.id)) else { return true };
+            eng.input.set_pad(pad, Some(&frame));
+            eng.input.pad_extras[pad].report(&Default::default(), dt);
             true
         });
     }

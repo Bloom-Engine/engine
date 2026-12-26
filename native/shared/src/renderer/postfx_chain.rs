@@ -626,7 +626,7 @@ impl Renderer {
                 self.sun_shaft_color[0],
                 self.sun_shaft_color[1],
                 self.sun_shaft_color[2],
-                0.0,
+                self.sun_shaft_reach,
             ],
             fog_start: [self.fog_start, self.fog_start_ramp, 0.0, 0.0],
         };

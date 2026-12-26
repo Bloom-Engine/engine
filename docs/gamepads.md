@@ -177,7 +177,7 @@ thread that writes: the latest wish only, and a `rest` at exit that waits until 
 
 | Platform | Source | Pads | Kind | Rumble |
 |---|---|---|---|---|
-| Windows | XInput (Xbox-style pads) + HID (DualShock 4, DualSense) | 4 | yes | yes |
+| Windows | XInput (Xbox-style pads) + HID (DualShock 4, DualSense; any other gamepad without rumble, by the layouts of `pad_maps_hid.rs`) | 4 | yes | yes |
 | macOS | GameController + HID (pads it leaves out, below) | 4 | yes | pads with haptics, and every DualShock 4 and DualSense, over HID where need be (below) |
 | iOS | GameController | 4 | yes | pads with haptics; else pad 0 as taps of the phone |
 | tvOS / visionOS | GameController, remotes too | 4 | yes | pads with haptics (below) |

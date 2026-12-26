@@ -233,6 +233,9 @@ pub mod post_pass;
 pub mod transient;
 
 mod resize;
+mod screen_scale;
+#[cfg(test)]
+mod screen_scale_tests;
 mod util;
 #[cfg(not(target_arch = "wasm32"))] // file-writing screenshot path
 use util::encode_png_simple;
@@ -607,6 +610,7 @@ pub struct Renderer {
     /// None in headless mode; frames render into `headless_target`.
     pub surface: Option<gpu::Surface<'static>>,
     headless_target: Option<gpu::Texture>,
+    screen_scale: screen_scale::ScreenScale,
     /// Surface acquisition naturally limits how far the CPU can submit
     /// ahead of the GPU. A surface-less renderer has no such back-pressure,
     /// so keep a small explicit fence queue or transient per-frame resources
@@ -1040,6 +1044,9 @@ pub struct Renderer {
     /// Per-sample decay for the sun shaft march. 0.95–0.99 = long
     /// shafts, 0.85 = short, 0.5 = barely visible.
     pub sun_shaft_decay: f32,
+    /// Metres of air over which a shaft gains its strength in front of a
+    /// surface. 0 (default) adds it alike at every distance.
+    pub sun_shaft_reach: f32,
     /// Sun shaft tint (rgb 0..1).
     pub sun_shaft_color: [f32; 3],
     /// EN-005 Phase 3 — `true` once the user has called
@@ -7908,7 +7915,12 @@ impl Renderer {
         });
 
         let platform_upscale = platform_upscale::PlatformUpscale::new(&device);
+        let screen_scale = screen_scale::ScreenScale::new(
+            surface.is_some(),
+            (surface_config.width, surface_config.height),
+        );
         let mut renderer = Self {
+            screen_scale,
             headless_target: if surface.is_none() {
                 Some(device.create_texture(&gpu::TextureDescriptor {
                     label: Some("headless_swapchain"),
@@ -8155,6 +8167,7 @@ impl Renderer {
             fog_start_ramp: 0.0,
             sun_shaft_strength: 0.0,
             sun_shaft_decay: 0.96,
+            sun_shaft_reach: 0.0,
             sun_shaft_color: [1.0, 0.92, 0.78],
             ssr_rt_texture,
             ssr_rt_view,
@@ -10644,6 +10657,11 @@ impl Renderer {
         self.sun_shaft_decay = decay.clamp(0.0, 1.0);
     }
 
+    /// Metres of air a shaft needs in front of a surface to show (0 = off).
+    pub fn set_sun_shaft_reach(&mut self, metres: f32) {
+        self.sun_shaft_reach = metres.max(0.0);
+    }
+
     /// Sun shaft tint (rgb).
     pub fn set_sun_shaft_color(&mut self, r: f32, g: f32, b: f32) {
         self.sun_shaft_color = [r, g, b];
@@ -10838,32 +10856,11 @@ impl Renderer {
             view_formats: &[],
         });
 
-        // Mip 0 = exact copy of source (mirror reflection — no convolution).
         let mut encoder = self
             .device
             .create_command_encoder(&gpu::CommandEncoderDescriptor {
                 label: Some("env_prefilter_encoder"),
             });
-        encoder.copy_texture_to_texture(
-            gpu::TexelCopyTextureInfo {
-                texture: &src_texture,
-                mip_level: 0,
-                origin: gpu::Origin3d::ZERO,
-                aspect: gpu::TextureAspect::All,
-            },
-            gpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: gpu::Origin3d::ZERO,
-                aspect: gpu::TextureAspect::All,
-            },
-            gpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-
         // Source bind group — same for every mip's prefilter pass.
         let src_view = src_texture.create_view(&gpu::TextureViewDescriptor::default());
         let prefilter_bg = self.device.create_bind_group(&gpu::BindGroupDescriptor {
@@ -10885,16 +10882,19 @@ impl Renderer {
             ],
         });
 
-        // GGX-prefilter every mip 1..N-1 with roughness scaling. Mip 0
-        // is the unmodified mirror radiance (copied above); higher mips
-        // are progressively rougher. Diffuse irradiance now lives in a
+        // GGX-prefilter every mip with roughness scaling. Mip 0 (roughness 0)
+        // is the unmodified mirror radiance; higher mips are progressively
+        // rougher. Mip 0 is drawn like the others, not copied: after
+        // `copy_texture_to_texture` into this render-target texture a Radeon
+        // 760M (D3D12) read one colour for every 8 x 4 texels, and the sky
+        // stood in blocks. Diffuse irradiance now lives in a
         // separate dedicated texture, so the specular chain uses every
         // available mip — roughness = 1 samples the smallest mip for
         // the widest GGX lobe, with no mip stolen for diffuse use.
-        for level in 1..mip_count {
+        for level in 0..mip_count {
             let mip_w = (width >> level).max(1);
             let mip_h = (height >> level).max(1);
-            let roughness = level as f32 / (mip_count - 1) as f32;
+            let roughness = level as f32 / (mip_count - 1).max(1) as f32;
             let sample_count = (128.0 + 384.0 * roughness).round();
 
             let uniforms = PrefilterUniforms {
@@ -12574,6 +12574,12 @@ impl Renderer {
                 bytemuck::cast_slice(&self.indices_3d),
             );
         }
+        // (a frame with 3D in it needs its colour at the depth buffer's size)
+        let view = if has_3d && !using_rt {
+            self.begin_screen_scale(view)
+        } else {
+            view
+        };
 
         {
             // Only attach a depth target when we're drawing 3D. pipeline_2d is
@@ -12677,10 +12683,11 @@ impl Renderer {
             }
 
             // Draw 2D geometry (no depth testing, always passes)
-            if has_2d {
+            if has_2d && !self.screen_scale.pending() {
                 self.draw_overlay_2d(&mut pass);
             }
         }
+        self.record_screen_scale(&mut encoder, None);
 
         self.flush_lighting_uniforms();
         self.submit_frame_commands(encoder.finish());
@@ -12780,6 +12787,11 @@ impl Renderer {
                     format: Some(self.output_format),
                     ..Default::default()
                 })
+        };
+        let view = if using_rt {
+            view
+        } else {
+            self.begin_screen_scale(view)
         };
         // Restore so the views persist until end_texture_mode clears them.
         self.rt_color_view = rt_color;

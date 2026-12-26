@@ -69,6 +69,7 @@ declare function bloom_set_material_reflection_probe(material: number, probe: nu
 declare function bloom_set_material_texture_array(material: number, slot: number, array: number): number;
 declare function bloom_set_material_shading_model(material: number, model: number): number;
 declare function bloom_set_material_probe_visible(material: number, visible: number): number;
+declare function bloom_set_planar_reflection_distance(probe: number, metres: number): number;
 declare function bloom_set_material_casts_shadow(material: number, cascades: number, share: number, moves: number): number;
 declare function bloom_set_material_foliage(material: number, transR: number, transG: number, transB: number, transAmount: number, wrapFactor: number): number;
 declare function bloom_compile_material_from_file(path: number, bucketKind: number): number;
@@ -821,6 +822,13 @@ export function setMaterialReflectionProbe(material: number, probe: number): boo
 /// resolvable to the reflection.
 export function setMaterialProbeVisible(material: number, visible: boolean): boolean {
   return bloom_set_material_probe_visible(material, visible ? 1 : 0) !== 0;
+}
+
+/// Leave models that start further than `metres` from the mirrored camera out of a planar
+/// reflection (0, the default: no limit). A forest is drawn a second time for the reflection, at
+/// full detail; let the water's shader stand in for what lies past the distance.
+export function setPlanarReflectionDistance(probe: number, metres: number): boolean {
+  return bloom_set_planar_reflection_distance(probe, metres) !== 0;
 }
 
 /// Let an instanced material (`compileMaterialInstanced`) cast into the

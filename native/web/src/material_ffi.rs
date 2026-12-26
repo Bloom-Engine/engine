@@ -390,6 +390,15 @@ pub fn bloom_set_material_probe_visible(material: f64, visible: f64) -> f64 {
     1.0
 }
 
+/// Leave models further than `metres` out of a planar-reflection probe (0: no limit).
+#[wasm_bindgen]
+pub fn bloom_set_planar_reflection_distance(probe: f64, metres: f64) -> f64 {
+    engine()
+        .renderer
+        .set_planar_reflection_distance(probe as u32, metres as f32);
+    1.0
+}
+
 /// Sun shadows of an instanced material; 0.0 if it can't cast.
 #[wasm_bindgen]
 pub fn bloom_set_material_casts_shadow(

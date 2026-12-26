@@ -170,7 +170,12 @@ fn hid_paths() -> Vec<Vec<u16>> {
 }
 
 fn scan(next_id: &mut u32) {
-    for path in hid_paths() {
+    let paths = hid_paths();
+    crate::hid_pads_generic::present(&paths);
+    for path in paths {
+        if crate::hid_pads_generic::seen(&path) {
+            continue;
+        }
         if PADS.lock().map(|p| p.iter().any(|d| d.path == path)).unwrap_or(true) {
             continue;
         }
@@ -188,7 +193,11 @@ fn scan(next_id: &mut u32) {
         if !ok {
             continue;
         }
-        let Some(model) = model_for(attrs.VendorID, attrs.ProductID) else { continue };
+        let Some(model) = model_for(attrs.VendorID, attrs.ProductID) else {
+            crate::hid_pads_generic::offer(path, &attrs, *next_id);
+            *next_id += 1;
+            continue;
+        };
 
         let access = GENERIC_READ.0 | GENERIC_WRITE.0;
         let Some(reader) = open(&path, access, FILE_FLAGS_AND_ATTRIBUTES(0)) else { continue };
