@@ -434,6 +434,7 @@ impl Renderer {
                 aux_velocity_view,
                 aux_albedo_view,
                 aux_skin_light_view,
+                model_distance,
             ) = match &self.planar_probes[i] {
                 Some(p) => (
                     p.plane_y,
@@ -445,6 +446,7 @@ impl Renderer {
                     p.aux_velocity_view.clone(),
                     p.aux_albedo_view.clone(),
                     p.aux_skin_light_view.clone(),
+                    p.model_distance,
                 ),
                 None => continue,
             };
@@ -667,6 +669,9 @@ impl Renderer {
                 let e = [wmax[0] - wmin[0], wmax[1] - wmin[1], wmax[2] - wmin[2]];
                 let r = 0.5 * (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
                 let d = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+                if model_distance > 0.0 && d - r > model_distance {
+                    return true;
+                }
                 d > r && 2.0 * r / d * px_per_unit_at_1m < PROBE_MIN_PX
             };
             let mut reflect_draws: Vec<(u64, usize, u32)> = Vec::new();

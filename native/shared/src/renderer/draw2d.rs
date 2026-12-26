@@ -225,7 +225,7 @@ impl Renderer {
                     // surface at a bounded cadence. Repeated Occluded/Timeout
                     // statuses never allocate another Metal swapchain.
                     if should_reconfigure_surface(&status, n) {
-                        surface.configure(&self.device, &self.surface_config);
+                        surface.configure(&self.device, &self.swapchain_config());
                     }
                     // Fifo pacing happens at present, which this path skips.
                     // Supply a small fallback wait so minimized/occluded native
@@ -297,10 +297,11 @@ impl Renderer {
     /// Physical edges, already intersected by layout. Index zero is unbounded.
     pub(crate) fn clip_2d(&mut self, rect: [u32; 4]) -> bool {
         let [x, y, right, bottom] = rect;
-        if x >= right.min(self.physical_width()) || y >= bottom.min(self.physical_height()) {
+        let (w, h) = self.screen_size();
+        if x >= right.min(w) || y >= bottom.min(h) {
             return false;
         }
-        if rect == [0, 0, self.physical_width(), self.physical_height()] {
+        if rect == [0, 0, w, h] {
             self.scissor_2d = 0;
         } else {
             if self.scissors_2d.last() != Some(&rect) {

@@ -76,6 +76,9 @@ pub struct PlanarReflectionProbe {
     pub aux_albedo_view: gpu::TextureView,
     /// The fifth dummy, where the main pass has the skin's target (skin_scattering.rs).
     pub aux_skin_light_view: Option<gpu::TextureView>,
+    /// Models whose bounding sphere starts further than this from the mirrored eye are left out,
+    /// metres. 0 draws them at any distance.
+    pub model_distance: f32,
 }
 
 impl PlanarReflectionProbe {
@@ -186,6 +189,7 @@ impl PlanarReflectionProbe {
             aux_albedo_rt,
             aux_albedo_view,
             aux_skin_light_view,
+            model_distance: 0.0,
         }
     }
 }
@@ -269,18 +273,10 @@ pub fn inv_proj_for(proj: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
 /// inverse-transpose of `view` to a plane `(N, d)` equates to the
 /// standard direct-3D / OpenGL formulation.
 pub fn world_plane_to_eye_space(view: [[f32; 4]; 4], plane_world: [f32; 4]) -> [f32; 4] {
-    let inv = mat4_invert(view);
-    // Inverse-transpose, column-major. Multiplying the *transpose* of
-    // `inv` by the plane vector is the same as multiplying `inv`
-    // post-multiplied by the row vector — but we have a column-vec
-    // mul helper so we transpose `inv` first by reading rows as cols.
-    let inv_t: [[f32; 4]; 4] = [
-        [inv[0][0], inv[1][0], inv[2][0], inv[3][0]],
-        [inv[0][1], inv[1][1], inv[2][1], inv[3][1]],
-        [inv[0][2], inv[1][2], inv[2][2], inv[3][2]],
-        [inv[0][3], inv[1][3], inv[2][3], inv[3][3]],
-    ];
-    mat4_mul_vec4(&inv_t, &plane_world)
+    // `mat4_invert` returns the inverse TRANSPOSED (see `mat4_transpose`), which is
+    // exactly the matrix a plane transforms by. Transposing it once more gave a
+    // plane that was right only for a view without rotation or translation.
+    mat4_mul_vec4(&mat4_invert(view), &plane_world)
 }
 
 /// EN-011 V2 — modify a projection matrix so its near plane is clipped
@@ -307,7 +303,10 @@ pub fn oblique_proj(proj: [[f32; 4]; 4], plane_eye_space: [f32; 4]) -> [[f32; 4]
     let sx = if c[0] >= 0.0 { 1.0 } else { -1.0 };
     let sy = if c[1] >= 0.0 { 1.0 } else { -1.0 };
     let q_clip = [sx, sy, 1.0, 1.0];
-    let inv_p = mat4_invert(proj);
+    // `mat4_invert` returns the transposed inverse. Used as it came, the far
+    // plane landed inside the scene and cut banks and trees out of the
+    // reflection along a slanted line.
+    let inv_p = crate::renderer::util::mat4_transpose(mat4_invert(proj));
     let q = mat4_mul_vec4(&inv_p, &q_clip);
 
     // Scale `c` so the near plane crosses through the supplied plane. wgpu
@@ -752,6 +751,42 @@ mod tests {
             "below-plane point should be clipped; got clip = ({}, {}, {}, {})",
             clip_below[0], clip_below[1], clip_below[2], clip_below[3]
         );
+    }
+
+    /// A camera that stands, turns and looks down: everything above the water
+    /// that its mirror image has on screen must survive the clip, and nothing
+    /// below the water may.
+    #[test]
+    fn mirrored_camera_keeps_what_stands_above_the_water() {
+        use crate::renderer::util::{mat4_look_at, mat4_multiply, mat4_perspective};
+        let proj = mat4_perspective(60.0_f32.to_radians(), 16.0 / 9.0, 0.1, 500.0);
+        let plane_y = 1.25_f32;
+        for (eye, target) in [
+            ([4.0_f32, 4.0, 12.0], [0.0_f32, 2.0, 0.0]),
+            ([-20.0, 3.0, 5.0], [-5.0, 0.5, -9.0]),
+            ([7.0, 9.0, -15.0], [9.0, 1.0, 3.0]),
+        ] {
+            let view = mat4_look_at(eye, target, [0.0, 1.0, 0.0]);
+            let mirror = mirrored_view(view, plane_y, [0.0, 1.0, 0.0]);
+            let plane = world_plane_to_eye_space(mirror, [0.0, 1.0, 0.0, -plane_y]);
+            let vp = mat4_multiply(oblique_proj(proj, plane), mirror);
+            let mut kept = 0;
+            for ix in -30..=30 {
+                for iz in -30..=30 {
+                    for h in [-6.0_f32, -0.5, 0.2, 2.0, 9.0] {
+                        let p = [ix as f32 * 2.0, plane_y + h, iz as f32 * 2.0, 1.0];
+                        let c = mat4_mul_vec4(&vp, &p);
+                        if c[3] < 0.1 || c[0].abs() > c[3] || c[1].abs() > c[3] {
+                            continue;
+                        }
+                        let inside = c[2] >= 0.0 && c[2] <= c[3];
+                        assert_eq!(inside, h > 0.0, "{p:?} seen from {eye:?}: clip {c:?}");
+                        kept += inside as u32;
+                    }
+                }
+            }
+            assert!(kept > 50, "the test must see something ({kept})");
+        }
     }
 
     /// `world_plane_to_eye_space` round-trip: a horizontal world plane

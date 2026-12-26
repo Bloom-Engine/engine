@@ -387,7 +387,7 @@ struct SceneComposeParams {
     fog_params: vec4<f32>,
     /// Sun shafts: xy = projected sun UV, z = strength, w = decay.
     sun_shaft_uv_strength: vec4<f32>,
-    /// Sun shaft tint (rgb, w padding).
+    /// Sun shaft tint (rgb), w = reach in metres (0 = the same light over every pixel).
     sun_shaft_color: vec4<f32>,
     /// Fog start: x = distance d0 before which the fog has no density, y = the
     /// ramp in metres over which it rises to full density; zw padding.
@@ -678,7 +678,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             accum = accum + sky * weight;
             weight = weight * decay;
         }
-        let norm = accum / f32(n_samples);
+        var norm = accum / f32(n_samples);
+        // The rays are lit air, and a near surface has little air in front of it.
+        // Without a reach a figure at arm's length wore the sky's whole glow.
+        if (u.sun_shaft_color.w > 0.0 && depth < 1.0) {
+            let shaft_eye = u.inv_vp[3].xyz / u.inv_vp[3].w;
+            norm = norm * (1.0 - exp(-length(world - shaft_eye) / u.sun_shaft_color.w));
+        }
         color = color + u.sun_shaft_color.rgb * norm * shaft_strength;
     }
 

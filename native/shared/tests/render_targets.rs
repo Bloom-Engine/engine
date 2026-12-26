@@ -278,6 +278,44 @@ fn output_scale_does_not_compound_through_render_scale_changes() {
     assert_eq!((r.physical_width(), r.physical_height()), (256, 256));
 }
 
+/// Below an output scale of 1 the pipeline shrinks and the presented texture does not, through
+/// every kind of resize and back at 1.
+#[test]
+fn the_screen_keeps_its_size_below_an_output_scale_of_one() {
+    let Some(mut r) = try_renderer() else {
+        eprintln!("no GPU adapter — skipping");
+        return;
+    };
+    r.set_screen_scale(true);
+    r.set_output_scale(0.5);
+    assert_eq!(r.screen_size(), (256, 256));
+    assert_eq!((r.physical_width(), r.physical_height()), (128, 128));
+    r.set_render_scale(0.75);
+    assert_eq!(r.screen_size(), (256, 256));
+    r.window_resized(300, 200, 300, 200);
+    assert_eq!(r.screen_size(), (300, 200));
+    assert_eq!((r.physical_width(), r.physical_height()), (150, 100));
+    r.set_output_scale(1.0);
+    assert_eq!(r.screen_size(), (300, 200));
+    assert_eq!((r.physical_width(), r.physical_height()), (300, 200));
+    r.set_output_scale(0.5);
+    r.set_screen_scale(false);
+    assert_eq!(r.screen_size(), (150, 100));
+}
+
+/// The setter says whether there was a probe to set.
+#[test]
+fn planar_reflection_distance_reports_a_missing_probe() {
+    let Some(mut r) = try_renderer() else {
+        eprintln!("no GPU adapter — skipping");
+        return;
+    };
+    assert!(!r.set_planar_reflection_distance(0, 50.0));
+    assert!(!r.set_planar_reflection_distance(1, 50.0));
+    let probe = r.create_planar_reflection(0.0, [0.0, 1.0, 0.0], 64);
+    assert!(r.set_planar_reflection_distance(probe, 50.0));
+}
+
 /// Dropping a renderer releases every GPU object it made. The material system
 /// once `mem::forget`-ed a stub depth texture, two views and a sampler; each
 /// handle holds the device, so no renderer's device or memory heaps were ever

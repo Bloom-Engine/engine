@@ -52,6 +52,8 @@ pub mod ffi;
 pub mod ffi_core;
 pub mod file_map;
 pub mod gpu_env;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod install_paths;
 // Bloom's GPU layer, its own crate since RFC 0004 step 1 and its own repository since step 6 (Bloom-Engine/bgpu): the same `crate::gpu` paths.
 pub use bgpu::gpu;
 pub use bgpu::vertex_attr_array;

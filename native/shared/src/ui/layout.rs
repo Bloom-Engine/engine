@@ -63,7 +63,7 @@ impl Metrics {
     pub fn read(r: &Renderer, tv: bool) -> Self {
         Self::new(
             [r.width(), r.height()],
-            [r.physical_width(), r.physical_height()],
+            r.screen_size().into(),
             std::array::from_fn(|i| crate::display::safe_area_inset(i) as f32),
             crate::device_class::device_class(),
             tv,

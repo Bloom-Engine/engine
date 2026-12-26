@@ -42,18 +42,21 @@ impl Renderer {
             self.surface_config.height = height;
             self.logical_width = logical_width.max(1);
             self.logical_height = logical_height.max(1);
+            // (the picture's size and the swapchain's differ below an output scale of 1)
+            let same_screen = !self.screen_size_changed();
+            let (screen_w, screen_h) = self.screen_size();
             match &self.surface {
-                Some(_) if same_surface => {}
-                Some(surface) => surface.configure(&self.device, &self.surface_config),
-                None if same_surface && self.headless_target.is_some() => {}
+                Some(_) if same_screen => {}
+                Some(surface) => surface.configure(&self.device, &self.swapchain_config()),
+                None if same_screen && self.headless_target.is_some() => {}
                 None => {
                     // Recreate the offscreen target at the new size.
                     self.headless_target =
                         Some(self.device.create_texture(&gpu::TextureDescriptor {
                             label: Some("headless_swapchain"),
                             size: gpu::Extent3d {
-                                width: self.surface_config.width,
-                                height: self.surface_config.height,
+                                width: screen_w,
+                                height: screen_h,
                                 depth_or_array_layers: 1,
                             },
                             mip_level_count: 1,
@@ -67,6 +70,8 @@ impl Renderer {
                         }));
                 }
             }
+
+            self.note_screen_configured();
 
             // Split screen: the output-resolution targets below are one
             // view's size (the surface itself stays the window's).

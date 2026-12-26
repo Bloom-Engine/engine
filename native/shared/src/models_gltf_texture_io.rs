@@ -69,7 +69,66 @@ pub(super) fn decode_texture_bytes_capped(
     uri: &str,
     cap: u32,
 ) -> Option<(Vec<u8>, u32, u32)> {
+    let _turn = LargeDecode::wait(bytes);
     decode_texture_bytes_uncapped(bytes, uri).map(|(rgba, w, h)| cap_rgba(rgba, w, h, cap))
+}
+
+/// How many large images may be unpacked at one time. A game stages its models on as many threads
+/// as it has models, and a 4K image takes 110 MB while it is unpacked: nine characters at once took
+/// two gigabytes for a second, and a PC short of memory ended the game there.
+const LARGE_DECODES: u32 = 3;
+/// Encoded size from which an image counts as large; the smaller ones need no turn.
+const LARGE_ENCODED: usize = 1 << 20;
+static LARGE_RUNNING: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+static LARGE_DONE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// A turn at unpacking a large image, given back when dropped.
+struct LargeDecode;
+
+impl LargeDecode {
+    fn wait(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < LARGE_ENCODED || cfg!(target_arch = "wasm32") {
+            return None;
+        }
+        let mut running = LARGE_RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        while *running >= LARGE_DECODES {
+            running = LARGE_DONE.wait(running).unwrap_or_else(|e| e.into_inner());
+        }
+        *running += 1;
+        Some(Self)
+    }
+}
+
+impl Drop for LargeDecode {
+    fn drop(&mut self) {
+        *LARGE_RUNNING.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        LARGE_DONE.notify_one();
+    }
+}
+
+/// Half the size each way with the triangle filter's own weights (1 3 3 1). `image`'s resize gives
+/// the same picture out of a float buffer eight times as large as the result.
+fn halve_rgba(src: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let (tw, th, stride) = (w / 2, h / 2, w * 4);
+    let mut out = Vec::with_capacity(tw * th * 4);
+    let mut sums = vec![0u16; stride];
+    let row = |y: usize| &src[y * stride..(y + 1) * stride];
+    for y in 0..th {
+        let (a, b) = (row((2 * y).saturating_sub(1)), row(2 * y));
+        let (c, d) = (row(2 * y + 1), row((2 * y + 2).min(h - 1)));
+        for (i, sum) in sums.iter_mut().enumerate() {
+            *sum = a[i] as u16 + 3 * (b[i] as u16 + c[i] as u16) + d[i] as u16;
+        }
+        for x in 0..tw {
+            let (a, d) = ((2 * x).saturating_sub(1) * 4, (2 * x + 2).min(w - 1) * 4);
+            let b = 2 * x * 4;
+            for k in 0..4 {
+                let sum = sums[a + k] + 3 * (sums[b + k] + sums[b + 4 + k]) + sums[d + k];
+                out.push(((sum + 32) >> 6) as u8);
+            }
+        }
+    }
+    out
 }
 
 /// Downscale decoded texels to `cap` (`crate::models::max_model_texture_size()`). Triangle filtering widens with the ratio, so a 4:1 step
@@ -80,6 +139,15 @@ fn cap_rgba(rgba: Vec<u8>, w: u32, h: u32, cap: u32) -> (Vec<u8>, u32, u32) {
         return (rgba, w, h);
     }
     if rgba.len() != (w as usize) * (h as usize) * 4 {
+        return (rgba, w, h);
+    }
+    let steps = (w / tw.max(1)).max(1);
+    if steps.is_power_of_two() && tw * steps == w && th * steps == h {
+        let (mut rgba, mut w, mut h) = (rgba, w, h);
+        while w > tw {
+            rgba = halve_rgba(&rgba, w as usize, h as usize);
+            (w, h) = (w / 2, h / 2);
+        }
         return (rgba, w, h);
     }
     let Some(img) = image::RgbaImage::from_raw(w, h, rgba) else {
@@ -109,7 +177,7 @@ fn decode_texture_bytes_uncapped(bytes: &[u8], uri: &str) -> Option<(Vec<u8>, u3
         }
     }
     let img = image::load_from_memory(bytes).ok()?;
-    let rgba = img.to_rgba8();
+    let rgba = img.into_rgba8();
     let (w, h) = (rgba.width(), rgba.height());
     Some((rgba.into_raw(), w, h))
 }
@@ -134,5 +202,37 @@ pub(super) fn base64_decode(input: &str, output: &mut Vec<u8>) {
             output.push((buf >> bits) as u8);
             buf &= (1 << bits) - 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod halving_tests {
+    use super::*;
+
+    #[test]
+    fn halving_matches_the_triangle_filter() {
+        let (w, h) = (64u32, 32u32);
+        let texels: Vec<u8> = (0..w * h * 4).map(|i| (i * 7919 % 251) as u8).collect();
+        let ours = halve_rgba(&texels, w as usize, h as usize);
+        let img = image::RgbaImage::from_raw(w, h, texels).unwrap();
+        let filter = image::imageops::FilterType::Triangle;
+        let theirs = image::imageops::resize(&img, w / 2, h / 2, filter).into_raw();
+        assert_eq!(ours.len(), theirs.len());
+        // The outermost texels differ: the filter leaves out what lies beyond the edge.
+        for y in 1..(h / 2 - 1) as usize {
+            for x in 1..(w / 2 - 1) as usize {
+                for k in 0..4 {
+                    let i = (y * (w / 2) as usize + x) * 4 + k;
+                    assert!(ours[i].abs_diff(theirs[i]) <= 1, "{x} {y} {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_4k_image_reaches_the_cap_by_halving() {
+        let (rgba, w, h) = cap_rgba(vec![200; 256 * 128 * 4], 256, 128, 64);
+        assert_eq!((w, h, rgba.len()), (64, 32, 64 * 32 * 4));
+        assert!(rgba.iter().all(|&v| v == 200));
     }
 }

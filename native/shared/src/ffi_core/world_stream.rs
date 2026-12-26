@@ -498,8 +498,12 @@ macro_rules! __bloom_ffi_world_stream {
                 if name.is_empty() {
                     return 0.0;
                 }
+                // (its temporary file is made beside it, so in the save folder too)
                 let path = $crate::world_stream::save_path(name);
-                match engine().world_stream.entities.save(&path) {
+                let path = path.to_string_lossy();
+                let path = $crate::install_paths::for_writing(&path, path.as_ref().into());
+                let path = std::path::Path::new(path.as_ref());
+                match engine().world_stream.entities.save(path) {
                     Ok(()) => 1.0,
                     Err(error) => {
                         eprintln!("bloom: world save to {} failed: {error}", path.display());
@@ -516,7 +520,10 @@ macro_rules! __bloom_ffi_world_stream {
             $crate::ffi::guard("bloom_ws_load", move || {
                 let name = $crate::string_header::str_from_header(path_ptr);
                 let path = $crate::world_stream::save_path(name);
-                match engine().world_stream.entities.load(&path) {
+                let path = path.to_string_lossy();
+                let path = $crate::install_paths::for_reading(&path);
+                let path = std::path::Path::new(path.as_ref());
+                match engine().world_stream.entities.load(path) {
                     Some(count) => count as f64,
                     None => -1.0,
                 }

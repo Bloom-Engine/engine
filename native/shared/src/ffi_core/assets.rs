@@ -34,9 +34,10 @@ macro_rules! __bloom_ffi_assets {
                 // process's working directory is `/` (read-only), so a relative capture
                 // path must land under the app's files directory. Desktop resolvers
                 // return the path unchanged.
-                let path =
-                    bloom_resolve_asset_path($crate::string_header::str_from_header(path_ptr))
-                        .into_owned();
+                // (In a read-only install every write goes to the save folder: install_paths.)
+                let path = $crate::string_header::str_from_header(path_ptr);
+                let path = $crate::install_paths::for_writing(path, bloom_resolve_asset_path(path))
+                    .into_owned();
                 eprintln!("bloom: screenshot requested -> '{}'", path);
                 let eng = engine();
                 eng.renderer.screenshot_requested = true;
@@ -51,7 +52,9 @@ macro_rules! __bloom_ffi_assets {
         pub extern "C" fn bloom_capture_frame_to_png(path_ptr: *const u8) -> f64 {
             $crate::ffi::guard("bloom_capture_frame_to_png", move || {
                 let path = match $crate::string_header::try_str_from_header(path_ptr) {
-                    Some(path) if !path.is_empty() => path.to_string(),
+                    Some(path) if !path.is_empty() => {
+                        $crate::install_paths::for_writing(path, path.into()).into_owned()
+                    }
                     _ => return 0.0,
                 };
                 if let Some(parent) = std::path::Path::new(&path).parent() {
@@ -90,7 +93,9 @@ macro_rules! __bloom_ffi_assets {
         pub extern "C" fn bloom_capture_debug_intermediates(path_ptr: *const u8) -> f64 {
             $crate::ffi::guard("bloom_capture_debug_intermediates", move || {
                 let path = match $crate::string_header::try_str_from_header(path_ptr) {
-                    Some(path) if !path.is_empty() => path.to_string(),
+                    Some(path) if !path.is_empty() => {
+                        $crate::install_paths::for_writing(path, path.into()).into_owned()
+                    }
                     _ => return 0.0,
                 };
                 // The frame PNG and graph diagnostics are commonly queued
@@ -412,7 +417,8 @@ macro_rules! __bloom_ffi_assets {
         pub extern "C" fn bloom_write_file(path_ptr: *const u8, data_ptr: *const u8) -> f64 {
             $crate::ffi::guard("bloom_write_file", move || {
                 let path = $crate::string_header::str_from_header(path_ptr);
-                let path: &str = &bloom_resolve_asset_path(path);
+                let path: &str =
+                    &$crate::install_paths::for_writing(path, bloom_resolve_asset_path(path));
                 // A string that failed ABI validation must NOT be written as "" and
                 // reported as a success. That is not a save, it is a deletion with a
                 // thumbs-up, and it is exactly what happened to every world the
@@ -467,7 +473,8 @@ macro_rules! __bloom_ffi_assets {
         pub extern "C" fn bloom_write_color_grade_neutral(path_ptr: *const u8, size: f64) -> f64 {
             $crate::ffi::guard("bloom_write_color_grade_neutral", move || {
                 let path = $crate::string_header::str_from_header(path_ptr);
-                let path: &str = &bloom_resolve_asset_path(path);
+                let path: &str =
+                    &$crate::install_paths::for_writing(path, bloom_resolve_asset_path(path));
                 if $crate::renderer::write_color_grade_neutral(path, size as u32) {
                     1.0
                 } else {
@@ -486,7 +493,8 @@ macro_rules! __bloom_ffi_assets {
                 if path.is_empty() {
                     $crate::crash::set_report_path("");
                 } else {
-                    let resolved: &str = &bloom_resolve_asset_path(path);
+                    let resolved: &str =
+                        &$crate::install_paths::for_writing(path, bloom_resolve_asset_path(path));
                     $crate::crash::set_report_path(resolved);
                 }
             })

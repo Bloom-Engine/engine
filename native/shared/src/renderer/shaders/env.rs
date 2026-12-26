@@ -72,6 +72,11 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
 
 @fragment
 fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
+    // Roughness 0 at the source's own size is the source itself (mip 0 of a loaded panorama).
+    let same_size = all(vec2<f32>(textureDimensions(src_tex, 0)) == u.params.zw);
+    if (u.params.x <= 0.0 && same_size) {
+        return vec4<f32>(textureLoad(src_tex, vec2<i32>(frag_pos.xy), 0).rgb, 1.0);
+    }
     let mip_w = u.params.z;
     let mip_h = u.params.w;
     let uv = vec2<f32>(frag_pos.x / mip_w, frag_pos.y / mip_h);
@@ -300,7 +305,8 @@ fn sky_fs(in: VsOut) -> SkyOut {
     let half_texel = 0.5 / tex_w;
     let safe_u = clamp(u_coord, half_texel, 1.0 - half_texel);
 
-    let radiance = textureSample(env_tex, env_samp, vec2<f32>(safe_u, v_coord)).rgb * u.intensity.x;
+    // Mip 0 by name: the smaller mips are GGX convolutions for reflections, not a smaller picture.
+    let radiance = textureSampleLevel(env_tex, env_samp, vec2<f32>(safe_u, v_coord), 0.0).rgb * u.intensity.x;
     // Output linear HDR radiance — the composite pass downstream does
     // the ACES tonemap + sRGB encode in one place. Sky writes to the
     // material G-buffer too: 0 metallic, 1 roughness — sky never

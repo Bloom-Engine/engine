@@ -282,12 +282,18 @@ impl Renderer {
     }
 
     pub(super) fn record_overlay_2d_pass(
-        &self,
+        &mut self,
         encoder: &mut gpu::CommandEncoder,
         profiler: &mut crate::profiler::Profiler,
         output_view: &gpu::TextureView,
     ) {
         profiler.begin("overlay_2d");
+        if self.screen_scale.pending() {
+            let timestamps = profiler.pass_timestamp_writes("screen_scale_pass");
+            self.record_screen_scale(encoder, timestamps);
+            profiler.end("overlay_2d");
+            return;
+        }
         if self.vertices_2d.is_empty() || self.overlay_2d_drawn {
             profiler.end("overlay_2d");
             return;
@@ -325,7 +331,7 @@ impl Renderer {
                 continue;
             }
             if call.scissor != current {
-                let (w, h) = (self.physical_width(), self.physical_height());
+                let (w, h) = self.screen_size();
                 let [x, y, right, bottom] = if call.scissor == 0 {
                     [0, 0, w, h]
                 } else {
@@ -354,6 +360,7 @@ impl Renderer {
     /// view's rectangle and the overlay spans the window.
     fn overlay_2d_joins_output_pass(&self) -> bool {
         !self.split.active
+            && !self.screen_scale.pending()
             && !self.vertices_2d.is_empty()
             && !self.debug_view.on()
             && super::perf_ab::enabled("overlay")
