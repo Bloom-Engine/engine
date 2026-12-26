@@ -133,16 +133,6 @@ macro_rules! __bloom_ffi_visual {
             })
         }
 
-        // bloom_set_planar_reflection_distance  [source: shared]
-        #[no_mangle]
-        pub extern "C" fn bloom_set_planar_reflection_distance(probe: f64, metres: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_planar_reflection_distance", move || {
-                engine()
-                    .renderer
-                    .set_planar_reflection_distance(probe as u32, metres as f32);
-            })
-        }
-
         // bloom_set_material_casts_shadow  [source: shared]
         #[no_mangle]
         pub extern "C" fn bloom_set_material_casts_shadow(
@@ -1109,14 +1099,6 @@ macro_rules! __bloom_ffi_visual {
                 eng.renderer.set_sun_shaft_decay(decay as f32);
                 eng.renderer
                     .set_sun_shaft_color(r as f32, g as f32, b as f32);
-            })
-        }
-
-        // bloom_set_sun_shaft_reach  [source: shared]
-        #[no_mangle]
-        pub extern "C" fn bloom_set_sun_shaft_reach(metres: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_sun_shaft_reach", move || {
-                engine().renderer.set_sun_shaft_reach(metres as f32);
             })
         }
 

@@ -10,6 +10,24 @@
 #[macro_export]
 macro_rules! __bloom_ffi_quality {
     () => {
+        // bloom_set_planar_reflection_distance  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_planar_reflection_distance(probe: f64, metres: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_planar_reflection_distance", move || {
+                engine()
+                    .renderer
+                    .set_planar_reflection_distance(probe as u32, metres as f32);
+            })
+        }
+
+        // bloom_set_sun_shaft_reach  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_sun_shaft_reach(metres: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_sun_shaft_reach", move || {
+                engine().renderer.set_sun_shaft_reach(metres as f32);
+            })
+        }
+
         // bloom_set_taa_enabled  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_set_taa_enabled(on: f64) -> f64 {

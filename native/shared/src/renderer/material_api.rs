@@ -778,10 +778,7 @@ impl Renderer {
 
     /// Leave models further than `metres` out of a planar-reflection probe (0: no limit).
     pub fn set_planar_reflection_distance(&mut self, probe: u32, metres: f32) {
-        if let Some(Some(p)) = self
-            .planar_probes
-            .get_mut((probe as usize).wrapping_sub(1))
-        {
+        if let Some(Some(p)) = self.planar_probes.get_mut((probe as usize).wrapping_sub(1)) {
             p.model_distance = metres.max(0.0);
         }
     }
