@@ -1934,7 +1934,8 @@ macro_rules! __bloom_ffi_visual {
         #[no_mangle]
         pub extern "C" fn bloom_dump_shadow_map(path_ptr: *const u8) {
             $crate::ffi::guard("bloom_dump_shadow_map", move || {
-                let path = $crate::string_header::str_from_header(path_ptr).to_string();
+                let path = $crate::string_header::str_from_header(path_ptr);
+                let path = $crate::install_paths::for_writing(path, path.into());
                 engine().renderer.dump_shadow_map(&path);
             })
         }

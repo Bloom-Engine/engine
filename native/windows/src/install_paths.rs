@@ -13,70 +13,56 @@
 //!   `%LOCALAPPDATA%\<exe name>` (inside a package Windows redirects that
 //!   folder to the package's own storage, which uninstall removes).
 //!
-//! The redirect is decided per relative path, so the core FFI needs no notion
-//! of "read" and "write": a path resolves to the save folder when the file is
-//! already there, or when the install folder does not have it (a file about to
-//! be created). A file the install folder ships (an asset) still reads from
-//! there. Nothing changes in a writable folder, so development runs and
-//! portable copies keep their files next to the executable.
+//! This file finds out whether that is so; `bloom_shared::install_paths` has the rule itself:
+//! writes always go to the save folder, reads take the saved copy, else the shipped file.
+//! Nothing changes in a writable folder, so development runs and portable copies keep their
+//! files next to the executable.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::Once;
 
-static SAVE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+use bloom_shared::install_paths::{for_reading, for_writing, set_save_dir};
+
+static FOUND: Once = Once::new();
 
 /// The folder writes are redirected to, or None when files stay next to the
-/// executable. The first call also fixes the working directory.
-fn save_dir() -> Option<&'static Path> {
-    SAVE_DIR
-        .get_or_init(|| {
-            let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-            if !Path::new("assets").is_dir() && exe_dir.join("assets").is_dir() {
-                let _ = std::env::set_current_dir(&exe_dir);
-            }
-            let cwd = std::env::current_dir().ok()?;
-            if !is_packaged() && is_writable(&cwd) {
-                return None;
-            }
-            let name = std::env::current_exe()
-                .ok()?
-                .file_stem()?
-                .to_string_lossy()
-                .into_owned();
-            let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(name);
-            std::fs::create_dir_all(&dir).ok()?;
-            Some(dir)
-        })
-        .as_deref()
+/// executable. Also fixes the working directory.
+fn find_save_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    if !Path::new("assets").is_dir() && exe_dir.join("assets").is_dir() {
+        let _ = std::env::set_current_dir(exe_dir);
+    }
+    let cwd = std::env::current_dir().ok()?;
+    if !is_packaged() && is_writable(&cwd) {
+        return None;
+    }
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(exe.file_stem()?);
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
-/// Called once at window creation so the working directory is fixed even if
-/// the game touched no file before it.
+/// Called at window creation, so the working directory is fixed even if the
+/// game touched no file before it, and before every path.
 pub fn init() {
-    let _ = save_dir();
+    FOUND.call_once(|| {
+        if let Some(dir) = find_save_dir() {
+            set_save_dir(dir);
+        }
+    });
 }
 
 /// The core-FFI path hook (see `bloom_resolve_asset_path` in lib.rs).
-pub fn resolve(path: &str) -> std::borrow::Cow<'_, str> {
-    let Some(dir) = save_dir() else {
-        return std::borrow::Cow::Borrowed(path);
-    };
-    redirect(dir, path)
+pub fn resolve(path: &str) -> Cow<'_, str> {
+    init();
+    for_reading(path)
 }
 
-fn redirect<'a>(dir: &Path, path: &'a str) -> std::borrow::Cow<'a, str> {
-    let p = Path::new(path);
-    if path.is_empty() || p.is_absolute() || p.has_root() {
-        return std::borrow::Cow::Borrowed(path);
-    }
-    let saved = dir.join(p);
-    if saved.exists() || !p.exists() {
-        if let Some(parent) = saved.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        return std::borrow::Cow::Owned(saved.to_string_lossy().into_owned());
-    }
-    std::borrow::Cow::Borrowed(path)
+/// The same for a file this crate writes itself.
+pub fn resolve_write(path: &str) -> Cow<'_, str> {
+    init();
+    for_writing(path, Cow::Borrowed(path))
 }
 
 fn is_writable(dir: &Path) -> bool {
@@ -106,31 +92,4 @@ fn is_packaged() -> bool {
 #[cfg(not(windows))]
 fn is_packaged() -> bool {
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn redirect_keeps_shipped_files_and_moves_new_ones() {
-        let root = std::env::temp_dir().join(format!("bloom-paths-{}", std::process::id()));
-        let save = root.join("save");
-        std::fs::create_dir_all(&save).unwrap();
-        // A file the install folder ships reads from there: Cargo.toml is in
-        // the crate directory, which is the working directory under `cargo test`.
-        assert_eq!(redirect(&save, "Cargo.toml"), "Cargo.toml");
-        // A new file goes to the save folder, and its parent folder is made.
-        let r = redirect(&save, "sub/settings.json").into_owned();
-        assert_eq!(PathBuf::from(&r), save.join("sub/settings.json"));
-        assert!(save.join("sub").is_dir());
-        // Once saved there, the save folder wins.
-        std::fs::write(&r, "{}").unwrap();
-        assert_eq!(PathBuf::from(redirect(&save, "sub/settings.json").as_ref()), save.join("sub/settings.json"));
-        // Absolute paths and empty paths pass through.
-        let abs = root.join("x.txt").to_string_lossy().into_owned();
-        assert_eq!(redirect(&save, &abs), abs.as_str());
-        assert_eq!(redirect(&save, ""), "");
-        let _ = std::fs::remove_dir_all(&root);
-    }
 }

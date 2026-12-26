@@ -572,6 +572,7 @@ macro_rules! __bloom_ffi_game_loop {
                     &adapter,
                     &runtime_paths,
                 );
+                let path: &str = &$crate::install_paths::for_writing(path, path.into());
                 if std::fs::write(path, report).is_ok() {
                     1.0
                 } else {

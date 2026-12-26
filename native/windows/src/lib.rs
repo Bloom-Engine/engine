@@ -209,7 +209,7 @@ mod crash_report {
         let rel = addr.wrapping_sub(base);
         eprintln!("bloom: FATAL unhandled exception {code:#010x} at {addr:#x} (main.exe+{rel:#x})");
 
-        let dumps = crate::install_paths::resolve("tools/.testout/dumps").into_owned();
+        let dumps = crate::install_paths::resolve_write("tools/.testout/dumps").into_owned();
         let _ = std::fs::create_dir_all(&dumps);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
