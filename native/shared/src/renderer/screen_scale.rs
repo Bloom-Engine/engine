@@ -102,7 +102,8 @@ impl ScreenScale {
 }
 
 impl Renderer {
-    /// Thin outlines keep their temporal history below native scale (off by default).
+    /// Thin outlines keep their temporal history below native scale (off by default). No effect
+    /// while the fast resolve runs (`set_taa_fast`, the Mobile temporal upscale).
     pub fn set_taa_outline_history(&mut self, on: bool) {
         self.taa_outline_history = on;
     }
