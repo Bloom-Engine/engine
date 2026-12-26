@@ -2076,6 +2076,14 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_planar_reflection_distance",
+          "params": [
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_material_casts_shadow",
           "params": [
             "f64",
@@ -3593,6 +3601,13 @@
             "f64",
             "f64",
             "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_sun_shaft_reach",
+          "params": [
             "f64"
           ],
           "returns": "f64"

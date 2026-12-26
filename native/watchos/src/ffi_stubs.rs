@@ -307,6 +307,12 @@
 #[no_mangle] pub extern "C" fn bloom_set_material_probe_visible(_p0: f64, _p1: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_sun_shaft_reach(_p0: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_planar_reflection_distance(_p0: f64, _p1: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_material_casts_shadow(_p0: f64, _p1: f64, _p2: f64, _p3: f64) -> f64 {
     0.0
 }

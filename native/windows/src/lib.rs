@@ -6,6 +6,8 @@ use bloom_shared::string_header::{alloc_perry_string, str_from_header};
 
 use std::sync::OnceLock;
 
+mod install_paths;
+
 static mut ENGINE: OnceLock<EngineState> = OnceLock::new();
 
 /// True when the engine renders into a host-provided child window (a Perry UI
@@ -54,10 +56,11 @@ fn win32_window_handle(hwnd: std::num::NonZeroIsize) -> raw_window_handle::Win32
 fn engine() -> &'static mut EngineState {
     unsafe { ENGINE.get_mut().expect("Engine not initialized") }
 }
-/// Asset-path hook for define_core_ffi! — identity on desktop, where game
-/// asset paths are valid relative to the working directory.
+/// Asset-path hook for define_core_ffi!: identity in a checkout or a writable
+/// folder; in a read-only install (MSIX, Program Files) the files the game
+/// writes go to %LOCALAPPDATA%\<exe name>. See `install_paths`.
 fn bloom_resolve_asset_path(path: &str) -> std::borrow::Cow<'_, str> {
-    std::borrow::Cow::Borrowed(path)
+    install_paths::resolve(path)
 }
 
 // The full shared (non-physics) FFI surface. See bloom_shared::ffi_core
@@ -144,6 +147,8 @@ fn resolve_modifier_vk(vk: u32, lparam: isize) -> u32 {
 // death with no output at all narrows to fail-fast / TerminateProcess.
 #[cfg(windows)]
 mod hid_pads;
+#[cfg(windows)]
+mod hid_pads_generic;
 
 #[cfg(windows)]
 mod crash_report {
@@ -204,13 +209,14 @@ mod crash_report {
         let rel = addr.wrapping_sub(base);
         eprintln!("bloom: FATAL unhandled exception {code:#010x} at {addr:#x} (main.exe+{rel:#x})");
 
-        let _ = std::fs::create_dir_all("tools/.testout/dumps");
+        let dumps = crate::install_paths::resolve("tools/.testout/dumps").into_owned();
+        let _ = std::fs::create_dir_all(&dumps);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let path = format!(
-            "tools/.testout/dumps/crash_main_{}_{stamp:x}.dmp",
+            "{dumps}/crash_main_{}_{stamp:x}.dmp",
             GetCurrentProcessId()
         );
         let write_dump = LoadLibraryW(w!("dbghelp.dll"))
@@ -735,6 +741,7 @@ pub extern "C" fn bloom_init_window(
     fullscreen: f64,
 ) {
     let title = str_from_header(title_ptr);
+    install_paths::init();
 
     #[cfg(windows)]
     {
@@ -1305,6 +1312,23 @@ fn poll_gamepads() {
                 Default::default()
             };
             p.show((lo * 255.0) as u8, (hi * 255.0) as u8, &asked);
+            true
+        });
+    }
+
+    // Any other gamepad, over HID as well. Their ids are of the same count.
+    if let Ok(mut pads) = hid_pads_generic::PADS.lock() {
+        pads.retain_mut(|p| {
+            if !p.alive {
+                if let Some(pad) = slots.release(&PadSource::Hid(p.id)) {
+                    eng.input.set_pad(pad, None);
+                }
+                return false;
+            }
+            let Some(frame) = p.frame() else { return true };
+            let Some(pad) = slots.claim(PadSource::Hid(p.id)) else { return true };
+            eng.input.set_pad(pad, Some(&frame));
+            eng.input.pad_extras[pad].report(&Default::default(), dt);
             true
         });
     }

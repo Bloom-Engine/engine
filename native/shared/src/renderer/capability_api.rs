@@ -55,7 +55,7 @@ impl Renderer {
         }
         self.surface_config.present_mode = requested;
         if let Some(surface) = &self.surface {
-            surface.configure(&self.device, &self.surface_config);
+            surface.configure(&self.device, &self.swapchain_config());
         }
         eprintln!("bloom: present mode = {:?}", requested);
         true
