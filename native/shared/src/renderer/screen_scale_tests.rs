@@ -146,3 +146,17 @@ fn the_overlay_takes_the_size_of_a_bound_render_target() {
         assert_eq!(r.overlay_size(), r.screen_size());
     }
 }
+
+#[test]
+fn a_captured_screenshot_has_the_screens_size() {
+    let Some(mut eng) = engine() else {
+        eprintln!("no GPU adapter — skipping");
+        return;
+    };
+    eng.renderer.set_screen_scale(true);
+    eng.renderer.set_output_scale(0.5);
+    frame(&mut eng);
+    let (w, h, pixels) = eng.renderer.capture_screenshot().expect("a picture");
+    assert_eq!((w, h), (SIZE, SIZE));
+    assert_eq!(pixels.len(), (SIZE * SIZE * 4) as usize);
+}

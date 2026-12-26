@@ -61,20 +61,19 @@ impl Renderer {
     /// Not available on WASM (requires synchronous GPU readback).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn capture_screenshot(&self) -> Option<(u32, u32, Vec<u8>)> {
-        let width = self.surface_config.width;
-        let height = self.surface_config.height;
-        let bytes_per_pixel = 4u32;
-        // wgpu requires rows aligned to 256 bytes
-        let unpadded_bytes_per_row = width * bytes_per_pixel;
-        let padded_bytes_per_row = (unpadded_bytes_per_row + 255) & !255;
-        let buffer_size = (padded_bytes_per_row * height) as u64;
-
         // Render one frame to a texture we can copy from
         let output = match self.acquire_frame() {
             Some(t) => t,
             None => return None,
         };
         let texture = self.frame_texture(&output);
+        // (its own size: `surface_config` is smaller below an output scale of 1)
+        let gpu::Extent3d { width, height, .. } = texture.size();
+        let bytes_per_pixel = 4u32;
+        // wgpu requires rows aligned to 256 bytes
+        let unpadded_bytes_per_row = width * bytes_per_pixel;
+        let padded_bytes_per_row = (unpadded_bytes_per_row + 255) & !255;
+        let buffer_size = (padded_bytes_per_row * height) as u64;
 
         let staging_buffer = self.device.create_buffer(&gpu::BufferDescriptor {
             label: Some("screenshot_staging"),
