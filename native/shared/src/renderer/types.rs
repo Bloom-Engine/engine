@@ -751,7 +751,7 @@ pub(super) struct AerialParams {
     /// xyz = sun direction (unit), w = sun intensity scalar.
     pub(super) sun: [f32; 4],
     /// x = rayleigh density mult, y = mie density mult, z = strength,
-    /// w = max distance the LUT covers (km).
+    /// w = max distance the LUT covers (km), negative with its slices spread quadratically.
     pub(super) knobs: [f32; 4],
 }
 
@@ -1398,8 +1398,9 @@ pub(super) struct TaaParams {
     pub(super) params: [f32; 4],
     pub(super) inv_vp: [[f32; 4]; 4],
     pub(super) prev_vp: [[f32; 4]; 4],
-    /// x = 1: outlines keep their history (`set_taa_outline_history`), yzw padding.
-    pub(super) outline: [f32; 4],
+    /// x = 1: outlines keep their history (`set_taa_outline_history`); y = the farthest depth key
+    /// told apart (`sky_air::taa_far_key`); zw padding.
+    pub(super) options: [f32; 4],
 }
 
 #[repr(C)]

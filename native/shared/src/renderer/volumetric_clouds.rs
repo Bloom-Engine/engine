@@ -182,6 +182,11 @@ struct CloudParams {
     fringe: [f32; 4],
     /// x = base flatness, y = the base's edge softness as a multiple of the edge softness.
     base: [f32; 4],
+    /// The air before the clouds (`sky_air::cloud_air`): x = 1 on, y = the aerial volume's range.
+    air: [f32; 4],
+    /// `sky_air::ambient_tint`: rgb the ambient light's factors; w = 1: a march that missed keeps the
+    /// history's distance (`set_volumetric_cloud_depth_history`).
+    amb_tint: [f32; 4],
     /// Up to `MAX_CLOUD_LIGHTS` point lights that reach the layer: position and range, then
     /// colour times intensity.
     lights: [[f32; 4]; 2 * MAX_CLOUD_LIGHTS],
@@ -208,6 +213,8 @@ struct CloudParams {
     tier: vec4<f32>,
     fringe: vec4<f32>,
     base: vec4<f32>,
+    air: vec4<f32>,
+    amb_tint: vec4<f32>,
     lights: array<vec4<f32>, 8>,
 };
 @group(0) @binding(0) var<uniform> p: CloudParams;
@@ -622,8 +629,8 @@ fn march_ray(cam: vec3<f32>, dir: vec3<f32>, scene_t: f32, jitter: f32, step_sha
             let sky_seen = 1.0 / (1.0 + 0.1125 * od_sun);
             // The game's ambient stands for the same light all around and fades in the same way:
             // taken whole at every depth, it lit a cloud's inside and base as its skin.
-            var src = (sky_up * sky_seen * h + sky_down * (1.0 - h)) * p.lin.z / 3.14159265
-                + p.ambient.rgb * mix(0.5, 1.0, h) * sky_seen;
+            var src = ((sky_up * sky_seen * h + sky_down * (1.0 - h)) * p.lin.z / 3.14159265
+                + p.ambient.rgb * mix(0.5, 1.0, h) * sky_seen) * p.amb_tint.rgb;
             if (p.sun_dir.w > 0.0) {
                 src += p.sun_color.rgb * sun_scatter(od_sun, ph, sigma);
             }
@@ -680,7 +687,7 @@ fn march_pixel(px: vec2<u32>, turns: f32) {
     // of a 4x4 block a different few, and the clouds' edges showed the blocks as steps.
     let jitter = fract(ign(vec2<f32>(gid.xy)) + turns * 0.61803399);
     let m = march_ray(cam, dir, scene_t, jitter, p.tier.y, 1.0);
-    let dist = m.dist;
+    var dist = m.dist;
     var value = m.value;
 
     // Last frame's value where this pixel's cloud was then (or where the sky far away was).
@@ -693,6 +700,13 @@ fn march_pixel(px: vec2<u32>, turns: f32) {
         if (all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0))) {
             let history = history_at(prev_uv);
             value = mix(value, history, p.misc.y);
+            // Missed this turn (a thin cloud, hit from some of the pixel's offsets only), with the
+            // history's cloud still in the blend: its distance stays too. Without one the apply
+            // pass leaves the pixel out wherever the scene lies behind.
+            if (p.amb_tint.w > 0.5 && dist >= 1.0e8 && value.a < 0.999) {
+                let at = min(vec2<i32>(prev_uv * p.misc.zw), vec2<i32>(p.misc.zw) - vec2<i32>(1));
+                dist = textureLoad(history_depth, at, 0).r;
+            }
         }
     }
     textureStore(out_color, vec2<i32>(gid.xy), value);
@@ -718,6 +732,8 @@ const APPLY_WGSL: &str = "
 @group(0) @binding(2) var cloud_color: texture_2d<f32>;
 @group(0) @binding(3) var cloud_depth: texture_2d<f32>;
 @group(0) @binding(4) var lin_samp: sampler;
+// The aerial-perspective volume: in-scatter, and the mean transmittance in alpha.
+@group(0) @binding(5) var aerial_tex: texture_3d<f32>;
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
@@ -785,6 +801,36 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> ApplyOut {
         }
         out.color = vec4<f32>(out.color.rgb + lit * (1.0 - out.color.a) * 0.8 / 3.14159265 * 0.5, out.color.a);
     }
+    // The air between the eye and the cloud, as scene_compose lays it over the scene (which has its
+    // own already): the cloud's light through it, and its in-scatter over the share of the pixel
+    // the cloud covers (alpha is what the cloud lets through).
+    if (p.air.x > 0.5 && out.color.a < 1.0) {
+        // The colour is filtered, the distance is one march pixel's: at a cloud's rim that one may
+        // have missed, and the rim would stand out unhazed. The nearest of the four then.
+        var air_t = cloud_t;
+        if (air_t >= 1.0e8) {
+            let corner = vec2<i32>(floor(uv * p.misc.zw - 0.5));
+            for (var i = 0; i < 4; i = i + 1) {
+                let at = clamp(corner + vec2<i32>(i & 1, i >> 1), vec2<i32>(0), small - vec2<i32>(1));
+                air_t = min(air_t, textureLoad(cloud_depth, at, 0).r);
+            }
+        }
+        if (air_t < 1.0e8) {
+            // The volume's slices as scene_compose reads them; the ramp before the first one's centre too.
+            let far = p.air.y < 0.0;
+            let max_km = abs(p.air.y);
+            let dist_km = air_t * 0.001;
+            let reach_km = clamp(dist_km / max_km, 0.0, 1.0);
+            let air = textureSampleLevel(aerial_tex, lin_samp, vec3<f32>(uv, select(reach_km, sqrt(reach_km), far)), 0.0);
+            let half_slice = 0.5 / f32(textureDimensions(aerial_tex).z);
+            let first_km = select(half_slice, half_slice * half_slice, far) * max_km;
+            let near = clamp(dist_km / first_km, 0.0, 1.0);
+            out.color = vec4<f32>(
+                out.color.rgb * mix(1.0, air.a, near) + air.rgb * near * (1.0 - out.color.a),
+                out.color.a,
+            );
+        }
+    }
     let world = vec4<f32>(p.inv_view[3].xyz + dir * reach, 1.0);
     let now = p.view_proj * world;
     let then = p.prev_view_proj * vec4<f32>(cloud_then(world.xyz), 1.0);
@@ -816,6 +862,8 @@ struct Gpu {
     bound_depth: Option<gpu::TextureView>,
     /// The sky irradiance view the march's bind groups hold.
     bound_sky: Option<gpu::TextureView>,
+    /// The aerial volume's view the apply pass's bind groups hold.
+    bound_aerial: Option<gpu::TextureView>,
     march_bgs: Option<[gpu::BindGroup; 2]>,
     apply_bgs: Option<[gpu::BindGroup; 2]>,
 }
@@ -831,6 +879,11 @@ pub(super) struct VolumetricClouds {
     prev_time: f32,
     /// The clouds in the environment (reflections, probes, IBL).
     pub(super) env: env::EnvClouds,
+    /// `set_cloud_aerial_perspective`.
+    pub(super) aerial: bool,
+    /// `set_volumetric_cloud_ambient_tint`, `set_volumetric_cloud_depth_history`.
+    pub(super) ambient_tint: [f32; 3],
+    pub(super) depth_history: bool,
 }
 
 impl VolumetricClouds {
@@ -866,6 +919,9 @@ impl VolumetricClouds {
             frame: 0,
             prev_time: 0.0,
             env: env::EnvClouds::new(),
+            aerial: false,
+            ambient_tint: [1.0; 3],
+            depth_history: false,
         }
     }
 
@@ -1236,6 +1292,7 @@ impl Gpu {
                     d2,
                 ),
                 sampler_entry(4, fragment),
+                texture_entry(5, fragment, float, gpu::TextureViewDimension::D3),
             ],
         });
         let apply_module = module("vclouds_apply_shader", APPLY_WGSL);
@@ -1305,6 +1362,7 @@ impl Gpu {
             targets: None,
             bound_depth: None,
             bound_sky: None,
+            bound_aerial: None,
             march_bgs: None,
             apply_bgs: None,
         }
@@ -1317,6 +1375,7 @@ impl Gpu {
         size: (u32, u32),
         depth: &gpu::TextureView,
         sky: &gpu::TextureView,
+        aerial: &gpu::TextureView,
     ) {
         if self.targets.as_ref().map(|t| t.size) != Some(size) {
             let make = |label: &str, format: gpu::TextureFormat| {
@@ -1356,6 +1415,10 @@ impl Gpu {
             self.bound_depth = Some(depth.clone());
             self.bound_sky = Some(sky.clone());
             self.march_bgs = None;
+            self.apply_bgs = None;
+        }
+        if self.bound_aerial.as_ref() != Some(aerial) {
+            self.bound_aerial = Some(aerial.clone());
             self.apply_bgs = None;
         }
         let t = self.targets.as_ref().expect("made above");
@@ -1435,6 +1498,10 @@ impl Gpu {
                         gpu::BindGroupEntry {
                             binding: 4,
                             resource: gpu::BindingResource::Sampler(&self.lin_sampler),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 5,
+                            resource: gpu::BindingResource::TextureView(aerial),
                         },
                     ],
                 })
@@ -1672,6 +1739,10 @@ impl Renderer {
                 light_count += 1;
             }
         }
+        let air = super::sky_air::cloud_air(
+            self.volumetric_clouds.aerial && self.procedural_sky_enabled,
+            self.aerial_far,
+        );
         let clouds = &mut self.volumetric_clouds;
         let prev_time = if clouds.history_valid {
             clouds.prev_time
@@ -1754,6 +1825,8 @@ impl Renderer {
                 0.0,
                 0.0,
             ],
+            air,
+            amb_tint: super::sky_air::ambient_tint(clouds.ambient_tint, clouds.depth_history),
             lights,
         };
         clouds.prev_view_proj = super::util::mat4_multiply(proj, view);
@@ -1772,7 +1845,13 @@ impl Renderer {
         } else {
             env_owned.as_ref().unwrap_or(&self.scene_env_default_view)
         };
-        gpu.prepare(&self.device, size, &self.depth_view, sky);
+        gpu.prepare(
+            &self.device,
+            size,
+            &self.depth_view,
+            sky,
+            &self.aerial_perspective_view,
+        );
         gpu.params.write(&self.queue, &params);
 
         let bg = &gpu.march_bgs.as_ref().expect("made in prepare")[write];
@@ -1841,102 +1920,5 @@ impl Renderer {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn params_match_the_wgsl_layout() {
-        // 3 mat4 + 13 vec4 + 8 vec4 of lights.
-        assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 21 * 16);
-    }
-
-    #[test]
-    fn the_turn_order_is_the_bayer_matrix_and_visits_every_pixel() {
-        let table = [
-            (0, 0),
-            (2, 2),
-            (2, 0),
-            (0, 2),
-            (1, 1),
-            (3, 3),
-            (3, 1),
-            (1, 3),
-            (1, 0),
-            (3, 2),
-            (3, 0),
-            (1, 2),
-            (0, 1),
-            (2, 3),
-            (2, 1),
-            (0, 3),
-        ];
-        for (k, want) in table.iter().enumerate() {
-            assert_eq!(bayer_offset(k as u32, 2), *want, "turn {k}");
-        }
-        for bits in [2, 3] {
-            let side = 1u32 << bits;
-            let mut seen = std::collections::HashSet::new();
-            for k in 0..side * side {
-                let (x, y) = bayer_offset(k, bits);
-                assert!(x < side && y < side);
-                seen.insert((x, y));
-            }
-            assert_eq!(
-                seen.len() as u32,
-                side * side,
-                "{side}x{side} misses pixels"
-            );
-        }
-    }
-
-    #[test]
-    fn shaders_parse_and_validate() {
-        for (name, body) in [("march", MARCH_WGSL), ("apply", APPLY_WGSL)] {
-            let src = source(body);
-            let module = gpu::naga::front::wgsl::parse_str(&src)
-                .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&src)));
-            gpu::naga::valid::Validator::new(
-                gpu::naga::valid::ValidationFlags::all(),
-                gpu::naga::valid::Capabilities::all(),
-            )
-            .validate(&module)
-            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        }
-    }
-
-    /// The volume tiles: opposite faces meet as neighbouring texels do inside it.
-    #[test]
-    fn the_noise_tiles_and_spans_its_range() {
-        let n = 16usize;
-        let v = noise_volume(n as u32);
-        let at = |x: usize, y: usize, z: usize, c: usize| v[((z * n + y) * n + x) * 4 + c] as f32;
-        for c in 0..4 {
-            let (mut seam, mut inner, mut count) = (0.0, 0.0, 0.0);
-            for z in 0..n {
-                for y in 0..n {
-                    seam += (at(n - 1, y, z, c) - at(0, y, z, c)).abs();
-                    inner += (at(n / 2, y, z, c) - at(n / 2 + 1, y, z, c)).abs();
-                    count += 1.0;
-                }
-            }
-            let (seam, inner) = (seam / count, inner / count);
-            assert!(
-                seam < inner * 1.6 + 2.0,
-                "channel {c}: the seam steps {seam:.1} against {inner:.1} inside"
-            );
-            let (lo, hi) = (0..n * n * n).fold((255.0f32, 0.0f32), |(lo, hi), i| {
-                let x = v[i * 4 + c] as f32;
-                (lo.min(x), hi.max(x))
-            });
-            assert!(hi - lo > 100.0, "channel {c} spans only {lo}..{hi}");
-        }
-    }
-
-    #[test]
-    fn rigid_inverse_undoes_a_look_at() {
-        let view =
-            crate::renderer::util::mat4_look_at([3.0, 2.0, -5.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]);
-        let inv = rigid_inverse(&view);
-        assert!((inv[3][0] - 3.0).abs() < 1e-4 && (inv[3][2] + 5.0).abs() < 1e-4);
-    }
-}
+#[path = "volumetric_clouds_tests.rs"]
+mod tests;

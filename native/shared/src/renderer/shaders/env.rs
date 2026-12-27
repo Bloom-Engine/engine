@@ -345,7 +345,8 @@ struct AerialParams {
     // xyz = sun direction (unit), w = sun intensity scale
     sun: vec4<f32>,
     // x = rayleigh density mult, y = mie density mult, z = strength of the
-    // result (1 = physical), w = max distance (km)
+    // result (1 = physical), w = max distance (km),
+    // negative = slices spread quadratically out to its size
     knobs: vec4<f32>,
 };
 
@@ -424,8 +425,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Depth slicing — linear from camera out to max_dist_km. The
     // (gid.z + 0.5) / dims.z maps 0..max evenly; near voxels resolve
     // close haze, far voxels capture distant horizon scatter.
-    let max_dist_km = u.knobs.w;
-    let target_dist_km = (f32(gid.z) + 0.5) / f32(dims.z) * max_dist_km;
+    // A negative range (setAerialFar) spreads the slices quadratically out to its size.
+    let max_dist_km = abs(u.knobs.w);
+    let slice = (f32(gid.z) + 0.5) / f32(dims.z);
+    let target_dist_km = select(slice, slice * slice, u.knobs.w < 0.0) * max_dist_km;
 
     // March from camera to (camera + view_dir * target_dist_km).
     // Atmosphere math is in km; the engine world-space view ray is

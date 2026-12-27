@@ -2891,6 +2891,29 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_volumetric_cloud_ambient_tint",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_volumetric_cloud_depth_history",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_env_cloud_blend",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_volumetric_cloud_light",
           "params": [
             "f64",
@@ -3649,6 +3672,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_taa_far_match",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_sun_shaft_reach",
           "params": [
             "f64"
@@ -3789,7 +3819,28 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_aerial_far",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_cloud_aerial_perspective",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_env_intensity",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_material_env_procedural",
           "params": [
             "f64"
           ],

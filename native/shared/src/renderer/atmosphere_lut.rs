@@ -76,9 +76,13 @@ pub const AERIAL_D: u32 = 32;
 /// truly distant geometry like skybox-far mountains).
 pub const AERIAL_MAX_DIST_KM: f32 = 32.0;
 
+/// The volume's depth with `set_aerial_far`, its slices spread quadratically: past the horizon as
+/// seen from about 1.5 km up.
+pub const AERIAL_FAR_KM: f32 = 160.0;
+
 /// The uniforms of the aerial-perspective bake, for the view and projection
 /// the picture is drawn with (its jitter included).
-/// `knobs` = Rayleigh density, Mie density, strength.
+/// `knobs` = Rayleigh density, Mie density, strength, range (`sky_air::aerial_range`).
 ///
 /// The view rays come from the view's axes and the projection's x and y
 /// scales, not from the inverse view-projection: that one holds 1/near,
@@ -91,7 +95,7 @@ pub(super) fn aerial_params(
     proj: &[[f32; 4]; 4],
     sun_direction: [f32; 3],
     sun_intensity: f32,
-    knobs: [f32; 3],
+    knobs: [f32; 4],
 ) -> AerialParams {
     // One step forward in view space is (x, y, -1). The point stays under the
     // same NDC if `proj[0][0] * x - proj[2][0] = ndc.x * dw`, where the step's
@@ -115,7 +119,7 @@ pub(super) fn aerial_params(
         ray_right: [right[0], right[1], right[2], 0.0],
         ray_up: [up[0], up[1], up[2], 0.0],
         sun: [x, y, z, sun_intensity],
-        knobs: [knobs[0], knobs[1], knobs[2], AERIAL_MAX_DIST_KM],
+        knobs,
     }
 }
 
@@ -712,6 +716,7 @@ mod tests {
         }
 
         const LIMIT: f64 = 0.05;
+        const KNOBS: [f32; 4] = [1.0, 1.0, 1.0, AERIAL_MAX_DIST_KM];
         let aspect = 16.0f32 / 9.0;
         let (fovy, half_height) = (60f32.to_radians(), 80.0f32);
         // Half the picture's height and width: one unit away, or anywhere.
@@ -759,7 +764,7 @@ mod tests {
                     };
                     proj[2][0] += jitter[0];
                     proj[2][1] += jitter[1];
-                    let params = aerial_params(&view, &proj, [0.0, 1.0, 0.0], 1.0, [1.0; 3]);
+                    let params = aerial_params(&view, &proj, [0.0, 1.0, 0.0], 1.0, KNOBS);
                     // The middle, right of it and above it, a corner.
                     for uv in [[0.5f32, 0.5], [0.7, 0.2], [0.02, 0.98]] {
                         let ndc = [uv[0] as f64 * 2.0 - 1.0, 1.0 - uv[1] as f64 * 2.0];

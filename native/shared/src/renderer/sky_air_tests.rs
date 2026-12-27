@@ -1,0 +1,551 @@
+//! `sky_air.rs`: the values with everything off are the neutral ones, and each setting reaches the
+//! pictures it is for.
+
+use super::*;
+use crate::engine::EngineState;
+use crate::gpu;
+
+fn engine(w: u32, h: u32) -> Option<EngineState> {
+    let instance = gpu::Instance::new(crate::gpu_env::descriptor());
+    let adapter = crate::test_device::found(
+        "sky air: no adapter",
+        pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default())).ok(),
+    )?;
+    let (device, queue) = crate::test_device::found(
+        "sky air: no device",
+        pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .ok(),
+    )?;
+    let mut eng = EngineState::new(Renderer::new_headless(device, queue, w, h));
+    // Drift, noise and sky then depend on the frame count alone.
+    eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
+    Some(eng)
+}
+
+#[test]
+fn the_far_key_is_the_skys_and_off_it_limits_nothing() {
+    let shader = crate::renderer::shaders::TAA_SHADER_WGSL;
+    assert!(shader.contains("const TAA_SKY_KEY: f32 = 10000.0;"));
+    assert_eq!(taa_far_key(true), 10_000.0);
+    // The shader's keys are 1 / max(|w|, 1e-6): at most 1e6.
+    assert!(taa_far_key(false) > 1.0e6 && taa_far_key(false).is_finite());
+}
+
+/// `source` as naga takes it, on a machine without a graphics card too.
+fn validate(name: &str, source: &str) {
+    let module = gpu::naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));
+    gpu::naga::valid::Validator::new(
+        gpu::naga::valid::ValidationFlags::all(),
+        gpu::naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+}
+
+#[test]
+fn the_taa_shader_validates() {
+    validate("taa", crate::renderer::shaders::TAA_SHADER_WGSL);
+}
+
+/// The depth keys TAA stored for a frame over a plain that reaches 60 km, from 300 m up.
+fn far_plain_keys(far_match: bool) -> Option<Vec<f32>> {
+    let mut eng = engine(256, 256)?;
+    let r = &mut eng.renderer;
+    r.set_taa_enabled(true);
+    r.set_render_scale(1.0);
+    r.set_camera_clip_planes(1.0, 100_000.0);
+    r.set_taa_far_match(far_match);
+    for _ in 0..3 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.begin_mode_3d(0.0, 300.0, 0.0, 0.0, 300.0, -10.0, 0.0, 1.0, 0.0, 30.0, 0.0);
+        r.draw_plane(0.0, 0.0, 0.0, 120_000.0, 120_000.0, 60.0, 90.0, 60.0, 255.0);
+        r.end_mode_3d();
+        eng.end_frame();
+    }
+    let r = &eng.renderer;
+    let mut keys = Vec::new();
+    // Both of the pair: which one the last frame wrote does not matter here.
+    for (texture, view) in r
+        .taa_depth_history_textures
+        .iter()
+        .zip(&r.taa_depth_history_views)
+    {
+        keys.extend(read_red(r, view, texture.width(), texture.height()));
+    }
+    Some(keys)
+}
+
+/// The red channel of a texture, read by a compute pass (the depth history is not a copy source).
+fn read_red(r: &Renderer, view: &gpu::TextureView, w: u32, h: u32) -> Vec<f32> {
+    let size = u64::from(w * h * 4);
+    let make = |label: &str, usage: gpu::BufferUsages| {
+        r.device.create_buffer(&gpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let values = make(
+        "sky_air_test_values",
+        gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_SRC,
+    );
+    let read = make(
+        "sky_air_test_read",
+        gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
+    );
+    let module = r.device.create_shader_module(gpu::ShaderModuleDescriptor {
+        label: Some("sky_air_test_shader"),
+        source: gpu::ShaderSource::Wgsl(READ_RED_WGSL.into()),
+    });
+    let pipeline = r
+        .device
+        .create_compute_pipeline(&gpu::ComputePipelineDescriptor {
+            label: Some("sky_air_test_pipeline"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+    let group = r.device.create_bind_group(&gpu::BindGroupDescriptor {
+        label: Some("sky_air_test_bg"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            gpu::BindGroupEntry {
+                binding: 0,
+                resource: gpu::BindingResource::TextureView(view),
+            },
+            gpu::BindGroupEntry {
+                binding: 1,
+                resource: values.as_entire_binding(),
+            },
+        ],
+    });
+    let mut encoder = r.device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+    }
+    encoder.copy_buffer_to_buffer(&values, 0, &read, 0, size);
+    r.queue.submit([encoder.finish()]);
+    read.slice(..)
+        .map_async(gpu::MapMode::Read, |result| result.unwrap());
+    let _ = r.device.poll(gpu::PollType::wait_indefinitely());
+    let data = read.slice(..).get_mapped_range().to_vec();
+    data.chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect()
+}
+
+const READ_RED_WGSL: &str = "
+@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> values: array<f32>;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(source);
+    if (id.x < size.x && id.y < size.y) {
+        values[id.y * size.x + id.x] = textureLoad(source, vec2<i32>(id.xy), 0).r;
+    }
+}
+";
+
+/// A plain beyond 10 km: its depth keys pass the sky's without the far match, and end at it with
+/// the match; the keys of everything nearer are the same.
+#[test]
+fn the_far_match_ends_the_depth_keys_at_the_skys() {
+    let (Some(off), Some(on)) = (far_plain_keys(false), far_plain_keys(true)) else {
+        return;
+    };
+    assert_eq!(off.len(), on.len());
+    let beyond = off.iter().filter(|k| **k > 10_100.0).count();
+    assert!(
+        beyond > 100,
+        "only {beyond} keys beyond the sky's: no far plain"
+    );
+    let farthest = on.iter().copied().fold(0.0f32, f32::max);
+    assert!(
+        farthest <= 10_000.0,
+        "a key of {farthest} with the far match"
+    );
+    for (i, (a, b)) in off.iter().zip(&on).enumerate() {
+        if *a < 9_900.0 {
+            assert_eq!(a, b, "key {i}, nearer than the limit");
+        }
+    }
+}
+
+#[test]
+fn the_haze_shaders_validate() {
+    use crate::renderer::shaders::{AERIAL_PERSPECTIVE_SHADER_WGSL, SCENE_COMPOSE_SHADER_WGSL};
+    validate("aerial", AERIAL_PERSPECTIVE_SHADER_WGSL);
+    validate("compose", SCENE_COMPOSE_SHADER_WGSL);
+}
+
+#[test]
+fn the_aerial_volume_is_even_to_32_km_unless_it_reaches_far() {
+    assert_eq!(aerial_range(false), 32.0);
+    assert_eq!(aerial_range(true), -160.0);
+    assert_eq!(cloud_air(false, false), [0.0, 32.0, 0.0, 0.0]);
+    assert_eq!(cloud_air(true, true), [1.0, -160.0, 0.0, 0.0]);
+}
+
+/// A settled picture of a plain that reaches 100 km under a procedural sky, from `eye` metres up,
+/// looking level. BGRA, 256 x 256.
+fn plain(eng: &mut EngineState, eye: f32) -> Vec<u8> {
+    eng.renderer.reset_temporal_history();
+    let mut shot = None;
+    for f in 0..40 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.begin_mode_3d(0.0, eye, 0.0, 0.0, eye, -10.0, 0.0, 1.0, 0.0, 60.0, 0.0);
+        r.set_directional_light(0.4, 0.6, -0.7, 255.0, 245.0, 230.0, 3.0);
+        r.set_ambient_light(150.0, 180.0, 230.0, 0.4);
+        r.draw_plane(0.0, 0.0, 0.0, 200_000.0, 200_000.0, 40.0, 60.0, 90.0, 255.0);
+        r.screenshot_requested = f == 39;
+        eng.end_frame();
+        shot = eng.renderer.screenshot_data.take().or(shot);
+    }
+    shot.expect("a picture").2
+}
+
+/// An engine for `plain`: no effect that depends on more than the frame itself.
+fn plain_engine() -> Option<EngineState> {
+    let mut eng = engine(256, 256)?;
+    let r = &mut eng.renderer;
+    r.set_taa_enabled(false);
+    r.set_render_scale(1.0);
+    r.set_ssao_enabled(false);
+    r.set_ssgi_enabled(false);
+    r.set_ssr_enabled(false);
+    r.set_bloom_enabled(false);
+    r.set_shadows_enabled(false);
+    r.set_auto_exposure(false);
+    r.set_manual_exposure(1.0);
+    r.set_camera_clip_planes(1.0, 200_000.0);
+    r.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    r.set_sun_direction(0.4, 0.6, -0.7, 1.0);
+    // The deck stands still: a picture depends on the settings alone.
+    r.set_cloud_shadows(0.0, 1500.0, 0.0006, 0.0);
+    Some(eng)
+}
+
+/// `plain` from a new engine, with `settings` made before its first frame. For every picture with
+/// clouds in it: they march one pixel in sixteen a frame, in turn and each time at a new offset,
+/// into a history of which a reset forgets the picture but not the turn. So two pictures taken one
+/// after the other from the same engine differ in the clouds' own noise, by more than 4 of 255 in
+/// about a third of their pixels, with equal settings. Two new engines are at the same turn.
+fn plain_anew(eye: f32, settings: impl FnOnce(&mut Renderer)) -> Option<Vec<u8>> {
+    let mut eng = plain_engine()?;
+    settings(&mut eng.renderer);
+    Some(plain(&mut eng, eye))
+}
+
+/// How many pixels of `rows` differ by more than `by` of 255 in a channel.
+fn changed(a: &[u8], b: &[u8], rows: std::ops::Range<usize>, by: i32) -> usize {
+    let px = rows.start * 256 * 4..rows.end * 256 * 4;
+    a[px.clone()]
+        .chunks_exact(4)
+        .zip(b[px].chunks_exact(4))
+        .filter(|(a, b)| (0..3).any(|c| (i32::from(a[c]) - i32::from(b[c])).abs() > by))
+        .count()
+}
+
+/// From 2 km up the plain from 32 km on lies in the rows just under the horizon (row 128): with
+/// the far volume its haze changes. What lies nearer than about 5 km keeps its own.
+#[test]
+fn the_far_volume_changes_the_haze_beyond_32_km() {
+    let Some(mut eng) = plain_engine() else {
+        return;
+    };
+    let off = plain(&mut eng, 2000.0);
+    eng.renderer.set_aerial_far(true);
+    let on = plain(&mut eng, 2000.0);
+    eng.renderer.set_aerial_far(false);
+    let again = plain(&mut eng, 2000.0);
+    let far = changed(&off, &on, 130..140, 1);
+    let near = changed(&off, &on, 230..256, 8);
+    eprintln!("far volume: {far} of 2560 far pixels changed, {near} of 6656 near ones");
+    assert!(far > 256, "only {far} far pixels changed");
+    assert_eq!(near, 0, "the haze near the camera changed");
+    assert_eq!(changed(&off, &again, 0..256, 2), 0, "off again is not off");
+}
+
+/// The haze lies on the clouds with the switch on, not without it, and not without its strength.
+#[test]
+fn the_haze_lies_on_the_clouds_when_asked() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(clear) = plain_anew(100.0, |_| {}) else {
+        return;
+    };
+    let with = |haze: f32, on: bool| {
+        plain_anew(100.0, |r| {
+            r.set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
+            r.set_aerial_perspective_strength(haze);
+            r.set_cloud_aerial_perspective(on);
+        })
+        .expect("a device, as before")
+    };
+    let (bare, bare_again, hazy) = (with(1.0, false), with(1.0, false), with(1.0, true));
+    let (still_bare, still) = (with(0.0, false), with(0.0, true));
+    let clouds = changed(&clear, &bare, 0..120, 6);
+    // What two pictures with equal settings differ by, and what the switch does without haze.
+    let floor = changed(&bare, &bare_again, 0..120, 1);
+    let without = changed(&still_bare, &still, 0..120, 1);
+    let lies = changed(&bare, &hazy, 0..120, 4);
+    let counts = format!(
+        "haze on the clouds: {lies} pixels of {clouds}; {without} at strength 0, {floor} with \
+         equal settings"
+    );
+    eprintln!("{counts}");
+    assert!(clouds > 2000, "only {clouds} pixels of cloud");
+    // (A stray pixel may round the other way; the clouds' noise would be thousands.)
+    let stray = clouds / 1000;
+    assert!(floor <= stray, "not the same state twice. {counts}");
+    assert!(without <= stray, "haze without strength. {counts}");
+    assert!(lies > clouds / 10, "no haze on the clouds. {counts}");
+}
+
+#[test]
+fn the_ambient_tint_is_neutral_by_default_and_stays_in_range() {
+    let clouds = crate::renderer::volumetric_clouds::VolumetricClouds::new();
+    assert!(!clouds.aerial);
+    assert_eq!(
+        ambient_tint(clouds.ambient_tint, clouds.depth_history),
+        [1.0, 1.0, 1.0, 0.0]
+    );
+    assert_eq!(
+        ambient_tint([f32::NAN, -1.0, 9.0], true),
+        [1.0, 0.0, 4.0, 1.0]
+    );
+    assert_eq!(
+        ambient_tint([f32::INFINITY, 0.5, 4.0], false)[..3],
+        [1.0, 0.5, 4.0]
+    );
+}
+
+/// The clouds' ambient light without its red and green: they turn darker and bluer; the plain
+/// under them does not change.
+#[test]
+fn the_ambient_tint_colours_the_clouds_alone() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(clear) = plain_anew(100.0, |_| {}) else {
+        return;
+    };
+    let tinted = |r: f32, g: f32, b: f32| {
+        plain_anew(100.0, |renderer| {
+            renderer.set_volumetric_cloud_reflections(false);
+            renderer.set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
+            renderer.set_volumetric_cloud_ambient_tint(r, g, b);
+        })
+        .expect("a device, as before")
+    };
+    let (white, blue) = (tinted(1.0, 1.0, 1.0), tinted(0.0, 0.0, 1.0));
+    let clouds = changed(&clear, &white, 0..120, 6);
+    // Red less blue, summed over the sky's rows (the picture is BGRA).
+    let warmth = |p: &[u8]| -> i64 {
+        p[..120 * 256 * 4]
+            .chunks_exact(4)
+            .map(|c| i64::from(c[2]) - i64::from(c[0]))
+            .sum()
+    };
+    let cooler = (warmth(&white) - warmth(&blue)) as f64 / clouds.max(1) as f64;
+    eprintln!("ambient tint: {cooler:.1} of 255 less red against blue a cloud pixel");
+    assert!(clouds > 2000, "only {clouds} pixels of cloud");
+    assert!(
+        cooler > 2.0,
+        "the tint took {cooler:.1} of red against blue"
+    );
+    assert_eq!(changed(&white, &blue, 140..256, 2), 0, "the plain changed");
+}
+
+/// Thin clouds seen from above, the plain behind every pixel: with the history's distance kept,
+/// more of their pixels are drawn.
+#[test]
+fn thin_clouds_before_the_ground_keep_their_pixels() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(clear) = plain_anew(9000.0, |_| {}) else {
+        return;
+    };
+    let thin = |kept: bool| {
+        plain_anew(9000.0, |r| {
+            // (else the plain itself changes: it reflects the clouds)
+            r.set_volumetric_cloud_reflections(false);
+            r.set_volumetric_clouds(true, 1500.0, 2000.0, 0.4, 0.01);
+            r.set_volumetric_cloud_depth_history(kept);
+        })
+        .expect("a device, as before")
+    };
+    let (off, on) = (thin(false), thin(true));
+    // Every row from 145 down looks at the plain through the layer.
+    let rows = 145..256;
+    let drawn = |p: &[u8]| changed(&clear, p, rows.clone(), 1);
+    let (off, on) = (drawn(&off), drawn(&on));
+    eprintln!("thin clouds before the ground: {off} pixels drawn, {on} with the distance kept");
+    assert!(off > 500, "only {off} pixels of cloud");
+    assert!(
+        on > off,
+        "{on} pixels with the distance kept, {off} without"
+    );
+}
+
+/// A custom material that shows the hue of `LIGHT`.
+#[cfg(feature = "models3d")]
+const HUE: &str = r#"
+#include "material_abi.wgsl"
+struct VsOut {
+  @builtin(position) clip: vec4<f32>,
+};
+@vertex
+fn vs_main(in: VertexInput) -> VsOut {
+  var out: VsOut;
+  out.clip = draw.mvp * vec4<f32>(in.position, 1.0);
+  return out;
+}
+@fragment
+fn fs_main(in: VsOut) -> OpaqueOut {
+  let light = LIGHT;
+  let most = max(max(light.r, light.g), max(light.b, 1e-6));
+  var out: OpaqueOut;
+  out.hdr = vec4<f32>(light / most * 0.5, 1.0);
+  out.material = vec2<f32>(0.0, 1.0);
+  out.velocity = vec2<f32>(0.0, 0.0);
+  out.albedo = vec4<f32>(1.0);
+  return out;
+}
+"#;
+
+/// `LIGHT`: the environment's diffuse map near the zenith.
+#[cfg(feature = "models3d")]
+const ENV_LIGHT: &str =
+    "textureSampleLevel(env_diffuse_tex, env_samp, vec2<f32>(0.5, 0.1), 0.0).rgb";
+
+#[cfg(feature = "models3d")]
+fn card() -> crate::models::MeshData {
+    let vertices: Vec<crate::renderer::Vertex3D> =
+        [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]
+            .iter()
+            .map(|p: &[f32; 2]| crate::renderer::Vertex3D {
+                position: [p[0], p[1], 0.0],
+                normal: [0.0, 0.0, 1.0],
+                color: [1.0; 4],
+                uv: [0.0; 2],
+                joints: [0.0; 4],
+                weights: [0.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            })
+            .collect();
+    crate::models::MeshData {
+        material_name: None,
+        vertices: vertices.into(),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        secondary_tex_coords: None,
+        fabric: None,
+        texture_idx: None,
+        normal_texture_idx: None,
+        metallic_roughness_texture_idx: None,
+        specular_glossiness_factor: None,
+        emissive_texture_idx: None,
+        occlusion_texture_idx: None,
+        metallic_factor: 0.0,
+        roughness_factor: 1.0,
+        emissive_factor: [0.0; 3],
+        alpha_mode: crate::models::MaterialAlphaMode::Opaque,
+        alpha_cutoff: 0.0,
+        alpha_coverage_mips: false,
+        double_sided: true,
+        transmission: Default::default(),
+        layered_pbr: Default::default(),
+        texture_params: Default::default(),
+        morph: None,
+    }
+}
+
+/// Under a procedural sky a custom material's environment is the flat grey unless the switch is
+/// on: then it is the blue sky, and off again the grey. The planar probes' groups go with it.
+///
+/// Grey as the picture shows it: the same card with a grey written into its shader. (The picture
+/// chain is not neutral: a grey comes out with a few of 255 more red than blue.)
+#[cfg(feature = "models3d")]
+#[test]
+fn a_custom_material_sees_the_procedural_sky_when_asked() {
+    const CARD: u64 = 0x5C1A_0001;
+    let Some(mut eng) = engine(128, 128) else {
+        return;
+    };
+    let r = &mut eng.renderer;
+    r.set_taa_enabled(false);
+    r.set_render_scale(1.0);
+    r.set_ssao_enabled(false);
+    r.set_ssgi_enabled(false);
+    r.set_ssr_enabled(false);
+    r.set_bloom_enabled(false);
+    r.set_auto_exposure(false);
+    r.set_manual_exposure(1.0);
+    r.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    r.set_sun_direction(0.3, 0.8, 0.2, 1.0);
+    let mut compile = |light: &str| {
+        r.compile_material(&HUE.replace("LIGHT", light))
+            .expect("compiles")
+    };
+    let (material, grey) = (compile(ENV_LIGHT), compile("vec3<f32>(1.0)"));
+    assert!(r.cache_model_if_static(CARD, &[card()]));
+    r.create_planar_reflection(-2.0, [0.0, 1.0, 0.0], 64);
+    let mut show = |material, on: bool| {
+        eng.renderer.set_material_env_procedural(on);
+        assert!(
+            eng.renderer
+                .planar_probe_view_bgs
+                .iter()
+                .all(Option::is_none),
+            "a planar probe keeps the old environment"
+        );
+        let mut shot = None;
+        for f in 0..4 {
+            eng.begin_frame();
+            let r = &mut eng.renderer;
+            r.begin_mode_3d(0.0, 0.0, 2.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 20.0, 0.0);
+            r.submit_material_draw(material, CARD, 0, [0.0; 3], 1.0, [1.0; 4]);
+            r.screenshot_requested = f == 3;
+            eng.end_frame();
+            shot = eng.renderer.screenshot_data.take().or(shot);
+        }
+        let (w, h, bgra) = shot.expect("a picture");
+        let i = ((h / 2 * w + w / 2) * 4) as usize;
+        // (the screenshot is BGRA)
+        [bgra[i + 2], bgra[i + 1], bgra[i]].map(i32::from)
+    };
+    // (the first picture: no group has been made yet)
+    let off = show(material, false);
+    let on = show(material, true);
+    let again = show(material, false);
+    let grey = show(grey, false);
+    eprintln!(
+        "custom material's environment: off {off:?}, on {on:?}, off again {again:?}; grey {grey:?}"
+    );
+    assert!(
+        off.iter().zip(&grey).all(|(a, b)| (a - b).abs() <= 1),
+        "off is not grey: {off:?}, a grey is {grey:?}"
+    );
+    // Bluer than the grey: more blue against red, beyond what the picture chain does to a grey.
+    let blue = |c: [i32; 3]| c[2] - c[0];
+    assert!(
+        blue(on) > blue(grey) + 20,
+        "on is not the blue sky: {on:?}, a grey is {grey:?}"
+    );
+    assert_eq!(off, again, "off again is not what it was");
+}
