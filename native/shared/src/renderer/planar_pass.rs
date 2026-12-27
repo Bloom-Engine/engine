@@ -321,7 +321,8 @@ impl Renderer {
                 position: self.lighting_uniforms.point_lights[i].position,
                 color: self.lighting_uniforms.point_lights[i].color,
             }),
-            // (.w, the TSR mip-LOD bias, stays 0 on the material path, as in material_api.rs)
+            // (.w, the mip bias, is 0 here: a probe has a size of its own, and neither TAA nor an
+            // upscaler resolves it)
             shadow_splits: {
                 let mut splits = self.lighting_uniforms.shadow_cascade_splits;
                 splits[3] = 0.0;

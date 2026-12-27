@@ -3700,6 +3700,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_temporal_mip_bias",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_scene_edge_filter",
           "params": [
             "f64"

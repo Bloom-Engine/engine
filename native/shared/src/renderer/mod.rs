@@ -131,6 +131,7 @@ mod hiz_rows_tests;
 mod material_reactive;
 mod material_reactive_mask;
 mod micro_shadow;
+mod mip_bias;
 mod pt_dynamic_skin;
 mod pt_geometry;
 mod pt_pass;
@@ -1923,6 +1924,8 @@ pub struct Renderer {
     scene_depth_visibility_pipeline: Option<MeshPipelines>,
     detailed_surface: bool,
     edge_filter: edge_filter::EdgeFilter,
+    /// `set_temporal_mip_bias`: mip levels added to the engine's bias while TAA or an upscaler runs.
+    temporal_mip_bias: f32,
     alternate_surface_passes: surface_profile::SurfacePasses,
     surface_profiles: [surface_profile::Profiles; 2],
     /// Leaf transmission set by a material's name suffix (`set_leaf_material_profile`).
@@ -8639,6 +8642,7 @@ impl Renderer {
             scene_depth_visibility_pipeline,
             detailed_surface: false,
             edge_filter: Default::default(),
+            temporal_mip_bias: 0.0,
             alternate_surface_passes: surface_profile::SurfacePasses {
                 opaque: scene_pipeline_full,
                 prepassed: scene_pipeline_prepassed_full,
@@ -13722,7 +13726,7 @@ impl Renderer {
         // in end_frame_with_scene) so the scene shader's CSM lookup
         // lands on the right cascade map.
         self.lighting_uniforms.shadow_cascade_vps = self.shadow_map.light_vps;
-        // .w is the TSR mip-LOD bias: log2(render_scale) below native, as the shadow pass's
+        // .w is the mip bias (mip_bias.rs), as the shadow pass's
         // per-frame upload (shadow_pass.rs) writes it too. Written here as well, so a frame
         // without a shadow pass gets it: it was 0 then, and a scene without sun shadows was
         // textured at the reduced scale's coarser mips. The shadows-enabled flag lives in
@@ -13731,11 +13735,7 @@ impl Renderer {
             self.shadow_map.cascade_splits[0],
             self.shadow_map.cascade_splits[1],
             self.shadow_map.cascade_splits[2],
-            if self.render_scale < 0.999 {
-                self.render_scale.log2()
-            } else {
-                0.0
-            },
+            self.mip_bias(),
         ];
         self.lighting_uniforms.shadow_view_matrix = self.current_view_matrix;
 

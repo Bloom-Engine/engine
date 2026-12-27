@@ -480,32 +480,19 @@ impl Renderer {
                 self.shadow_map.cascade_splits[0],
                 self.shadow_map.cascade_splits[1],
                 self.shadow_map.cascade_splits[2],
-                // .w = mip-LOD bias for material textures. Bias finer
-                // by log2(render_scale) — recovers -1.0 at 0.5 (one
-                // mip finer to offset hardware's coarser selection
-                // at half-res), ~-0.42 at 0.75, 0 at native.
-                if self.render_scale < 0.999 {
-                    self.render_scale.log2()
-                } else {
-                    0.0
-                },
+                // .w = the mip bias of material textures (mip_bias.rs).
+                self.mip_bias(),
             ];
             self.lighting_uniforms.shadow_view_matrix = self.current_view_matrix;
             // Shadow-flicker fix: the material system's PerView buffer was
             // uploaded before this fit ran and still carries LAST frame's
             // cascade VPs. Patch its shadow fields so material-path
             // receivers sample the depth maps with the same matrices the
-            // maps are rendered with this frame. Keep .w at 0.0 — that slot
-            // is the TSR mip-LOD bias, which the material path historically
-            // never received (begin_mode_3d resets it before the material
-            // PerView upload); delivering -1.0 here makes hardware mip
-            // selection flip per-panel under TAA jitter (visible texture
-            // detail popping).
-            let mut splits = self.lighting_uniforms.shadow_cascade_splits;
-            splits[3] = 0.0;
+            // maps are rendered with this frame. (.w is the mip bias, which
+            // a material takes only by asking for it: `bloom_mip_bias()`.)
             self.material_system.refresh_shadow_uniforms(
                 &self.queue,
-                splits,
+                self.lighting_uniforms.shadow_cascade_splits,
                 self.lighting_uniforms.shadow_view_matrix,
                 self.shadow_map.light_vps,
             );

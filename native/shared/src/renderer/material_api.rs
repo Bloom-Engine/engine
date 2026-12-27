@@ -13,6 +13,9 @@ mod array_anisotropy_tests;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 #[path = "hdr_array_tests.rs"]
 mod hdr_array_tests;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+#[path = "mip_bias_picture_tests.rs"]
+mod mip_bias_picture_tests;
 #[cfg(test)]
 #[path = "mip_bias_tests.rs"]
 mod mip_bias_tests;
@@ -916,13 +919,9 @@ impl Renderer {
                 position: self.lighting_uniforms.point_lights[index].position,
                 color: self.lighting_uniforms.point_lights[index].color,
             }),
-            // (.w, the TSR mip-LOD bias, stays 0 on the material path: given to it, its texture
-            // mips flipped per panel under TAA jitter; shadow_pass.rs keeps it 0 there too)
-            shadow_splits: {
-                let mut splits = self.lighting_uniforms.shadow_cascade_splits;
-                splits[3] = 0.0;
-                splits
-            },
+            // (.w is the mip bias, which no shared shader code reads here: a material takes it only
+            // by asking for it, with `bloom_mip_bias()` of material_abi.wgsl)
+            shadow_splits: self.lighting_uniforms.shadow_cascade_splits,
             shadow_view: self.lighting_uniforms.shadow_view_matrix,
             shadow_cascades: self.lighting_uniforms.shadow_cascade_vps,
             impulse_rect: self.impulse_field.rect,

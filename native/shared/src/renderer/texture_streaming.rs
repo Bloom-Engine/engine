@@ -1190,6 +1190,8 @@ impl Renderer {
         (distance, pixel_metres): view::Seen,
         figure: bool,
     ) {
+        // `set_temporal_mip_bias` may have the shaders read finer levels than a pixel's footprint.
+        let pixel_metres = pixel_metres * self.temporal_mip_offset().min(0.0).exp2();
         for slot in slots {
             if slot == 0 {
                 continue;

@@ -662,6 +662,10 @@ pub fn bloom_set_taa_outline_history(on: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_temporal_mip_bias(offset: f64) -> f64 {
+    engine().renderer.set_temporal_mip_bias(offset) as u8 as f64
+}
+#[wasm_bindgen]
 pub fn bloom_set_scene_edge_filter(mode: f64) -> f64 {
     engine().renderer.set_scene_edge_filter(mode) as u8 as f64
 }

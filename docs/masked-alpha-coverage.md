@@ -57,7 +57,10 @@ and the first coverage mip avoids a discrete LOD pop.
 
 The main and depth-prepass paths use the same texture LOD bias. Shadow cutouts
 use the same coverage rule and include vertex alpha, so the caster silhouette
-matches the visible geometry. Screen-space stability is handled by the
+matches the visible geometry. They take no bias: a shadow map has its own
+footprint and no temporal resolve, so `setTemporalMipBias`
+([The mip bias](mip-bias.md)) moves the leaves' detail and not their shadow.
+Screen-space stability is handled by the
 existing TAA and velocity paths; masked rendering does not introduce a new
 history or full-screen pass.
 
