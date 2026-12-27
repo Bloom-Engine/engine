@@ -14,7 +14,9 @@
 use super::shader_include::{process, BakedSource, IncludeError};
 use crate::gpu;
 
+pub(super) mod indirect;
 mod limits;
+pub(super) use indirect::ViewKind;
 use limits::{Counts, Shadows};
 
 // =====================================================================
@@ -34,6 +36,9 @@ pub struct MaterialAbiLayouts {
     pub per_material: gpu::BindGroupLayout,
     pub per_draw: gpu::BindGroupLayout,
     pub scene_inputs: gpu::BindGroupLayout,
+    /// The renderer's lighting block, for `common/indirect_light.wgsl`.
+    pub(super) lighting: Option<gpu::Buffer>,
+    pub(super) indirect: std::sync::OnceLock<indirect::IndirectViews>,
     shadows: Shadows,
     ordinary_counts: Counts,
     impulse_counts: Counts,
@@ -90,6 +95,8 @@ impl MaterialAbiLayouts {
             impulse_material: create("abi_per_material", &impulse_material),
             per_draw: create("abi_per_draw", &draw),
             scene_inputs: create("abi_scene_inputs", &scene_entries(0)),
+            lighting: None,
+            indirect: Default::default(),
             shadows,
             ordinary_counts: Counts::from_groups(&[&frame, &view, &material, &draw]),
             impulse_counts: Counts::from_groups(&[
@@ -511,6 +518,8 @@ pub struct MaterialPipeline {
     pub bucket: Bucket,
     pub reads_scene: bool,
     pub reads_impulse: bool,
+    /// The source includes `common/indirect_light.wgsl`.
+    pub(super) reads_indirect: bool,
     /// EN-001 — true when the pipeline was compiled with the
     /// per-instance vertex layout (slot 1, step_mode = Instance). The
     /// dispatch site uses this as a sanity flag — it doesn't change
@@ -548,6 +557,13 @@ pub struct MaterialPipeline {
 }
 
 impl MaterialPipeline {
+    pub(super) fn view_kind(&self) -> ViewKind {
+        ViewKind {
+            impulse: self.reads_impulse,
+            indirect: self.reads_indirect,
+        }
+    }
+
     /// Lazily create the attachment-compatible sibling used only when this
     /// custom material is globally interleaved with imported reactive BLEND.
     ///
@@ -742,6 +758,26 @@ pub(super) fn expand_material_source(
     reads_impulse: bool,
     reads_scene: bool,
 ) -> Result<String, IncludeError> {
+    let shadows = Shadows {
+        vsm: crate::virtual_shadows::virtual_shadows_requested(),
+        local: super::local_light_shadows::supported(),
+    };
+    expand_for(
+        entry_path,
+        extra_sources,
+        reads_impulse,
+        reads_scene,
+        shadows,
+    )
+}
+
+fn expand_for(
+    entry_path: &str,
+    extra_sources: &[(&str, &str)],
+    reads_impulse: bool,
+    reads_scene: bool,
+    shadows: Shadows,
+) -> Result<String, IncludeError> {
     let mut entries: Vec<(&str, &str)> = BAKED_ENTRIES_SNAPSHOT.to_vec();
     // Specialize only the baked header. ABI 3 shaders keep their exact scene names.
     let legacy;
@@ -759,7 +795,7 @@ pub(super) fn expand_material_source(
         }
     }
     entries.extend(extra_sources.iter().copied());
-    if super::local_light_shadows::supported() {
+    if shadows.local {
         // Same include name, the version that samples the shadow maps.
         for entry in entries.iter_mut() {
             if entry.0 == super::local_light_shadows::MATERIAL_HELPER_INCLUDE {
@@ -769,7 +805,7 @@ pub(super) fn expand_material_source(
     }
     let source = BakedSource { entries: &entries };
     let expanded = process(&source, entry_path)?;
-    let expanded = if crate::virtual_shadows::virtual_shadows_requested() {
+    let expanded = if shadows.vsm {
         let source = crate::virtual_shadows::directional_material_shader(expanded);
         if reads_impulse {
             source
@@ -993,6 +1029,8 @@ fn compile_with_limits(
         desc.reads_scene,
     )?;
 
+    let reads_indirect = indirect::reads_indirect(&expanded);
+
     let (shadow_fragment, uses_skin_helper) = super::material_shadow::ShadowRecipe::entries(
         &wgsl_tokens(desc.lazy_reactive_source.unwrap_or(&expanded)),
         desc.bucket == Bucket::Cutout,
@@ -1038,13 +1076,22 @@ fn compile_with_limits(
     if skin_source.is_some() {
         counts.add(&cor_entries());
     }
+    if reads_indirect {
+        counts.add(&[indirect::entry()]);
+    }
     counts.check(
         limits,
         layouts.shadows,
-        desc.reads_impulse,
+        ViewKind {
+            impulse: desc.reads_impulse,
+            indirect: reads_indirect,
+        },
         desc.reads_scene,
         skin_source.is_some(),
     )?;
+    if reads_indirect {
+        bg_layouts[1] = Some(layouts.indirect_view(device, desc.reads_impulse)?);
+    }
 
     let skin_module = skin_source.map(|code| {
         device.create_shader_module(gpu::ShaderModuleDescriptor {
@@ -1341,6 +1388,7 @@ fn compile_with_limits(
         bucket: desc.bucket,
         reads_scene: desc.reads_scene,
         reads_impulse: desc.reads_impulse,
+        reads_indirect,
         wants_instancing: desc.wants_instancing,
         writes_reactive,
         reactive_muted: false,
@@ -1441,6 +1489,18 @@ const BAKED_ENTRIES_SNAPSHOT: &[(&str, &str)] = &[
     (
         "common/grass_ground.wgsl",
         include_str!("../../../shared/shaders/common/grass_ground.wgsl"),
+    ),
+    (
+        "common/lighting_block.wgsl",
+        include_str!("../../../shared/shaders/common/lighting_block.wgsl"),
+    ),
+    (
+        "common/indirect_diffuse.wgsl",
+        include_str!("../../../shared/shaders/common/indirect_diffuse.wgsl"),
+    ),
+    (
+        "common/indirect_light.wgsl",
+        include_str!("../../../shared/shaders/common/indirect_light.wgsl"),
     ),
     (
         "common/local_shadows.wgsl",

@@ -1,5 +1,5 @@
 //! Count explicit layout entries, including stubs and bindings unused by a shader.
-use super::{gpu, MaterialCompileError};
+use super::{gpu, MaterialCompileError, ViewKind};
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
@@ -88,10 +88,11 @@ impl Counts {
         self,
         limits: &gpu::Limits,
         shadows: Shadows,
-        impulse: bool,
+        kind: ViewKind,
         scene: bool,
         cor: bool,
     ) -> Result<(), MaterialCompileError> {
+        let impulse = kind.impulse;
         let limit = Stage {
             textures: limits.max_sampled_textures_per_shader_stage,
             samplers: limits.max_samplers_per_shader_stage,
@@ -120,6 +121,9 @@ impl Counts {
         }
         if shadows.local {
             variant.push_str(" + local shadows");
+        }
+        if kind.indirect {
+            variant.push_str(" + indirect light");
         }
         if cor {
             variant.push_str(" + CoR");
@@ -212,10 +216,14 @@ mod tests {
                 }
                 counts.add(&cor_entries());
                 assert_eq!(counts.vertex.storage, 2);
+                let kind = ViewKind {
+                    impulse,
+                    indirect: false,
+                };
                 let mut limits = gpu::Limits::default();
                 limits.max_sampled_textures_per_shader_stage = 22;
                 counts
-                    .check(&limits, shadows, impulse, !impulse, true)
+                    .check(&limits, shadows, kind, !impulse, true)
                     .unwrap();
                 for lower in [
                     |l: &mut gpu::Limits| l.max_samplers_per_shader_stage = 8,
@@ -225,7 +233,7 @@ mod tests {
                     let mut low = limits.clone();
                     lower(&mut low);
                     assert!(matches!(
-                        counts.check(&low, shadows, impulse, !impulse, true),
+                        counts.check(&low, shadows, kind, !impulse, true),
                         Err(MaterialCompileError::ResourceLimit(_))
                     ));
                 }

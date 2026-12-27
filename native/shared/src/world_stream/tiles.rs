@@ -256,7 +256,7 @@ impl WorldStream {
         true
     }
 
-    /// A file of instances (`loader::read_instances`) of a tile's level,
+    /// A file of instances (`material_instancing::file::read_instances`) of a tile's level,
     /// which the game draws with `draw_instances(class, ...)`: ground cover,
     /// stones, anything scattered by the thousand. They are thinned with
     /// distance as `set_class_lod` says for the class (set it first). A far

@@ -148,10 +148,42 @@ impl Scene {
     fn frame(
         &mut self,
         name: &str,
-        (buffer, count): (u32, u32),
+        instances: (u32, u32),
         eye: [f32; 3],
         margin: f32,
     ) -> (Vec<u8>, Option<u32>) {
+        let (rgba, counts) = self.shoot(name, eye, |r, material| {
+            r.submit_material_draw_instanced_at(material, CUBE, 0, instances, ORIGIN, margin);
+        });
+        (rgba, counts.first().copied())
+    }
+
+    /// As `frame`, for a draw of each of `ranges`: the picture and each draw's instance count.
+    fn ranges(
+        &mut self,
+        name: &str,
+        (buffer, count, keep): (u32, u32, f32),
+        eye: [f32; 3],
+        ranges: &[[f32; 2]],
+    ) -> (Vec<u8>, Vec<u32>) {
+        self.shoot(name, eye, |r, material| {
+            for &range in ranges {
+                let instances = (buffer, count, keep);
+                r.submit_material_draw_instanced_range(
+                    material, CUBE, 0, instances, range, ORIGIN, 0.0,
+                );
+            }
+        })
+    }
+
+    /// Two frames of what `draw` submits: the last one's picture, and the instance count of each
+    /// draw the GPU culled.
+    fn shoot(
+        &mut self,
+        name: &str,
+        eye: [f32; 3],
+        draw: impl Fn(&mut Renderer, u32),
+    ) -> (Vec<u8>, Vec<u32>) {
         let mut shot = None;
         for f in 0..2 {
             self.eng.begin_frame();
@@ -160,14 +192,7 @@ impl Scene {
             let [x, y, z] = [0, 1, 2].map(|k| ORIGIN[k] + eye[k]);
             let [tx, ty, tz] = ORIGIN;
             r.begin_mode_3d(x, y, z, tx, ty, tz, 0.0, 1.0, 0.0, 45.0, 0.0);
-            r.submit_material_draw_instanced_at(
-                self.material,
-                CUBE,
-                0,
-                (buffer, count),
-                ORIGIN,
-                margin,
-            );
+            draw(r, self.material);
             r.screenshot_requested = f == 1;
             if f == 1 {
                 r.pending_screenshot_path = std::env::var("BLOOM_TEST_PICTURES")
@@ -179,13 +204,21 @@ impl Scene {
         }
         let counts = self.eng.renderer.instance_cull_counts();
         let (_, _, rgba) = shot.expect("a picture");
-        (rgba, counts.first().map(|&(_, n)| n))
+        (rgba, counts.into_iter().map(|(_, n)| n).collect())
     }
 }
 
 /// Pixels whose green is lit (green is second in RGBA and BGRA alike).
 fn lit(rgba: &[u8]) -> usize {
     rgba.chunks(4).filter(|p| p[1] > 128).count()
+}
+
+/// Pixels that differ visibly.
+fn differing(a: &[u8], b: &[u8]) -> usize {
+    a.chunks(4)
+        .zip(b.chunks(4))
+        .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 16))
+        .count()
 }
 
 #[test]
@@ -231,11 +264,7 @@ fn a_ring_placed_by_its_origin_is_culled_where_it_is_drawn() {
         lit(&whole)
     );
     // the same picture: instances in any order, so equal-depth ties may differ
-    let differ = culled
-        .chunks(4)
-        .zip(whole.chunks(4))
-        .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 16))
-        .count();
+    let differ = differing(&culled, &whole);
     assert!(
         differ * 1000 <= (SIZE * SIZE) as usize,
         "{differ} pixels differ between the culled and the whole draw"
@@ -274,4 +303,155 @@ fn an_instance_across_the_near_plane_or_inside_the_margin_survives() {
         "across the near plane and inside the margin"
     );
     assert_eq!(without, Some(1), "across the near plane only");
+}
+
+/// 48 x 48 cubes 1.7 m apart about the buffer's own origin: enough to be tiled.
+fn town() -> Vec<[f32; 3]> {
+    (0..48 * 48)
+        .map(|i| {
+            let (x, z) = ((i % 48) as f32, (i / 48) as f32);
+            [x * 1.7 - 40.0, 0.0, z * 1.7 - 40.0]
+        })
+        .collect()
+}
+
+/// How many of `places` are at `near <= d < far` from `eye`, both relative to `ORIGIN`, as the
+/// shader adds them up. None of them may be so close to a border that rounding decides.
+fn within(places: &[[f32; 3]], eye: [f32; 3], [near, far]: [f32; 2]) -> u32 {
+    let mut n = 0;
+    for p in places {
+        let d = (0..3)
+            .map(|k| ((p[k] + ORIGIN[k]) - (eye[k] + ORIGIN[k])).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        for border in [near, far] {
+            assert!(
+                border == 0.0 || (d - border).abs() > 1e-4,
+                "{p:?} is on the border at {border}"
+            );
+        }
+        n += u32::from(d >= near && d < far);
+    }
+    n
+}
+
+#[test]
+fn touching_ranges_draw_every_instance_once_and_only_their_own() {
+    let Some(mut scene) = Scene::new() else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    let places = town();
+    let count = places.len() as u32;
+    let r = &mut scene.eng.renderer;
+    let buffer = r.create_instance_buffer(&instances(&places), count);
+    let all = (buffer, count, 1.0);
+    let eye = [0.3, 4.0, 26.0];
+    let levels = [[0.0, 8.0], [8.0, 45.0], [45.0, f32::INFINITY]];
+
+    // without the frustum the counts are the ranges' alone
+    scene.eng.renderer.set_instance_cull_enabled(false);
+    let (_, counts) = scene.ranges("levels", all, eye, &levels);
+    let expected: Vec<u32> = levels.map(|range| within(&places, eye, range)).to_vec();
+    assert!(expected.iter().all(|&n| n > 0), "{expected:?}");
+    assert_eq!(counts, expected);
+    assert_eq!(counts.iter().sum::<u32>(), count, "the full set, each once");
+    // out of every instance's reach, the wrong way round, and a part of the buffer
+    let (_, none) = scene.ranges("none", all, eye, &[[500.0, 600.0], [8.0, 8.0]]);
+    assert_eq!(none, [0, 0]);
+    let part = (buffer, 700, 1.0);
+    let (_, some) = scene.ranges("part", part, eye, &[[0.0, f32::INFINITY]]);
+    assert_eq!(some, [700]);
+    scene.eng.renderer.set_instance_cull_enabled(true);
+
+    // with it, the touching ranges together keep what a draw without a range keeps
+    let (whole, kept) = scene.frame("no_range", (buffer, count), eye, 0.0);
+    let kept = kept.expect("the draw was culled");
+    let (split, counts) = scene.ranges("split", all, eye, &levels);
+    assert!(kept < count, "{kept} of {count} in view");
+    assert_eq!(counts.iter().sum::<u32>(), kept);
+    // and the same picture
+    let differ = differing(&whole, &split);
+    assert!(lit(&whole) > 500, "{} pixels lit", lit(&whole));
+    assert!(
+        differ * 1000 <= (SIZE * SIZE) as usize,
+        "{differ} pixels differ between one draw and its three ranges"
+    );
+    // one level alone is not that picture
+    let (near, _) = scene.ranges("near", all, eye, &levels[..1]);
+    assert!(lit(&near) < lit(&whole));
+
+    // a draw without a range beside ranged ones: its count and its picture as before them
+    let (beside, counts) = scene.shoot("beside", eye, |r, material| {
+        let none = [500.0, 600.0];
+        r.submit_material_draw_instanced_range(material, CUBE, 0, all, none, ORIGIN, 0.0);
+        r.submit_material_draw_instanced_at(material, CUBE, 0, (buffer, count), ORIGIN, 0.0);
+    });
+    assert_eq!(counts, [0, kept]);
+    assert!(differing(&whole, &beside) * 1000 <= (SIZE * SIZE) as usize);
+}
+
+#[test]
+fn a_range_is_thinned_as_its_buffer_is() {
+    let Some(mut scene) = Scene::new() else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    let places = town();
+    let count = places.len() as u32;
+    let r = &mut scene.eng.renderer;
+    // whole up to 12 m, a quarter left from 24 m on
+    let lod = [12.0, 24.0, 0.25, 0.05, 0.0];
+    let buffer = r.create_instance_buffer_lod(&instances(&places), count, lod);
+    r.set_instance_cull_enabled(false);
+    let eye = [0.3, 4.0, 26.0];
+    let ranges = [[0.0, 12.0], [24.0, f32::INFINITY]];
+    let [near, far] = ranges.map(|range| within(&places, eye, range));
+
+    let (_, counts) = scene.ranges("thinned", (buffer, count, 1.0), eye, &ranges);
+    assert_eq!(counts[0], near, "nothing is thinned near by");
+    // (every tile rounds its own quarter up)
+    let share = counts[1] as f32 / far as f32;
+    assert!((0.22..0.30).contains(&share), "{share} of the far ones");
+
+    // half of every tile, and of the far ones still the thinning's quarter
+    let (_, kept) = scene.ranges("kept", (buffer, count, 0.5), eye, &ranges);
+    let share = kept[0] as f32 / near as f32;
+    assert!((0.35..0.65).contains(&share), "{share} of the near ones");
+    assert_eq!(kept[1], counts[1]);
+}
+
+#[test]
+fn an_instance_file_makes_the_buffer_its_floats_would() {
+    let Some(mut scene) = Scene::new() else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    let places = town();
+    let count = places.len() as u32;
+    let mut file = b"BINS".to_vec();
+    file.extend(1u32.to_le_bytes());
+    file.extend(count.to_le_bytes());
+    file.extend(instances(&places).iter().flat_map(|v| v.to_le_bytes()));
+    let none = [0.0, 0.0, 1.0, 0.0, 0.0];
+    let r = &mut scene.eng.renderer;
+    let by_hand = r.create_instance_buffer(&instances(&places), count);
+    let loaded = r.load_instance_buffer("town.bins", &file, none);
+    assert!(loaded != 0);
+    assert_eq!(r.instance_buffer_count(loaded), count);
+    assert!(r.instance_buffer_lod(loaded).is_none());
+    let thinned = r.load_instance_buffer("town.bins", &file, [10.0, 40.0, 0.25, 0.1, 0.0]);
+    assert!(r.instance_buffer_lod(thinned).is_some());
+    // refused, not a panic
+    assert_eq!(r.load_instance_buffer("short.bins", &file[..500], none), 0);
+    assert_eq!(r.load_instance_buffer("empty.bins", &[], none), 0);
+    r.destroy_instance_buffer(thinned);
+    assert_eq!(r.instance_buffer_count(thinned), 0);
+    assert_eq!(r.instance_buffer_count(0), 0);
+
+    let eye = [0.3, 4.0, 26.0];
+    let (a, kept) = scene.frame("by_hand", (by_hand, count), eye, 0.0);
+    let (b, same) = scene.frame("loaded", (loaded, count), eye, 0.0);
+    assert_eq!(kept, same);
+    assert!(differing(&a, &b) * 1000 <= (SIZE * SIZE) as usize);
 }

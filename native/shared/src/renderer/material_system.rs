@@ -11,6 +11,8 @@
 use crate::gpu;
 use crate::gpu::util::DeviceExt;
 
+pub use super::material_instancing::{InstanceBuffer, InstanceDrawInfo, InstanceTile};
+
 use super::layered_pbr::{
     bound_material_lobe_mask_lane, bound_material_version_lane, MaterialLobeMask,
 };
@@ -206,64 +208,6 @@ pub struct MaterialDrawCommand {
     pub local_cast: bool,
 }
 
-/// Reference to an instance buffer for an instanced draw command.
-/// `buffer_handle` is 1-based into `MaterialSystem::instance_buffers`;
-/// `count` is the number of GPU instances to emit. Created via
-/// `MaterialSystem::create_instance_buffer`, consumed by
-/// `submit_draw_instanced`.
-#[derive(Copy, Clone, Debug)]
-pub struct InstanceDrawInfo {
-    pub buffer_handle: u32,
-    pub count: u32,
-    /// The share of every tile of a tiled buffer that is drawn, its
-    /// leading instances (1: all of them). A quality tier's thinning of a
-    /// scatter that was uploaded once: with a distance-thinned buffer the
-    /// leading instances are spread evenly over the tile.
-    pub keep: f32,
-    /// #767: what the material adds to every instance's position (a ring that follows the
-    /// camera), so the engine's culling tests where the instances are drawn. Zero: none.
-    pub origin: [f32; 3],
-    /// #767: with an origin, how far the vertex stage may move a vertex past the mesh's
-    /// bounds (wind, jitter); `Some` lets the GPU cull the draw's instances one by one in the
-    /// main view (`instance_cull.rs`).
-    pub cull_margin: Option<f32>,
-}
-
-/// EN-001 — owned gpu::Buffer + element count for an instance buffer.
-/// Lives in the `MaterialSystem::instance_buffers` registry, indexed
-/// by 1-based handle (0 = invalid).
-pub struct InstanceBuffer {
-    pub buffer: gpu::Buffer,
-    pub count: u32,
-    /// Spatial tiles over the instances (built at creation by
-    /// reordering instances into an XZ grid). Empty = untiled (small
-    /// buffers). Opaque/cutout instanced draws use these to
-    /// frustum-cull whole tiles per view — a 20k-instance grass field
-    /// stops rasterizing the half behind the camera. Translucent draws
-    /// ignore tiles (their submission order is author-controlled).
-    pub tiles: Vec<InstanceTile>,
-    /// EN-060: distance thinning, see `material_instancing.rs`. None = off.
-    pub lod: Option<super::material_instancing::InstanceLod>,
-    /// Goes up when the contents are rewritten.
-    pub version: u32,
-}
-
-/// One spatial tile of an instance buffer: a contiguous instance range
-/// plus the AABB of the member instances' POSITIONS and their max
-/// scale. At cull time the position AABB is inflated by
-/// `max_scale × (drawn mesh's local half-diagonal)` — conservative for
-/// any rotation, exact enough at tile granularity.
-#[derive(Copy, Clone)]
-pub struct InstanceTile {
-    pub first: u32,
-    pub count: u32,
-    pub pmin: [f32; 3],
-    pub pmax: [f32; 3],
-    pub max_scale: f32,
-    /// EN-060: the thinning level this tile never goes below (0 = no floor).
-    pub lod_floor: f32,
-}
-
 /// EN-014 — owned gpu::Texture + view + layer-count for a texture
 /// array. Lives in the `MaterialSystem::texture_arrays` registry,
 /// indexed by 1-based handle (0 = invalid). The view is a D2Array
@@ -331,6 +275,7 @@ pub struct MaterialSystem {
     // for split-screen / shadow cascades.
     pub per_view_buffer: gpu::Buffer,
     pub per_view_bg: ViewGroups,
+    pub(super) indirect_views: impulse::IndirectState,
     impulse: super::impulse_field::ImpulseBindings,
     #[cfg(fold_scene_inputs)]
     impulse_frame: gpu::BindGroup,
@@ -441,7 +386,9 @@ pub struct MaterialSystem {
     /// `destroy_instance_buffer` so existing handles never collide
     /// with re-issued ones.
     pub instance_buffers: Vec<Option<InstanceBuffer>>,
-    /// #767: this frame's GPU culling of origin-placed instanced draws.
+    /// The eye the materials read as `view.camera_pos` in the main view.
+    pub(crate) view_eye: [f32; 3],
+    /// #767: this frame's GPU culling of instanced draws.
     pub(crate) instance_cull: super::instance_cull::InstanceCull,
 
     /// EN-014 — texture arrays, indexed by 1-based handle (0 = invalid).
@@ -810,6 +757,7 @@ impl MaterialSystem {
             per_frame_bg,
             per_view_buffer,
             per_view_bg,
+            indirect_views: Default::default(),
             impulse,
             #[cfg(fold_scene_inputs)]
             impulse_frame,
@@ -848,6 +796,7 @@ impl MaterialSystem {
             cur_models: Vec::new(),
             prev_vp: super::IDENTITY_MAT4,
             instance_buffers: Vec::new(),
+            view_eye: [0.0; 3],
             instance_cull: Default::default(),
             texture_arrays: Vec::new(),
             texture_array_ids: Vec::new(),
@@ -905,6 +854,7 @@ impl MaterialSystem {
         } else {
             compile_material(device, &self.layouts, &desc)?
         };
+        self.serve_view(device, pipeline.view_kind());
         let created = 1 + u64::from(pipeline.reflection_pipeline.is_some());
         self.pipeline_creation_count = self.pipeline_creation_count.saturating_add(created);
         self.pipelines.push(Some(pipeline));
@@ -958,6 +908,8 @@ impl MaterialSystem {
         per_frame: &PerFrameUniforms,
         per_view: &PerViewUniforms,
     ) {
+        let [x, y, z, _] = per_view.camera_pos;
+        self.view_eye = [x, y, z];
         self.per_frame_buffer.write(queue, per_frame);
         self.shadows.frame(queue, per_frame, per_view);
         queue.write_buffer(&self.per_view_buffer, 0, bytemuck::bytes_of(per_view));
@@ -1662,6 +1614,7 @@ impl MaterialSystem {
                 },
                 origin,
                 cull_margin: cull_margin.filter(|m| m.is_finite()),
+                range: None,
             }),
             model,
             local_cast: self.draw_local_cast,
@@ -1751,7 +1704,7 @@ impl MaterialSystem {
         F: FnMut(u64, usize) -> Option<(super::MeshDrawRef<'pass>, [f32; 3], [f32; 3])>,
     {
         let bg = &self.per_view_bg;
-        let view = (bg, ViewPipeline::Main, planes, lod_eye, true);
+        let view = (bg, ViewPipeline::Main, planes, lod_eye, self.view_eye, true);
         self.dispatch_view(pass, |_| true, view, mesh_fetch);
     }
 
@@ -1768,6 +1721,8 @@ impl MaterialSystem {
         // EN-060: the eye the bound view UBO carries, for distance thinning
         // of instance buffers that asked for it. None = no thinning.
         lod_eye: Option<[f32; 3]>,
+        // The eye the bound view UBO carries, for the distance ranges.
+        eye: [f32; 3],
         mesh_fetch: F,
     ) where
         F: FnMut(u64, usize) -> Option<(super::MeshDrawRef<'pass>, [f32; 3], [f32; 3])>,
@@ -1778,22 +1733,24 @@ impl MaterialSystem {
         } else {
             ViewPipeline::Main
         };
-        let view = (per_view_bg, pipeline, planes, lod_eye, false);
+        let view = (per_view_bg, pipeline, planes, lod_eye, eye, false);
         self.dispatch_view(pass, accept, view, mesh_fetch);
     }
 
-    /// `dispatch_with_view`'s body; `culled`: the main view, whose origin-placed instanced
-    /// draws the GPU culled (`instance_cull.rs`) and are drawn from its copies.
+    /// `dispatch_with_view`'s body. The main view draws what the GPU culled for it
+    /// (`instance_cull.rs`) from its copies; so does its reactive mask where a draw has a
+    /// distance range, which the depth test alone does not stand in for.
     #[allow(clippy::type_complexity)]
     pub(super) fn dispatch_view<'pass, F, A>(
         &'pass self,
         pass: &mut gpu::RenderPass<'pass>,
         mut accept: A,
-        (per_view_bg, view_pipeline, planes, lod_eye, culled): (
+        (per_view_bg, view_pipeline, planes, lod_eye, eye, culled): (
             &'pass ViewGroups,
             ViewPipeline,
             Option<&[[f32; 4]; 6]>,
             Option<[f32; 3]>,
+            [f32; 3],
             bool,
         ),
         mut mesh_fetch: F,
@@ -1848,7 +1805,7 @@ impl MaterialSystem {
                         &mat.pipeline
                     };
                     pass.set_pipeline(pipeline.draw(mesh.layout, shader));
-                    self.bind_view(pass, per_view_bg, &self.per_frame_bg, mat.reads_impulse);
+                    self.bind_view(pass, per_view_bg, &self.per_frame_bg, mat.view_kind());
                     pass.set_bind_group(2, self.per_material_bg_for(cmd.material), &[]);
                     bound = Some(key);
                 }
@@ -1867,7 +1824,9 @@ impl MaterialSystem {
                     batch.draw_mesh(pass, 0);
                     continue;
                 }
-                if let Some((at, records, args)) = culled
+                let ranged = cmd.instance.is_some_and(|info| info.range.is_some());
+                if let Some((at, records, args)) = (culled
+                    || ranged && view_pipeline == ViewPipeline::ReactiveMask)
                     .then(|| self.instance_cull.placed(cmd.draw_slot))
                     .flatten()
                 {
@@ -1885,7 +1844,7 @@ impl MaterialSystem {
                     cmd.instance.as_ref(),
                     instance_range,
                     planes,
-                    lod_eye,
+                    (lod_eye, eye),
                     self.instance_bounds(cmd, (lmin, lmax)),
                 );
             }

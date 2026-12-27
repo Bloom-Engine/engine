@@ -215,6 +215,12 @@
 #[no_mangle] pub extern "C" fn bloom_create_instance_buffer_lod_scratch(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_load_instance_buffer(_p0: i64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_instance_buffer_count(_p0: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_material_params_scratch(_p0: f64, _p1: f64) -> f64 {
     0.0
 }
@@ -280,6 +286,8 @@
 #[no_mangle] pub extern "C" fn bloom_submit_material_draw_instanced(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64) {
 }
 #[no_mangle] pub extern "C" fn bloom_submit_material_draw_instanced_at(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64, _p7: f64, _p8: f64) {
+}
+#[no_mangle] pub extern "C" fn bloom_submit_material_draw_instanced_range(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64, _p7: f64, _p8: f64, _p9: f64, _p10: f64) {
 }
 #[no_mangle] pub extern "C" fn bloom_destroy_instance_buffer(_p0: f64) {
 }

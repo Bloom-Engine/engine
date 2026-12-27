@@ -432,7 +432,8 @@ impl material_system::MaterialSystem {
 
     /// The opaque draws with an authored `fs_reactive_mask`, through that
     /// sibling, into the platform upscaler's reactive mask. All their instances
-    /// (not the GPU-culled copies): the depth test keeps the visible ones.
+    /// (not the GPU-culled copies): the depth test keeps the visible ones. A draw with a
+    /// distance range takes the copies, which are the instances the main view drew.
     /// Returns the draw commands recorded.
     pub(crate) fn dispatch_reactive_mask<'pass, F>(
         &'pass self,
@@ -454,7 +455,14 @@ impl material_system::MaterialSystem {
             marked
         };
         let bg = &self.per_view_bg;
-        let view = (bg, ViewPipeline::ReactiveMask, planes, lod_eye, false);
+        let view = (
+            bg,
+            ViewPipeline::ReactiveMask,
+            planes,
+            lod_eye,
+            self.view_eye,
+            false,
+        );
         self.dispatch_view(pass, accept, view, mesh_fetch);
         draws
     }

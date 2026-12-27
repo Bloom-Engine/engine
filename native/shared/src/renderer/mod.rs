@@ -7853,6 +7853,7 @@ impl Renderer {
         // them; games opt in via compile_material + submit_material_draw.
         let mut material_system =
             material_system::MaterialSystem::new(&device, &queue, &joint_buffer);
+        material_system.layouts.lighting = Some(lighting_buffer.clone());
         let global_linear_sampler_id = material_system
             .indirection
             .register_sampler(sampler.clone());
@@ -11396,50 +11397,21 @@ impl Renderer {
     /// so unlike the sky-view LUT it can't be gated on a dirty
     /// flag — every frame's view is unique.
     fn dispatch_aerial_perspective_lut(&mut self) {
-        // Compute inverse VP from current view + projection.
-        let v = self.current_view_matrix;
-        let p = self.current_proj_matrix;
-        // Multiply column-major: vp = p * v
-        let mut vp = [[0.0_f32; 4]; 4];
-        for r in 0..4 {
-            for c in 0..4 {
-                let mut s = 0.0;
-                for k in 0..4 {
-                    s += p[k][r] * v[c][k];
-                }
-                vp[c][r] = s;
-            }
-        }
-        let inv_vp = util::mat4_invert(vp);
-
-        // Camera world position from the view matrix. View is
-        // world→camera, so cam_pos = -R^T * t where R is rotation,
-        // t is the translation column. Equivalent: invert view and
-        // take its translation column.
-        let inv_view = util::mat4_invert(v);
-        let cam_pos = [inv_view[3][0], inv_view[3][1], inv_view[3][2]];
-
-        let params = AerialParams {
-            cam_pos: [
-                cam_pos[0],
-                cam_pos[1],
-                cam_pos[2],
-                sky_air::aerial_range(self.aerial_far),
-            ],
-            inv_vp,
-            sun: [
-                self.sun_direction[0],
-                self.sun_direction[1],
-                self.sun_direction[2],
-                self.sun_intensity,
-            ],
-            knobs: [
+        // The jittered projection, as scene_compose samples the volume by the
+        // screen uv of the jittered picture. `begin_mode_3d` sets both
+        // matrices for every view, split views too.
+        let params = atmosphere_lut::aerial_params(
+            &self.current_view_matrix,
+            &self.current_proj_matrix,
+            self.sun_direction,
+            self.sun_intensity,
+            [
                 self.rayleigh_density,
                 self.mie_density,
                 self.aerial_strength,
-                0.0,
+                sky_air::aerial_range(self.aerial_far),
             ],
-        };
+        );
         self.aerial_perspective_uniform_buffer
             .write(&self.queue, &params);
 
@@ -12491,9 +12463,7 @@ impl Renderer {
     fn end_frame_after_skin(&mut self) {
         self.select_surface_passes();
         self.prewarm_pipelines(false);
-        if !self.material_per_view_bg_live {
-            self.refresh_material_per_view_bg();
-        }
+        self.keep_material_views_live();
         // One pooled upload for every cached-model draw's uniforms.
         self.flush_model_uniforms();
         self.material_system.flush_per_draw(&self.queue);
@@ -12737,9 +12707,7 @@ impl Renderer {
         ) = self.select_transparency_routes(scene);
         self.select_transmitted_shadow_route(scene);
         self.select_transparent_gi_route(scene);
-        if !self.material_per_view_bg_live {
-            self.refresh_material_per_view_bg();
-        }
+        self.keep_material_views_live();
         profiler.begin("joint_flush");
         self.flush_joint_matrices();
         // One pooled upload for every cached-model draw's uniforms.

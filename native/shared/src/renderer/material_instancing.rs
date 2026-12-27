@@ -3,8 +3,75 @@
 //! draws per tile. Split from material_system.rs (2000-line file
 //! policy).
 
-use super::material_system::{InstanceBuffer, InstanceDrawInfo, InstanceTile, MaterialSystem};
+use super::material_system::MaterialSystem;
 use crate::gpu;
+
+pub(crate) mod file;
+pub(crate) mod range;
+pub use range::InstanceRange;
+
+/// Reference to an instance buffer for an instanced draw command.
+/// `buffer_handle` is 1-based into `MaterialSystem::instance_buffers`;
+/// `count` is the number of GPU instances to emit. Created via
+/// `MaterialSystem::create_instance_buffer`, consumed by
+/// `submit_draw_instanced`.
+#[derive(Copy, Clone, Debug)]
+pub struct InstanceDrawInfo {
+    pub buffer_handle: u32,
+    pub count: u32,
+    /// The share of every tile of a tiled buffer that is drawn, its
+    /// leading instances (1: all of them). A quality tier's thinning of a
+    /// scatter that was uploaded once: with a distance-thinned buffer the
+    /// leading instances are spread evenly over the tile.
+    pub keep: f32,
+    /// #767: what the material adds to every instance's position (a ring that follows the
+    /// camera), so the engine's culling tests where the instances are drawn. Zero: none.
+    pub origin: [f32; 3],
+    /// #767: with an origin, how far the vertex stage may move a vertex past the mesh's
+    /// bounds (wind, jitter); `Some` lets the GPU cull the draw's instances one by one in the
+    /// main view (`instance_cull.rs`).
+    pub cull_margin: Option<f32>,
+    /// Only the instances this far from the eye (`material_instancing/range.rs`). None: all.
+    pub range: Option<InstanceRange>,
+}
+
+/// EN-001 — owned gpu::Buffer + element count for an instance buffer.
+/// Lives in the `MaterialSystem::instance_buffers` registry, indexed
+/// by 1-based handle (0 = invalid).
+pub struct InstanceBuffer {
+    pub buffer: gpu::Buffer,
+    pub count: u32,
+    /// Spatial tiles over the instances (built at creation by
+    /// reordering instances into an XZ grid). Empty = untiled (small
+    /// buffers). Opaque/cutout instanced draws use these to
+    /// frustum-cull whole tiles per view — a 20k-instance grass field
+    /// stops rasterizing the half behind the camera. Translucent draws
+    /// ignore tiles (their submission order is author-controlled).
+    pub tiles: Vec<InstanceTile>,
+    /// All of an untiled buffer as one tile, for a draw's distance range. None: tiled, or the
+    /// contents are rewritten.
+    pub extent: Option<InstanceTile>,
+    /// EN-060: distance thinning, see `material_instancing.rs`. None = off.
+    pub lod: Option<InstanceLod>,
+    /// Goes up when the contents are rewritten.
+    pub version: u32,
+}
+
+/// One spatial tile of an instance buffer: a contiguous instance range
+/// plus the AABB of the member instances' POSITIONS and their max
+/// scale. At cull time the position AABB is inflated by
+/// `max_scale × (drawn mesh's local half-diagonal)` — conservative for
+/// any rotation, exact enough at tile granularity.
+#[derive(Copy, Clone)]
+pub struct InstanceTile {
+    pub first: u32,
+    pub count: u32,
+    pub pmin: [f32; 3],
+    pub pmax: [f32; 3],
+    pub max_scale: f32,
+    /// EN-060: the thinning level this tile never goes below (0 = no floor).
+    pub lod_floor: f32,
+}
 
 /// EN-060: distance thinning of a static instance buffer.
 ///
@@ -122,6 +189,28 @@ fn lod_shuffle_key(i: usize) -> u32 {
     x ^ (x >> 16)
 }
 
+/// A tile (from 0) of the instances `members` of `raw`: the box of their positions and their
+/// largest scale.
+fn tile_of(raw: &[f32], members: &[usize]) -> InstanceTile {
+    let mut tile = InstanceTile {
+        first: 0,
+        count: members.len() as u32,
+        pmin: [f32::MAX; 3],
+        pmax: [f32::MIN; 3],
+        max_scale: 0.0,
+        lod_floor: 0.0,
+    };
+    for &i in members {
+        let inst = &raw[i * 9..i * 9 + 9];
+        tile.pmin = std::array::from_fn(|a| tile.pmin[a].min(inst[a]));
+        tile.pmax = std::array::from_fn(|a| tile.pmax[a].max(inst[a]));
+        if inst[4].abs() > tile.max_scale {
+            tile.max_scale = inst[4].abs();
+        }
+    }
+    tile
+}
+
 /// An instance buffer's contents as they are uploaded, made without the
 /// device (a worker thread can make them): see
 /// [`MaterialSystem::create_instance_buffer_lod`].
@@ -130,6 +219,8 @@ pub struct PackedInstances {
     pub data: Vec<f32>,
     pub count: u32,
     pub tiles: Vec<InstanceTile>,
+    /// The whole set as one tile, when it has no tiles.
+    pub extent: Option<InstanceTile>,
     pub lod: Option<InstanceLod>,
 }
 
@@ -209,23 +300,7 @@ pub fn pack_instances(
             while end < count && cell_of(order[end]) == cell {
                 end += 1;
             }
-            let mut pmin = [f32::MAX; 3];
-            let mut pmax = [f32::MIN; 3];
-            let mut max_scale = 0.0f32;
-            for &i in &order[start..end] {
-                let inst = &raw[i * 9..i * 9 + 9];
-                for a in 0..3 {
-                    if inst[a] < pmin[a] {
-                        pmin[a] = inst[a];
-                    }
-                    if inst[a] > pmax[a] {
-                        pmax[a] = inst[a];
-                    }
-                }
-                if inst[4].abs() > max_scale {
-                    max_scale = inst[4].abs();
-                }
-            }
+            let bounds = tile_of(raw, &order[start..end]);
             let mut lod_floor = 0.0;
             let mut kept = end - start;
             if let Some(lod) = lod {
@@ -242,17 +317,17 @@ pub fn pack_instances(
             tiles.push(InstanceTile {
                 first: kept_order.len() as u32,
                 count: kept as u32,
-                pmin,
-                pmax,
-                max_scale,
                 lod_floor,
+                ..bounds
             });
             kept_order.extend_from_slice(&order[start..start + kept]);
             start = end;
         }
     }
 
+    let mut extent = None;
     if tiles.is_empty() {
+        extent = (count > 0).then(|| tile_of(raw, &order));
         kept_order = order;
     }
     let mut packed: Vec<f32> = Vec::with_capacity(kept_order.len() * 12);
@@ -270,11 +345,12 @@ pub fn pack_instances(
         count: (packed.len() / 12) as u32,
         data: packed,
         tiles,
+        extent,
         lod: if far_only { None } else { lod },
     }
 }
 
-impl super::material_system::InstanceTile {
+impl InstanceTile {
     /// The box of the tile's instances of a mesh with these local bounds, whatever their rotation:
     /// the box of their positions, wider by the largest scale times half the mesh's diagonal.
     pub(super) fn world_bounds(&self, lmin: [f32; 3], lmax: [f32; 3]) -> ([f32; 3], [f32; 3]) {
@@ -314,7 +390,8 @@ impl MaterialSystem {
     /// max_scale × the mesh's local half-diagonal (rotation-safe).
     /// Adjacent visible tiles merge into one draw. With `lod_eye` and a
     /// buffer that opted in, a far tile draws only its leading instances
-    /// (see [`InstanceLod`]). Returns how many instances it drew.
+    /// (see [`InstanceLod`]). A draw with a distance range from `eye` draws the tiles that reach
+    /// into it. Returns how many instances it drew.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_instance_tiles<'pass>(
         &'pass self,
@@ -323,9 +400,17 @@ impl MaterialSystem {
         instance: Option<&InstanceDrawInfo>,
         instance_range: std::ops::Range<u32>,
         planes: Option<&[[f32; 4]; 6]>,
-        lod_eye: Option<[f32; 3]>,
+        (lod_eye, eye): (Option<[f32; 3]>, [f32; 3]),
         (lmin, lmax): ([f32; 3], [f32; 3]),
     ) -> u32 {
+        let frustum = planes.map(|planes| (planes, (lmin, lmax)));
+        if let Some(runs) = self.range_runs(instance, eye, frustum, lod_eye) {
+            let drawn = runs.iter().map(|run| run.len() as u32).sum();
+            for run in runs {
+                pass.draw_indexed(mesh.index_range(), mesh.base_vertex, run);
+            }
+            return drawn;
+        }
         let buffer = instance
             .filter(|_| planes.is_some() && lmin[0] <= lmax[0])
             .and_then(|inst| {
@@ -396,12 +481,16 @@ impl MaterialSystem {
     }
 
     /// The instance ranges of a draw that keeps only a share of every tile
-    /// (`InstanceDrawInfo::keep` below 1, on a tiled buffer), for a pass that
-    /// draws a buffer whole (the translucent bucket). `None`: draw `0..count`.
+    /// (`InstanceDrawInfo::keep` below 1, on a tiled buffer) or has a distance
+    /// range (the tiles that reach into it), for a pass that draws a buffer
+    /// whole (the translucent bucket). `None`: draw `0..count`.
     pub(crate) fn kept_instance_ranges(
         &self,
         instance: Option<&InstanceDrawInfo>,
     ) -> Option<Vec<std::ops::Range<u32>>> {
+        if let Some(runs) = self.range_runs(instance, self.view_eye, None, None) {
+            return Some(runs);
+        }
         let inst = instance.filter(|inst| inst.keep < 1.0)?;
         let buffer = self
             .instance_buffers
@@ -468,6 +557,7 @@ impl MaterialSystem {
             data: packed,
             count,
             tiles,
+            extent,
             lod,
         } = instances;
         let size = (packed.len() * std::mem::size_of::<f32>()) as u64;
@@ -490,6 +580,7 @@ impl MaterialSystem {
             buffer,
             count,
             tiles,
+            extent,
             lod,
             version: 0,
         }));
@@ -520,6 +611,7 @@ impl MaterialSystem {
             buffer,
             count: capacity,
             tiles: Vec::new(),
+            extent: None,
             lod: None,
             version: 0,
         }));
@@ -549,6 +641,7 @@ impl MaterialSystem {
             return;
         }
         queue.write_buffer(&ib.buffer, 0, bytemuck::cast_slice(&packed[..n * 12]));
+        ib.extent = None;
         ib.version = ib.version.wrapping_add(1);
     }
 
