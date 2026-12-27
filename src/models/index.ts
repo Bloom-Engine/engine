@@ -865,7 +865,8 @@ export const TEXTURE_ARRAY_MR     = 2;
 /// All `layerCount` layers must share the same `width × height` (wgpu
 /// requires uniform extent for D2Array). The buffer holds each layer
 /// back-to-back: byte[0..(W·H·4)] = layer 0, byte[W·H·4..2·W·H·4] =
-/// layer 1, and so on. Layer count is capped at 16 in V1.
+/// layer 1, and so on. An array has at most 16 layers: more are dropped, with
+/// an error in the log.
 ///
 /// Returns a 1-based handle (0 on failure: zero count, zero extent,
 /// or short buffer). Pair with `setMaterialTextureArray` to bind to
@@ -922,6 +923,8 @@ export const TEX_ARRAY_FORMAT_LINEAR: number = 1;
 ///         render-pass box filter for higher-quality minification.
 ///   `N` (N > 1) → not yet supported in V2; treated as auto-generate.
 ///
+/// At most 16 layers, as for `createTextureArray`.
+///
 /// Backwards compatible: `createTextureArray` (no Ex) stays available
 /// and is equivalent to `createTextureArrayEx(.., TEX_ARRAY_FORMAT_SRGB, 1)`.
 export function createTextureArrayEx(
@@ -960,6 +963,8 @@ declare function bloom_create_texture_array_scratch(
 /// u32 per texel — `r | g<<8 | b<<16 | a<<24`, each channel 0..255 — so a 128²
 /// map is 16,384 FFI calls, not 65,536. Layers are back-to-back, layer 0 first.
 ///
+/// At most 16 layers: more are dropped, with an error in the log.
+///
 /// Load-time only. It is linear in the texel count and crosses the FFI once per
 /// texel; do not put it on a frame path.
 export function createTextureArrayFromTexels(
@@ -987,6 +992,9 @@ declare function bloom_create_texture_array_from_files(paths: number, format: nu
 /// ones are skipped with a warning. Layer index = position in the list, so the
 /// ORDER IS AN ABI — shaders index by it. Returns 0 if nothing decoded.
 ///
+/// An array has at most 16 layers. Of a longer list the first 16 are kept and
+/// the rest dropped, with an error in the log that says how many there were.
+///
 /// For large layers, cook them and use `loadTextureArray`: a quarter of the
 /// memory, and no mips to build at load.
 export function createTextureArrayFromFiles(
@@ -1010,7 +1018,7 @@ declare function bloom_load_texture_array(path: number): number;
 /// Load a texture array that `bloom-cook texture-array <path> <layer>...`
 /// wrote. The layers stay block-compressed on the GPU, a quarter of RGBA8's
 /// memory, and come with their mips. Colour or linear data, and the order of
-/// the layers, were settled by the cooker.
+/// the layers, were settled by the cooker, which takes at most 16.
 ///
 /// `path` is the name given to the cooker, without an ending:
 /// `loadTextureArray('assets/terrain/albedo')`. The cooker writes one file per

@@ -330,6 +330,10 @@ macro_rules! __bloom_ffi_game_loop {
                     }
                     layers.push((&bytes[start..end], w, h));
                 }
+                $crate::renderer::material_system::texture_arrays::report_dropped_layers(
+                    layer_count as u32,
+                    layers.len() as u32,
+                );
                 engine()
                     .renderer
                     .create_texture_array_ex(&layers, format as u32, mip_levels as u32)
@@ -397,6 +401,10 @@ macro_rules! __bloom_ffi_game_loop {
                     }
                     layers.push((&bytes[start..end], w, h));
                 }
+                $crate::renderer::material_system::texture_arrays::report_dropped_layers(
+                    layer_count as u32,
+                    layers.len() as u32,
+                );
                 engine()
                     .renderer
                     .create_texture_array_ex(&layers, format as u32, mip_levels as u32)

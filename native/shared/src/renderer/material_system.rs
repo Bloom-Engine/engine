@@ -26,7 +26,7 @@ use super::recent_bind_groups::RecentBindGroups;
 use super::types::Vertex3D;
 
 mod impulse;
-mod texture_arrays;
+pub mod texture_arrays;
 pub use impulse::ViewGroups;
 
 // =====================================================================
@@ -222,6 +222,7 @@ pub struct TextureArray {
 /// EN-014 — V1 cap on layers per texture array. The ticket calls this
 /// "enough for any landscape shader" (UE5's typical landscape uses
 /// 4–8 layers; 16 leaves headroom for foliage/debris splats).
+/// Layers past it are dropped with an error (`texture_arrays::report_dropped_layers`).
 pub const MAX_TEXTURE_ARRAY_LAYERS: u32 = 16;
 
 /// EN-014 V2 — texture-array format codes, as exposed to the TS API

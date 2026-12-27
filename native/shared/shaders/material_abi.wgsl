@@ -212,7 +212,7 @@ fn bloom_bound_material_lobe_mask() -> u32 {
 // bind a texture array see a 1×1×1 stub array (single transparent
 // black layer) so unconditional sampling is safe.
 //
-// Layer count is capped at 16 layers per array in V1. Games address
+// An array has at most 16 layers; more are dropped with an error. Games address
 // individual layers via a fragment-shader argument:
 //   let albedo = textureSample(albedo_array, albedo_array_samp,
 //                              uv_world_xz, layer_idx);

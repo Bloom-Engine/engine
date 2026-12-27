@@ -441,6 +441,10 @@ pub fn bloom_create_texture_array_scratch(
         }
         layers.push((&bytes[start..end], w, h));
     }
+    bloom_shared::renderer::material_system::texture_arrays::report_dropped_layers(
+        layer_count as u32,
+        layers.len() as u32,
+    );
     engine()
         .renderer
         .create_texture_array_ex(&layers, format as u32, mip_levels as u32) as f64

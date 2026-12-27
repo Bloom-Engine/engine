@@ -123,7 +123,9 @@ struct VsOut {{
   let n = vec3<f32>(0.0, 1.0, 0.0);
   let sun = sample_sun_shadow_n(in.world, n);
   let env = sample_env_diffuse(n) * indirect_shadow_factor(sun);
-  return vec4<f32>(indirect_diffuse_irradiance(in.world, n) + in.vertex_light + env + {behind}, 1.0);
+  let leaf = indirect_diffuse_irradiance_both_sides(in.world, n);
+  let light = indirect_diffuse_irradiance(in.world, n) + leaf.front + leaf.back;
+  return vec4<f32>(light + in.vertex_light + env + {behind}, 1.0);
 }}"
         )
     }
