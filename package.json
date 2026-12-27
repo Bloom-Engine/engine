@@ -3690,6 +3690,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_scene_edge_filter",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_taa_far_match",
           "params": [
             "f64"

@@ -71,6 +71,7 @@ pub use debug_view::{
 mod accel_skip;
 mod device_class_apply;
 mod draw2d;
+mod edge_filter;
 mod env_prefilter;
 mod env_source;
 mod figure_geometry;
@@ -1920,6 +1921,7 @@ pub struct Renderer {
     #[cfg(not(target_arch = "wasm32"))]
     scene_depth_visibility_pipeline: Option<MeshPipelines>,
     detailed_surface: bool,
+    edge_filter: edge_filter::EdgeFilter,
     alternate_surface_passes: surface_profile::SurfacePasses,
     surface_profiles: [surface_profile::Profiles; 2],
     /// Leaf transmission set by a material's name suffix (`set_leaf_material_profile`).
@@ -8635,6 +8637,7 @@ impl Renderer {
             #[cfg(not(target_arch = "wasm32"))]
             scene_depth_visibility_pipeline,
             detailed_surface: false,
+            edge_filter: Default::default(),
             alternate_surface_passes: surface_profile::SurfacePasses {
                 opaque: scene_pipeline_full,
                 prepassed: scene_pipeline_prepassed_full,

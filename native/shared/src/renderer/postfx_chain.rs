@@ -613,7 +613,7 @@ impl Renderer {
             fog_params: [
                 self.fog_height_ref,
                 self.fog_height_falloff,
-                self.weather_params[2],
+                f32::from(u8::from(self.scene_edge_filter_on())),
                 0.0,
             ],
             sun_shaft_uv_strength: [
