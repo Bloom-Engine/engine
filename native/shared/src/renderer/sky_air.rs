@@ -2,6 +2,7 @@
 //! turn into (kept apart from the passes that read them, so they can be tested without a GPU).
 
 use super::atmosphere_lut::{AERIAL_FAR_KM, AERIAL_MAX_DIST_KM};
+use super::volumetric_clouds::VolumetricClouds;
 use super::Renderer;
 
 /// The depth key TAA gives the sky, in metres along the view (`TAA_SKY_KEY` in
@@ -72,6 +73,24 @@ fn unit(dir: [f32; 3]) -> [f32; 3] {
     dir.map(|c| c * inv_len)
 }
 
+/// The largest component of a direction `unit` takes as it is: its square neither vanishes nor
+/// overflows, and the length is above `unit`'s limit.
+const PLAIN_LENGTHS: std::ops::Range<f32> = 1.0e-3..1.0e15;
+
+/// `dir` at length 1, however short or long; None for zero and for values that are not finite.
+/// The usual lengths go through `unit` alone and give the numbers it gives the key light.
+fn unit_of_any_length(dir: [f32; 3]) -> Option<[f32; 3]> {
+    let largest = dir.iter().fold(0.0f32, |most, c| most.max(c.abs()));
+    if largest == 0.0 || !dir.iter().all(|c| c.is_finite()) {
+        return None;
+    }
+    Some(if PLAIN_LENGTHS.contains(&largest) {
+        unit(dir)
+    } else {
+        unit(dir.map(|c| c / largest))
+    })
+}
+
 /// The scene's key light on the clouds, `strength` the clouds' sun multiplier: out at the horizon.
 pub(super) fn key_sun(light_dir: [f32; 4], light_color: [f32; 4], strength: f32) -> SunUniforms {
     let [x, y, z] = unit([light_dir[0], light_dir[1], light_dir[2]]);
@@ -101,12 +120,11 @@ pub(super) struct CloudSun {
 }
 
 impl CloudSun {
-    /// None for a direction without a length and for values that are not finite.
+    /// None for a direction of zero and for values that are not finite.
     fn new(dir: [f32; 3], color: [f32; 3], intensity: f32) -> Option<Self> {
-        let numbers = dir.iter().chain(&color).all(|c| c.is_finite()) && intensity.is_finite();
-        let dir = unit(dir);
-        // (a length past f32's range comes out as zero too)
-        (numbers && dir != [0.0; 3]).then(|| Self {
+        let dir = unit_of_any_length(dir)?;
+        let numbers = color.iter().all(|c| c.is_finite()) && intensity.is_finite();
+        numbers.then(|| Self {
             dir,
             color: color.map(|c| c.max(0.0)),
             intensity: intensity.clamp(0.0, 10_000.0),
@@ -144,6 +162,17 @@ impl CloudSun {
             [x, y, z, f32::from(u8::from(k > 0.0))],
             [self.color[0] * k, self.color[1] * k, self.color[2] * k, 0.0],
         )
+    }
+}
+
+impl VolumetricClouds {
+    /// Whether the sun was taken; one that is refused leaves the last.
+    fn take_sun(&mut self, dir: [f32; 3], color: [f32; 3], intensity: f32) -> bool {
+        let sun = CloudSun::new(dir, color, intensity);
+        if sun.is_some() {
+            self.own_sun = sun;
+        }
+        sun.is_some()
     }
 }
 
@@ -191,15 +220,19 @@ impl Renderer {
     /// `set_volumetric_cloud_light`'s sun multiplier applies to it too. Down to 1 degree below the
     /// horizon it lights the clouds in full, from 4 degrees on not at all. Nothing else takes it:
     /// not the ground, nor the cloud shadows on it, the sky, its haze or the sun shafts. A
-    /// direction without a length, or a value that is not finite, leaves everything as it was.
+    /// direction of zero, or a value that is not finite, leaves everything as it was and returns
+    /// false.
     ///
     /// As with the key light, a change comes in as the clouds are marched again (a turn is 16
     /// frames, 64 at low quality, and brings a quarter of it); `reset_temporal_history` takes it
     /// at once.
-    pub fn set_volumetric_cloud_sun(&mut self, dir: [f32; 3], color: [f32; 3], intensity: f32) {
-        if let Some(sun) = CloudSun::new(dir, color, intensity) {
-            self.volumetric_clouds.own_sun = Some(sun);
-        }
+    pub fn set_volumetric_cloud_sun(
+        &mut self,
+        dir: [f32; 3],
+        color: [f32; 3],
+        intensity: f32,
+    ) -> bool {
+        self.volumetric_clouds.take_sun(dir, color, intensity)
     }
 
     /// Light the volumetric clouds by the scene's key light again.

@@ -77,6 +77,8 @@ impl Renderer {
         }
     }
 
+    /// MASK cards' coverage by the texture's footprint, and scene compose's edge filter unless
+    /// `set_scene_edge_filter` decides that.
     pub fn set_cutout_reconstruction(&mut self, enabled: bool) {
         self.weather_params[2] = enabled as u8 as f32;
     }
@@ -103,6 +105,7 @@ pub(super) struct SurfacePasses {
     pub(super) prepassed: super::vertex_formats::LeafPipelines,
     pub(super) transparent: MeshPipelines,
     pub(super) double_sided: MeshPipelines,
+    /// Swapped with the edge filter alone (edge_filter.rs), not with the rest.
     pub(super) compose: LazyRenderPipeline,
     pub(super) composite: LazyRenderPipeline,
 }
@@ -112,6 +115,7 @@ impl Renderer {
         if self.character_shadows.active > 0 {
             self.ensure_character_tile_pipelines();
         }
+        self.select_edge_filter_pass();
         // (the tiles' pipelines are their own, detailed always: the rest of the scene does not
         // switch to the detailed surface for them)
         let detailed = self.weather_params[2] > 0.
@@ -132,7 +136,6 @@ impl Renderer {
             &mut self.scene_transparent_double_sided_pipeline,
             &mut other.double_sided,
         );
-        std::mem::swap(&mut self.scene_compose_pipeline, &mut other.compose);
         std::mem::swap(&mut self.composite_pipeline, &mut other.composite);
         self.detailed_surface = detailed;
         self.prewarm_signature = u64::MAX;

@@ -80,12 +80,12 @@ macro_rules! __bloom_ffi_sky {
             b: f64,
             intensity: f64,
         ) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_volumetric_cloud_sun", move || {
+            $crate::ffi::guard("bloom_set_volumetric_cloud_sun", move || {
                 engine().renderer.set_volumetric_cloud_sun(
                     [dx as f32, dy as f32, dz as f32],
                     [r as f32, g as f32, b as f32],
                     intensity as f32,
-                );
+                ) as u8 as f64
             })
         }
 

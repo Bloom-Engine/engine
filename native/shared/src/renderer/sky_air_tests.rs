@@ -488,12 +488,55 @@ fn an_own_sun_that_is_none_is_refused() {
     let white = [1.0; 3];
     assert_eq!(CloudSun::new([0.0; 3], white, 1.0), None);
     assert_eq!(CloudSun::new([f32::NAN, 1.0, 0.0], white, 1.0), None);
-    assert_eq!(CloudSun::new([f32::MAX; 3], white, 1.0), None);
+    assert_eq!(CloudSun::new([0.0, f32::INFINITY, 0.0], white, 1.0), None);
     let up = [0.0, 2.0, 0.0];
     assert_eq!(CloudSun::new(up, [1.0, f32::INFINITY, 1.0], 1.0), None);
     assert_eq!(CloudSun::new(up, white, f32::NAN), None);
     let dark = CloudSun::new(up, [-1.0, 1.0, 1.0], -3.0).expect("a sun without light");
     assert_eq!(dark.light(1.0), ([0.0, 1.0, 0.0, 0.0], [0.0; 4]));
+}
+
+/// The setter's answer (`set_volumetric_cloud_sun` hands it on), and what a refused sun leaves.
+#[test]
+fn a_refused_sun_is_reported_and_leaves_the_last() {
+    let mut clouds = VolumetricClouds::new();
+    let (up, white) = ([0.0, 1.0, 0.0], [1.0; 3]);
+    assert!(!clouds.take_sun([0.0; 3], white, 1.0));
+    assert_eq!(clouds.own_sun, None);
+    assert!(clouds.take_sun(up, white, 2.0));
+    let taken = CloudSun::new(up, white, 2.0);
+    assert!(taken.is_some());
+    for (dir, color, intensity) in [
+        ([0.0; 3], white, 1.0),
+        ([f32::NAN, 1.0, 0.0], white, 1.0),
+        (up, [1.0, f32::INFINITY, 1.0], 1.0),
+        (up, white, f32::NAN),
+    ] {
+        assert!(!clouds.take_sun(dir, color, intensity));
+        assert_eq!(clouds.own_sun, taken);
+    }
+    // No light is a sun as well.
+    assert!(clouds.take_sun(up, white, 0.0));
+    assert_ne!(clouds.own_sun, taken);
+}
+
+#[test]
+fn a_direction_of_any_length_is_a_sun() {
+    let sun = |dir: [f32; 3]| CloudSun::new(dir, [1.0; 3], 1.0).expect("a sun").dir;
+    let usual = sun([0.4, 0.6, -0.7]);
+    for scale in [
+        1.0e-30f32, 1.0e-12, 1.0e-7, 1.0e-3, 1.0, 1.0e14, 1.0e20, 1.0e38,
+    ] {
+        let dir = sun([0.4 * scale, 0.6 * scale, -0.7 * scale]);
+        for (a, b) in dir.iter().zip(usual) {
+            assert!((a - b).abs() < 1.0e-6, "at {scale:e}: {dir:?}, {usual:?}");
+        }
+    }
+    assert_eq!(sun([0.0, f32::from_bits(1), 0.0]), [0.0, 1.0, 0.0]);
+    let third = 1.0 / 3.0f32.sqrt();
+    assert!(sun([f32::MAX; 3])
+        .iter()
+        .all(|c| (c - third).abs() < 1.0e-6));
 }
 
 #[test]

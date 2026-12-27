@@ -1382,6 +1382,7 @@ pub(super) struct SceneComposeParams {
     pub(super) misc: [f32; 4],
     pub(super) inv_vp: [[f32; 4]; 4],
     pub(super) fog_color_density: [f32; 4],
+    /// x = height reference, y = falloff, z = the edge filter (renderer/edge_filter.rs), w padding.
     pub(super) fog_params: [f32; 4],
     pub(super) sun_shaft_uv_strength: [f32; 4],
     pub(super) sun_shaft_color: [f32; 4],

@@ -652,6 +652,10 @@ pub fn bloom_set_taa_outline_history(on: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_scene_edge_filter(mode: f64) -> f64 {
+    engine().renderer.set_scene_edge_filter(mode) as u8 as f64
+}
+#[wasm_bindgen]
 pub fn bloom_set_taa_far_match(on: f64) -> f64 {
     engine().renderer.set_taa_far_match(on != 0.0);
     1.0
@@ -704,8 +708,7 @@ pub fn bloom_set_volumetric_cloud_sun(
         [dx as f32, dy as f32, dz as f32],
         [r as f32, g as f32, b as f32],
         intensity as f32,
-    );
-    1.0
+    ) as u8 as f64
 }
 #[wasm_bindgen]
 pub fn bloom_clear_volumetric_cloud_sun() -> f64 {

@@ -71,6 +71,25 @@ single-sample fallback. Quality telemetry records:
 - render sample count and alpha-to-coverage support;
 - the active single-sample fallback name.
 
+## The edge filter of scene compose
+
+`setCutoutReconstruction(1)` switches two things: the coverage of MASK cards by
+their texture's footprint, and a filter in scene compose that mixes each pixel
+at a depth edge with its four neighbours, before TAA or an upscaler. Under a
+temporal upscaler, which resolves edges itself, the filter can make them wider.
+`setSceneEdgeFilter` sets it alone:
+
+| Value | The filter |
+|---|---|
+| `-1` (default) | follows `setCutoutReconstruction` |
+| `0` | off; the cards keep their coverage |
+| `1` | on, also without `setCutoutReconstruction` |
+
+The engine never switches it by itself when TAA or an upscaler is turned on.
+The filter does not mix across the sky's edge: haze, fog and clouds are laid on
+later by each pixel's depth, so a surface's light in a sky pixel would stand
+there without them, as a rim.
+
 ## Platform and authoring boundaries
 
 Android intentionally retains its established one-mip upload path because

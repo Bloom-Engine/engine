@@ -376,6 +376,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 /// ingredients separately.
 pub(in crate::renderer) const SCENE_COMPOSE_SHADER_WGSL: &str = "
 override BLOOM_DETAILED_SURFACE: bool = true;
+// Sky is the cleared depth, exactly 1.0 with one ulp of slack (as in SSS_SHADER_WGSL).
+const SKY_DEPTH: f32 = 0.99999994;
 struct SceneComposeParams {
     /// x = bloom intensity; y/z/w padding.
     misc: vec4<f32>,
@@ -383,7 +385,8 @@ struct SceneComposeParams {
     inv_vp: mat4x4<f32>,
     /// Fog tint (rgb) + density (w).
     fog_color_density: vec4<f32>,
-    /// Fog: x = height_ref, y = falloff rate, zw padding.
+    /// Fog: x = height_ref, y = falloff rate; z = the edge filter
+    /// (setSceneEdgeFilter), 1 = on; w padding.
     fog_params: vec4<f32>,
     /// Sun shafts: xy = projected sun UV, z = strength, w = decay.
     sun_shaft_uv_strength: vec4<f32>,
@@ -530,6 +533,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (BLOOM_DETAILED_SURFACE && u.fog_params.z > 0.5) {
         // Reconstruct a subpixel transition at a depth silhouette before TAA.
         // Coplanar texture detail retains the original sample.
+        // Never across the sky's edge: the haze and the fog below go by the pixel's own depth
+        // and leave the sky out. A surface's light mixed into a sky pixel stayed without its
+        // haze there, a rim round every outline.
         let texel = 1.0 / vec2<f32>(textureDimensions(depth_tex));
         let z = textureSampleLevel(depth_tex, depth_samp, in.uv, 0u);
         var filtered = hdr;
@@ -539,7 +545,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let near_uv = in.uv + axis * select(-1.0, 1.0, (i & 1u) != 0u);
             let adjacent = textureSampleLevel(depth_tex, depth_samp, near_uv, 0u);
             let separation = abs(z-adjacent) / max(0.00001, 1.0-min(z,adjacent));
-            let w = 0.62*smoothstep(0.015,0.12,separation);
+            let sky_edge = (z >= SKY_DEPTH) != (adjacent >= SKY_DEPTH);
+            let w = select(0.62*smoothstep(0.015,0.12,separation), 0.0, sky_edge);
             if (w > 0.0) {
                 filtered += textureSampleLevel(hdr_tex, hdr_samp, near_uv, 0.0).rgb * w;
                 weights += w;
@@ -907,9 +914,9 @@ fn ao_upsampled(uv: vec2<f32>) -> vec2<f32> {
     }
     let depth_dims = vec2<i32>(textureDimensions(scene_depth_tex));
     let d0 = textureLoad(scene_depth_tex, clamp(vec2<i32>(uv * vec2<f32>(depth_dims)), vec2<i32>(0), depth_dims - 1), 0);
-    if (d0 >= 0.99999994) {
-        return textureSampleLevel(ssao_tex, ssao_samp, uv, 0.0).rg;
-    }
+    // The sky has no occlusion and no contact; a bilinear read would take them from the wall
+    // beside it.
+    if (d0 >= 0.99999994) { return vec2<f32>(1.0); }
     let z0 = linear_scene_depth(d0);
     let dims = vec2<f32>(textureDimensions(ssao_tex));
     let f = uv * dims - 0.5;
