@@ -5,7 +5,8 @@ use super::atmosphere_lut::{AERIAL_FAR_KM, AERIAL_MAX_DIST_KM};
 use super::Renderer;
 
 /// The depth key TAA gives the sky, in metres along the view (`TAA_SKY_KEY` in
-/// `shaders/post_taa.rs`). With `set_taa_far_match`, every surface's key ends here too.
+/// `shaders/post_taa.rs`). With `set_taa_far_match`, every surface's key ends here too
+/// where two are compared.
 const TAA_SKY_KEY: f32 = 10_000.0;
 /// No surface's key reaches this (the shader's largest is 1e6): the limit does nothing.
 const TAA_NO_FAR_LIMIT: f32 = 1.0e30;
@@ -14,6 +15,20 @@ const TAA_NO_FAR_LIMIT: f32 = 1.0e30;
 pub(super) fn taa_far_key(far_match: bool) -> f32 {
     if far_match {
         TAA_SKY_KEY
+    } else {
+        TAA_NO_FAR_LIMIT
+    }
+}
+
+/// The largest number the depth history's half floats hold.
+const TAA_LAST_STORED_KEY: f32 = 65_504.0;
+
+/// The farthest depth key TAA stores (`TaaParams::options.z`). The bokeh takes the stored key for
+/// the distance, so the far match leaves it true as far as the texture can hold it; without the
+/// match nothing is limited, as ever, and a key beyond that is stored as infinity.
+pub(super) fn taa_far_stored(far_match: bool) -> f32 {
+    if far_match {
+        TAA_LAST_STORED_KEY
     } else {
         TAA_NO_FAR_LIMIT
     }

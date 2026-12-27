@@ -1399,7 +1399,7 @@ pub(super) struct TaaParams {
     pub(super) inv_vp: [[f32; 4]; 4],
     pub(super) prev_vp: [[f32; 4]; 4],
     /// x = 1: outlines keep their history (`set_taa_outline_history`); y = the farthest depth key
-    /// told apart (`sky_air::taa_far_key`); zw padding.
+    /// told apart (`sky_air::taa_far_key`); z = the farthest one stored; w padding.
     pub(super) options: [f32; 4],
 }
 

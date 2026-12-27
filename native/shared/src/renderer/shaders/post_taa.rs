@@ -22,8 +22,9 @@ struct TaaParams {
     /// history UV.
     prev_vp: mat4x4<f32>,
     /// x = 1: outlines keep their history (setTaaOutlineHistory; off by default).
-    /// y = every surface's depth key ends here: 10000, the sky's own key, with setTaaFarMatch (a sea
-    /// that reaches further failed the depth test against the sky along the horizon); 1e30 = off.
+    /// y = every surface's depth key ends here where two are compared: 10000, the sky's own key, with
+    /// setTaaFarMatch (a sea that reaches further failed the depth test against the sky along the
+    /// horizon); 1e30 = off. z = the key stored ends here: the texture's largest number; 1e30 = off.
     options: vec4<f32>,
 };
 
@@ -236,12 +237,15 @@ fn fs_main(in: VsOut) -> TaaOut {
     // Persist a geometric depth key beside color history. Perspective clip-W
     // is positive linear view distance; orthographic clip-W is constant, so
     // that projection stores NDC depth instead. Sky gets an explicit far key.
+    // The bokeh reads the stored key as a distance, so the far match's limit
+    // (options.y) applies where keys are compared, not to what is stored.
     let perspective = u.params.w > 0.0;
-    let current_depth_key = select(
+    let stored_depth_key = select(
         depth,
-        select(min(1.0 / max(abs(world_h.w), 0.000001), u.options.y), TAA_SKY_KEY, depth >= TAA_SKY_DEPTH),
+        select(min(1.0 / max(abs(world_h.w), 0.000001), u.options.z), TAA_SKY_KEY, depth >= TAA_SKY_DEPTH),
         perspective,
     );
+    let current_depth_key = min(stored_depth_key, u.options.y);
     // Surfaces in the far band [TAA_LEGACY_SKY_DEPTH, TAA_SKY_DEPTH) now keep
     // geometric provenance. Their float depth resolves view distance only in
     // steps of about z * z * 2^-23 / near (half a metre at 300 m from a 0.01
@@ -429,7 +433,7 @@ fn fs_main(in: VsOut) -> TaaOut {
             history_depth_dims - vec2<i32>(1),
         );
         let history_provenance = textureLoad(history_depth_tex, history_depth_coord, 0).rg;
-        history_depth = history_provenance.r;
+        history_depth = min(history_provenance.r, u.options.y);
         let temporal_history = unpack_temporal_history(history_provenance.g);
         // Negative provenance came from a reactive frame. The ordinary path
         // resets its confidence and detail lock, consuming current color if the
@@ -847,7 +851,7 @@ fn fs_main(in: VsOut) -> TaaOut {
     return TaaOut(
         vec4<f32>(blended, blended_w),
         vec2<f32>(
-            current_depth_key,
+            stored_depth_key,
             pack_temporal_history(next_history_confidence, 0.0, next_feature_lock),
         ),
     );
@@ -921,11 +925,12 @@ fn fs_main_fast(in: VsOut) -> TaaOut {
     let ndc = vec4<f32>(in.uv.x * 2.0 - 1.0, (1.0 - in.uv.y) * 2.0 - 1.0, depth, 1.0);
     let world_h = u.inv_vp * ndc;
     let perspective = u.params.w > 0.0;
-    let current_depth_key = select(
+    let stored_depth_key = select(
         depth,
-        select(min(1.0 / max(abs(world_h.w), 0.000001), u.options.y), TAA_SKY_KEY, depth >= TAA_SKY_DEPTH),
+        select(min(1.0 / max(abs(world_h.w), 0.000001), u.options.z), TAA_SKY_KEY, depth >= TAA_SKY_DEPTH),
         perspective,
     );
+    let current_depth_key = min(stored_depth_key, u.options.y);
     let vel = textureLoad(velocity_tex, closest_coord, 0).rg;
     var prev_uv = vec2<f32>(in.uv.x - vel.x, in.uv.y + vel.y);
     if (depth >= TAA_SKY_DEPTH) {
@@ -961,7 +966,7 @@ fn fs_main_fast(in: VsOut) -> TaaOut {
                 );
                 let hd = vec2<i32>(textureDimensions(history_depth_tex));
                 let hc = clamp(vec2<i32>(floor(prev_uv * vec2<f32>(hd))), vec2<i32>(0), hd - vec2<i32>(1));
-                let history_key = textureLoad(history_depth_tex, hc, 0).r;
+                let history_key = min(textureLoad(history_depth_tex, hc, 0).r, u.options.y);
                 let tolerance = 0.02 + abs(expected) * 0.005;
                 if (abs(history_key - expected) > 2.0 * tolerance) {
                     alpha = 1.0;
@@ -977,7 +982,7 @@ fn fs_main_fast(in: VsOut) -> TaaOut {
     let blended = max(mix(clamped_history, current_sample.rgb, alpha), vec3<f32>(0.0));
     return TaaOut(
         vec4<f32>(blended, mix(history_sample.a, current_sample.a, alpha)),
-        vec2<f32>(current_depth_key, pack_temporal_history(0.0, 0.0, 0.0)),
+        vec2<f32>(stored_depth_key, pack_temporal_history(0.0, 0.0, 0.0)),
     );
 }
 ",

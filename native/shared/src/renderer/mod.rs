@@ -682,6 +682,8 @@ pub struct Renderer {
     material_per_view_bg_live: bool,
     /// `set_material_env_procedural`.
     material_env_procedural: bool,
+    /// See `env_source.rs`, `lighting_reads_loaded_env`.
+    env_loaded_over_procedural: bool,
 
     // Texture management
     pub texture_bind_group_layout: gpu::BindGroupLayout,
@@ -7990,6 +7992,7 @@ impl Renderer {
             morph,
             material_per_view_bg_live: false,
             material_env_procedural: false,
+            env_loaded_over_procedural: false,
             texture_bind_group_layout,
             texture_bind_groups,
             textures,
@@ -11026,10 +11029,6 @@ impl Renderer {
         let diffuse_view_bg = diffuse_texture.create_view(&gpu::TextureViewDescriptor::default());
         let new_lighting_bg = self.make_lighting_bind_group("lighting_bg", &view, &diffuse_view_bg);
 
-        // Env textures feed the cached per-probe PerView bind groups.
-        for bg in self.planar_probe_view_bgs.iter_mut() {
-            *bg = None;
-        }
         self.sky_texture = Some(texture);
         self.sky_bind_group = Some(bg);
         self.env_diffuse_texture = Some(diffuse_texture);
@@ -11040,10 +11039,7 @@ impl Renderer {
         // a new HDR panorama is uploaded.
         self.ssr_bg_cache = None;
         self.ssr_layered_bg_cache = None;
-        // The material path's per-view bind group holds env/diffuse views
-        // too — re-wire it next frame so material surfaces pick up the
-        // new panorama (and the live shadow views on first load).
-        self.material_per_view_bg_live = false;
+        self.lighting_reads_loaded_env();
     }
 
     /// Whether a sky env map has been uploaded — controls whether
