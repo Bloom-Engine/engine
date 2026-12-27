@@ -337,13 +337,11 @@ fn sky_fs(in: VsOut) -> SkyOut {
 
 pub(in crate::renderer) const AERIAL_PERSPECTIVE_SHADER_WGSL: &str = "
 struct AerialParams {
-    // xyz = camera world position (metres), w = max distance (km)
-    cam_pos: vec4<f32>,
     inv_vp: mat4x4<f32>,
     // xyz = sun direction (unit), w = sun intensity scale
     sun: vec4<f32>,
     // x = rayleigh density mult, y = mie density mult, z = strength of the
-    // result (1 = physical), w unused
+    // result (1 = physical), w = max distance (km)
     knobs: vec4<f32>,
 };
 
@@ -414,16 +412,17 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
            / vec2<f32>(f32(dims.x), f32(dims.y));
     let ndc_xy = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
 
-    // Reconstruct a far-plane world point through (ndc_xy, z=1). The
-    // ray from cam_pos through that point is the per-voxel view ray.
+    // The view ray runs from the near plane's world point under this
+    // voxel to the far plane's. Under a perspective camera that is the
+    // ray from the eye; under an orthographic one all rays are parallel.
+    let near_h = u.inv_vp * vec4<f32>(ndc_xy, 0.0, 1.0);
     let far_h = u.inv_vp * vec4<f32>(ndc_xy, 1.0, 1.0);
-    let far_world = far_h.xyz / far_h.w;
-    let view_dir = normalize(far_world - u.cam_pos.xyz);
+    let view_dir = normalize(far_h.xyz / far_h.w - near_h.xyz / near_h.w);
 
     // Depth slicing — linear from camera out to max_dist_km. The
     // (gid.z + 0.5) / dims.z maps 0..max evenly; near voxels resolve
     // close haze, far voxels capture distant horizon scatter.
-    let max_dist_km = u.cam_pos.w;
+    let max_dist_km = u.knobs.w;
     let target_dist_km = (f32(gid.z) + 0.5) / f32(dims.z) * max_dist_km;
 
     // March from camera to (camera + view_dir * target_dist_km).

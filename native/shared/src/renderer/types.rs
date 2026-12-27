@@ -742,15 +742,14 @@ pub(super) struct SunUniforms {
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct AerialParams {
-    /// xyz = camera world position (engine units, metres assumed),
-    /// w = max distance the LUT covers (km).
-    pub(super) cam_pos: [f32; 4],
-    /// World→clip inverse, used per-voxel to reconstruct view rays
-    /// from NDC.
+    /// Clip→world in the layout WGSL's `M * v` takes, used per-voxel to
+    /// reconstruct view rays from NDC. Build it with
+    /// `atmosphere_lut::aerial_params`.
     pub(super) inv_vp: [[f32; 4]; 4],
     /// xyz = sun direction (unit), w = sun intensity scalar.
     pub(super) sun: [f32; 4],
-    /// x = rayleigh density mult, y = mie density mult, zw unused.
+    /// x = rayleigh density mult, y = mie density mult, z = strength,
+    /// w = max distance the LUT covers (km).
     pub(super) knobs: [f32; 4],
 }
 

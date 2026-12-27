@@ -21,6 +21,8 @@
 //! defaults, web/mobile get a smaller tier to halve memory and bake
 //! cost on the targets that hurt most.
 
+use super::types::AerialParams;
+use super::util::mat4_transpose;
 use half::f16;
 
 // ----------------------------------------------------------------------------
@@ -74,6 +76,26 @@ pub const AERIAL_D: u32 = 32;
 /// has the longest accumulated path, so it's a sensible fallback for
 /// truly distant geometry like skybox-far mountains).
 pub const AERIAL_MAX_DIST_KM: f32 = 32.0;
+
+/// The uniforms of the aerial-perspective bake. `raw_inv_vp` is what
+/// `mat4_invert` returns for the view-projection
+/// (`Renderer::current_inv_vp_matrix`): the inverse transposed for WGSL's
+/// `matrix * vector`, so it is turned here. Uploaded as it came, every
+/// voxel's ray ran along (0, 0, -1) whatever the camera did.
+/// `knobs` = Rayleigh density, Mie density, strength.
+pub(super) fn aerial_params(
+    raw_inv_vp: [[f32; 4]; 4],
+    sun_direction: [f32; 3],
+    sun_intensity: f32,
+    knobs: [f32; 3],
+) -> AerialParams {
+    let [x, y, z] = sun_direction;
+    AerialParams {
+        inv_vp: mat4_transpose(raw_inv_vp),
+        sun: [x, y, z, sun_intensity],
+        knobs: [knobs[0], knobs[1], knobs[2], AERIAL_MAX_DIST_KM],
+    }
+}
 
 // ----------------------------------------------------------------------------
 // Earth-like atmosphere constants (Hillaire 2020, Bruneton-derived)
@@ -505,6 +527,9 @@ pub fn build_multi_scattering_lut(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer::{
+        mat4_invert, mat4_look_at, mat4_mul_vec4, mat4_multiply, mat4_ortho, mat4_perspective,
+    };
 
     fn lerp_lut_at(lut: &[u16], w: u32, h: u32, r: f32, mu: f32) -> [f32; 3] {
         sample_transmittance_lut(lut, w, h, r, mu)
@@ -619,6 +644,105 @@ mod tests {
                 let v = f16::from_bits(bits).to_f32();
                 assert!(v.is_finite(), "non-finite multi-scattering value");
                 assert!(v >= 0.0, "negative multi-scattering value: {}", v);
+            }
+        }
+    }
+
+    /// The aerial-perspective shader's ray for a screen uv, on the CPU.
+    fn aerial_ray(params: &AerialParams, uv: [f32; 2]) -> [f32; 3] {
+        let ndc = [uv[0] * 2.0 - 1.0, 1.0 - uv[1] * 2.0];
+        let at = |z: f32| {
+            let h = mat4_mul_vec4(&params.inv_vp, &[ndc[0], ndc[1], z, 1.0]);
+            [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+        };
+        let (near, far) = (at(0.0), at(1.0));
+        unit([far[0] - near[0], far[1] - near[1], far[2] - near[2]])
+    }
+
+    fn unit(v: [f32; 3]) -> [f32; 3] {
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        v.map(|c| c / len)
+    }
+
+    fn degrees_between(a: [f32; 3], b: [f32; 3]) -> f32 {
+        // (by the chord: acos has no precision near 1)
+        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        2.0 * (0.5 * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt())
+            .min(1.0)
+            .asin()
+            .to_degrees()
+    }
+
+    #[test]
+    fn aerial_rays_go_through_the_world_points_under_their_texels() {
+        // `aerial_ray` stands for these lines, and scene_compose reads the
+        // volume by its own uv, whose v is 0 at the top of the picture.
+        let bake = crate::renderer::shaders::AERIAL_PERSPECTIVE_SHADER_WGSL;
+        let compose = include_str!("shaders/post.rs");
+        for (wgsl, line) in [
+            (bake, "vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0)"),
+            (bake, "u.inv_vp * vec4<f32>(ndc_xy, 0.0, 1.0)"),
+            (bake, "u.inv_vp * vec4<f32>(ndc_xy, 1.0, 1.0)"),
+            (
+                bake,
+                "normalize(far_h.xyz / far_h.w - near_h.xyz / near_h.w)",
+            ),
+            (compose, "vec3<f32>(in.uv.x, in.uv.y, depth_slice)"),
+            (
+                compose,
+                "vec4<f32>(in.uv.x * 2.0 - 1.0, (1.0 - in.uv.y) * 2.0 - 1.0, depth, 1.0)",
+            ),
+        ] {
+            assert!(wgsl.contains(line), "changed, check this test: {line}");
+        }
+
+        let aspect = 16.0 / 9.0;
+        let perspective = mat4_perspective(60f32.to_radians(), aspect, 0.01, 1000.0);
+        let mut jittered = perspective;
+        jittered[2][0] += 0.01;
+        jittered[2][1] -= 0.02;
+        let ortho = mat4_ortho(-80.0 * aspect, 80.0 * aspect, -80.0, 80.0, 0.01, 1000.0);
+        // (position, yaw, pitch in degrees; yaw 0 looks along -z)
+        for (eye, yaw, pitch) in [
+            ([0.0f32, 0.0, 0.0], 0.0f32, 0.0f32),
+            ([0.0, 2.0, 0.0], 90.0, 0.0),
+            ([120.0, 3.0, -40.0], 180.0, 10.0),
+            ([-35.0, 60.0, 210.0], -50.0, -35.0),
+            ([8.0, 1.7, 8.0], 215.0, 55.0),
+        ] {
+            let (ys, yc) = yaw.to_radians().sin_cos();
+            let (ps, pc) = pitch.to_radians().sin_cos();
+            let forward = [ys * pc, ps, -yc * pc];
+            let target = [0, 1, 2].map(|i| eye[i] + forward[i]);
+            let view = mat4_look_at(eye, target, [0.0, 1.0, 0.0]);
+            // Off the middle on purpose: right of it and well above it, and
+            // left of it and below it.
+            let right = [yc, 0.0, ys];
+            let up = [-ys * ps, pc, yc * ps];
+            for (proj, parallel) in [(perspective, false), (jittered, false), (ortho, true)] {
+                let vp = mat4_multiply(proj, view);
+                let params = aerial_params(mat4_invert(vp), [0.0, 1.0, 0.0], 1.0, [1.0; 3]);
+                for (x, y) in [(0.0, 0.0), (20.0, 12.0), (-30.0, -18.0)] {
+                    let point =
+                        [0, 1, 2].map(|i| eye[i] + 50.0 * forward[i] + x * right[i] + y * up[i]);
+                    let clip = mat4_mul_vec4(&vp, &[point[0], point[1], point[2], 1.0]);
+                    let uv = [0.5 + 0.5 * clip[0] / clip[3], 0.5 - 0.5 * clip[1] / clip[3]];
+                    if y > 0.0 {
+                        assert!(uv[0] > 0.5 && uv[1] < 0.5, "not up and right: {uv:?}");
+                    }
+                    let want = if parallel {
+                        forward
+                    } else {
+                        unit([0, 1, 2].map(|i| point[i] - eye[i]))
+                    };
+                    let got = aerial_ray(&params, uv);
+                    let off = degrees_between(got, want);
+                    assert!(
+                        off < 0.5,
+                        "eye {eye:?}, yaw {yaw}, pitch {pitch}, parallel {parallel}, uv {uv:?}: \
+                         the ray is {got:?}, the point lies along {want:?} ({off} degrees off)"
+                    );
+                }
             }
         }
     }
