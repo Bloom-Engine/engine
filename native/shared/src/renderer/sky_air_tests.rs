@@ -238,6 +238,17 @@ fn plain_engine() -> Option<EngineState> {
     Some(eng)
 }
 
+/// `plain` from a new engine, with `settings` made before its first frame. For every picture with
+/// clouds in it: they march one pixel in sixteen a frame, in turn and each time at a new offset,
+/// into a history of which a reset forgets the picture but not the turn. So two pictures taken one
+/// after the other from the same engine differ in the clouds' own noise, by more than 4 of 255 in
+/// about a third of their pixels, with equal settings. Two new engines are at the same turn.
+fn plain_anew(eye: f32, settings: impl FnOnce(&mut Renderer)) -> Option<Vec<u8>> {
+    let mut eng = plain_engine()?;
+    settings(&mut eng.renderer);
+    Some(plain(&mut eng, eye))
+}
+
 /// How many pixels of `rows` differ by more than `by` of 255 in a channel.
 fn changed(a: &[u8], b: &[u8], rows: std::ops::Range<usize>, by: i32) -> usize {
     let px = rows.start * 256 * 4..rows.end * 256 * 4;
@@ -274,27 +285,35 @@ fn the_haze_lies_on_the_clouds_when_asked() {
     if !Renderer::volumetric_clouds_supported() {
         return;
     }
-    let Some(mut eng) = plain_engine() else {
+    let Some(clear) = plain_anew(100.0, |_| {}) else {
         return;
     };
-    let clear = plain(&mut eng, 100.0);
-    eng.renderer
-        .set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
-    let off = plain(&mut eng, 100.0);
-    let clouds = changed(&clear, &off, 0..120, 6);
-    assert!(clouds > 2000, "only {clouds} pixels of cloud");
-    let mut with = |haze: f32, on: bool| {
-        eng.renderer.set_aerial_perspective_strength(haze);
-        eng.renderer.set_cloud_aerial_perspective(on);
-        plain(&mut eng, 100.0)
+    let with = |haze: f32, on: bool| {
+        plain_anew(100.0, |r| {
+            r.set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
+            r.set_aerial_perspective_strength(haze);
+            r.set_cloud_aerial_perspective(on);
+        })
+        .expect("a device, as before")
     };
-    let (hazy, bare) = (with(1.0, true), with(1.0, false));
-    let (still, still_bare) = (with(0.0, true), with(0.0, false));
+    let (bare, bare_again, hazy) = (with(1.0, false), with(1.0, false), with(1.0, true));
+    let (still_bare, still) = (with(0.0, false), with(0.0, true));
+    let clouds = changed(&clear, &bare, 0..120, 6);
+    // What two pictures with equal settings differ by, and what the switch does without haze.
+    let floor = changed(&bare, &bare_again, 0..120, 1);
+    let without = changed(&still_bare, &still, 0..120, 1);
     let lies = changed(&bare, &hazy, 0..120, 4);
-    let without = changed(&still_bare, &still, 0..120, 4);
-    eprintln!("haze on the clouds: {lies} pixels of {clouds}, {without} at strength 0");
-    assert!(lies > clouds / 10, "the haze changed {lies} pixels");
-    assert!(without < lies / 3, "{without} pixels changed without haze");
+    let counts = format!(
+        "haze on the clouds: {lies} pixels of {clouds}; {without} at strength 0, {floor} with \
+         equal settings"
+    );
+    eprintln!("{counts}");
+    assert!(clouds > 2000, "only {clouds} pixels of cloud");
+    // (A stray pixel may round the other way; the clouds' noise would be thousands.)
+    let stray = clouds / 1000;
+    assert!(floor <= stray, "not the same state twice. {counts}");
+    assert!(without <= stray, "haze without strength. {counts}");
+    assert!(lies > clouds / 10, "no haze on the clouds. {counts}");
 }
 
 #[test]
@@ -322,17 +341,18 @@ fn the_ambient_tint_colours_the_clouds_alone() {
     if !Renderer::volumetric_clouds_supported() {
         return;
     }
-    let Some(mut eng) = plain_engine() else {
+    let Some(clear) = plain_anew(100.0, |_| {}) else {
         return;
     };
-    eng.renderer.set_volumetric_cloud_reflections(false);
-    let clear = plain(&mut eng, 100.0);
-    eng.renderer
-        .set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
-    let white = plain(&mut eng, 100.0);
-    eng.renderer
-        .set_volumetric_cloud_ambient_tint(0.0, 0.0, 1.0);
-    let blue = plain(&mut eng, 100.0);
+    let tinted = |r: f32, g: f32, b: f32| {
+        plain_anew(100.0, |renderer| {
+            renderer.set_volumetric_cloud_reflections(false);
+            renderer.set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
+            renderer.set_volumetric_cloud_ambient_tint(r, g, b);
+        })
+        .expect("a device, as before")
+    };
+    let (white, blue) = (tinted(1.0, 1.0, 1.0), tinted(0.0, 0.0, 1.0));
     let clouds = changed(&clear, &white, 0..120, 6);
     // Red less blue, summed over the sky's rows (the picture is BGRA).
     let warmth = |p: &[u8]| -> i64 {
@@ -352,23 +372,27 @@ fn the_ambient_tint_colours_the_clouds_alone() {
 }
 
 /// Thin clouds seen from above, the plain behind every pixel: with the history's distance kept,
-/// more of their pixels are drawn; off again, no more than before.
+/// more of their pixels are drawn.
 #[test]
 fn thin_clouds_before_the_ground_keep_their_pixels() {
     if !Renderer::volumetric_clouds_supported() {
         return;
     }
-    let Some(mut eng) = plain_engine() else {
+    let Some(clear) = plain_anew(9000.0, |_| {}) else {
         return;
     };
+    let thin = |kept: bool| {
+        plain_anew(9000.0, |r| {
+            // (else the plain itself changes: it reflects the clouds)
+            r.set_volumetric_cloud_reflections(false);
+            r.set_volumetric_clouds(true, 1500.0, 2000.0, 0.4, 0.01);
+            r.set_volumetric_cloud_depth_history(kept);
+        })
+        .expect("a device, as before")
+    };
+    let (off, on) = (thin(false), thin(true));
     // Every row from 145 down looks at the plain through the layer.
     let rows = 145..256;
-    let clear = plain(&mut eng, 9000.0);
-    eng.renderer
-        .set_volumetric_clouds(true, 1500.0, 2000.0, 0.4, 0.01);
-    let off = plain(&mut eng, 9000.0);
-    eng.renderer.set_volumetric_cloud_depth_history(true);
-    let on = plain(&mut eng, 9000.0);
     let drawn = |p: &[u8]| changed(&clear, p, rows.clone(), 1);
     let (off, on) = (drawn(&off), drawn(&on));
     eprintln!("thin clouds before the ground: {off} pixels drawn, {on} with the distance kept");
@@ -379,9 +403,9 @@ fn thin_clouds_before_the_ground_keep_their_pixels() {
     );
 }
 
-/// A custom material that shows the hue of its environment's diffuse map near the zenith.
+/// A custom material that shows the hue of `LIGHT`.
 #[cfg(feature = "models3d")]
-const ENV_HUE: &str = r#"
+const HUE: &str = r#"
 #include "material_abi.wgsl"
 struct VsOut {
   @builtin(position) clip: vec4<f32>,
@@ -394,7 +418,7 @@ fn vs_main(in: VertexInput) -> VsOut {
 }
 @fragment
 fn fs_main(in: VsOut) -> OpaqueOut {
-  let light = textureSampleLevel(env_diffuse_tex, env_samp, vec2<f32>(0.5, 0.1), 0.0).rgb;
+  let light = LIGHT;
   let most = max(max(light.r, light.g), max(light.b, 1e-6));
   var out: OpaqueOut;
   out.hdr = vec4<f32>(light / most * 0.5, 1.0);
@@ -404,6 +428,11 @@ fn fs_main(in: VsOut) -> OpaqueOut {
   return out;
 }
 "#;
+
+/// `LIGHT`: the environment's diffuse map near the zenith.
+#[cfg(feature = "models3d")]
+const ENV_LIGHT: &str =
+    "textureSampleLevel(env_diffuse_tex, env_samp, vec2<f32>(0.5, 0.1), 0.0).rgb";
 
 #[cfg(feature = "models3d")]
 fn card() -> crate::models::MeshData {
@@ -448,6 +477,9 @@ fn card() -> crate::models::MeshData {
 
 /// Under a procedural sky a custom material's environment is the flat grey unless the switch is
 /// on: then it is the blue sky, and off again the grey. The planar probes' groups go with it.
+///
+/// Grey as the picture shows it: the same card with a grey written into its shader. (The picture
+/// chain is not neutral: a grey comes out with a few of 255 more red than blue.)
 #[cfg(feature = "models3d")]
 #[test]
 fn a_custom_material_sees_the_procedural_sky_when_asked() {
@@ -466,10 +498,14 @@ fn a_custom_material_sees_the_procedural_sky_when_asked() {
     r.set_manual_exposure(1.0);
     r.set_procedural_sky(true, 1.0, 1.0, 0.1);
     r.set_sun_direction(0.3, 0.8, 0.2, 1.0);
-    let material = r.compile_material(ENV_HUE).expect("compiles");
+    let mut compile = |light: &str| {
+        r.compile_material(&HUE.replace("LIGHT", light))
+            .expect("compiles")
+    };
+    let (material, grey) = (compile(ENV_LIGHT), compile("vec3<f32>(1.0)"));
     assert!(r.cache_model_if_static(CARD, &[card()]));
     r.create_planar_reflection(-2.0, [0.0, 1.0, 0.0], 64);
-    let mut show = |on: bool| {
+    let mut show = |material, on: bool| {
         eng.renderer.set_material_env_procedural(on);
         assert!(
             eng.renderer
@@ -494,11 +530,22 @@ fn a_custom_material_sees_the_procedural_sky_when_asked() {
         [bgra[i + 2], bgra[i + 1], bgra[i]].map(i32::from)
     };
     // (the first picture: no group has been made yet)
-    let off = show(false);
-    let on = show(true);
-    let again = show(false);
-    eprintln!("custom material's environment: off {off:?}, on {on:?}, off again {again:?}");
-    assert!((off[2] - off[0]).abs() <= 4, "off is not grey: {off:?}");
-    assert!(on[2] > on[0] + 20, "on is not the blue sky: {on:?}");
+    let off = show(material, false);
+    let on = show(material, true);
+    let again = show(material, false);
+    let grey = show(grey, false);
+    eprintln!(
+        "custom material's environment: off {off:?}, on {on:?}, off again {again:?}; grey {grey:?}"
+    );
+    assert!(
+        off.iter().zip(&grey).all(|(a, b)| (a - b).abs() <= 1),
+        "off is not grey: {off:?}, a grey is {grey:?}"
+    );
+    // Bluer than the grey: more blue against red, beyond what the picture chain does to a grey.
+    let blue = |c: [i32; 3]| c[2] - c[0];
+    assert!(
+        blue(on) > blue(grey) + 20,
+        "on is not the blue sky: {on:?}, a grey is {grey:?}"
+    );
     assert_eq!(off, again, "off again is not what it was");
 }
