@@ -325,6 +325,12 @@
 #[no_mangle] pub extern "C" fn bloom_set_cloud_aerial_perspective(_p0: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_volumetric_cloud_ambient_tint(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_set_volumetric_cloud_depth_history(_p0: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_sun_shaft_reach(_p0: f64) -> f64 {
     0.0
 }

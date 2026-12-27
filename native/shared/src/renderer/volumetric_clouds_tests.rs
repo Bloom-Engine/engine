@@ -4,8 +4,8 @@ use super::*;
 
 #[test]
 fn params_match_the_wgsl_layout() {
-    // 3 mat4 + 14 vec4 + 8 vec4 of lights.
-    assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 22 * 16);
+    // 3 mat4 + 15 vec4 + 8 vec4 of lights.
+    assert_eq!(std::mem::size_of::<CloudParams>(), 3 * 64 + 23 * 16);
 }
 
 #[test]

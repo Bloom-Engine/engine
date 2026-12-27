@@ -34,6 +34,19 @@ pub(super) fn cloud_air(on: bool, far: bool) -> [f32; 4] {
     [f32::from(u8::from(on)), aerial_range(far), 0.0, 0.0]
 }
 
+/// `CloudParams::amb_tint`; (1, 1, 1, 0) leaves the clouds as they are.
+pub(super) fn ambient_tint(tint: [f32; 3], depth_history: bool) -> [f32; 4] {
+    // (NaN passes through clamp, and infinity is no tint either)
+    let [r, g, b] = tint.map(|c| {
+        if c.is_finite() {
+            c.clamp(0.0, 4.0)
+        } else {
+            1.0
+        }
+    });
+    [r, g, b, f32::from(u8::from(depth_history))]
+}
+
 impl Renderer {
     /// Beyond 10 km (10,000 units along the view) every depth counts as equally far in TAA's depth
     /// test, as the sky does: a sea or a plain that reaches further keeps its history along the
@@ -55,6 +68,21 @@ impl Renderer {
     /// Not on the clouds in the environment. Off by default.
     pub fn set_cloud_aerial_perspective(&mut self, on: bool) {
         self.volumetric_clouds.aerial = on;
+    }
+
+    /// A factor on the volumetric clouds' ambient light (the sky's and the scene's ambient, not the
+    /// sun's or the point lights'), linear rgb, each 0 to 4: at a low sun the orange sunlight and
+    /// the blue sky add up to mauve in a cloud's shade, which a tint takes out without touching
+    /// the ground. (1, 1, 1), the default, is no tint.
+    pub fn set_volumetric_cloud_ambient_tint(&mut self, r: f32, g: f32, b: f32) {
+        self.volumetric_clouds.ambient_tint = [r, g, b];
+    }
+
+    /// Where this frame's march missed the cloud a pixel's history still holds, keep the history's
+    /// distance as well: thin clouds before the ground or the sea no longer come apart in
+    /// squares. Off by default.
+    pub fn set_volumetric_cloud_depth_history(&mut self, on: bool) {
+        self.volumetric_clouds.depth_history = on;
     }
 }
 

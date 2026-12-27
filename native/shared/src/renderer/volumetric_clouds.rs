@@ -184,6 +184,9 @@ struct CloudParams {
     base: [f32; 4],
     /// The air before the clouds (`sky_air::cloud_air`): x = 1 on, y = the aerial volume's range.
     air: [f32; 4],
+    /// `sky_air::ambient_tint`: rgb the ambient light's factors; w = 1: a march that missed keeps the
+    /// history's distance (`set_volumetric_cloud_depth_history`).
+    amb_tint: [f32; 4],
     /// Up to `MAX_CLOUD_LIGHTS` point lights that reach the layer: position and range, then
     /// colour times intensity.
     lights: [[f32; 4]; 2 * MAX_CLOUD_LIGHTS],
@@ -211,6 +214,7 @@ struct CloudParams {
     fringe: vec4<f32>,
     base: vec4<f32>,
     air: vec4<f32>,
+    amb_tint: vec4<f32>,
     lights: array<vec4<f32>, 8>,
 };
 @group(0) @binding(0) var<uniform> p: CloudParams;
@@ -625,8 +629,8 @@ fn march_ray(cam: vec3<f32>, dir: vec3<f32>, scene_t: f32, jitter: f32, step_sha
             let sky_seen = 1.0 / (1.0 + 0.1125 * od_sun);
             // The game's ambient stands for the same light all around and fades in the same way:
             // taken whole at every depth, it lit a cloud's inside and base as its skin.
-            var src = (sky_up * sky_seen * h + sky_down * (1.0 - h)) * p.lin.z / 3.14159265
-                + p.ambient.rgb * mix(0.5, 1.0, h) * sky_seen;
+            var src = ((sky_up * sky_seen * h + sky_down * (1.0 - h)) * p.lin.z / 3.14159265
+                + p.ambient.rgb * mix(0.5, 1.0, h) * sky_seen) * p.amb_tint.rgb;
             if (p.sun_dir.w > 0.0) {
                 src += p.sun_color.rgb * sun_scatter(od_sun, ph, sigma);
             }
@@ -683,7 +687,7 @@ fn march_pixel(px: vec2<u32>, turns: f32) {
     // of a 4x4 block a different few, and the clouds' edges showed the blocks as steps.
     let jitter = fract(ign(vec2<f32>(gid.xy)) + turns * 0.61803399);
     let m = march_ray(cam, dir, scene_t, jitter, p.tier.y, 1.0);
-    let dist = m.dist;
+    var dist = m.dist;
     var value = m.value;
 
     // Last frame's value where this pixel's cloud was then (or where the sky far away was).
@@ -696,6 +700,13 @@ fn march_pixel(px: vec2<u32>, turns: f32) {
         if (all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0))) {
             let history = history_at(prev_uv);
             value = mix(value, history, p.misc.y);
+            // Missed this turn (a thin cloud, hit from some of the pixel's offsets only), with the
+            // history's cloud still in the blend: its distance stays too. Without one the apply
+            // pass leaves the pixel out wherever the scene lies behind.
+            if (p.amb_tint.w > 0.5 && dist >= 1.0e8 && value.a < 0.999) {
+                let at = min(vec2<i32>(prev_uv * p.misc.zw), vec2<i32>(p.misc.zw) - vec2<i32>(1));
+                dist = textureLoad(history_depth, at, 0).r;
+            }
         }
     }
     textureStore(out_color, vec2<i32>(gid.xy), value);
@@ -870,6 +881,9 @@ pub(super) struct VolumetricClouds {
     pub(super) env: env::EnvClouds,
     /// `set_cloud_aerial_perspective`.
     pub(super) aerial: bool,
+    /// `set_volumetric_cloud_ambient_tint`, `set_volumetric_cloud_depth_history`.
+    pub(super) ambient_tint: [f32; 3],
+    pub(super) depth_history: bool,
 }
 
 impl VolumetricClouds {
@@ -906,6 +920,8 @@ impl VolumetricClouds {
             prev_time: 0.0,
             env: env::EnvClouds::new(),
             aerial: false,
+            ambient_tint: [1.0; 3],
+            depth_history: false,
         }
     }
 
@@ -1810,6 +1826,7 @@ impl Renderer {
                 0.0,
             ],
             air,
+            amb_tint: super::sky_air::ambient_tint(clouds.ambient_tint, clouds.depth_history),
             lights,
         };
         clouds.prev_view_proj = super::util::mat4_multiply(proj, view);

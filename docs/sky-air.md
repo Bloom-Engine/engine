@@ -1,0 +1,26 @@
+# The sky's air and clouds: optional settings
+
+Six switches and a tint, for scenes that see far or reflect the sky. All are off by default, and a game
+that sets none of them is drawn as before. The TypeScript names are exported from `bloom/core` and
+the package root; each returns `false` where it was not applied (the watch).
+
+| Setting | For | Needs | Cost when on |
+|---|---|---|---|
+| `setTaaFarMatch(on)` | a horizon more than 10 km away that stands as a staircase | TAA, a perspective camera | none |
+| `setMaterialEnvProcedural(on)` | custom materials that reflect a flat grey under the procedural sky | `setProceduralSky` | none |
+| `setEnvCloudBlend(on)` | reflected clouds that jump every 16 (low quality: 32) frames | `setVolumetricClouds`, `setProceduralSky` | ten small passes a frame, 0.8 MB |
+| `setCloudAerialPerspective(on)` | far clouds that stand white before a hazy horizon | `setVolumetricClouds`, `setProceduralSky` | one texture read a cloud pixel |
+| `setAerialFar(on)` | a hard line between far sea or land and the sky, seen from high up | `setProceduralSky` | none |
+| `setVolumetricCloudAmbientTint(r, g, b)` | the colour of the clouds' shaded sides; 0 to 4 each, 1 is no tint | `setVolumetricClouds` | none |
+| `setVolumetricCloudDepthHistory(on)` | thin clouds before the ground or sea that come apart in squares | `setVolumetricClouds` | none |
+
+Limits:
+
+- `setTaaFarMatch`: beyond 10 km only the colour test tells surfaces apart, so what a far island
+  uncovers may trail for a few frames. See [temporal-history.md](temporal-history.md).
+- `setEnvCloudBlend`: reflections run up to one update behind the clouds.
+- `setCloudAerialPerspective`: the clouds in reflections get no haze. Thin clouds before the ground
+  want `setVolumetricCloudDepthHistory` as well: a pixel without a distance gets no haze.
+- `setAerialFar`: distances are in metres (one unit is a metre), and the haze is worked out for a
+  camera near the ground, as without it.
+- The haze's strength is `setAerialPerspective`'s.

@@ -2855,6 +2855,22 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_volumetric_cloud_ambient_tint",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_volumetric_cloud_depth_history",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_env_cloud_blend",
           "params": [
             "f64"

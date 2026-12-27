@@ -48,5 +48,25 @@ macro_rules! __bloom_ffi_sky {
                 engine().renderer.set_cloud_aerial_perspective(on != 0.0);
             })
         }
+
+        // bloom_set_volumetric_cloud_ambient_tint  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_volumetric_cloud_ambient_tint(r: f64, g: f64, b: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_volumetric_cloud_ambient_tint", move || {
+                engine()
+                    .renderer
+                    .set_volumetric_cloud_ambient_tint(r as f32, g as f32, b as f32);
+            })
+        }
+
+        // bloom_set_volumetric_cloud_depth_history  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_volumetric_cloud_depth_history(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_volumetric_cloud_depth_history", move || {
+                engine()
+                    .renderer
+                    .set_volumetric_cloud_depth_history(on != 0.0);
+            })
+        }
     };
 }

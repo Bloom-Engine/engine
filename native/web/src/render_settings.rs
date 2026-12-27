@@ -677,6 +677,20 @@ pub fn bloom_set_cloud_aerial_perspective(on: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_volumetric_cloud_ambient_tint(r: f64, g: f64, b: f64) -> f64 {
+    engine()
+        .renderer
+        .set_volumetric_cloud_ambient_tint(r as f32, g as f32, b as f32);
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_set_volumetric_cloud_depth_history(on: f64) -> f64 {
+    engine()
+        .renderer
+        .set_volumetric_cloud_depth_history(on != 0.0);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_sun_shaft_reach(metres: f64) -> f64 {
     engine().renderer.set_sun_shaft_reach(metres as f32);
     1.0

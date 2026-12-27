@@ -297,6 +297,88 @@ fn the_haze_lies_on_the_clouds_when_asked() {
     assert!(without < lies / 3, "{without} pixels changed without haze");
 }
 
+#[test]
+fn the_ambient_tint_is_neutral_by_default_and_stays_in_range() {
+    let clouds = crate::renderer::volumetric_clouds::VolumetricClouds::new();
+    assert!(!clouds.aerial);
+    assert_eq!(
+        ambient_tint(clouds.ambient_tint, clouds.depth_history),
+        [1.0, 1.0, 1.0, 0.0]
+    );
+    assert_eq!(
+        ambient_tint([f32::NAN, -1.0, 9.0], true),
+        [1.0, 0.0, 4.0, 1.0]
+    );
+    assert_eq!(
+        ambient_tint([f32::INFINITY, 0.5, 4.0], false)[..3],
+        [1.0, 0.5, 4.0]
+    );
+}
+
+/// The clouds' ambient light without its red and green: they turn darker and bluer; the plain
+/// under them does not change.
+#[test]
+fn the_ambient_tint_colours_the_clouds_alone() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(mut eng) = plain_engine() else {
+        return;
+    };
+    eng.renderer.set_volumetric_cloud_reflections(false);
+    let clear = plain(&mut eng, 100.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
+    let white = plain(&mut eng, 100.0);
+    eng.renderer
+        .set_volumetric_cloud_ambient_tint(0.0, 0.0, 1.0);
+    let blue = plain(&mut eng, 100.0);
+    let clouds = changed(&clear, &white, 0..120, 6);
+    // Red less blue, summed over the sky's rows (the picture is BGRA).
+    let warmth = |p: &[u8]| -> i64 {
+        p[..120 * 256 * 4]
+            .chunks_exact(4)
+            .map(|c| i64::from(c[2]) - i64::from(c[0]))
+            .sum()
+    };
+    let cooler = (warmth(&white) - warmth(&blue)) as f64 / clouds.max(1) as f64;
+    eprintln!("ambient tint: {cooler:.1} of 255 less red against blue a cloud pixel");
+    assert!(clouds > 2000, "only {clouds} pixels of cloud");
+    assert!(
+        cooler > 2.0,
+        "the tint took {cooler:.1} of red against blue"
+    );
+    assert_eq!(changed(&white, &blue, 140..256, 2), 0, "the plain changed");
+}
+
+/// Thin clouds seen from above, the plain behind every pixel: with the history's distance kept,
+/// more of their pixels are drawn; off again, no more than before.
+#[test]
+fn thin_clouds_before_the_ground_keep_their_pixels() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(mut eng) = plain_engine() else {
+        return;
+    };
+    // Every row from 145 down looks at the plain through the layer.
+    let rows = 145..256;
+    let clear = plain(&mut eng, 9000.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 1500.0, 2000.0, 0.4, 0.01);
+    let off = plain(&mut eng, 9000.0);
+    eng.renderer.set_volumetric_cloud_depth_history(true);
+    let on = plain(&mut eng, 9000.0);
+    let drawn = |p: &[u8]| changed(&clear, p, rows.clone(), 1);
+    let (off, on) = (drawn(&off), drawn(&on));
+    eprintln!("thin clouds before the ground: {off} pixels drawn, {on} with the distance kept");
+    assert!(off > 500, "only {off} pixels of cloud");
+    assert!(
+        on > off,
+        "{on} pixels with the distance kept, {off} without"
+    );
+}
+
 /// A custom material that shows the hue of its environment's diffuse map near the zenith.
 #[cfg(feature = "models3d")]
 const ENV_HUE: &str = r#"

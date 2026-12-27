@@ -5,6 +5,8 @@ declare function bloom_set_material_env_procedural(on: number): number;
 declare function bloom_set_env_cloud_blend(on: number): number;
 declare function bloom_set_aerial_far(on: number): number;
 declare function bloom_set_cloud_aerial_perspective(on: number): number;
+declare function bloom_set_volumetric_cloud_ambient_tint(r: number, g: number, b: number): number;
+declare function bloom_set_volumetric_cloud_depth_history(on: number): number;
 
 /**
  * Lets temporal anti-aliasing keep the history of a horizon more than 10 km away. TAA compares each
@@ -63,4 +65,25 @@ export function setAerialFar(on: boolean): boolean {
  */
 export function setCloudAerialPerspective(on: boolean): boolean {
   return bloom_set_cloud_aerial_perspective(on ? 1 : 0) !== 0;
+}
+
+/**
+ * Tints the light the volumetric clouds take from the sky and the scene's ambient light, their shaded
+ * sides above all; the sun's and the point lights' stay as they are, and so does the rest of the
+ * scene. A factor for each of red, green and blue, linear, 0 to 4; a value that is not a number counts
+ * as 1. (`setVolumetricCloudLight` sets the strength of all three at once.) Default 1, 1, 1: no tint.
+ */
+export function setVolumetricCloudAmbientTint(r: number, g: number, b: number): boolean {
+  return bloom_set_volumetric_cloud_ambient_tint(r, g, b) !== 0;
+}
+
+/**
+ * Keeps thin volumetric clouds whole where they stand before the ground or the sea. A thin or distant
+ * cloud is hit on some of a pixel's turns only; after a miss the pixel still held the cloud's colour
+ * from the turns before but no distance, and was left out wherever the scene lies behind it, so the
+ * clouds came apart in small squares. On, such a pixel keeps the distance it had, too. Clouds before
+ * the open sky look the same either way. Off by default.
+ */
+export function setVolumetricCloudDepthHistory(on: boolean): boolean {
+  return bloom_set_volumetric_cloud_depth_history(on ? 1 : 0) !== 0;
 }
