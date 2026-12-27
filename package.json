@@ -2907,6 +2907,24 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_volumetric_cloud_sun",
+          "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_clear_volumetric_cloud_sun",
+          "params": [],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_env_cloud_blend",
           "params": [
             "f64"

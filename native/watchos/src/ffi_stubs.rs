@@ -339,6 +339,12 @@
 #[no_mangle] pub extern "C" fn bloom_set_volumetric_cloud_depth_history(_p0: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_volumetric_cloud_sun(_p0: f64, _p1: f64, _p2: f64, _p3: f64, _p4: f64, _p5: f64, _p6: f64) -> f64 {
+    0.0
+}
+#[no_mangle] pub extern "C" fn bloom_clear_volumetric_cloud_sun() -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_sun_shaft_reach(_p0: f64) -> f64 {
     0.0
 }

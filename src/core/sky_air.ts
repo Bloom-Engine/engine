@@ -7,6 +7,8 @@ declare function bloom_set_aerial_far(on: number): number;
 declare function bloom_set_cloud_aerial_perspective(on: number): number;
 declare function bloom_set_volumetric_cloud_ambient_tint(r: number, g: number, b: number): number;
 declare function bloom_set_volumetric_cloud_depth_history(on: number): number;
+declare function bloom_set_volumetric_cloud_sun(dx: number, dy: number, dz: number, r: number, g: number, b: number, intensity: number): number;
+declare function bloom_clear_volumetric_cloud_sun(): number;
 
 /**
  * Lets temporal anti-aliasing keep the history of a horizon more than 10 km away. TAA compares each
@@ -86,4 +88,30 @@ export function setVolumetricCloudAmbientTint(r: number, g: number, b: number): 
  */
 export function setVolumetricCloudDepthHistory(on: boolean): boolean {
   return bloom_set_volumetric_cloud_depth_history(on ? 1 : 0) !== 0;
+}
+
+/**
+ * Lights the volumetric clouds by a sun of their own in place of the scene's key light
+ * (`setDirectionalLight`), until `clearVolumetricCloudSun`: for a key light that serves the ground,
+ * turned for a face or already the moon's, while the clouds keep the evening's. `dx, dy, dz` points
+ * toward the sun, at any length. `r, g, b` is its linear colour, 0 to 1 (not 0 to 255), and
+ * `intensity` is in the key light's units: a key light of colour 255, 255, 255 and intensity 3 is
+ * 1, 1, 1 and 3 here. An intensity of 0 leaves the clouds without a sun. The sun multiplier of
+ * `setVolumetricCloudLight` applies as well. A direction of no length, or a value that is not a
+ * number, changes nothing.
+ *
+ * The sun may stand a little under the horizon, where it lights the clouds from the side and below:
+ * in full down to 1 degree under it, then less, and from 4 degrees on not at all. (The key light
+ * stops lighting them at the horizon.) The clouds in reflections take this sun too, and so the light
+ * they give the scene. The ground's direct light, the cloud shadows on it, the sky, its haze and the
+ * sun shafts keep the scene's. A sudden change comes in over some seconds, as the key light's does;
+ * `resetTemporalHistory` takes it at once on screen.
+ */
+export function setVolumetricCloudSun(dx: number, dy: number, dz: number, r: number = 1, g: number = 1, b: number = 1, intensity: number = 1): boolean {
+  return bloom_set_volumetric_cloud_sun(dx, dy, dz, r, g, b, intensity) !== 0;
+}
+
+/** The scene's key light lights the volumetric clouds again (undoes `setVolumetricCloudSun`). */
+export function clearVolumetricCloudSun(): boolean {
+  return bloom_clear_volumetric_cloud_sun() !== 0;
 }

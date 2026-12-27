@@ -691,6 +691,28 @@ pub fn bloom_set_volumetric_cloud_depth_history(on: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_volumetric_cloud_sun(
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    r: f64,
+    g: f64,
+    b: f64,
+    intensity: f64,
+) -> f64 {
+    engine().renderer.set_volumetric_cloud_sun(
+        [dx as f32, dy as f32, dz as f32],
+        [r as f32, g as f32, b as f32],
+        intensity as f32,
+    );
+    1.0
+}
+#[wasm_bindgen]
+pub fn bloom_clear_volumetric_cloud_sun() -> f64 {
+    engine().renderer.clear_volumetric_cloud_sun();
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_sun_shaft_reach(metres: f64) -> f64 {
     engine().renderer.set_sun_shaft_reach(metres as f32);
     1.0
