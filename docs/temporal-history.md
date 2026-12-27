@@ -130,6 +130,16 @@ TAA/TSR now separates history validity from its Halton jitter counter:
 Telemetry exposes `temporal_history.taa_valid`, `taa_index`, and
 `taa_pt_owned`.
 
+### A horizon beyond 10 km
+
+The depth key TAA stores is the distance along the view, and the sky's is 10,000 (metres, at one
+unit a metre). A surface further away than that fails the depth test wherever it takes turns with
+the sky, so a far sea's horizon keeps no history and stands as a staircase.
+`setTaaFarMatch(true)` (off by default) ends every key at 10,000: the horizon then keeps its
+history, and beyond 10 km only the colour test tells surfaces apart. Both resolves have it (the
+full one and the mobile temporal upscale); a platform upscaler (`setPlatformUpscaler`) does its
+own depth test and is not affected.
+
 ## Auto-exposure implementation
 
 Auto-exposure now tracks whether its 1×1 history was written in the current
