@@ -77,8 +77,11 @@ device has fewer. A material without the include has the bindings it had before.
 
 It goes together with `readsScene`, `readsImpulse`, instancing, virtual shadows and local light
 shadows, in the combinations that compile without it, and planar reflections and split views show
-the same light. To be seen in a planar reflection at all, a material has to place its vertices with
-`view.view_proj * draw.model`, as above, not with `draw.mvp`.
+the same light. To be seen in a planar reflection at all, a material that is not instanced has to
+place its vertices with `view.view_proj * draw.model`, as above, not with `draw.mvp`. For an
+instanced one `draw.model` is the identity: its vertex stage makes the world position from the
+instance's attributes (`instance_pos`, `instance_rot_y`, `instance_scale`; the pattern is in
+`material_abi.wgsl`) and multiplies that by `view.view_proj`.
 
 The include takes these names at module scope: `lighting`, `Lighting`, `SpotLight`,
 `BLOOM_DETAILED_SURFACE`, `indirect_irradiance`, `bounce_irradiance`, `bounce_cell`, `bounce_word`,
