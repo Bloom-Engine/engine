@@ -4,6 +4,7 @@
 use super::*;
 use crate::engine::EngineState;
 use crate::gpu;
+use crate::renderer::volumetric_clouds::VolumetricClouds;
 
 fn engine(w: u32, h: u32) -> Option<EngineState> {
     let instance = gpu::Instance::new(crate::gpu_env::descriptor());
@@ -318,7 +319,7 @@ fn the_haze_lies_on_the_clouds_when_asked() {
 
 #[test]
 fn the_ambient_tint_is_neutral_by_default_and_stays_in_range() {
-    let clouds = crate::renderer::volumetric_clouds::VolumetricClouds::new();
+    let clouds = VolumetricClouds::new();
     assert!(!clouds.aerial);
     assert_eq!(
         ambient_tint(clouds.ambient_tint, clouds.depth_history),
@@ -401,6 +402,183 @@ fn thin_clouds_before_the_ground_keep_their_pixels() {
         on > off,
         "{on} pixels with the distance kept, {off} without"
     );
+}
+
+/// `plain`'s key light, as the clouds get it.
+const KEY: ([f32; 4], [f32; 4]) = ([0.4, 0.6, -0.7, 3.0], [1.0, 0.9, 0.8, 0.02]);
+
+fn sun_at(degrees: f32) -> CloudSun {
+    let (y, flat) = degrees.to_radians().sin_cos();
+    CloudSun::new([flat * 0.6, y, flat * 0.8], [1.0, 0.5, 0.25], 4.0).expect("a sun")
+}
+
+#[test]
+fn the_key_light_reaches_the_clouds_as_it_did() {
+    assert_eq!(VolumetricClouds::new().own_sun, None);
+    // Written out as it was before the clouds could have a sun of their own.
+    let (light_dir, light_color) = KEY;
+    for (up, strength) in [(0.6f32, 1.0f32), (0.6, 0.37), (-0.1, 1.0), (0.6, 0.0)] {
+        let dir = [light_dir[0], up, light_dir[2], light_dir[3]];
+        let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        let inv_len = 1.0 / len;
+        let k = (dir[3] * strength).max(0.0);
+        let on = if dir[1] * inv_len > 0.0 && k > 0.0 {
+            1.0
+        } else {
+            0.0
+        };
+        assert_eq!(
+            key_sun(dir, light_color, strength),
+            (
+                [dir[0] * inv_len, dir[1] * inv_len, dir[2] * inv_len, on],
+                [
+                    light_color[0] * k,
+                    light_color[1] * k,
+                    light_color[2] * k,
+                    0.0
+                ],
+            )
+        );
+    }
+    // No direction at all: no light, and no number that is none.
+    let (dir, _) = key_sun([0.0, 0.0, 0.0, 3.0], light_color, 1.0);
+    assert_eq!(dir, [0.0; 4]);
+}
+
+#[test]
+fn an_own_sun_equal_to_the_key_light_gives_the_same_numbers() {
+    let ([x, y, z, power], color) = KEY;
+    let own = CloudSun::new([x, y, z], [color[0], color[1], color[2]], power).expect("a sun");
+    for strength in [1.0, 0.37, 2.5, 0.0] {
+        assert_eq!(own.light(strength), key_sun(KEY.0, KEY.1, strength));
+    }
+}
+
+#[test]
+fn an_own_sun_that_is_none_is_refused() {
+    let white = [1.0; 3];
+    assert_eq!(CloudSun::new([0.0; 3], white, 1.0), None);
+    assert_eq!(CloudSun::new([f32::NAN, 1.0, 0.0], white, 1.0), None);
+    assert_eq!(CloudSun::new([f32::MAX; 3], white, 1.0), None);
+    let up = [0.0, 2.0, 0.0];
+    assert_eq!(CloudSun::new(up, [1.0, f32::INFINITY, 1.0], 1.0), None);
+    assert_eq!(CloudSun::new(up, white, f32::NAN), None);
+    let dark = CloudSun::new(up, [-1.0, 1.0, 1.0], -3.0).expect("a sun without light");
+    assert_eq!(dark.light(1.0), ([0.0, 1.0, 0.0, 0.0], [0.0; 4]));
+}
+
+#[test]
+fn the_own_sun_fades_out_smoothly_below_the_horizon() {
+    for above in [60.0, 5.0, 0.0, -0.99] {
+        let (dir, color) = sun_at(above).light(1.0);
+        assert_eq!((dir[3], color), (1.0, [4.0, 2.0, 1.0, 0.0]), "at {above}");
+    }
+    let half = sun_at(-2.5).light(1.0).1[0];
+    assert!((half - 2.0).abs() < 0.05, "at -2.5 degrees {half}");
+    for below in [-4.01, -30.0, -89.0, -90.0] {
+        let (dir, color) = sun_at(below).light(1.0);
+        assert_eq!((dir[3], color), (0.0, [0.0; 4]), "at {below}");
+    }
+    // Neither the light nor the direction the march steps along jumps on the way down.
+    let mut last = sun_at(2.0).light(1.0);
+    for i in 1..9100 {
+        let now = sun_at(2.0 - i as f32 * 0.01).light(1.0);
+        let length = now.0[..3].iter().map(|c| c * c).sum::<f32>();
+        assert!((length - 1.0).abs() < 1e-4);
+        assert!((0..3).all(|c| (now.0[c] - last.0[c]).abs() < 0.001), "{i}");
+        assert!((-1e-5..0.03).contains(&(last.1[0] - now.1[0])), "{i}");
+        last = now;
+    }
+}
+
+/// `plain` under clouds, from a new engine. Without the clouds in the environment, so that they
+/// light nothing but themselves.
+fn clouded(settings: impl FnOnce(&mut Renderer)) -> Vec<u8> {
+    plain_anew(100.0, |r| {
+        r.set_volumetric_cloud_reflections(false);
+        r.set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
+        settings(r);
+    })
+    .expect("a device, as before")
+}
+
+/// A sun of their own lights the clouds and leaves the plain, in the key light's sunshine and under
+/// the clouds' shadows, as it was; and set to the key light it changes nothing.
+#[test]
+fn the_clouds_take_a_sun_of_their_own() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    // The plain takes the clouds' shadows, in case they followed the clouds' sun.
+    let shadows = |r: &mut Renderer| r.set_cloud_shadows(0.8, 1500.0, 0.0006, 0.0);
+    let Some(clear) = plain_anew(100.0, shadows) else {
+        return;
+    };
+    let lit = |dir: [f32; 3], color: [f32; 3], power: f32| {
+        clouded(|r| {
+            shadows(r);
+            r.set_volumetric_cloud_sun(dir, color, power);
+        })
+    };
+    let key = clouded(shadows);
+    let cleared = clouded(|r| {
+        shadows(r);
+        r.set_volumetric_cloud_sun([1.0, 0.1, 0.0], [1.0, 0.2, 0.0], 5.0);
+        r.clear_volumetric_cloud_sun();
+    });
+    // `plain`'s key light in the own sun's units.
+    let color = [1.0, (245.0f64 / 255.0) as f32, (230.0f64 / 255.0) as f32];
+    let same = lit([0.4, 0.6, -0.7], color, 3.0);
+    let red = lit([-0.9, 0.2, 0.3], [1.0, 0.2, 0.05], 3.0);
+    let sky = 0..120;
+    let clouds = changed(&clear, &key, sky.clone(), 6);
+    let (as_cleared, as_same) = (
+        changed(&key, &cleared, 0..256, 1),
+        changed(&key, &same, 0..256, 1),
+    );
+    let redder = changed(&key, &red, sky, 6);
+    let ground = changed(&key, &red, 140..256, 2);
+    let counts = format!(
+        "{clouds} pixels of cloud; changed by another sun {redder}, of the plain {ground}; by the \
+         key light's own values {as_same}, by a sun set and cleared {as_cleared}"
+    );
+    eprintln!("the clouds' own sun: {counts}");
+    assert!(clouds > 2000, "{counts}");
+    // (A stray pixel may round the other way, as in the haze's test.)
+    let stray = clouds / 1000;
+    assert!(as_same <= stray && as_cleared <= stray, "{counts}");
+    assert!(redder > clouds / 4, "{counts}");
+    assert_eq!(ground, 0, "{counts}");
+}
+
+/// The clouds in the environment are lit by the same sun: a brighter one makes the environment's
+/// light on the plain brighter, the key light being the same.
+#[test]
+fn the_clouds_in_the_environment_take_their_own_sun() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let ground = |power: f32| {
+        plain_anew(100.0, |r| {
+            r.set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
+            r.set_volumetric_cloud_sun([0.4, 0.6, -0.7], [1.0; 3], power);
+        })
+        .map(|p| {
+            p[140 * 256 * 4..]
+                .chunks_exact(4)
+                .map(|c| c[..3].iter().map(|&v| u64::from(v)).sum::<u64>())
+                .sum::<u64>() as f64
+                / (116.0 * 256.0 * 3.0)
+        })
+    };
+    let Some(dark) = ground(0.0) else {
+        return;
+    };
+    let bright = ground(20.0).expect("a device, as before");
+    eprintln!(
+        "the plain under clouds without a sun {dark:.2} of 255, with a strong one {bright:.2}"
+    );
+    assert!(bright > dark + 0.5, "{bright:.2} against {dark:.2}");
 }
 
 /// A custom material that shows the hue of `LIGHT`.

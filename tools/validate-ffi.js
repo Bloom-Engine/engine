@@ -106,6 +106,8 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_set_aerial_perspective',
   'bloom_set_env_intensity',
   'bloom_set_volumetric_cloud_depth_history',
+  'bloom_set_volumetric_cloud_sun',
+  'bloom_clear_volumetric_cloud_sun',
   'bloom_set_volumetric_cloud_ambient_tint',
   'bloom_set_cloud_aerial_perspective',
   'bloom_set_aerial_far',

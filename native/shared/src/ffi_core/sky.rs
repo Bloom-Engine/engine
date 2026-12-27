@@ -68,5 +68,33 @@ macro_rules! __bloom_ffi_sky {
                     .set_volumetric_cloud_depth_history(on != 0.0);
             })
         }
+
+        // bloom_set_volumetric_cloud_sun  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_volumetric_cloud_sun(
+            dx: f64,
+            dy: f64,
+            dz: f64,
+            r: f64,
+            g: f64,
+            b: f64,
+            intensity: f64,
+        ) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_volumetric_cloud_sun", move || {
+                engine().renderer.set_volumetric_cloud_sun(
+                    [dx as f32, dy as f32, dz as f32],
+                    [r as f32, g as f32, b as f32],
+                    intensity as f32,
+                );
+            })
+        }
+
+        // bloom_clear_volumetric_cloud_sun  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_clear_volumetric_cloud_sun() -> f64 {
+            $crate::ffi::guard_applied("bloom_clear_volumetric_cloud_sun", move || {
+                engine().renderer.clear_volumetric_cloud_sun();
+            })
+        }
     };
 }

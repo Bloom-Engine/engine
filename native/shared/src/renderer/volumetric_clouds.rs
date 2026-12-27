@@ -166,7 +166,7 @@ struct CloudParams {
     deck: [f32; 4],
     /// xy = wind, z = unused, w = time.
     wind: [f32; 4],
-    /// Toward the sun; w = 1 when it is above the horizon.
+    /// Toward the sun; w = 1 when it lights the clouds (`sky_air::CloudSun`).
     sun_dir: [f32; 4],
     sun_color: [f32; 4],
     ambient: [f32; 4],
@@ -884,6 +884,8 @@ pub(super) struct VolumetricClouds {
     /// `set_volumetric_cloud_ambient_tint`, `set_volumetric_cloud_depth_history`.
     pub(super) ambient_tint: [f32; 3],
     pub(super) depth_history: bool,
+    /// `set_volumetric_cloud_sun`: the clouds' own sun; without one the key light is theirs.
+    pub(super) own_sun: Option<super::sky_air::CloudSun>,
 }
 
 impl VolumetricClouds {
@@ -922,6 +924,7 @@ impl VolumetricClouds {
             aerial: false,
             ambient_tint: [1.0; 3],
             depth_history: false,
+            own_sun: None,
         }
     }
 
@@ -1705,11 +1708,10 @@ impl Renderer {
         let inv_view = rigid_inverse(&view);
         let (base, top) = self.cloud_slab();
         let lu = &self.lighting_uniforms;
-        let dir = [lu.light_dir[0], lu.light_dir[1], lu.light_dir[2]];
-        let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-        let inv_len = if len > 1e-6 { 1.0 / len } else { 0.0 };
-        let sun_dir = [dir[0] * inv_len, dir[1] * inv_len, dir[2] * inv_len];
-        let sun_k = (lu.light_dir[3] * s.sun_strength).max(0.0);
+        let (sun_dir, sun_color) = match self.volumetric_clouds.own_sun {
+            Some(sun) => sun.light(s.sun_strength),
+            None => super::sky_air::key_sun(lu.light_dir, lu.light_color, s.sun_strength),
+        };
         let amb_k = lu.ambient[3] * s.ambient_strength;
         // The deck's cover threshold: the game's coverage, else the weather's, else the deck's own.
         let coverage = if s.coverage >= 0.0 {
@@ -1777,22 +1779,8 @@ impl Renderer {
             deck: self.cloud_params,
             // z: last frame's time, for the deck's drift since then (cloud_then)
             wind: [lu.wind[0], lu.wind[1], prev_time, lu.wind[3]],
-            sun_dir: [
-                sun_dir[0],
-                sun_dir[1],
-                sun_dir[2],
-                if sun_dir[1] > 0.0 && sun_k > 0.0 {
-                    1.0
-                } else {
-                    0.0
-                },
-            ],
-            sun_color: [
-                lu.light_color[0] * sun_k,
-                lu.light_color[1] * sun_k,
-                lu.light_color[2] * sun_k,
-                0.0,
-            ],
+            sun_dir,
+            sun_color,
             ambient: [
                 lu.ambient[0] * amb_k,
                 lu.ambient[1] * amb_k,
