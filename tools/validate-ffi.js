@@ -94,6 +94,7 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_set_taa_outline_history',
   'bloom_set_taa_far_match',
   'bloom_set_scene_edge_filter',
+  'bloom_set_temporal_mip_bias',
   'bloom_set_auto_exposure',
   'bloom_set_camera_clip_planes',
   'bloom_set_taa_enabled',

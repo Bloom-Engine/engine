@@ -91,7 +91,7 @@ struct PerView {
   point_light_count: vec4<f32>,
   point_lights:     array<PointLight, 256>,
 
-  // Shadow data — three cascades, split by shadow_splits.xyz
+  // Shadow data — three cascades, split by shadow_splits.xyz (w: see bloom_mip_bias)
   shadow_splits:   vec4<f32>,
   shadow_view:     mat4x4<f32>,                   // orientation for cascade compute
   shadow_cascades: array<mat4x4<f32>, 3>,         // light-space view-proj per cascade
@@ -281,6 +281,21 @@ fn abi_motion_vector(curr_clip: vec4<f32>, prev_clip: vec4<f32>) -> vec2<f32> {
   let c = curr_clip.xy / curr_clip.w;
   let p = prev_clip.xy / prev_clip.w;
   return (c - p) * 0.5;
+}
+
+// The mip bias the engine's own materials sample their colour and normal maps
+// with this frame, in mip levels, negative = finer: log2(render scale) below
+// native, plus `setTemporalMipBias` while TAA or an upscaler runs. The engine
+// does not apply it to a custom material by itself; hand it to the samples:
+//
+//   textureSampleBias(tex, samp, uv, bloom_mip_bias())
+//   let s = exp2(bloom_mip_bias());
+//   textureSampleGrad(tex, samp, uv, dpdx(uv) * s, dpdy(uv) * s)
+//
+// It is one value for the whole view. 0 in a planar probe and in a material's
+// own shadow pass, which nothing resolves. See docs/mip-bias.md.
+fn bloom_mip_bias() -> f32 {
+  return view.shadow_splits.w;
 }
 
 // =====================================================================

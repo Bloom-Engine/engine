@@ -212,6 +212,8 @@ fn cascade_view(camera: &PerViewUniforms, light_vp: [[f32; 4]; 4]) -> PerViewUni
     // (y is the "shadows on" flag)
     view.dir_light_count = [0.0; 4];
     view.point_light_count = [0.0; 4];
+    // (w is the mip bias of the camera's picture: a cascade has its own footprint and no resolve)
+    view.shadow_splits[3] = 0.0;
     view
 }
 
@@ -607,6 +609,15 @@ mod tests {
         assert_eq!(sways.share, 1.0);
         assert_eq!(drawn(&sways, CasterStage::Moving), [0]);
         assert_eq!(drawn(&sways, CasterStage::Cached), [1, 2]);
+    }
+
+    /// `bloom_mip_bias()` is the camera's in the colour pass and 0 in the shadow's.
+    #[test]
+    fn a_cascade_has_no_mip_bias() {
+        let mut camera: PerViewUniforms = bytemuck::Zeroable::zeroed();
+        camera.shadow_splits = [8.0, 25.0, 80.0, -1.58];
+        let view = cascade_view(&camera, IDENTITY_MAT4);
+        assert_eq!(view.shadow_splits, [8.0, 25.0, 80.0, 0.0]);
     }
 
     #[test]

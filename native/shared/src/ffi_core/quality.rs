@@ -29,6 +29,14 @@ macro_rules! __bloom_ffi_quality {
             })
         }
 
+        // bloom_set_temporal_mip_bias  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_temporal_mip_bias(offset: f64) -> f64 {
+            $crate::ffi::guard("bloom_set_temporal_mip_bias", move || {
+                engine().renderer.set_temporal_mip_bias(offset) as u8 as f64
+            })
+        }
+
         // bloom_set_scene_edge_filter  [source: shared]
         #[no_mangle]
         pub extern "C" fn bloom_set_scene_edge_filter(mode: f64) -> f64 {

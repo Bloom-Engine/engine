@@ -67,6 +67,7 @@ export { setSkyRebakeThreshold, setShadowLightHold, setSunShadowFloor, setEnvDif
 export { setGpuFrameClock, getGpuFrameTimeMs, getGpuFrameTimeAge } from './core/gpu_frame_clock';
 export { setAutoCameraCut } from './core/camera_cut';
 export { setSceneEdgeFilter } from './core/edge_filter';
+export { setTemporalMipBias } from './core/mip_bias';
 // Skinned meshes in the ray scene (core/ray_skin.ts).
 export { setRaySkinCut, setRaySkinTurns } from './core/ray_skin';
 export { setVolumetricClouds, setVolumetricCloudLight, setVolumetricCloudQuality, setVolumetricCloudShape, setVolumetricCloudReflections } from './core/clouds';
