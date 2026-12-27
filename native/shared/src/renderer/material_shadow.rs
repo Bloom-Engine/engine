@@ -496,7 +496,7 @@ impl MaterialSystem {
                     pass,
                     &views.groups[cascade],
                     frame,
-                    self.reads_impulse(command.material),
+                    self.view_kind(command.material),
                 );
                 pass.set_bind_group(2, self.per_material_bg_for(command.material), &[]);
                 bound = Some(key);

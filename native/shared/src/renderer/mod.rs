@@ -7843,6 +7843,7 @@ impl Renderer {
         // them; games opt in via compile_material + submit_material_draw.
         let mut material_system =
             material_system::MaterialSystem::new(&device, &queue, &joint_buffer);
+        material_system.layouts.lighting = Some(lighting_buffer.clone());
         let global_linear_sampler_id = material_system
             .indirection
             .register_sampler(sampler.clone());
@@ -12486,9 +12487,7 @@ impl Renderer {
     fn end_frame_after_skin(&mut self) {
         self.select_surface_passes();
         self.prewarm_pipelines(false);
-        if !self.material_per_view_bg_live {
-            self.refresh_material_per_view_bg();
-        }
+        self.keep_material_views_live();
         // One pooled upload for every cached-model draw's uniforms.
         self.flush_model_uniforms();
         self.material_system.flush_per_draw(&self.queue);
@@ -12732,9 +12731,7 @@ impl Renderer {
         ) = self.select_transparency_routes(scene);
         self.select_transmitted_shadow_route(scene);
         self.select_transparent_gi_route(scene);
-        if !self.material_per_view_bg_live {
-            self.refresh_material_per_view_bg();
-        }
+        self.keep_material_views_live();
         profiler.begin("joint_flush");
         self.flush_joint_matrices();
         // One pooled upload for every cached-model draw's uniforms.

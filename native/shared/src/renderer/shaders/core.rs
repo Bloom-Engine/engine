@@ -41,123 +41,13 @@ struct PointLight {
     position: vec4<f32>,
     color: vec4<f32>,
 };
-
-struct SpotLight {
-    position: vec4<f32>,  // xyz + range
-    color: vec4<f32>,     // rgb + intensity
-    direction: vec4<f32>, // unit xyz + cos(outer half angle)
-    cone: vec4<f32>,      // x = cos(inner half angle), y = near fade (m), z = sin(upper cut-off), w = 1 cut-off on
-};
-
-struct Lighting {
-    ambient: vec4<f32>,
-    light_dir: vec4<f32>,
-    light_color: vec4<f32>,
-    dir_light_count: vec4<f32>,
-    dir_lights: array<DirLight, 8>,
-    point_light_count: vec4<f32>,
-    point_lights: array<PointLight, 256>,
-    camera_pos: vec4<f32>,
-    shadow_cascade_vps: array<mat4x4<f32>, 3>,
-    shadow_cascade_splits: vec4<f32>,
-    shadow_view_matrix: mat4x4<f32>,
-    wind: vec4<f32>,   // xy=dir, z=amplitude, w=time (foliage sway)
-    cloud: vec4<f32>,  // x=shadow strength, y=deck height, z=scale, w=drift m/s
-    frame_misc: vec4<f32>, // x=delta_time (prev-frame wind, for motion vectors); y,z=cut-out edge fade; w=cut-out env specular removed
-    weather: vec4<f32>, // x=cloud cover (<0 = unset), y=surface wetness
-    spot_light_count: vec4<f32>, // x=count, y=diffuse coupling off, z=global micro-shadow strength, w=dissolve phase (frame % 64)
-    spot_lights: array<SpotLight, 32>,
-    probe_origin: vec4<f32>,
-    probe_step: vec4<f32>,
-    probe_sh: array<mat4x4<f32>, 48>,
-    bounce: vec4<f32>, // rgb + strength (set_bounce_light; 0 = off)
-    bounce_terms: vec4<f32>, // x = ground weight, y = wall weight (with a grid), z = 1: opaque vertex alpha occludes indirect light, w bits: 1 = traced room light carries the diffuse sky (set_traced_gi), 2 = no env specular (set_env_specular)
-    bounce_origin: vec4<f32>, // x0, z0, 1/cell, cells a side (0 = no grid)
-    bounce_cells: array<vec4<u32>, 128>, // two unorm8x4 words a cell: ground albedo rgb + sunlit share, walls rgb + view share
-    room_count: vec4<f32>, // x = room lights in use this frame (set_room_box; 0 = off); yz = the size the scene is drawn at, in pixels
-    room_lights: array<vec4<f32>, 60>, // five words a room: box centre + cos yaw, half extents + sin yaw, patch + r2, patch normal, flux + fill
-    room_occ_count: array<vec4<f32>, 3>, // occluders a room (set_room_occluder): room i in word i / 4, lane i % 4
-    room_occ: array<vec4<f32>, 384>, // 16 a room, two words each: capsule end + radius, other end
-    specular_history: vec4<f32>,
-};
-
+"#,
+    include_str!("../../../shaders/common/lighting_block.wgsl"),
+    r#"
 override BLOOM_DETAILED_SURFACE: bool = true;
 override BLOOM_LEAF: bool = false; // a cut-out material's pipeline (vertex_formats::LeafPipelines)
-
-// Interpolate incoming diffuse radiance and directional sky visibility together.
-fn indirect_irradiance(p: vec3<f32>, n: vec3<f32>, sky: vec3<f32>) -> vec3<f32> {
-    let grid = (p - lighting.probe_origin.xyz) * lighting.probe_step.xyz;
-    let hi = vec3<f32>(3.0, 2.0, 3.0);
-    let cell = clamp(grid, vec3<f32>(0.0), hi);
-    let ijk = vec3<u32>(min(floor(cell), hi - 1.0));
-    let f = cell - vec3<f32>(ijk);
-    let index = ijk.x + 4u*ijk.y + 12u*ijk.z;
-    let basis = vec4<f32>(1.0, n);
-    let open_sky = sky * (0.82 + 0.58*n.y + 0.18*dot(n, normalize(lighting.light_dir.xyz)));
-    let edge = saturate(1.0 - length(grid - cell));
-    if (edge <= 0.0) { return open_sky; }
-    var field = vec4<f32>(0.0);
-    if (!BLOOM_DETAILED_SURFACE || lighting.probe_step.w == 0.0) {
-        // A tetrahedral cell interpolant needs four SH records. Sorting
-        // fractional coordinates selects the shared face of adjacent cells.
-        let largest = max(f.x,max(f.y,f.z));
-        let smallest = min(f.x,min(f.y,f.z));
-        let middle = f.x+f.y+f.z-largest-smallest;
-        let first = select(select(12u,4u,f.y >= f.z),1u,f.x >= max(f.y,f.z));
-        let last = select(select(12u,4u,f.y < f.z),1u,f.x < min(f.y,f.z));
-        field = (basis * lighting.probe_sh[index]) * (1.0-largest)
-              + (basis * lighting.probe_sh[index+first]) * (largest-middle)
-              + (basis * lighting.probe_sh[index+17u-last]) * (middle-smallest)
-              + (basis * lighting.probe_sh[index+17u]) * smallest;
-    } else {
-      for (var k = 0u; k < 8u; k++) {
-        let corner = vec3<u32>(k & 1u, (k >> 1u) & 1u, k >> 2u);
-        let w = select(1.0 - f, f, corner != vec3<u32>(0u));
-        field += (basis * lighting.probe_sh[index + corner.x + 4u*corner.y + 12u*corner.z]) * w.x*w.y*w.z;
-      }
-    }
-    return mix(open_sky, max(field.rgb, vec3<f32>(0.0)) * (lighting.probe_origin.w - 1.0) + sky * max(field.a, 0.06), edge);
-}
-
-// Opt-in light bounced off sunlit ground (from below) and sunlit walls (from the sides): what a street in shade receives
-// that the sky alone does not give it. Zero unless the game sets it for the frame.
-// With a bounce grid (set_bounce_grid) each surface takes the colour of the ground and the walls round it: what the cell's
-// sunlit earth and stone give back, from below (the ground fills the lower half of a wall's view) and from the sides.
-fn bounce_cell(i: i32, j: i32) -> i32 {
-    let s = i32(lighting.bounce_origin.w);
-    return clamp(j, 0, s - 1) * s + clamp(i, 0, s - 1);
-}
-fn bounce_word(w: i32) -> vec4<f32> {
-    let v = lighting.bounce_cells[w / 4];
-    let k = w % 4;
-    var u = v.x;
-    if (k == 1) { u = v.y; } else if (k == 2) { u = v.z; } else if (k == 3) { u = v.w; }
-    return unpack4x8unorm(u);
-}
-fn bounce_irradiance(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    if (lighting.bounce.a <= 0.0) { return vec3<f32>(0.0); }
-    let down = 0.5 - 0.5 * n.y;
-    let side = 1.0 - abs(n.y);
-    if (lighting.bounce_origin.w < 1.0) {
-        return lighting.bounce.rgb * (lighting.bounce.a * (0.55 * down + 0.45 * side));
-    }
-    let g = (p.xz - lighting.bounce_origin.xy) * lighting.bounce_origin.z - vec2<f32>(0.5);
-    let c = floor(g);
-    let f = g - c;
-    let i = i32(c.x);
-    let j = i32(c.y);
-    let a = bounce_cell(i, j);
-    let b = bounce_cell(i + 1, j);
-    let d = bounce_cell(i, j + 1);
-    let e = bounce_cell(i + 1, j + 1);
-    let gr = mix(mix(bounce_word(2 * a), bounce_word(2 * b), f.x), mix(bounce_word(2 * d), bounce_word(2 * e), f.x), f.y);
-    let wl = mix(mix(bounce_word(2 * a + 1), bounce_word(2 * b + 1), f.x), mix(bounce_word(2 * d + 1), bounce_word(2 * e + 1), f.x), f.y);
-    let from_ground = gr.rgb * (gr.a * lighting.bounce_terms.x * down);
-    let from_walls = wl.rgb * (wl.a * lighting.bounce_terms.y * side);
-    return lighting.bounce.rgb * lighting.bounce.a * (from_ground + from_walls);
-}
-
 "#,
+    include_str!("../../../shaders/common/indirect_diffuse.wgsl"),
     include_str!("../../../shaders/common/room_light.wgsl"),
     include_str!("../../../shaders/common/lobe_energy.wgsl"),
     include_str!("../../../shaders/common/micro_shadow.wgsl"),
@@ -1632,7 +1522,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // room lights and (below) the diffuse IBL. Direct light and specular are untouched.
     // (bounce_terms.w bits: 1 = traced diffuse, 2 = no env specular; set_env_specular)
     let bounce_flags = u32(lighting.bounce_terms.w + 0.5);
-    let traced_diffuse = (bounce_flags & 1u) != 0u;
+    let traced_diffuse = traced_light_carries_diffuse();
     if (traced_diffuse) { lit = vec3<f32>(0.0); }
     // (a room's surface, its indirect light baked per vertex: sky and street reach it through the openings, not from the sky its
     // normal faces, so the outdoor light's direction is averaged out and two walls meeting at a corner share light and colour)
@@ -1889,7 +1779,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // washing out the shadow line. Matches the general look of
     // UE5's Lumen + sky-occlusion and Unity HDRP's ambient
     // probes in Sponza/Bistro test scenes.
-    let indirect_shadow = mix(0.35, 1.0, shadow_factor);
+    let indirect_shadow = indirect_shadow_factor(shadow_factor);
 
     // Multi-scatter also adds a diffuse-like term back from the
     // 'lost' energy, but it gets absorbed wherever there is no metal

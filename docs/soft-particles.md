@@ -16,6 +16,7 @@ Rust `reads_scene: true`). Its shader can then sample the **SceneInputs** (`shad
 | `impulse_tex`, `motion_vectors` | world-space impulses, the motion vectors |
 
 For vertex displacement in opaque or cutout materials, see [Impulse field](impulse-field.md).
+For the indirect light the built-in material gets, see [Indirect light in custom materials](custom-material-light.md).
 
 The depth is a copy of the opaque depth buffer, taken before the translucent passes whenever a
 translucent material reads the scene. Read it with `textureLoad(scene_depth_tex, pixel, 0)` at
