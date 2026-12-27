@@ -493,6 +493,7 @@ impl Renderer {
             mesh_idx,
             (instance_buffer, instance_count, keep),
             place,
+            None,
         );
     }
 
@@ -518,6 +519,39 @@ impl Renderer {
             mesh_idx,
             instances,
             place,
+            None,
+        );
+    }
+
+    /// [`Self::submit_material_draw_instanced_at`] for the instances at `near <= d < far` metres
+    /// from the camera, `d` measured to the instance's position plus `origin` from the
+    /// `view.camera_pos` the material reads. The main view tests every instance on the GPU, with
+    /// the frustum and the buffer's thinning; the other passes draw the buffer's tiles that reach
+    /// into the range (`material_instancing/range.rs`). `keep` as in
+    /// [`Self::submit_material_draw_instanced_kept`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_material_draw_instanced_range(
+        &mut self,
+        material: material_system::MaterialHandle,
+        mesh_handle: u64,
+        mesh_idx: usize,
+        instances: (u32, u32, f32),
+        [near, far]: [f32; 2],
+        origin: [f32; 3],
+        margin: f32,
+    ) {
+        let margin = if margin.is_finite() {
+            margin.max(0.0)
+        } else {
+            0.0
+        };
+        self.submit_material_draw_instanced_placed(
+            material,
+            mesh_handle,
+            mesh_idx,
+            instances,
+            (origin, Some(margin)),
+            Some(super::material_instancing::InstanceRange::new(near, far)),
         );
     }
 
@@ -528,6 +562,7 @@ impl Renderer {
         mesh_idx: usize,
         (instance_buffer, instance_count, keep): (u32, u32, f32),
         place: ([f32; 3], Option<f32>),
+        range: Option<super::material_instancing::InstanceRange>,
     ) {
         let Some(mesh_idx) = self.skin_lod.cached_index(mesh_handle, mesh_idx) else {
             return;
@@ -563,6 +598,9 @@ impl Renderer {
             place,
         ) {
             cmd.skin = skin;
+            if let Some(info) = &mut cmd.instance {
+                info.range = range;
+            }
         }
     }
 

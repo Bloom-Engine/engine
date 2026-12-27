@@ -79,7 +79,7 @@ stay root-only. No working root export was removed.
 | `compileRefractiveMaterial`, `compileTransparentMaterial`, `compileAdditiveMaterial`, `compileMaterialCutout` | Create glass, translucent, glowing and masked surfaces. |
 | `drawMeshWithMaterial`, `drawModelWithMaterial` | Apply a material when drawing a mesh or model. |
 | `beginMaterialFigure`, `endMaterialFigure` | Share a character pose across material draws. |
-| `compileMaterialInstanced`, `createInstanceBuffer`, `createInstanceBufferLod`, `loadInstanceBuffer`, `loadInstanceBufferLod`, `getInstanceBufferCount`, `drawMeshWithMaterialInstanced`, `destroyInstanceBuffer` | Batch repeated objects and manage instance data. |
+| `compileMaterialInstanced`, `createInstanceBuffer`, `createInstanceBufferLod`, `loadInstanceBuffer`, `loadInstanceBufferLod`, `getInstanceBufferCount`, `drawMeshWithMaterialInstanced`, `drawMeshWithMaterialInstancedRange`, `destroyInstanceBuffer` | Batch repeated objects and manage instance data. |
 | `createPlanarReflection`, `setMaterialReflectionProbe`, `setMaterialProbeVisible` | Configure reflected surfaces and probe visibility. |
 | `setMaterialCastsShadow` | Choose shadow casting per material. |
 | `setMaterialReactive`, `setMaterialReactiveProfile`, `MATERIAL_REACTIVE_OFF`, `MATERIAL_REACTIVE_DEFAULT` | Keep TAA history under thin overlays that move with the surface below. |

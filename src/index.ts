@@ -75,7 +75,7 @@ export { setRayScene, setBlasBuildTriangleBudget, setBlasCompactionBudget, setBl
 // The platform upscaler, MetalFX on Apple (core/upscaler.ts).
 export { setPlatformUpscaler } from './core/upscaler';
 export {
-  drawMeshWithMaterialInstancedAt, loadInstanceBuffer, loadInstanceBufferLod, getInstanceBufferCount,
+  drawMeshWithMaterialInstancedAt, drawMeshWithMaterialInstancedRange, loadInstanceBuffer, loadInstanceBufferLod, getInstanceBufferCount,
 } from './models/instancing';
 
 export * from './game';
