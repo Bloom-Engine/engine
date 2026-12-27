@@ -56,8 +56,9 @@ light still stops lighting the clouds at the horizon.
 | the sky, its sun disc and the sun shafts | the scene's | they do not read the clouds' light |
 
 - The clouds in the environment light the scene a little, as before, so a different sun on them changes
-  the ground's ambient light, not its direct light. `setVolumetricCloudReflections(false)` keeps
-  them out.
+  the reflections and ambient light of models and materials that read the environment, not their
+  direct light. Shapes drawn in immediate mode (`drawPlane`, `drawCube`) don't read it.
+  `setVolumetricCloudReflections(false)` keeps the clouds out of it.
 - A sun that moves slowly is followed as the key light is. After a jump the clouds catch
   up gradually: each pixel is marched every 16 frames (64 at low quality) and moves a quarter of the
   way, so at 60 frames a second nine tenths are there after about 2 seconds (8.5 at low quality).

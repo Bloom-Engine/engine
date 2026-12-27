@@ -551,36 +551,6 @@ fn the_clouds_take_a_sun_of_their_own() {
     assert_eq!(ground, 0, "{counts}");
 }
 
-/// The clouds in the environment are lit by the same sun: a brighter one makes the environment's
-/// light on the plain brighter, the key light being the same.
-#[test]
-fn the_clouds_in_the_environment_take_their_own_sun() {
-    if !Renderer::volumetric_clouds_supported() {
-        return;
-    }
-    let ground = |power: f32| {
-        plain_anew(100.0, |r| {
-            r.set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
-            r.set_volumetric_cloud_sun([0.4, 0.6, -0.7], [1.0; 3], power);
-        })
-        .map(|p| {
-            p[140 * 256 * 4..]
-                .chunks_exact(4)
-                .map(|c| c[..3].iter().map(|&v| u64::from(v)).sum::<u64>())
-                .sum::<u64>() as f64
-                / (116.0 * 256.0 * 3.0)
-        })
-    };
-    let Some(dark) = ground(0.0) else {
-        return;
-    };
-    let bright = ground(20.0).expect("a device, as before");
-    eprintln!(
-        "the plain under clouds without a sun {dark:.2} of 255, with a strong one {bright:.2}"
-    );
-    assert!(bright > dark + 0.5, "{bright:.2} against {dark:.2}");
-}
-
 /// A custom material that shows the hue of `LIGHT`.
 #[cfg(feature = "models3d")]
 const HUE: &str = r#"

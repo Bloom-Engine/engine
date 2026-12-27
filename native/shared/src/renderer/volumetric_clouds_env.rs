@@ -1073,6 +1073,31 @@ mod tests {
         s / ((y1.max(y0 + 1) - y0) * w) as f32
     }
 
+    /// The share of the pixels in rows `rows` (as shares of the height) that differ by more than 5 %.
+    fn changed(
+        a: &(u32, u32, Vec<[f32; 4]>),
+        b: &(u32, u32, Vec<[f32; 4]>),
+        rows: std::ops::Range<f32>,
+    ) -> f32 {
+        let (w, h, _) = a;
+        let (y0, y1) = (
+            (rows.start * *h as f32) as u32,
+            (rows.end * *h as f32) as u32,
+        );
+        let mut n = 0;
+        for y in y0..y1 {
+            for x in 0..*w {
+                let i = (y * w + x) as usize;
+                let d: f32 = (0..3).map(|c| (a.2[i][c] - b.2[i][c]).abs()).sum();
+                let m: f32 = (0..3).map(|c| a.2[i][c]).sum::<f32>().max(1e-4);
+                if d / m > 0.05 {
+                    n += 1;
+                }
+            }
+        }
+        n as f32 / ((y1 - y0) * w) as f32
+    }
+
     fn frame(eng: &mut crate::engine::EngineState) {
         eng.begin_frame();
         let r = &mut eng.renderer;
@@ -1149,27 +1174,6 @@ mod tests {
             "the march does not read the clear sky's light"
         );
         let clouded = mip(r, 0);
-        let changed = |a: &(u32, u32, Vec<[f32; 4]>),
-                       b: &(u32, u32, Vec<[f32; 4]>),
-                       rows: std::ops::Range<f32>| {
-            let (w, h, _) = a;
-            let (y0, y1) = (
-                (rows.start * *h as f32) as u32,
-                (rows.end * *h as f32) as u32,
-            );
-            let mut n = 0;
-            for y in y0..y1 {
-                for x in 0..*w {
-                    let i = (y * w + x) as usize;
-                    let d: f32 = (0..3).map(|c| (a.2[i][c] - b.2[i][c]).abs()).sum();
-                    let m: f32 = (0..3).map(|c| a.2[i][c]).sum::<f32>().max(1e-4);
-                    if d / m > 0.05 {
-                        n += 1;
-                    }
-                }
-            }
-            n as f32 / ((y1 - y0) * w) as f32
-        };
         let up = changed(&clear, &clouded, 0.05..0.45);
         let down = changed(&clear, &clouded, 0.55..1.0);
         eprintln!(
@@ -1208,6 +1212,47 @@ mod tests {
             "off, {:.1} % of the sky has clouds",
             off_changed * 100.0
         );
+    }
+
+    /// The clouds in the environment take the clouds' own sun: a strong one makes the environment's
+    /// sky brighter than one without light, the key light being the same; its ground stays.
+    #[test]
+    fn the_clouds_own_sun_lights_them_in_the_environment() {
+        if !crate::renderer::Renderer::volumetric_clouds_supported() {
+            return;
+        }
+        // A new engine for each, so that neither holds the other's sweeps.
+        let lit = |power: f32| {
+            let mut eng = engine()?;
+            sky(&mut eng);
+            let r = &mut eng.renderer;
+            r.set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
+            r.set_volumetric_cloud_sun([0.4, 0.6, -0.7], [1.0; 3], power);
+            for _ in 0..40 {
+                frame(&mut eng);
+            }
+            assert!(
+                eng.renderer.volumetric_clouds.env.composited,
+                "no sweep was laid over the sky"
+            );
+            Some(mip(&eng.renderer, 0))
+        };
+        let Some(dark) = lit(0.0) else {
+            return;
+        };
+        let bright = lit(20.0).expect("a device, as before");
+        let (before, after) = (band(&dark, 0.05..0.45), band(&bright, 0.05..0.45));
+        let up = changed(&dark, &bright, 0.05..0.45);
+        let down = changed(&dark, &bright, 0.55..1.0);
+        let what = format!(
+            "the environment's sky {before:.4} under clouds without a sun, {after:.4} with a \
+             strong one; changed: {:.0} % of the sky, {:.1} % of the ground",
+            up * 100.0,
+            down * 100.0
+        );
+        eprintln!("{what}");
+        assert!(after > before * 1.2 && up > 0.3, "{what}");
+        assert!(down < 0.01, "{what}");
     }
 
     /// What a re-bake of the environment takes, with the clouds laid over the sky and without:
