@@ -2,6 +2,7 @@
 
 declare function bloom_set_taa_far_match(on: number): number;
 declare function bloom_set_material_env_procedural(on: number): number;
+declare function bloom_set_env_cloud_blend(on: number): number;
 
 /**
  * Lets temporal anti-aliasing keep the history of a horizon more than 10 km away. TAA compares each
@@ -26,4 +27,17 @@ export function setTaaFarMatch(on: boolean): boolean {
  */
 export function setMaterialEnvProcedural(on: boolean): boolean {
   return bloom_set_material_env_procedural(on ? 1 : 0) !== 0;
+}
+
+/**
+ * Cross-fades the volumetric clouds in the environment (`setVolumetricCloudReflections`) from one
+ * update to the next. They are marched into it afresh every 16 frames (every 32 at low quality), and
+ * a mirror, such as calm water, shows them jump each time. On, the environment glides from one to the
+ * next over those frames: what is reflected runs up to one update later. A sun that moves far enough
+ * to re-bake the sky, and `resetTemporalHistory`, still take effect at once. Costs ten small passes
+ * a frame (about 52,000 pixels together) and 0.8 MB. No effect without volumetric clouds over a
+ * procedural sky. Off by default.
+ */
+export function setEnvCloudBlend(on: boolean): boolean {
+  return bloom_set_env_cloud_blend(on ? 1 : 0) !== 0;
 }

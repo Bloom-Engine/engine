@@ -3506,7 +3506,10 @@ impl Renderer {
             sample_count: 1,
             dimension: gpu::TextureDimension::D2,
             format: gpu::TextureFormat::Rgba16Float,
-            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::RENDER_ATTACHMENT,
+            // COPY_SRC: the cross-fade between cloud sweeps keeps copies (set_env_cloud_blend)
+            usage: gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let procedural_env_diffuse_view =

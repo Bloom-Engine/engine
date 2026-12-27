@@ -24,5 +24,13 @@ macro_rules! __bloom_ffi_sky {
                 engine().renderer.set_material_env_procedural(on != 0.0);
             })
         }
+
+        // bloom_set_env_cloud_blend  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_env_cloud_blend(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_env_cloud_blend", move || {
+                engine().renderer.set_env_cloud_blend(on != 0.0);
+            })
+        }
     };
 }

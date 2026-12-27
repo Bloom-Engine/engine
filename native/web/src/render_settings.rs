@@ -662,6 +662,11 @@ pub fn bloom_set_material_env_procedural(on: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_env_cloud_blend(on: f64) -> f64 {
+    engine().renderer.set_env_cloud_blend(on != 0.0);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_sun_shaft_reach(metres: f64) -> f64 {
     engine().renderer.set_sun_shaft_reach(metres as f32);
     1.0
