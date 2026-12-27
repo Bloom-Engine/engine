@@ -151,6 +151,41 @@ macro_rules! __bloom_ffi_game_loop {
             })
         }
 
+        // bloom_load_instance_buffer — an instance file (BINS) as an instance buffer, thinned as
+        // bloom_create_instance_buffer_lod_scratch does it (a minimum fraction of 1: not).
+        // 0 and a line in the log when the file cannot be read.
+        #[no_mangle]
+        pub extern "C" fn bloom_load_instance_buffer(
+            path_ptr: *const u8,
+            start: f64,
+            end: f64,
+            min_fraction: f64,
+            band: f64,
+            min_density: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_load_instance_buffer", move || {
+                let path = $crate::string_header::str_from_header(path_ptr);
+                match std::fs::read(&*bloom_resolve_asset_path(path)) {
+                    Ok(bytes) => {
+                        let lod = [start, end, min_fraction, band, min_density].map(|v| v as f32);
+                        engine().renderer.load_instance_buffer(path, &bytes, lod) as f64
+                    }
+                    Err(error) => {
+                        $crate::ffi::log_error(&format!("bloom: instance file {path}: {error}"));
+                        0.0
+                    }
+                }
+            })
+        }
+
+        // bloom_instance_buffer_count — how many instances a buffer holds.
+        #[no_mangle]
+        pub extern "C" fn bloom_instance_buffer_count(handle: f64) -> f64 {
+            $crate::ffi::guard("bloom_instance_buffer_count", move || {
+                engine().renderer.instance_buffer_count(handle as u32) as f64
+            })
+        }
+
         // bloom_destroy_instance_buffer  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_destroy_instance_buffer(handle: f64) {

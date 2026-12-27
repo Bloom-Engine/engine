@@ -6,6 +6,8 @@
 use super::material_system::{InstanceBuffer, InstanceDrawInfo, InstanceTile, MaterialSystem};
 use crate::gpu;
 
+pub(crate) mod file;
+
 /// EN-060: distance thinning of a static instance buffer.
 ///
 /// Every instance carries a `rank` in (0, 1) in `instance_extra.x`

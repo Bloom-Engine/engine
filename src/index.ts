@@ -74,7 +74,9 @@ export { setSkinCorMinPixelsPerMetre, setSkinLodBias, setSkinLodForce, setSkinLo
 export { setRayScene, setBlasBuildTriangleBudget, setBlasCompactionBudget, setBlasLoadingLimit, getBlasPending } from './core/ray_scene';
 // The platform upscaler, MetalFX on Apple (core/upscaler.ts).
 export { setPlatformUpscaler } from './core/upscaler';
-export { drawMeshWithMaterialInstancedAt } from './models/instancing';
+export {
+  drawMeshWithMaterialInstancedAt, loadInstanceBuffer, loadInstanceBufferLod, getInstanceBufferCount,
+} from './models/instancing';
 
 export * from './game';
 export { setJointTest } from './models/index';

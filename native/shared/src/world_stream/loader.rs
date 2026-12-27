@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::collision::TileCollision;
 use super::textures::{SharedTexTable, TexId, TexKey, TexState};
 use crate::models::ModelData;
+use crate::renderer::material_instancing::file::read_instances;
 use crate::renderer::material_instancing::{pack_instances, InstanceLod, PackedInstances};
 use crate::renderer::texture_streaming::{prepare_compressed, StreamSource};
 use crate::staging::{StagedImageSource, StagedTexture};
@@ -123,22 +124,6 @@ fn prepare_texture(
     }
 }
 
-/// A tile's instance file: `BINS`, a version (1), a count, then nine floats
-/// an instance (position, rotation about Y, scale, tint rgba: the layout of
-/// `createInstanceBuffer`), little-endian. Returns the floats.
-pub(crate) fn read_instances(bytes: &[u8]) -> Option<Vec<f32>> {
-    if bytes.get(0..4)? != b"BINS" || bytes.get(4..8)? != 1u32.to_le_bytes() {
-        return None;
-    }
-    let count = u32::from_le_bytes(bytes.get(8..12)?.try_into().ok()?) as usize;
-    let data = bytes.get(12..12 + count.checked_mul(36)?)?;
-    Some(
-        data.chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-            .collect(),
-    )
-}
-
 /// Everything of `job` that can be done without the renderer.
 pub(crate) fn run_job(job: Job, textures: &SharedTexTable) -> Done {
     let started = crate::Instant::now();
@@ -205,17 +190,20 @@ pub(crate) fn run_job(job: Job, textures: &SharedTexTable) -> Done {
         });
     }
     for (path, class, lod, far_only) in &job.instances {
-        match std::fs::read(path).ok().and_then(|bytes| {
-            done.bytes_read += bytes.len() as u64;
-            read_instances(&bytes)
-        }) {
-            Some(raw) => {
+        let read = std::fs::read(path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                done.bytes_read += bytes.len() as u64;
+                read_instances(&bytes, u32::MAX)
+            });
+        match read {
+            Ok(raw) => {
                 let count = (raw.len() / 9) as u32;
                 done.instances
                     .push((*class, pack_instances(&raw, count, *lod, *far_only)));
             }
-            None => eprintln!(
-                "bloom: world stream: cannot read instances {}",
+            Err(why) => eprintln!(
+                "bloom: world stream: cannot read instances {}: {why}",
                 path.display()
             ),
         }
@@ -318,25 +306,5 @@ mod tests {
         assert!(matches!(base_state, TexState::Compressed(_)));
         assert!(matches!(variant_state, TexState::Rgba(_)));
         assert!(key_of(&base, &source) != key_of(&variant, &source));
-    }
-
-    #[test]
-    fn an_instance_file_is_read_whole_or_not_at_all() {
-        let mut bytes = b"BINS".to_vec();
-        bytes.extend(1u32.to_le_bytes());
-        bytes.extend(2u32.to_le_bytes());
-        for v in 0..18 {
-            bytes.extend((v as f32 * 0.5).to_le_bytes());
-        }
-        let floats = read_instances(&bytes).unwrap();
-        assert_eq!(floats.len(), 18);
-        assert_eq!(floats[17], 8.5);
-        assert!(
-            read_instances(&bytes[..bytes.len() - 1]).is_none(),
-            "cut short"
-        );
-        bytes[4] = 2;
-        assert!(read_instances(&bytes).is_none(), "another version");
-        assert!(read_instances(b"BIN").is_none());
     }
 }
