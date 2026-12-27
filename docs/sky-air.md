@@ -2,7 +2,8 @@
 
 Six switches, a tint and a sun for the clouds, for scenes that see far or reflect the sky. All are
 off by default, and a game that sets none of them is drawn as before. The TypeScript names are exported from `bloom/core` and
-the package root; each returns `false` where it was not applied (the watch).
+the package root; each returns `false` where it was not applied (the watch, or a sun for the clouds
+without a direction or with a value that is not a finite number).
 
 | Setting | For | Needs | Cost when on |
 |---|---|---|---|

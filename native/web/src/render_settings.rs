@@ -708,8 +708,7 @@ pub fn bloom_set_volumetric_cloud_sun(
         [dx as f32, dy as f32, dz as f32],
         [r as f32, g as f32, b as f32],
         intensity as f32,
-    );
-    1.0
+    ) as u8 as f64
 }
 #[wasm_bindgen]
 pub fn bloom_clear_volumetric_cloud_sun() -> f64 {

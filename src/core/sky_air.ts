@@ -97,8 +97,8 @@ export function setVolumetricCloudDepthHistory(on: boolean): boolean {
  * toward the sun, at any length. `r, g, b` is its linear colour, 0 to 1 (not 0 to 255), and
  * `intensity` is in the key light's units: a key light of colour 255, 255, 255 and intensity 3 is
  * 1, 1, 1 and 3 here. An intensity of 0 leaves the clouds without a sun. The sun multiplier of
- * `setVolumetricCloudLight` applies as well. A direction of no length, or a value that is not a
- * number, changes nothing.
+ * `setVolumetricCloudLight` applies as well. A direction of 0, 0, 0, or a value that is not a finite
+ * number, changes nothing and returns false.
  *
  * The sun may stand a little under the horizon, where it lights the clouds from the side and below:
  * in full down to 1 degree under it, then less, and from 4 degrees on not at all. (The key light
