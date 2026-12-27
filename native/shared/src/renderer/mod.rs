@@ -11383,11 +11383,12 @@ impl Renderer {
     /// so unlike the sky-view LUT it can't be gated on a dirty
     /// flag — every frame's view is unique.
     fn dispatch_aerial_perspective_lut(&mut self) {
-        // The jittered matrix, as scene_compose samples the volume by the
-        // screen uv of the jittered picture. `begin_mode_3d` sets it for
-        // every view, split views too.
+        // The jittered projection, as scene_compose samples the volume by the
+        // screen uv of the jittered picture. `begin_mode_3d` sets both
+        // matrices for every view, split views too.
         let params = atmosphere_lut::aerial_params(
-            self.current_inv_vp_matrix,
+            &self.current_view_matrix,
+            &self.current_proj_matrix,
             self.sun_direction,
             self.sun_intensity,
             [

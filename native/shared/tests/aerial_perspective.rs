@@ -5,7 +5,8 @@
 //! there. The haze alone is judged: the picture with aerial perspective less the same without.
 //!
 //! The volume was once baked with an inverse matrix the wrong way round: every ray ran along
-//! (0, 0, -1), and all of these came out even.
+//! (0, 0, -1), and all of these came out even. One picture has clip planes far apart: rays from
+//! the full inverse view-projection pointed backwards there.
 
 use bloom_shared::engine::EngineState;
 use bloom_shared::gpu;
@@ -14,6 +15,9 @@ use bloom_shared::renderer::Renderer;
 const SIZE: u32 = 128;
 /// Where the camera stands: off the origin, so its position counts too.
 const EYE: [f32; 3] = [120.0, 3.0, -40.0];
+/// The clip planes of most pictures, and a pair as games with a close-up and a far view set them.
+const CLIP: (f32, f32) = (1.0, 30_000.0);
+const WIDE_CLIP: (f32, f32) = (0.01, 1_000_000.0);
 /// The sun stands over +x, this many degrees high.
 const SUN_HEIGHT: f32 = 10.0;
 
@@ -44,7 +48,6 @@ fn engine() -> Option<EngineState> {
     r.set_auto_exposure(false);
     r.set_manual_exposure(4.0);
     r.set_tonemap_kind(0);
-    r.set_camera_clip_planes(1.0, 30_000.0);
     r.set_procedural_sky(true, 1.0, 1.0, 0.1);
     let (up, along) = SUN_HEIGHT.to_radians().sin_cos();
     r.set_sun_direction(along, up, 0.0, 1.0);
@@ -53,8 +56,9 @@ fn engine() -> Option<EngineState> {
 
 /// The picture (BGRA) of the wall `yaw` degrees round from the sun's side (positive turns to the
 /// right, so the sun stands left of the middle).
-fn picture(eng: &mut EngineState, yaw: f32, strength: f32) -> Vec<u8> {
+fn picture(eng: &mut EngineState, yaw: f32, clip: (f32, f32), strength: f32) -> Vec<u8> {
     let (sin, cos) = yaw.to_radians().sin_cos();
+    eng.renderer.set_camera_clip_planes(clip.0, clip.1);
     let mut shot = None;
     for i in 0..3 {
         eng.begin_frame();
@@ -93,8 +97,8 @@ fn picture(eng: &mut EngineState, yaw: f32, strength: f32) -> Vec<u8> {
 struct Haze(Vec<u8>, Vec<u8>);
 
 impl Haze {
-    fn new(eng: &mut EngineState, yaw: f32) -> Self {
-        Haze(picture(eng, yaw, 1.0), picture(eng, yaw, 0.0))
+    fn new(eng: &mut EngineState, yaw: f32, clip: (f32, f32)) -> Self {
+        Haze(picture(eng, yaw, clip, 1.0), picture(eng, yaw, clip, 0.0))
     }
 
     fn mean(&self, x: std::ops::Range<f32>, y: std::ops::Range<f32>) -> f32 {
@@ -116,10 +120,11 @@ fn haze_on_a_far_wall_is_brighter_toward_a_low_sun() {
     let Some(mut eng) = engine() else {
         return;
     };
-    let toward = Haze::new(&mut eng, 0.0);
-    let away = Haze::new(&mut eng, 180.0);
-    let sun_left = Haze::new(&mut eng, 12.0);
-    let sun_right = Haze::new(&mut eng, -12.0);
+    let toward = Haze::new(&mut eng, 0.0, CLIP);
+    let toward_wide = Haze::new(&mut eng, 0.0, WIDE_CLIP);
+    let away = Haze::new(&mut eng, 180.0, CLIP);
+    let sun_left = Haze::new(&mut eng, 12.0, CLIP);
+    let sun_right = Haze::new(&mut eng, -12.0, CLIP);
 
     let whole = |h: &Haze| h.mean(0.1..0.9, 0.1..0.9);
     let (top, bottom) = (
@@ -129,17 +134,22 @@ fn haze_on_a_far_wall_is_brighter_toward_a_low_sun() {
     let sides = |h: &Haze| (h.mean(0.1..0.35, 0.1..0.5), h.mean(0.65..0.9, 0.1..0.5));
     let ((ll, lr), (rl, rr)) = (sides(&sun_left), sides(&sun_right));
     eprintln!(
-        "haze toward the sun {:.1}, away {:.1}; toward it: top {top:.1}, bottom {bottom:.1}; \
-         sun left: {ll:.1} | {lr:.1}; sun right: {rl:.1} | {rr:.1}",
+        "haze toward the sun {:.1} (wide clip planes {:.1}), away {:.1}; toward it: top {top:.1}, \
+         bottom {bottom:.1}; sun left: {ll:.1} | {lr:.1}; sun right: {rl:.1} | {rr:.1}",
         whole(&toward),
+        whole(&toward_wide),
         whole(&away)
     );
-    assert!(
-        whole(&toward) > 2.0 * whole(&away).max(1.0),
-        "toward the sun {:.1}, away from it {:.1}",
-        whole(&toward),
-        whole(&away)
-    );
+    // (With the wide planes only this much: the depth buffer then places the wall's points to
+    // several per cent, too coarse for the finer comparisons below.)
+    for (planes, h) in [(CLIP, &toward), (WIDE_CLIP, &toward_wide)] {
+        assert!(
+            whole(h) > 2.0 * whole(&away).max(1.0),
+            "clip planes {planes:?}: toward the sun {:.1}, away from it {:.1}",
+            whole(h),
+            whole(&away)
+        );
+    }
     assert!(
         top > 1.15 * bottom,
         "the sun stands above the middle, but the haze is {top:.1} at the top, {bottom:.1} below"

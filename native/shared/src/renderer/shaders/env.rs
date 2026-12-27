@@ -337,7 +337,11 @@ fn sky_fs(in: VsOut) -> SkyOut {
 
 pub(in crate::renderer) const AERIAL_PERSPECTIVE_SHADER_WGSL: &str = "
 struct AerialParams {
-    inv_vp: mat4x4<f32>,
+    // The view ray under a voxel, in world space, is
+    // ray_mid + ndc.x * ray_right + ndc.y * ray_up (w unused)
+    ray_mid: vec4<f32>,
+    ray_right: vec4<f32>,
+    ray_up: vec4<f32>,
     // xyz = sun direction (unit), w = sun intensity scale
     sun: vec4<f32>,
     // x = rayleigh density mult, y = mie density mult, z = strength of the
@@ -406,18 +410,16 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= dims.x || gid.y >= dims.y || gid.z >= dims.z) { return; }
 
     // Voxel → NDC. Note: WebGPU NDC has Y up; our render target had
-    // Y down in pixel space but inv_vp produces world space directly,
-    // so we use NDC y = 1 - 2*v to match (top of screen = +Y in NDC).
+    // Y down in pixel space, so we use NDC y = 1 - 2*v to match (top of
+    // screen = +Y in NDC).
     let uv = (vec2<f32>(f32(gid.x), f32(gid.y)) + vec2<f32>(0.5))
            / vec2<f32>(f32(dims.x), f32(dims.y));
     let ndc_xy = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
 
-    // The view ray runs from the near plane's world point under this
-    // voxel to the far plane's. Under a perspective camera that is the
-    // ray from the eye; under an orthographic one all rays are parallel.
-    let near_h = u.inv_vp * vec4<f32>(ndc_xy, 0.0, 1.0);
-    let far_h = u.inv_vp * vec4<f32>(ndc_xy, 1.0, 1.0);
-    let view_dir = normalize(far_h.xyz / far_h.w - near_h.xyz / near_h.w);
+    // Under a perspective camera this is the ray from the eye; under an
+    // orthographic one ray_right and ray_up are zero and all rays parallel.
+    let view_dir =
+        normalize(u.ray_mid.xyz + ndc_xy.x * u.ray_right.xyz + ndc_xy.y * u.ray_up.xyz);
 
     // Depth slicing — linear from camera out to max_dist_km. The
     // (gid.z + 0.5) / dims.z maps 0..max evenly; near voxels resolve

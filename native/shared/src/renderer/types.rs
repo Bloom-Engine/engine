@@ -742,10 +742,12 @@ pub(super) struct SunUniforms {
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct AerialParams {
-    /// Clip→world in the layout WGSL's `M * v` takes, used per-voxel to
-    /// reconstruct view rays from NDC. Build it with
-    /// `atmosphere_lut::aerial_params`.
-    pub(super) inv_vp: [[f32; 4]; 4],
+    /// The view ray under a voxel, in world space and not normalized, is
+    /// `ray_mid + ndc.x * ray_right + ndc.y * ray_up` (w unused). Build them
+    /// with `atmosphere_lut::aerial_params`.
+    pub(super) ray_mid: [f32; 4],
+    pub(super) ray_right: [f32; 4],
+    pub(super) ray_up: [f32; 4],
     /// xyz = sun direction (unit), w = sun intensity scalar.
     pub(super) sun: [f32; 4],
     /// x = rayleigh density mult, y = mie density mult, z = strength,
