@@ -19,7 +19,8 @@ struct VsOut {
 @vertex
 fn vs_main(in: VertexInput) -> VsOut {
   var out: VsOut;
-  out.clip = draw.mvp * vec4<f32>(in.position, 1.0);
+  // The view's matrix: draw.mvp is the main camera's, also where a planar reflection is drawn.
+  out.clip = view.view_proj * draw.model * vec4<f32>(in.position, 1.0);
   out.world = (draw.model * vec4<f32>(in.position, 1.0)).xyz;
   out.normal = (draw.model * vec4<f32>(in.normal, 0.0)).xyz;
   return out;
@@ -76,7 +77,8 @@ device has fewer. A material without the include has the bindings it had before.
 
 It goes together with `readsScene`, `readsImpulse`, instancing, virtual shadows and local light
 shadows, in the combinations that compile without it, and planar reflections and split views show
-the same light.
+the same light. To be seen in a planar reflection at all, a material has to place its vertices with
+`view.view_proj * draw.model`, as above, not with `draw.mvp`.
 
 The include takes these names at module scope: `lighting`, `Lighting`, `SpotLight`,
 `BLOOM_DETAILED_SURFACE`, `indirect_irradiance`, `bounce_irradiance`, `bounce_cell`, `bounce_word`,

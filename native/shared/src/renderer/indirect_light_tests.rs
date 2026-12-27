@@ -21,7 +21,8 @@ struct VsOut {
 @vertex
 fn vs_main(in: VertexInput) -> VsOut {
   var out: VsOut;
-  out.clip = draw.mvp * vec4<f32>(in.position, 1.0);
+  // (the view's matrix, not draw.mvp, which is the main camera's in a planar probe too)
+  out.clip = view.view_proj * draw.model * vec4<f32>(in.position, 1.0);
   out.world = (draw.model * vec4<f32>(in.position, 1.0)).xyz;
   out.normal = (draw.model * vec4<f32>(in.normal, 0.0)).xyz;
   return out;
@@ -60,7 +61,7 @@ fn instanced() -> String {
   let root = vec4<f32>(at + impulse_at(at.xz), 0.0);",
         )
         .replace(
-            "draw.mvp * vec4<f32>(in.position, 1.0)",
+            "view.view_proj * draw.model * vec4<f32>(in.position, 1.0)",
             "view.view_proj * (vec4<f32>(in.position, 1.0) + root)",
         )
         .replace(
@@ -328,6 +329,27 @@ fn a_planar_probe_and_a_split_view_get_the_indirect_light() {
             .filter(|p| (0..3).all(|c| (p[c] - wall[c]).abs() < 0.005))
             .count()
     };
+    // For a failure's message: what the picture holds, by halves (the reflection is in the lower).
+    let describe = |pixels: &[[f32; 4]]| {
+        let half = |name: &str, pixels: &[[f32; 4]]| {
+            let near = |p: &&[f32; 4]| (0..3).all(|c| (p[c] - wall[c]).abs() < 0.05);
+            let sum = |p: &[f32; 4]| p[0] + p[1] + p[2];
+            let brightest = pixels.iter().max_by(|a, b| sum(a).total_cmp(&sum(b)));
+            format!(
+                "{name} half: {} pixels of the wall's colour, {} within 0.05, {} not black, brightest {:?}",
+                walls(pixels),
+                pixels.iter().filter(near).count(),
+                pixels.iter().filter(|p| sum(p) > 0.0).count(),
+                brightest.unwrap()
+            )
+        };
+        let (upper, lower) = pixels.split_at(pixels.len() / 2);
+        format!(
+            "wall {wall:?}; {}; {}",
+            half("upper", upper),
+            half("lower", lower)
+        )
+    };
     let r = &mut eng.renderer;
     // A floor that shows the probe as it is. The probe is there before the lit material: its
     // view group is made again for it.
@@ -365,10 +387,17 @@ fn a_planar_probe_and_a_split_view_get_the_indirect_light() {
     let without = shot(&mut eng, lit);
     let (both, direct) = (walls(&with_probe), walls(&without));
     println!("the wall's light: {direct} pixels, {both} with its reflection");
-    assert!(direct > 100, "the wall itself: {direct} pixels");
     assert!(
-        both > direct + 50,
-        "no reflection of it: {both} pixels to {direct}"
+        direct > 100,
+        "the wall itself: {direct} pixels; {}",
+        describe(&without)
+    );
+    // (by the geometry 836 pixels, and 568 more in the mirror)
+    assert!(
+        both > direct + 400,
+        "no reflection of it: {both} pixels to {direct}; with the probe: {}; without: {}",
+        describe(&with_probe),
+        describe(&without)
     );
 
     let r = &mut eng.renderer;
@@ -383,7 +412,15 @@ fn a_planar_probe_and_a_split_view_get_the_indirect_light() {
             },
         );
     }
-    // The target holds the last view drawn.
-    let second = walls(&shot(&mut eng, lit));
-    assert!(second > 100, "the second view: {second} pixels");
+    // The target holds the last view drawn. Only the second camera has the box in view, in 576
+    // pixels.
+    let split = shot(&mut eng, lit);
+    let second = walls(&split);
+    println!("the second view: {second} pixels");
+    assert!(
+        second > 400,
+        "the second view: {second} of {} pixels; {}",
+        split.len(),
+        describe(&split)
+    );
 }
