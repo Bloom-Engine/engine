@@ -14,7 +14,8 @@ const RECORD: u64 = 48;
 /// An instance file: `BINS`, a version (1), a count, then nine floats an instance (position,
 /// rotation about Y, scale, tint rgba: the layout of `createInstanceBuffer`), little-endian.
 /// Returns the floats, or why there are none. A count over `most` or past the end of the file is
-/// refused before anything is made room for.
+/// refused before anything is made room for, and so is a file with a number that is not finite:
+/// such an instance has no place, and its cell no box.
 pub(crate) fn read_instances(bytes: &[u8], most: u32) -> Result<Vec<f32>, String> {
     let word = |at: usize| {
         let four = bytes.get(at..at + 4)?;
@@ -45,10 +46,19 @@ pub(crate) fn read_instances(bytes: &[u8], most: u32) -> Result<Vec<f32>, String
             "{count} instances, more than the {most} this device has a buffer for"
         ));
     }
-    Ok(data[..count as usize * INSTANCE]
+    let floats: Vec<f32> = data[..count as usize * INSTANCE]
         .chunks_exact(4)
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect())
+        .collect();
+    if let Some(at) = floats.iter().position(|v| !v.is_finite()) {
+        return Err(format!(
+            "instance {} (the first is 0) has {} as number {} of its 9",
+            at / 9,
+            floats[at],
+            at % 9 + 1
+        ));
+    }
+    Ok(floats)
 }
 
 impl Renderer {
@@ -132,5 +142,12 @@ mod tests {
         assert!(why(&file(1, u32::MAX, 18), u32::MAX).contains("room for 2"));
         assert!(why(&bytes, 1).contains("more than the 1"));
         assert!(read_instances(&bytes, 2).is_ok());
+        // a number that is none, wherever it stands
+        for (at, bad) in [(0, f32::NAN), (11, f32::INFINITY), (17, f32::NEG_INFINITY)] {
+            let mut other = bytes.clone();
+            other[HEADER + at * 4..][..4].copy_from_slice(&bad.to_le_bytes());
+            let named = format!("instance {} ", at / 9);
+            assert!(why(&other, u32::MAX).contains(&named), "{bad} at {at}");
+        }
     }
 }

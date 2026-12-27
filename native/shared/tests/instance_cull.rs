@@ -10,6 +10,9 @@ use bloom_shared::renderer::{Renderer, Vertex3D};
 
 const SIZE: u32 = 160;
 const CUBE: u64 = 0x767C_0001;
+/// The cube `ASIDE_BY` metres along x from its pivot.
+const ASIDE: u64 = 0x767C_0002;
+const ASIDE_BY: f32 = -40.0;
 /// Where the material puts the buffer's instances: far from the world's origin, as a ring that
 /// follows the camera is.
 const ORIGIN: [f32; 3] = [400.0, 0.0, -250.0];
@@ -39,6 +42,26 @@ fn vs_main(in: CubeIn) -> @builtin(position) vec4<f32> {
 fn fs_main() -> OpaqueOut {
   var out: OpaqueOut;
   out.hdr = vec4<f32>(1.0);
+  out.material = vec2<f32>(0.0, 1.0);
+  out.velocity = vec2<f32>(0.0, 0.0);
+  out.albedo = vec4<f32>(1.0);
+  return out;
+}
+"#;
+
+/// A floor that shows its planar probe in green.
+const MIRROR: &str = r#"
+#include "material_abi.wgsl"
+@vertex
+fn vs_main(in: VertexInput) -> @builtin(position) vec4<f32> {
+  return view.view_proj * draw.model * vec4<f32>(in.position, 1.0);
+}
+@fragment
+fn fs_main(@builtin(position) at: vec4<f32>) -> OpaqueOut {
+  let seen = textureSampleLevel(planar_reflection_tex, planar_reflection_samp,
+                                at.xy / frame.render_resolution, 0.0).g;
+  var out: OpaqueOut;
+  out.hdr = vec4<f32>(0.0, seen, 0.0, 1.0);
   out.material = vec2<f32>(0.0, 1.0);
   out.velocity = vec2<f32>(0.0, 0.0);
   out.albedo = vec4<f32>(1.0);
@@ -389,6 +412,48 @@ fn touching_ranges_draw_every_instance_once_and_only_their_own() {
     });
     assert_eq!(counts, [0, kept]);
     assert!(differing(&whole, &beside) * 1000 <= (SIZE * SIZE) as usize);
+}
+
+/// The probe measures the range from its mirrored camera, which is farther from what stands on the
+/// mirror than the camera is, and leaves out by the mesh's own bounds what its view does not hold.
+#[test]
+fn a_planar_probe_reflects_what_is_in_the_range() {
+    let Some(mut scene) = Scene::new() else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    let r = &mut scene.eng.renderer;
+    let mut aside = cube();
+    let mut vertices = aside.vertices.to_vertices();
+    vertices.iter_mut().for_each(|v| v.position[0] += ASIDE_BY);
+    aside.vertices = vertices.into();
+    assert!(r.cache_model_if_static(ASIDE, &[aside]));
+    let mirror = r.compile_material(MIRROR).expect("the mirror");
+    let probe = r.create_planar_reflection(0.0, [0.0, 1.0, 0.0], SIZE);
+    r.set_material_reflection_probe(mirror, probe);
+    let here = r.create_instance_buffer(&instances(&[[0.0, 1.5, 0.0]]), 1);
+    let beside = r.create_instance_buffer(&instances(&[[-ASIDE_BY, 1.5, 0.0]]), 1);
+    // 9.1 m from the cube, its mirror image 10.1 m
+    let eye = [0.0, 3.0, 9.0];
+    let mut reflected = |name, mesh, buffer, range| {
+        let (rgba, _) = scene.shoot(name, eye, |r, material| {
+            let floor = [ORIGIN[0], ORIGIN[1] - 8.0, ORIGIN[2]];
+            r.submit_material_draw(mirror, CUBE, 0, floor, 16.0, [1.0; 4]);
+            let one = (buffer, 1, 1.0);
+            r.submit_material_draw_instanced_range(material, mesh, 0, one, range, ORIGIN, 0.0);
+        });
+        // (green is second in RGBA and BGRA alike; the cube itself is white)
+        let green = |p: &&[u8]| p[1] > 128 && p[0] < 64 && p[2] < 64;
+        let pixels = rgba.chunks(4).filter(green).count();
+        println!("{name}: {pixels} pixels of the reflection");
+        pixels
+    };
+    assert!(reflected("probe_in", CUBE, here, [0.0, 20.0]) > 50);
+    assert_eq!(reflected("probe_out", CUBE, here, [100.0, 200.0]), 0);
+    // between the two distances: the reflection alone
+    assert!(reflected("probe_only", CUBE, here, [9.6, 20.0]) > 50);
+    // the pivot is far outside the probe's view
+    assert!(reflected("probe_aside", ASIDE, beside, [30.0, 60.0]) > 50);
 }
 
 #[test]
