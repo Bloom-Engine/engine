@@ -11384,45 +11384,20 @@ impl Renderer {
     /// so unlike the sky-view LUT it can't be gated on a dirty
     /// flag — every frame's view is unique.
     fn dispatch_aerial_perspective_lut(&mut self) {
-        // Compute inverse VP from current view + projection.
-        let v = self.current_view_matrix;
-        let p = self.current_proj_matrix;
-        // Multiply column-major: vp = p * v
-        let mut vp = [[0.0_f32; 4]; 4];
-        for r in 0..4 {
-            for c in 0..4 {
-                let mut s = 0.0;
-                for k in 0..4 {
-                    s += p[k][r] * v[c][k];
-                }
-                vp[c][r] = s;
-            }
-        }
-        let inv_vp = util::mat4_invert(vp);
-
-        // Camera world position from the view matrix. View is
-        // world→camera, so cam_pos = -R^T * t where R is rotation,
-        // t is the translation column. Equivalent: invert view and
-        // take its translation column.
-        let inv_view = util::mat4_invert(v);
-        let cam_pos = [inv_view[3][0], inv_view[3][1], inv_view[3][2]];
-
-        let params = AerialParams {
-            cam_pos: [cam_pos[0], cam_pos[1], cam_pos[2], AERIAL_MAX_DIST_KM],
-            inv_vp,
-            sun: [
-                self.sun_direction[0],
-                self.sun_direction[1],
-                self.sun_direction[2],
-                self.sun_intensity,
-            ],
-            knobs: [
+        // The jittered projection, as scene_compose samples the volume by the
+        // screen uv of the jittered picture. `begin_mode_3d` sets both
+        // matrices for every view, split views too.
+        let params = atmosphere_lut::aerial_params(
+            &self.current_view_matrix,
+            &self.current_proj_matrix,
+            self.sun_direction,
+            self.sun_intensity,
+            [
                 self.rayleigh_density,
                 self.mie_density,
                 self.aerial_strength,
-                0.0,
             ],
-        };
+        );
         self.aerial_perspective_uniform_buffer
             .write(&self.queue, &params);
 
