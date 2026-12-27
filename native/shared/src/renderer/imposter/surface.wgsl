@@ -302,7 +302,7 @@ struct Color {
     }
     var ambient=lighting.ambient.rgb*lighting.ambient.a*(1.0+through);
     if lighting.probe_origin.w>0.0 { ambient=indirect_irradiance(pos,n,ambient); }
-    let hdr=direct*sun+color*(terms.y*sky*mix(0.35,1.0,shadow)+ambient);
+    let hdr=direct*sun+color*(terms.y*sky*indirect_shadow_factor(shadow)+ambient);
     let clip=params.vp*vec4<f32>(pos,1);
     let prev=params.previous*vec4<f32>(world(p,q.previous,q.rotations.zw),1);
     // The rasterizer interpolates mesh depth, while this pass divides

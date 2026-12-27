@@ -278,6 +278,18 @@ impl Renderer {
         self.clear_all_post_passes();
     }
 
+    /// Before a frame's passes: the material view group over the live environment and shadow
+    /// maps, and none kept that a newly compiled material cannot bind.
+    pub(super) fn keep_material_views_live(&mut self) {
+        if std::mem::take(&mut self.material_system.indirect_views.outdated) {
+            self.material_per_view_bg_live = false;
+            self.planar_probe_view_bgs.fill_with(|| None);
+        }
+        if !self.material_per_view_bg_live {
+            self.refresh_material_per_view_bg();
+        }
+    }
+
     /// Phase 6 — compile a material from a WGSL file on disk and
     /// register the path with the hot-reload watcher.
     pub fn compile_material_from_file(
@@ -924,3 +936,7 @@ impl Renderer {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "indirect_light_tests.rs"]
+mod indirect_light_tests;

@@ -371,7 +371,7 @@ fn skin_scattering_shader_source(
          "skin_weight = in.skin_weight.x; skin_curvature = in.skin_weight.y; skin_wrap_scale = skin_wrap_fade(in.world_pos);"),
         ("    let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);",
          "    let skin_near = skin_contact(in.world_pos, normalize(in.normal), in.clip_position.xy);\n    lit *= skin_near.x;\n    let skin_indirect = lit;\n    let shadow_factor = sample_shadow(in.world_pos, normalize(in.normal), in.clip_position.xy);"),
-        ("    let indirect_shadow = mix(0.35, 1.0, shadow_factor);",
+        ("    let indirect_shadow = indirect_shadow_factor(shadow_factor);",
          "    let indirect_shadow = skin_indirect_shadow(shadow_factor, skin_near);"),
         ("        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,",
          "        skin_light_scale = direct_shadow;\n        lit += skin_transmission(in.world_pos, normalize(in.normal)) * lighting.light_color.rgb * lighting.light_dir.w;\n        lit += shade_pbr_f0(n, v, legacy_dir, lighting.light_color.rgb,"),
@@ -398,7 +398,7 @@ fn skin_scattering_shader_source(
             &format!("const SKIN_CONTACT_TAPS: i32 = {taps};"),
         )
     } else {
-        "fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> vec2<f32> { return vec2<f32>(1.0, 1.0); }\nfn skin_indirect_shadow(shadow_factor: f32, contact: vec2<f32>) -> f32 { return mix(0.35, 1.0, shadow_factor); }\n"
+        "fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> vec2<f32> { return vec2<f32>(1.0, 1.0); }\nfn skin_indirect_shadow(shadow_factor: f32, contact: vec2<f32>) -> f32 { return indirect_shadow_factor(shadow_factor); }\n"
             .to_owned()
     };
     format!("{source}\n{transmission}\n{contact}")

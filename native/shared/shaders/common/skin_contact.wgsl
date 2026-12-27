@@ -122,6 +122,6 @@ fn skin_contact(world_pos: vec3<f32>, geo_n: vec3<f32>, frag_xy: vec2<f32>) -> v
 // is for the shade of far things and of the skin's own far side. What lies over the skin within the
 // reach is in `skin_contact`'s share, so the guess gives way to it there.
 fn skin_indirect_shadow(shadow_factor: f32, contact: vec2<f32>) -> f32 {
-    let guess = mix(0.35, 1.0, shadow_factor);
+    let guess = indirect_shadow_factor(shadow_factor);
     return contact.x * mix(1.0, guess, contact.y);
 }

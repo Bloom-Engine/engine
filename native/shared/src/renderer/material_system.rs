@@ -275,6 +275,7 @@ pub struct MaterialSystem {
     // for split-screen / shadow cascades.
     pub per_view_buffer: gpu::Buffer,
     pub per_view_bg: ViewGroups,
+    pub(super) indirect_views: impulse::IndirectState,
     impulse: super::impulse_field::ImpulseBindings,
     #[cfg(fold_scene_inputs)]
     impulse_frame: gpu::BindGroup,
@@ -756,6 +757,7 @@ impl MaterialSystem {
             per_frame_bg,
             per_view_buffer,
             per_view_bg,
+            indirect_views: Default::default(),
             impulse,
             #[cfg(fold_scene_inputs)]
             impulse_frame,
@@ -852,6 +854,7 @@ impl MaterialSystem {
         } else {
             compile_material(device, &self.layouts, &desc)?
         };
+        self.serve_view(device, pipeline.view_kind());
         let created = 1 + u64::from(pipeline.reflection_pipeline.is_some());
         self.pipeline_creation_count = self.pipeline_creation_count.saturating_add(created);
         self.pipelines.push(Some(pipeline));
@@ -1802,7 +1805,7 @@ impl MaterialSystem {
                         &mat.pipeline
                     };
                     pass.set_pipeline(pipeline.draw(mesh.layout, shader));
-                    self.bind_view(pass, per_view_bg, &self.per_frame_bg, mat.reads_impulse);
+                    self.bind_view(pass, per_view_bg, &self.per_frame_bg, mat.view_kind());
                     pass.set_bind_group(2, self.per_material_bg_for(cmd.material), &[]);
                     bound = Some(key);
                 }

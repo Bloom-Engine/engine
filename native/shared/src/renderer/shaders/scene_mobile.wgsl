@@ -224,7 +224,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // (set_cutout_env_specular), as the full shader does; without it every crown is pale mint.
     let foliage_spec_occ = select(1.0, 1.0 - lighting.frame_misc.w, alpha_cutoff > 0.0);
     let ibl_spec = prefiltered_env * (env_brdf + ms) * spec_occ * (1.0 - ssr_own) * foliage_spec_occ;
-    let indirect_shadow = mix(0.35, 1.0, shadow_factor);
+    let indirect_shadow = indirect_shadow_factor(shadow_factor);
 
     let hdr_raw = lit + (ibl_diffuse + ibl_spec) * indirect_shadow + emissive;
     let hdr = select(vec3<f32>(0.0), hdr_raw, hdr_raw == hdr_raw);
