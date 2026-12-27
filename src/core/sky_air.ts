@@ -3,6 +3,8 @@
 declare function bloom_set_taa_far_match(on: number): number;
 declare function bloom_set_material_env_procedural(on: number): number;
 declare function bloom_set_env_cloud_blend(on: number): number;
+declare function bloom_set_aerial_far(on: number): number;
+declare function bloom_set_cloud_aerial_perspective(on: number): number;
 
 /**
  * Lets temporal anti-aliasing keep the history of a horizon more than 10 km away. TAA compares each
@@ -40,4 +42,25 @@ export function setMaterialEnvProcedural(on: boolean): boolean {
  */
 export function setEnvCloudBlend(on: boolean): boolean {
   return bloom_set_env_cloud_blend(on ? 1 : 0) !== 0;
+}
+
+/**
+ * How far the procedural sky's distance haze (`setAerialPerspective`) is worked out: 32 km (off, the
+ * default; everything beyond wears the haze of 32 km) or 160 km. From a kilometre or more up, sea and
+ * land 50 to 140 km away otherwise meet the sky in a hard line. The haze's volume keeps its 32 slices;
+ * on, they lie closer together near the camera (the first 40 m out) and further apart far away. The
+ * cost is the same.
+ */
+export function setAerialFar(on: boolean): boolean {
+  return bloom_set_aerial_far(on ? 1 : 0) !== 0;
+}
+
+/**
+ * Puts the procedural sky's distance haze (`setAerialPerspective`) in front of the volumetric clouds
+ * too: each is seen through the air up to its mean distance, so far clouds sink into the horizon
+ * with the sea and land under them instead of standing white before it. The clouds in reflections
+ * have none. No effect without a procedural sky. `setAerialFar` takes it beyond 32 km. Off by default.
+ */
+export function setCloudAerialPerspective(on: boolean): boolean {
+  return bloom_set_cloud_aerial_perspective(on ? 1 : 0) !== 0;
 }

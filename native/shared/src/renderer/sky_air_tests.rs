@@ -183,6 +183,120 @@ fn the_far_match_ends_the_depth_keys_at_the_skys() {
     }
 }
 
+#[test]
+fn the_haze_shaders_validate() {
+    use crate::renderer::shaders::{AERIAL_PERSPECTIVE_SHADER_WGSL, SCENE_COMPOSE_SHADER_WGSL};
+    validate("aerial", AERIAL_PERSPECTIVE_SHADER_WGSL);
+    validate("compose", SCENE_COMPOSE_SHADER_WGSL);
+}
+
+#[test]
+fn the_aerial_volume_is_even_to_32_km_unless_it_reaches_far() {
+    assert_eq!(aerial_range(false), 32.0);
+    assert_eq!(aerial_range(true), -160.0);
+    assert_eq!(cloud_air(false, false), [0.0, 32.0, 0.0, 0.0]);
+    assert_eq!(cloud_air(true, true), [1.0, -160.0, 0.0, 0.0]);
+}
+
+/// A settled picture of a plain that reaches 100 km under a procedural sky, from `eye` metres up,
+/// looking level. BGRA, 256 x 256.
+fn plain(eng: &mut EngineState, eye: f32) -> Vec<u8> {
+    eng.renderer.reset_temporal_history();
+    let mut shot = None;
+    for f in 0..40 {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.begin_mode_3d(0.0, eye, 0.0, 0.0, eye, -10.0, 0.0, 1.0, 0.0, 60.0, 0.0);
+        r.set_directional_light(0.4, 0.6, -0.7, 255.0, 245.0, 230.0, 3.0);
+        r.set_ambient_light(150.0, 180.0, 230.0, 0.4);
+        r.draw_plane(0.0, 0.0, 0.0, 200_000.0, 200_000.0, 40.0, 60.0, 90.0, 255.0);
+        r.screenshot_requested = f == 39;
+        eng.end_frame();
+        shot = eng.renderer.screenshot_data.take().or(shot);
+    }
+    shot.expect("a picture").2
+}
+
+/// An engine for `plain`: no effect that depends on more than the frame itself.
+fn plain_engine() -> Option<EngineState> {
+    let mut eng = engine(256, 256)?;
+    let r = &mut eng.renderer;
+    r.set_taa_enabled(false);
+    r.set_render_scale(1.0);
+    r.set_ssao_enabled(false);
+    r.set_ssgi_enabled(false);
+    r.set_ssr_enabled(false);
+    r.set_bloom_enabled(false);
+    r.set_shadows_enabled(false);
+    r.set_auto_exposure(false);
+    r.set_manual_exposure(1.0);
+    r.set_camera_clip_planes(1.0, 200_000.0);
+    r.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    r.set_sun_direction(0.4, 0.6, -0.7, 1.0);
+    // The deck stands still: a picture depends on the settings alone.
+    r.set_cloud_shadows(0.0, 1500.0, 0.0006, 0.0);
+    Some(eng)
+}
+
+/// How many pixels of `rows` differ by more than `by` of 255 in a channel.
+fn changed(a: &[u8], b: &[u8], rows: std::ops::Range<usize>, by: i32) -> usize {
+    let px = rows.start * 256 * 4..rows.end * 256 * 4;
+    a[px.clone()]
+        .chunks_exact(4)
+        .zip(b[px].chunks_exact(4))
+        .filter(|(a, b)| (0..3).any(|c| (i32::from(a[c]) - i32::from(b[c])).abs() > by))
+        .count()
+}
+
+/// From 2 km up the plain from 32 km on lies in the rows just under the horizon (row 128): with
+/// the far volume its haze changes. What lies nearer than about 5 km keeps its own.
+#[test]
+fn the_far_volume_changes_the_haze_beyond_32_km() {
+    let Some(mut eng) = plain_engine() else {
+        return;
+    };
+    let off = plain(&mut eng, 2000.0);
+    eng.renderer.set_aerial_far(true);
+    let on = plain(&mut eng, 2000.0);
+    eng.renderer.set_aerial_far(false);
+    let again = plain(&mut eng, 2000.0);
+    let far = changed(&off, &on, 130..140, 1);
+    let near = changed(&off, &on, 230..256, 8);
+    eprintln!("far volume: {far} of 2560 far pixels changed, {near} of 6656 near ones");
+    assert!(far > 256, "only {far} far pixels changed");
+    assert_eq!(near, 0, "the haze near the camera changed");
+    assert_eq!(changed(&off, &again, 0..256, 2), 0, "off again is not off");
+}
+
+/// The haze lies on the clouds with the switch on, not without it, and not without its strength.
+#[test]
+fn the_haze_lies_on_the_clouds_when_asked() {
+    if !Renderer::volumetric_clouds_supported() {
+        return;
+    }
+    let Some(mut eng) = plain_engine() else {
+        return;
+    };
+    let clear = plain(&mut eng, 100.0);
+    eng.renderer
+        .set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
+    let off = plain(&mut eng, 100.0);
+    let clouds = changed(&clear, &off, 0..120, 6);
+    assert!(clouds > 2000, "only {clouds} pixels of cloud");
+    let mut with = |haze: f32, on: bool| {
+        eng.renderer.set_aerial_perspective_strength(haze);
+        eng.renderer.set_cloud_aerial_perspective(on);
+        plain(&mut eng, 100.0)
+    };
+    let (hazy, bare) = (with(1.0, true), with(1.0, false));
+    let (still, still_bare) = (with(0.0, true), with(0.0, false));
+    let lies = changed(&bare, &hazy, 0..120, 4);
+    let without = changed(&still_bare, &still, 0..120, 4);
+    eprintln!("haze on the clouds: {lies} pixels of {clouds}, {without} at strength 0");
+    assert!(lies > clouds / 10, "the haze changed {lies} pixels");
+    assert!(without < lies / 3, "{without} pixels changed without haze");
+}
+
 /// A custom material that shows the hue of its environment's diffuse map near the zenith.
 #[cfg(feature = "models3d")]
 const ENV_HUE: &str = r#"

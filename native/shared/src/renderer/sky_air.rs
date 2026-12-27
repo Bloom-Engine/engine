@@ -1,6 +1,7 @@
 //! Further settings of the sky's air and clouds, all off by default, and the uniform values they
 //! turn into (kept apart from the passes that read them, so they can be tested without a GPU).
 
+use super::atmosphere_lut::{AERIAL_FAR_KM, AERIAL_MAX_DIST_KM};
 use super::Renderer;
 
 /// The depth key TAA gives the sky, in metres along the view (`TAA_SKY_KEY` in
@@ -18,12 +19,42 @@ pub(super) fn taa_far_key(far_match: bool) -> f32 {
     }
 }
 
+/// The aerial volume's range as its shaders read it, in km: above 0, that far in even slices;
+/// below 0 (`set_aerial_far`), as far as its size in slices spread quadratically.
+pub(super) fn aerial_range(far: bool) -> f32 {
+    if far {
+        -AERIAL_FAR_KM
+    } else {
+        AERIAL_MAX_DIST_KM
+    }
+}
+
+/// `CloudParams::air`: whether the clouds are seen through the aerial volume, and its range.
+pub(super) fn cloud_air(on: bool, far: bool) -> [f32; 4] {
+    [f32::from(u8::from(on)), aerial_range(far), 0.0, 0.0]
+}
+
 impl Renderer {
     /// Beyond 10 km (10,000 units along the view) every depth counts as equally far in TAA's depth
     /// test, as the sky does: a sea or a plain that reaches further keeps its history along the
     /// horizon. Off by default. Perspective cameras only.
     pub fn set_taa_far_match(&mut self, on: bool) {
         self.taa_far_match = on;
+    }
+
+    /// The aerial perspective out to 160 km instead of 32 km, its 32 slices spread quadratically
+    /// (finer near, coarser far). Past the range everything wears the last slice's haze, while the
+    /// sky at the horizon has the whole path's: from 1.5 km up, sea 50 to 140 km out met it in a
+    /// hard line. Off by default; the cost is the same.
+    pub fn set_aerial_far(&mut self, on: bool) {
+        self.aerial_far = on;
+    }
+
+    /// The aerial perspective (`set_aerial_perspective_strength`) before the volumetric clouds
+    /// too, read from the same volume at each cloud's mean distance. Needs the procedural sky.
+    /// Not on the clouds in the environment. Off by default.
+    pub fn set_cloud_aerial_perspective(&mut self, on: bool) {
+        self.volumetric_clouds.aerial = on;
     }
 }
 

@@ -600,7 +600,7 @@ impl Renderer {
                 } else {
                     0.0
                 },
-                AERIAL_MAX_DIST_KM,
+                super::sky_air::aerial_range(self.aerial_far),
                 ssgi_composite_weight(self.ssgi_enabled, self.pt_owns_frame()),
             ],
             inv_vp: inv_vp_current,

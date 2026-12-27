@@ -584,8 +584,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (depth < 1.0) {
             let dist_m = length(world - cam_pos);
             let dist_km = dist_m * 0.001;
-            let max_km = u.misc.z;
-            let depth_slice = clamp(dist_km / max_km, 0.0, 1.0);
+            // A negative range (setAerialFar): the slices are spread quadratically.
+            let far = u.misc.z < 0.0;
+            let max_km = abs(u.misc.z);
+            let reach = clamp(dist_km / max_km, 0.0, 1.0);
+            let depth_slice = select(reach, sqrt(reach), far);
             let aerial = textureSampleLevel(
                 aerial_tex,
                 aerial_samp,
@@ -596,7 +599,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             // clamps to it: without this ramp everything nearer than that centre
             // (half a kilometre with 32 slices over 32 km) wore the whole first
             // slice's haze, a veil over the foreground.
-            let first_km = 0.5 * max_km / f32(textureDimensions(aerial_tex).z);
+            let half_slice = 0.5 / f32(textureDimensions(aerial_tex).z);
+            let first_km = select(half_slice, half_slice * half_slice, far) * max_km;
             let near = clamp(dist_km / first_km, 0.0, 1.0);
             let in_scatter = aerial.rgb * near;
             let mean_t = mix(1.0, aerial.a, near);

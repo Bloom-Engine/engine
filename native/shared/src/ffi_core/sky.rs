@@ -32,5 +32,21 @@ macro_rules! __bloom_ffi_sky {
                 engine().renderer.set_env_cloud_blend(on != 0.0);
             })
         }
+
+        // bloom_set_aerial_far  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_aerial_far(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_aerial_far", move || {
+                engine().renderer.set_aerial_far(on != 0.0);
+            })
+        }
+
+        // bloom_set_cloud_aerial_perspective  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_cloud_aerial_perspective(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_cloud_aerial_perspective", move || {
+                engine().renderer.set_cloud_aerial_perspective(on != 0.0);
+            })
+        }
     };
 }

@@ -75,6 +75,10 @@ pub const AERIAL_D: u32 = 32;
 /// truly distant geometry like skybox-far mountains).
 pub const AERIAL_MAX_DIST_KM: f32 = 32.0;
 
+/// The volume's depth with `set_aerial_far`, its slices spread quadratically: past the horizon as
+/// seen from about 1.5 km up.
+pub const AERIAL_FAR_KM: f32 = 160.0;
+
 // ----------------------------------------------------------------------------
 // Earth-like atmosphere constants (Hillaire 2020, Bruneton-derived)
 // All distances in kilometres; coefficients in 1/km.

@@ -254,8 +254,8 @@ mod atmosphere_lut;
 pub mod capabilities;
 pub mod device_negotiation;
 use atmosphere_lut::{
-    build_multi_scattering_lut, build_transmittance_lut, AERIAL_D, AERIAL_H, AERIAL_MAX_DIST_KM,
-    AERIAL_W, MULTI_SCATTERING_SIZE, SKY_VIEW_H, SKY_VIEW_W, TRANSMITTANCE_H, TRANSMITTANCE_W,
+    build_multi_scattering_lut, build_transmittance_lut, AERIAL_D, AERIAL_H, AERIAL_W,
+    MULTI_SCATTERING_SIZE, SKY_VIEW_H, SKY_VIEW_W, TRANSMITTANCE_H, TRANSMITTANCE_W,
 };
 
 mod formats;
@@ -1803,6 +1803,8 @@ pub struct Renderer {
     sun_rebake: sun_rebake::SunRebake,
     rayleigh_density: f32,
     aerial_strength: f32,
+    /// `set_aerial_far`.
+    aerial_far: bool,
     mie_density: f32,
     ground_albedo: f32,
     sky_view_dirty: bool,
@@ -8552,6 +8554,7 @@ impl Renderer {
             sun_rebake: Default::default(),
             rayleigh_density: 1.0,
             aerial_strength: 1.0,
+            aerial_far: false,
             mie_density: 1.0,
             ground_albedo: 0.1,
             sky_view_dirty: true,
@@ -11417,7 +11420,12 @@ impl Renderer {
         let cam_pos = [inv_view[3][0], inv_view[3][1], inv_view[3][2]];
 
         let params = AerialParams {
-            cam_pos: [cam_pos[0], cam_pos[1], cam_pos[2], AERIAL_MAX_DIST_KM],
+            cam_pos: [
+                cam_pos[0],
+                cam_pos[1],
+                cam_pos[2],
+                sky_air::aerial_range(self.aerial_far),
+            ],
             inv_vp,
             sun: [
                 self.sun_direction[0],
