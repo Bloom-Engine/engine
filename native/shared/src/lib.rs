@@ -116,8 +116,8 @@ pub mod models_cor;
 pub mod morph_targets;
 /// What pads have beyond sticks and buttons, for every platform (no I/O).
 pub mod pad_extras;
-/// Each platform's raw pad values as the one `PadFrame` (mapping only, no I/O).
 pub mod pad_hid_match;
+/// Each platform's raw pad values as the one `PadFrame` (mapping only, no I/O).
 pub mod pad_maps;
 pub mod pad_maps_hid;
 pub mod particles;
