@@ -15,7 +15,7 @@ An instance buffer holds many placements of one mesh: position, rotation about Y
 
 A file is `BINS`, a u32 version (1), a u32 count, then nine f32 an instance: x, y, z, rotation about Y, scale, tint r g b a. Everything is little-endian. The world streamer's `addTileInstances` reads the same files.
 
-`loadInstanceBuffer(path)` returns 0 when the file is missing, cut short, of another format or version, empty, or holds more than the device has a buffer for. The log names the file and the reason. On the web a file under `assets/` is fetched before the game starts, like every other asset.
+`loadInstanceBuffer(path)` returns 0 when the file is missing, cut short, of another format or version, empty, holds a number that is not finite, or holds more than the device has a buffer for. The log names the file and the reason. On the web a file under `assets/` is fetched before the game starts, like every other asset.
 
 ## Two levels of detail from one buffer
 
@@ -54,7 +54,9 @@ The range works together with the thinning of `createInstanceBufferLod` and with
 | Sun shadows | Whole cells that reach into the range. The range is 3.5 m wider at both ends and its centre moves in steps of 4 m, so that cached cascades are not drawn again for every step of the camera. |
 | Planar reflections | Whole cells that reach into the range, measured from the mirrored camera (the `view.camera_pos` of that pass). |
 | Translucent materials | Whole cells that reach into the range. |
-| Main view, when the buffer is larger than the device can bind to a compute shader | Whole cells that reach into the range. |
+| Main view, when the buffer or the frame's shared output (below) is larger than the device can bind to a compute shader | Whole cells that reach into the range. |
+
+The GPU copies the instances it keeps into one output that the draws it culls in a frame share. A ranged draw needs room there for every instance it tests, which is those of the cells in reach, at 48 bytes each, and the number of instances in the whole is rounded up to a power of two. A draw that would take the output past the device's limit (the smaller of `maxBufferSize` and `maxStorageBufferBindingSize`) falls back to whole cells, even when its own buffer is small. With a limit of 128 MiB there is room for about 2 million instances a frame.
 
 A cell holds about 128 instances; a buffer of fewer than 512 is one cell (with thinning it is always divided). A dynamic buffer is one cell that reaches everywhere.
 

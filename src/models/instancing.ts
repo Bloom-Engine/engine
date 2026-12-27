@@ -15,8 +15,8 @@ declare function bloom_submit_material_draw_instanced_range(material: number, me
 /// file is fetched with the game's other assets. The handle works wherever one from
 /// `createInstanceBuffer` does; `getInstanceBufferCount` has the count a draw needs, and
 /// `destroyInstanceBuffer` releases it. Returns 0, and logs the file and the reason, when it is
-/// missing, cut short, not an instance file, empty, or too large for the device. The file is read
-/// at once: call it while loading, not in the middle of play.
+/// missing, cut short, not an instance file, empty, or too large for the device, or when a number
+/// in it is not finite. The file is read at once: call it while loading, not in the middle of play.
 export function loadInstanceBuffer(path: string): number {
   return bloom_load_instance_buffer(path as any, 0, 0, 1, 0, 0);
 }
@@ -68,7 +68,8 @@ export function drawMeshWithMaterialInstancedAt(
 /// The distance is from the camera position the material reads (`view.camera_pos`) to the
 /// instance's position plus the origin, in 3D. In the main view the GPU tests every instance of
 /// an opaque or cut-out draw, so each mesh pays vertices for its own instances only, and of two
-/// ranges that touch exactly one draws an instance. For a cross-fade let the ranges overlap and
+/// ranges that touch exactly one draws an instance (unless the draws of a frame are too large for
+/// the device's compute shaders: docs/instancing.md). For a cross-fade let the ranges overlap and
 /// fade in the material by `distance(view.camera_pos.xyz, instance_pos)`: the engine then cuts
 /// where the fade has ended. `Infinity` for `far` is no limit; `far` at or under `near` draws
 /// nothing. Works with a thinned buffer (`createInstanceBufferLod`).

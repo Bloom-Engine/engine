@@ -497,10 +497,9 @@ impl Renderer {
             let in_view = !off && !skinned && bounded;
             let parts = if ranged.is_some() {
                 let limits = limits.get_or_insert_with(|| self.device.limits());
-                // (a box whose half diagonal is the reach: no cell is left out for the frustum
+                // (the cells' boxes are wider by the same reach: none is left out for the frustum
                 // that holds an instance the GPU would keep)
-                let half = reach(mesh.local_min, mesh.local_max) / 3f32.sqrt();
-                let frustum = in_view.then_some((&planes, ([-half; 3], [half; 3])));
+                let frustum = in_view.then_some((&planes, (mesh.local_min, mesh.local_max)));
                 match ranged_runs(ms, info, frustum, limits, records) {
                     Some(parts) => parts,
                     None => continue,
