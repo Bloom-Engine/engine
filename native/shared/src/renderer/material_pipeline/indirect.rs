@@ -136,7 +136,9 @@ struct VsOut {{
     fn module(source: &str) -> naga::Module {
         let module = naga::front::wgsl::parse_str(source)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
-        Validator::new(ValidationFlags::all(), Capabilities::empty())
+        // (unpack2x16float is core WGSL; naga has a flag for it because of Mesa's software Vulkan)
+        let core = Capabilities::SHADER_FLOAT16_IN_FLOAT32;
+        Validator::new(ValidationFlags::all(), core)
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
         module
@@ -188,6 +190,8 @@ struct VsOut {{
                         if ty.name.as_deref() == Some("Lighting") =>
                     {
                         assert_eq!(*span as usize, std::mem::size_of::<LightingUniforms>());
+                        // What every device has to bind at once (WebGPU's guarantee).
+                        assert!(*span <= 64 << 10, "{span}");
                         Some(members.clone())
                     }
                     _ => None,
@@ -215,7 +219,12 @@ struct VsOut {{
                 bounce,
                 bounce_terms,
                 bounce_origin,
-                bounce_cells
+                bounce_cells,
+                specular_history,
+                irradiance_state,
+                irradiance_boxes,
+                irradiance_validity,
+                irradiance_probes
             );
         }
     }
@@ -236,6 +245,8 @@ struct VsOut {{
             );
         }
         for name in [
+            "irradiance_grid",
+            "irradiance_box",
             "indirect_irradiance",
             "bounce_irradiance",
             "indirect_shadow_factor",

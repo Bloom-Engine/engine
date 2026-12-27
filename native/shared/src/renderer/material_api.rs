@@ -940,3 +940,7 @@ impl Renderer {
 #[cfg(test)]
 #[path = "indirect_light_tests.rs"]
 mod indirect_light_tests;
+
+#[cfg(test)]
+#[path = "irradiance_box_tests.rs"]
+mod irradiance_box_tests;

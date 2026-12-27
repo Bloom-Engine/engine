@@ -250,6 +250,17 @@ pub(super) struct PointLight {
     pub(super) color: [f32; 4],    // rgb + intensity
 }
 
+/// One irradiance box: a grid of probes over its hull, the first probe to the last.
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct IrradianceBox {
+    pub(super) origin: [f32; 4],  // xyz = first probe, w = intensity
+    pub(super) step: [f32; 4],    // xyz = 1 / spacing, w = 1 on, 0 off
+    pub(super) count: [u32; 4],   // xyz = probes a side, w = index of the first one (0 or 256)
+    pub(super) fade_lo: [f32; 4], // xyz = spacing / metres of fade at the low sides, w = contact
+    pub(super) fade_hi: [f32; 4], // xyz = the same at the high sides
+}
+
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct LightingUniforms {
@@ -347,6 +358,16 @@ pub(super) struct LightingUniforms {
     pub(super) room_occ: [[f32; 4]; MAX_ROOM_LIGHTS * MAX_ROOM_OCCLUDERS * 2],
     /// xy correct velocity jitter for last frame's depth, z enables the lookup.
     pub(super) specular_history: [f32; 4],
+    /// The irradiance boxes (`set_irradiance_box`, `irradiance_boxes.rs`): x = 1, a box is on;
+    /// y = 1, one of them asks for contact. From here to the end the block is uploaded by itself,
+    /// and only when a box changed (`lighting_upload.rs`). Appended last so existing field offsets
+    /// stay stable.
+    pub(super) irradiance_state: [f32; 4],
+    pub(super) irradiance_boxes: [IrradianceBox; 2],
+    /// A byte a probe, 256 a box: its weight in the blend, never 0.
+    pub(super) irradiance_validity: [[u32; 4]; 32],
+    /// Two words a probe, 256 a box: red, green | blue, sky; four half floats each.
+    pub(super) irradiance_probes: [[u32; 4]; 1024],
 }
 
 /// Occluders a room light can have a frame (`set_room_occluder`).
@@ -407,6 +428,10 @@ impl LightingUniforms {
             room_occ_count: [[0.0; 4]; MAX_ROOM_LIGHTS / 4],
             room_occ: [[0.0; 4]; MAX_ROOM_LIGHTS * MAX_ROOM_OCCLUDERS * 2],
             specular_history: [0.0; 4],
+            irradiance_state: [0.0; 4],
+            irradiance_boxes: bytemuck::Zeroable::zeroed(),
+            irradiance_validity: [[0; 4]; 32],
+            irradiance_probes: [[0; 4]; 1024],
         }
     }
 }

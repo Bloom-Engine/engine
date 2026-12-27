@@ -72,7 +72,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
              base_color);
     var lit = lighting.ambient.rgb * lighting.ambient.a * base_color;
     lit += lighting.ambient.rgb * lighting.ambient.a * base_color * leaf_through;
-    if (lighting.probe_origin.w > 0.0) {
+    if (irradiance_volume_on()) {
         lit = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a) * light_diffuse;
     }
     lit += bounce_irradiance(in.world_pos, n) * light_diffuse;

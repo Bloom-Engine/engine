@@ -226,7 +226,7 @@ impl Renderer {
                 rooms,
                 specular_ao: [
                     self.specular_ao_enabled() as u8 as f32,
-                    l.probe_step[3],
+                    l.irradiance_contact(),
                     0.0,
                     0.0,
                 ],

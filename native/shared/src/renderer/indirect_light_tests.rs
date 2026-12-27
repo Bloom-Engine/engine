@@ -7,8 +7,8 @@ use crate::renderer::material_pipeline::{Bucket, FragmentProfile};
 use crate::renderer::quality_readback::ReadbackKind;
 use crate::renderer::Renderer;
 
-const SIZE: u32 = 96;
-const BOX: u64 = 0x1D_0001;
+pub(super) const SIZE: u32 = 96;
+pub(super) const BOX: u64 = 0x1D_0001;
 
 const PLAIN: &str = r#"
 #include "material_abi.wgsl"
@@ -72,7 +72,12 @@ fn instanced() -> String {
     format!("// bloom: reads_impulse\n{source}")
 }
 
-fn engine() -> Option<EngineState> {
+pub(super) fn engine() -> Option<EngineState> {
+    engine_with(SIZE, SIZE, gpu::Features::empty())
+}
+
+/// With those of the `wanted` features that the device has.
+pub(super) fn engine_with(width: u32, height: u32, wanted: gpu::Features) -> Option<EngineState> {
     let what = "indirect_light_tests.rs";
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
@@ -87,11 +92,12 @@ fn engine() -> Option<EngineState> {
         pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
             label: Some("indirect_light_test"),
             required_limits: adapter.limits(),
+            required_features: adapter.features() & wanted,
             ..Default::default()
         }))
         .ok(),
     )?;
-    let mut eng = EngineState::new(Renderer::new_headless(device, queue, SIZE, SIZE));
+    let mut eng = EngineState::new(Renderer::new_headless(device, queue, width, height));
     let mesh = eng.models.gen_mesh_cube(2.0, 2.0, 2.0);
     let mesh = (*eng.models.get(mesh).unwrap().meshes[0]).clone();
     let r = &mut eng.renderer;
@@ -108,7 +114,7 @@ fn engine() -> Option<EngineState> {
     Some(eng)
 }
 
-fn read(r: &Renderer, texture: &gpu::Texture) -> Vec<[f32; 4]> {
+pub(super) fn read(r: &Renderer, texture: &gpu::Texture) -> Vec<[f32; 4]> {
     let mut encoder = r.device.create_command_encoder(&Default::default());
     let read = r.record_quality_texture(
         &mut encoder,
@@ -134,7 +140,7 @@ fn read(r: &Renderer, texture: &gpu::Texture) -> Vec<[f32; 4]> {
 }
 
 /// 48 probes that differ from one another, the first at `origin`, `step` metres apart.
-fn volume(origin: f32, step: f32) -> String {
+pub(super) fn volume(origin: f32, step: f32) -> String {
     let mut words = vec![origin, origin, origin, step, step, step];
     for i in 0..48 * 4 {
         let wave = |k: usize| ((i * 7 + k * 5) as f32 * 0.61).sin();
@@ -146,6 +152,29 @@ fn volume(origin: f32, step: f32) -> String {
         ]);
     }
     words.iter().map(|w| format!("{w} ")).collect()
+}
+
+/// A box of 3 x 2 x 5 probes that differ from one another and in their validity.
+fn boxed(origin: f32, step: f32) -> String {
+    let mut text = format!(
+        "{origin} {origin} {origin} {step} {} {}",
+        2.0 * step,
+        0.6 * step
+    );
+    text.push_str(" 3 2 5");
+    for probe in 0..30 {
+        for i in 0..16 {
+            let wave = ((probe * 29 + i * 11) as f32 * 0.43).sin();
+            let value = if i % 4 == 0 {
+                0.4 + 0.2 * wave
+            } else {
+                0.1 * wave
+            };
+            text.push_str(&format!(" {value}"));
+        }
+        text.push_str([" 1", " 0.4", " 1", " 0"][probe % 4]);
+    }
+    text
 }
 
 fn bounce_grid() -> String {
@@ -160,6 +189,8 @@ fn bounce_grid() -> String {
 struct Case {
     /// Origin and spacing of the irradiance volume, and its full filter.
     volume: Option<(f32, f32, bool)>,
+    /// The same of an irradiance box in its place.
+    boxed: Option<(f32, f32, bool)>,
     bounce: bool,
     grid: bool,
     traced: bool,
@@ -171,6 +202,9 @@ fn light(r: &mut Renderer, case: Case) {
     match case.volume {
         Some((origin, step, full)) => assert!(r.set_irradiance_volume(&volume(origin, step), full)),
         None => assert!(r.set_irradiance_volume("", false)),
+    }
+    if let Some((origin, step, full)) = case.boxed {
+        assert!(r.set_irradiance_box(0.0, &boxed(origin, step), full));
     }
     assert!(r.set_bounce_grid(&if case.grid {
         bounce_grid()
@@ -215,6 +249,7 @@ fn picture(eng: &mut EngineState, case: Case, eye_y: f32, draw: Draw) -> Vec<[f3
 fn cases() -> Vec<Case> {
     let dark = Case {
         volume: None,
+        boxed: None,
         bounce: false,
         grid: false,
         traced: false,
@@ -236,8 +271,22 @@ fn cases() -> Vec<Case> {
             }
         }
     }
+    // The same three of a box: round the cube, with the full filter, and let go of at its edge.
+    for (boxed, bounce) in [
+        ((-2.5, 2.5, false), true),
+        ((-2.5, 2.5, true), false),
+        ((-0.3, 0.3, false), false),
+    ] {
+        cases.push(Case {
+            boxed: Some(boxed),
+            bounce,
+            grid: bounce,
+            ..dark
+        });
+    }
     cases.push(Case {
         volume: round,
+        boxed: None,
         bounce: true,
         grid: true,
         traced: true,
@@ -315,6 +364,7 @@ fn a_planar_probe_and_a_split_view_get_the_indirect_light() {
     let Some(mut eng) = engine() else { return };
     let case = Case {
         volume: None,
+        boxed: None,
         bounce: true,
         grid: false,
         traced: false,

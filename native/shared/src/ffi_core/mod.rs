@@ -67,6 +67,7 @@ mod fabric;
 mod foliage;
 mod game_loop;
 mod input;
+mod irradiance;
 mod models;
 mod quality;
 mod ragdoll_ffi;
@@ -97,6 +98,7 @@ macro_rules! define_core_ffi {
         $crate::__bloom_ffi_quality!();
         $crate::__bloom_ffi_debug_view!();
         $crate::__bloom_ffi_fabric!();
+        $crate::__bloom_ffi_irradiance!();
         $crate::__bloom_ffi_vfx!();
         $crate::__bloom_ffi_ragdoll!();
         $crate::__bloom_ffi_app_services!();

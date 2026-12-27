@@ -19,10 +19,12 @@ impl Renderer {
 
     /// Six header floats (origin, spacing), then 4x3x4 probes in x-major order.
     /// Each probe contains four L0/L1 rows: red, green, blue and sky visibility.
+    /// It and the outer irradiance box (`set_irradiance_box`) take each other's place;
+    /// an empty string removes whichever of the two is on.
     pub fn set_irradiance_volume(&mut self, data: &str, contact: bool) -> bool {
         if data.is_empty() {
-            self.lighting_uniforms.probe_origin[3] = 0.;
-            self.lighting_uniforms.probe_step[3] = 0.;
+            self.lighting_uniforms.irradiance_volume_off();
+            self.lighting_uniforms.irradiance_box_off(0);
             return true;
         }
         let mut words = data.split_ascii_whitespace();
@@ -47,6 +49,7 @@ impl Renderer {
         self.lighting_uniforms.probe_origin = [x, y, z, 2.];
         self.lighting_uniforms.probe_step = [1. / dx, 1. / dy, 1. / dz, contact as u8 as f32];
         self.lighting_uniforms.probe_sh = probes;
+        self.lighting_uniforms.irradiance_box_off(0);
         true
     }
 
@@ -354,6 +357,7 @@ impl Renderer {
         let len =
             (direction_x * direction_x + direction_y * direction_y + direction_z * direction_z)
                 .sqrt();
+        // (negated, so that a direction or a range that is not a number is left out as well)
         if idx >= MAX_SPOT_LIGHTS || !(len > 1e-6) || !(range > 0.0) {
             return;
         }

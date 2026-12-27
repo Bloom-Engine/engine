@@ -23,6 +23,6 @@
 
 @group(1) @binding(19) var<uniform> lighting: Lighting;
 
-// The built-in material compiles the full probe filter out where the volume does not ask for it
-// (probe_step.w); here that is decided by the value alone.
+// The built-in material compiles the full probe filter out where the volume or box does not
+// ask for it (irradiance_contact); here that is decided by the value alone.
 const BLOOM_DETAILED_SURFACE: bool = true;

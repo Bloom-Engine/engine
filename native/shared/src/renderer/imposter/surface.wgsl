@@ -301,7 +301,7 @@ struct Color {
             seamless_equirect_uv(dir_to_equirect_uv(-n)),0.0).rgb);
     }
     var ambient=lighting.ambient.rgb*lighting.ambient.a*(1.0+through);
-    if lighting.probe_origin.w>0.0 { ambient=indirect_irradiance(pos,n,ambient); }
+    if irradiance_volume_on() { ambient=indirect_irradiance(pos,n,ambient); }
     let hdr=direct*sun+color*(terms.y*sky*indirect_shadow_factor(shadow)+ambient);
     let clip=params.vp*vec4<f32>(pos,1);
     let prev=params.previous*vec4<f32>(world(p,q.previous,q.rotations.zw),1);

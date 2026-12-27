@@ -116,7 +116,7 @@ impl Renderer {
         // switch to the detailed surface for them)
         let detailed = self.weather_params[2] > 0.
             || self.weather_params[3] > 0.
-            || self.lighting_uniforms.probe_step[3] > 0.
+            || self.lighting_uniforms.irradiance_contact() > 0.
             || self
                 .surface_profiles
                 .iter()

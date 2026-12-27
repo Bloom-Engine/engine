@@ -87,6 +87,7 @@ mod immediate_draw3d;
 mod immediate_motion;
 mod index_buffer;
 mod instance_cull;
+mod irradiance_boxes;
 mod joint_pages;
 mod layered_pbr;
 mod layered_pbr_pt;
@@ -12320,16 +12321,8 @@ impl Renderer {
         let preserved_frame_misc = self.lighting_uniforms.frame_misc;
         // (set_vertex_occlusion is a setting: bounce_terms.z survives the reset)
         let preserved_vertex_occlusion = self.lighting_uniforms.bounce_terms[2];
-        // Baked irradiance belongs to the loaded scene, including across begin_frame; so does the bounce grid
-        // (set_bounce_grid; the bounce's strength and terms are per frame and go back to off here).
-        *self.lighting_uniforms = LightingUniforms {
-            probe_origin: self.lighting_uniforms.probe_origin,
-            probe_step: self.lighting_uniforms.probe_step,
-            probe_sh: self.lighting_uniforms.probe_sh,
-            bounce_origin: self.lighting_uniforms.bounce_origin,
-            bounce_cells: self.lighting_uniforms.bounce_cells,
-            ..LightingUniforms::defaults()
-        };
+        // (the loaded scene's baked light stays: the irradiance volume and boxes, the bounce grid)
+        *self.lighting_uniforms = self.lighting_uniforms.next_frame();
         self.lighting_uniforms.camera_pos[3] = preserved_env_intensity;
         self.lighting_uniforms.frame_misc = preserved_frame_misc;
         self.lighting_uniforms.bounce_terms[2] = preserved_vertex_occlusion;
