@@ -1829,6 +1829,25 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_load_instance_buffer",
+          "params": [
+            "string",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_instance_buffer_count",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_material_params_scratch",
           "params": [
             "f64",
@@ -1977,6 +1996,23 @@
         {
           "name": "bloom_submit_material_draw_instanced_at",
           "params": [
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "void"
+        },
+        {
+          "name": "bloom_submit_material_draw_instanced_range",
+          "params": [
+            "f64",
+            "f64",
             "f64",
             "f64",
             "f64",

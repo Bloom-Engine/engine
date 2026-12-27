@@ -151,6 +151,98 @@ macro_rules! __bloom_ffi_game_loop {
             })
         }
 
+        // bloom_load_instance_buffer — an instance file (BINS) as an instance buffer, thinned as
+        // bloom_create_instance_buffer_lod_scratch does it (a minimum fraction of 1: not).
+        // 0 and a line in the log when the file cannot be read.
+        #[no_mangle]
+        pub extern "C" fn bloom_load_instance_buffer(
+            path_ptr: *const u8,
+            start: f64,
+            end: f64,
+            min_fraction: f64,
+            band: f64,
+            min_density: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_load_instance_buffer", move || {
+                let path = $crate::string_header::str_from_header(path_ptr);
+                match std::fs::read(&*bloom_resolve_asset_path(path)) {
+                    Ok(bytes) => {
+                        let lod = [start, end, min_fraction, band, min_density].map(|v| v as f32);
+                        engine().renderer.load_instance_buffer(path, &bytes, lod) as f64
+                    }
+                    Err(error) => {
+                        $crate::ffi::log_error(&format!("bloom: instance file {path}: {error}"));
+                        0.0
+                    }
+                }
+            })
+        }
+
+        // bloom_instance_buffer_count — how many instances a buffer holds.
+        #[no_mangle]
+        pub extern "C" fn bloom_instance_buffer_count(handle: f64) -> f64 {
+            $crate::ffi::guard("bloom_instance_buffer_count", move || {
+                engine().renderer.instance_buffer_count(handle as u32) as f64
+            })
+        }
+
+        // bloom_submit_material_draw_instanced_range — bloom_submit_material_draw_instanced_at for
+        // the instances at near <= distance < far from the camera.  [gated: models3d]
+        #[cfg(feature = "models3d")]
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub extern "C" fn bloom_submit_material_draw_instanced_range(
+            material: f64,
+            mesh_handle: f64,
+            mesh_idx: f64,
+            instance_buffer: f64,
+            instance_count: f64,
+            near: f64,
+            far: f64,
+            origin_x: f64,
+            origin_y: f64,
+            origin_z: f64,
+            margin: f64,
+        ) {
+            $crate::ffi::guard("bloom_submit_material_draw_instanced_range", move || {
+                let eng = engine();
+                let handle_bits = mesh_handle.to_bits();
+                if let Some(model) = eng.models.get(mesh_handle) {
+                    eng.renderer.cache_model_data(handle_bits, model);
+                }
+                eng.renderer.submit_material_draw_instanced_range(
+                    material as u32,
+                    handle_bits,
+                    mesh_idx as usize,
+                    (instance_buffer as u32, instance_count as u32, 1.0),
+                    [near as f32, far as f32],
+                    [origin_x as f32, origin_y as f32, origin_z as f32],
+                    margin as f32,
+                );
+            })
+        }
+        #[cfg(not(feature = "models3d"))]
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub extern "C" fn bloom_submit_material_draw_instanced_range(
+            _material: f64,
+            _mesh_handle: f64,
+            _mesh_idx: f64,
+            _instance_buffer: f64,
+            _instance_count: f64,
+            _near: f64,
+            _far: f64,
+            _origin_x: f64,
+            _origin_y: f64,
+            _origin_z: f64,
+            _margin: f64,
+        ) {
+            $crate::ffi::feature_off_warn_once(
+                "bloom_submit_material_draw_instanced_range",
+                "models3d",
+            );
+        }
+
         // bloom_destroy_instance_buffer  [source: macos]
         #[no_mangle]
         pub extern "C" fn bloom_destroy_instance_buffer(handle: f64) {

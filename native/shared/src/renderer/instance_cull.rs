@@ -12,6 +12,14 @@
 //! copy at vertex slot 1 and draws indirectly, so materials read their instance inputs as before
 //! (no ABI change) and the first instance stays 0 (no INDIRECT_FIRST_INSTANCE).
 //!
+//! A draw with a distance range (`submit_material_draw_instanced_range`) is tested by a second entry
+//! point in the same pass: also against `near <= distance to the eye < far`, and against the
+//! buffer's thinning (rank and floor, EN-060), which without a range the CPU's tiles do. Of its
+//! buffer only the cells that reach into the range and the view are dispatched
+//! (`material_instancing/range.rs`), all of them into the one draw. Such a draw always goes this
+//! way, since nothing else can leave out single instances: with the culling switched off, for a
+//! skinned figure or a mesh without bounds only the frustum test is left out. It takes no impostor.
+//!
 //! Without an attached impostor only the main view's draws (`MaterialSystem::dispatch`) are culled. The planar probes, the
 //! shadow casters and the sorted translucent pass draw the whole buffer, with the origin applied
 //! to the CPU's tile test. The order of the copies changes from frame to frame: opaque and cut-out
@@ -19,7 +27,8 @@
 
 pub(crate) mod material;
 mod split;
-use super::material_system::{InstanceDrawInfo, MaterialSystem};
+use super::material_instancing::range::{runs, Frustum, GPU_GAP};
+use super::material_system::{InstanceDrawInfo, MaterialDrawCommand, MaterialSystem};
 use super::Renderer;
 use crate::gpu;
 pub(super) use split::fade_layout;
@@ -32,20 +41,48 @@ const JOB_STRIDE: u64 = 256;
 const ARGS: u64 = 20;
 const GROUP: u32 = 64;
 
-const SHADER: &str = r#"
+const SHADER: &str = concat!(
+    include_str!("../../shaders/common/instance_lod.wgsl"),
+    r#"
 struct Job {
   planes: array<vec4<f32>, 6>,
   origin_reach: vec4<f32>,
+  // the margin; the range's near and far
   margin: vec4<f32>,
   count: u32,
   out_base: u32,
   args_word: u32,
-  pad: u32,
+  first: u32,
+  // (cs_cull_range alone reads `first` and what follows)
+  eye: vec4<f32>,
+  // start, end, minimum fraction, band; a band of 0: no thinning
+  lod: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> job: Job;
 @group(0) @binding(1) var<storage, read_write> records: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> args: array<atomic<u32>>;
 @group(1) @binding(0) var<storage, read> source: array<vec4<f32>>;
+
+// Whether an instance of this scale about `centre` is in view or straddles its border.
+fn in_view(centre: vec3<f32>, scale: f32) -> bool {
+  let radius = job.origin_reach.w * abs(scale) + job.margin.x;
+  for (var p = 0u; p < 6u; p = p + 1u) {
+    let plane = job.planes[p];
+    let n = length(plane.xyz);
+    if (n > 0.0 && dot(plane.xyz, centre) + plane.w < -radius * n) {
+      return false;
+    }
+  }
+  return true;
+}
+
+fn keep(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) {
+  let slot = atomicAdd(&args[job.args_word + 1u], 1u);
+  let at = (job.out_base + slot) * 3u;
+  records[at] = a;
+  records[at + 1u] = b;
+  records[at + 2u] = c;
+}
 
 @compute @workgroup_size(64)
 fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -56,22 +93,39 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {
   let a = source[i * 3u];
   let b = source[i * 3u + 1u];
   let c = source[i * 3u + 2u];
+  if (in_view(a.xyz + job.origin_reach.xyz, b.x)) {
+    keep(a, b, c);
+  }
+}
+
+@compute @workgroup_size(64)
+fn cs_cull_range(@builtin(global_invocation_id) id: vec3<u32>) {
+  if (id.x >= job.count) {
+    return;
+  }
+  let i = job.first + id.x;
+  let a = source[i * 3u];
   let centre = a.xyz + job.origin_reach.xyz;
-  let radius = job.origin_reach.w * abs(b.x) + job.margin.x;
-  for (var p = 0u; p < 6u; p = p + 1u) {
-    let plane = job.planes[p];
-    let n = length(plane.xyz);
-    if (n > 0.0 && dot(plane.xyz, centre) + plane.w < -radius * n) {
+  // as a material measures it: distance(view.camera_pos.xyz, instance position)
+  let d = distance(job.eye.xyz, centre);
+  if (!(d >= job.margin.y && d < job.margin.z)) {
+    return;
+  }
+  let b = source[i * 3u + 1u];
+  let c = source[i * 3u + 2u];
+  // instance_extra.xy: the rank and the floor of the thinning
+  if (job.lod.w > 0.0) {
+    let level = instance_lod_level(d, job.lod, c.z);
+    if (instance_lod_visible(c.y, level, job.lod.w) <= 0.0) {
       return;
     }
   }
-  let slot = atomicAdd(&args[job.args_word + 1u], 1u);
-  let at = (job.out_base + slot) * 3u;
-  records[at] = a;
-  records[at + 1u] = b;
-  records[at + 2u] = c;
+  if (in_view(centre, b.x)) {
+    keep(a, b, c);
+  }
 }
-"#;
+"#
+);
 
 /// One draw's test, as the shader's `Job`.
 #[repr(C)]
@@ -83,7 +137,9 @@ struct Job {
     count: u32,
     out_base: u32,
     args_word: u32,
-    pad: u32,
+    first: u32,
+    eye: [f32; 4],
+    lod: [f32; 4],
 }
 
 /// Where one draw's survivors are this frame.
@@ -95,6 +151,8 @@ pub(crate) struct Placed {
 
 struct Gpu {
     pipeline: gpu::ComputePipeline,
+    /// Made for the first draw with a distance range.
+    range_pipeline: Option<gpu::ComputePipeline>,
     job_layout: gpu::BindGroupLayout,
     source_layout: gpu::BindGroupLayout,
     /// Capacity in jobs, and in records.
@@ -177,9 +235,13 @@ impl InstanceCull {
         if fits {
             return;
         }
-        let (pipeline, job_layout, source_layout) = match self.gpu.take() {
-            Some(g) => (g.pipeline, g.job_layout, g.source_layout),
-            None => make_pipeline(device),
+        let (pipeline, range_pipeline, job_layout, source_layout) = match self.gpu.take() {
+            Some(g) => (g.pipeline, g.range_pipeline, g.job_layout, g.source_layout),
+            None => {
+                let (job_layout, source_layout) = make_layouts(device);
+                let pipeline = make_pipeline(device, &job_layout, &source_layout, "cs_cull");
+                (pipeline, None, job_layout, source_layout)
+            }
         };
         let old = (jobs, records);
         let jobs_cap = old.0.next_power_of_two().max(16);
@@ -234,6 +296,7 @@ impl InstanceCull {
         });
         self.gpu = Some(Gpu {
             pipeline,
+            range_pipeline,
             job_layout,
             source_layout,
             jobs_cap,
@@ -246,13 +309,7 @@ impl InstanceCull {
     }
 }
 
-fn make_pipeline(
-    device: &gpu::Device,
-) -> (
-    gpu::ComputePipeline,
-    gpu::BindGroupLayout,
-    gpu::BindGroupLayout,
-) {
+fn make_layouts(device: &gpu::Device) -> (gpu::BindGroupLayout, gpu::BindGroupLayout) {
     let storage = |binding, read_only| gpu::BindGroupLayoutEntry {
         binding,
         visibility: gpu::ShaderStages::COMPUTE,
@@ -284,31 +341,40 @@ fn make_pipeline(
         label: Some("instance_cull_source_layout"),
         entries: &[storage(0, true)],
     });
+    (job_layout, source_layout)
+}
+
+fn make_pipeline(
+    device: &gpu::Device,
+    job_layout: &gpu::BindGroupLayout,
+    source_layout: &gpu::BindGroupLayout,
+    entry: &str,
+) -> gpu::ComputePipeline {
     let layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
         label: Some("instance_cull_pl"),
-        bind_group_layouts: &[Some(&job_layout), Some(&source_layout)],
+        bind_group_layouts: &[Some(job_layout), Some(source_layout)],
         immediate_size: 0,
     });
     let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("instance_cull_shader"),
         source: gpu::ShaderSource::Wgsl(SHADER.into()),
     });
-    let pipeline = device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
+    device.create_compute_pipeline(&gpu::ComputePipelineDescriptor {
         label: Some("instance_cull_pipeline"),
         layout: Some(&layout),
         module: &module,
-        entry_point: Some("cs_cull"),
+        entry_point: Some(entry),
         compilation_options: Default::default(),
         cache: None,
-    });
-    (pipeline, job_layout, source_layout)
+    })
 }
 
 /// Whether a command's draw is one the GPU culls: an origin was given, the buffer is whole
-/// (no tier share, no EN-060 thinning, which the CPU's tiles do).
+/// (no tier share, no EN-060 thinning, which the CPU's tiles do). A draw with a distance range
+/// is not one of these: see `ranged_runs`.
 fn wants_cull(ms: &MaterialSystem, info: &InstanceDrawInfo) -> Option<u32> {
     info.cull_margin?;
-    if info.keep < 1.0 || info.buffer_handle == 0 {
+    if info.keep < 1.0 || info.buffer_handle == 0 || info.range.is_some() {
         return None;
     }
     let buffer = ms
@@ -321,9 +387,56 @@ fn wants_cull(ms: &MaterialSystem, info: &InstanceDrawInfo) -> Option<u32> {
     Some(info.count.min(buffer.count)).filter(|&n| n > 0)
 }
 
+/// What the GPU has to look at of a draw with a distance range: parts of its buffer, each a
+/// dispatch. `None`: the device cannot bind that much (the draw is then drawn by cells).
+fn ranged_runs(
+    ms: &MaterialSystem,
+    info: &InstanceDrawInfo,
+    frustum: Option<Frustum<'_>>,
+    limits: &gpu::Limits,
+    records: u64,
+) -> Option<Vec<std::ops::Range<u32>>> {
+    let buffer = ms
+        .instance_buffers
+        .get((info.buffer_handle as usize).checked_sub(1)?)?
+        .as_ref()?;
+    let whole = runs(&buffer.into(), info, ms.view_eye, frustum, None, GPU_GAP);
+    let room = limits
+        .max_buffer_size
+        .min(limits.max_storage_buffer_binding_size);
+    let after = records + whole.iter().map(|run| run.len() as u64).sum::<u64>();
+    // (as `ensure` rounds it up)
+    if buffer.buffer.size() > room || after.next_power_of_two() * RECORD > room {
+        return None;
+    }
+    let most = limits
+        .max_compute_workgroups_per_dimension
+        .saturating_mul(GROUP);
+    if most == 0 {
+        return None;
+    }
+    Some(
+        whole
+            .into_iter()
+            .flat_map(|run| {
+                run.clone()
+                    .step_by(most as usize)
+                    .map(move |at| at..run.end.min(at.saturating_add(most)))
+            })
+            .collect(),
+    )
+}
+
+/// One dispatch: its job, the buffer it reads, whether by the range's entry point.
+struct Dispatch {
+    job: Job,
+    handle: u32,
+    ranged: bool,
+}
+
 impl Renderer {
     /// Turn the GPU culling of origin-placed instanced draws off (each is then drawn whole) or
-    /// on again. On by default.
+    /// on again. On by default. Draws with a distance range keep it; they lose the frustum test.
     pub fn set_instance_cull_enabled(&mut self, on: bool) {
         self.material_system.instance_cull.off = !on;
     }
@@ -333,18 +446,22 @@ impl Renderer {
     pub(super) fn record_instance_cull(&mut self, encoder: &mut gpu::CommandEncoder) {
         let skipped = self.dbg_skip("instance_cull");
         self.material_system.instance_cull.new_frame();
-        if self.material_system.instance_cull.off || skipped {
+        let off = self.material_system.instance_cull.off || skipped;
+        let ranged = |cmd: &MaterialDrawCommand| cmd.instance.is_some_and(|i| i.range.is_some());
+        if off && !self.material_system.commands.iter().any(ranged) {
             return;
         }
+        let thinned = !self.dbg_skip("instance_lod");
         let planes = crate::scene::extract_frustum_planes(&super::mat4_multiply(
             self.current_proj_matrix_unjittered,
             self.current_view_matrix,
         ));
-        if self.material_system.instance_cull.splits.is_some() {
+        if !off && self.material_system.instance_cull.splits.is_some() {
             self.record_splits(encoder, planes);
         }
         let ms = &mut self.material_system;
-        let mut jobs: Vec<(Job, u32)> = Vec::new();
+        let mut limits: Option<gpu::Limits> = None;
+        let mut jobs: Vec<Dispatch> = Vec::new();
         let mut args: Vec<u32> = Vec::new();
         let mut placed: Vec<(usize, Placed)> = Vec::new();
         let mut records = 0u64;
@@ -352,13 +469,18 @@ impl Renderer {
             let Some(info) = cmd.instance.as_ref() else {
                 continue;
             };
+            let ranged = info.range;
             // a skinned figure's instances (#758) reach past the mesh's bounds: drawn whole
-            if cmd.skin.is_some() || ms.instance_cull.split(cmd.draw_slot).is_some() {
+            let skinned = cmd.skin.is_some();
+            if ranged.is_none()
+                && (off || skinned || ms.instance_cull.split(cmd.draw_slot).is_some())
+            {
                 continue;
             }
-            let Some(count) = wants_cull(ms, info) else {
+            let count = wants_cull(ms, info);
+            if ranged.is_none() && count.is_none() {
                 continue;
-            };
+            }
             let Some(mesh) = self
                 .model_gpu_cache
                 .get(&cmd.mesh_handle)
@@ -368,30 +490,51 @@ impl Renderer {
                 continue;
             };
             // a mesh without bounds is never culled: drawn whole, as the CPU's tiles leave it
-            if mesh.local_min[0] > mesh.local_max[0] {
+            let bounded = mesh.local_min[0] <= mesh.local_max[0];
+            if ranged.is_none() && !bounded {
                 continue;
             }
+            let in_view = !off && !skinned && bounded;
+            let parts = if ranged.is_some() {
+                let limits = limits.get_or_insert_with(|| self.device.limits());
+                // (a box whose half diagonal is the reach: no cell is left out for the frustum
+                // that holds an instance the GPU would keep)
+                let half = reach(mesh.local_min, mesh.local_max) / 3f32.sqrt();
+                let frustum = in_view.then_some((&planes, ([-half; 3], [half; 3])));
+                match ranged_runs(ms, info, frustum, limits, records) {
+                    Some(parts) => parts,
+                    None => continue,
+                }
+            } else {
+                std::iter::once(0..count.unwrap_or(0)).collect()
+            };
+            let lod = ms.instance_buffers[info.buffer_handle as usize - 1]
+                .as_ref()
+                .and_then(|buffer| buffer.lod)
+                .filter(|_| ranged.is_some() && thinned)
+                .map_or([0.0; 4], |l| [l.start, l.end, l.min_fraction, l.band]);
             let draw = self.gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
             let indices = draw.index_range();
-            let index = jobs.len() as u64;
-            let origin = info.origin;
-            jobs.push((
-                Job {
-                    planes,
-                    origin_reach: [
-                        origin[0],
-                        origin[1],
-                        origin[2],
-                        reach(mesh.local_min, mesh.local_max),
-                    ],
-                    margin: [info.cull_margin.unwrap_or(0.0).max(0.0), 0.0, 0.0, 0.0],
-                    count,
+            let index = placed.len() as u64;
+            let [x, y, z] = info.origin;
+            let [ex, ey, ez] = ms.view_eye;
+            let (near, far) = ranged.map_or((0.0, 0.0), |range| (range.near, range.far));
+            jobs.extend(parts.iter().map(|part| Dispatch {
+                job: Job {
+                    // (planes of nothing let everything through)
+                    planes: if in_view { planes } else { [[0.0; 4]; 6] },
+                    origin_reach: [x, y, z, reach(mesh.local_min, mesh.local_max)],
+                    margin: [info.cull_margin.unwrap_or(0.0).max(0.0), near, far, 0.0],
+                    count: part.len() as u32,
                     out_base: records as u32,
                     args_word: (index * ARGS / 4) as u32,
-                    pad: 0,
+                    first: part.start,
+                    eye: [ex, ey, ez, 0.0],
+                    lod,
                 },
-                info.buffer_handle,
-            ));
+                handle: info.buffer_handle,
+                ranged: ranged.is_some(),
+            }));
             args.extend([
                 indices.end - indices.start,
                 0,
@@ -406,15 +549,21 @@ impl Renderer {
                     records_at: records * RECORD,
                 },
             ));
-            records += count as u64;
+            records += parts.iter().map(|part| part.len() as u64).sum::<u64>();
         }
-        if jobs.is_empty() {
+        if placed.is_empty() {
             return;
         }
         let device = &self.device;
         let cull = &mut ms.instance_cull;
-        cull.ensure(device, jobs.len() as u64, records);
-        for &(_, handle) in &jobs {
+        cull.ensure(device, jobs.len().max(placed.len()) as u64, records);
+        if jobs.iter().any(|dispatch| dispatch.ranged) {
+            let made = cull.gpu.as_mut().expect("ensured");
+            let (jobs, source) = (&made.job_layout, &made.source_layout);
+            made.range_pipeline
+                .get_or_insert_with(|| make_pipeline(device, jobs, source, "cs_cull_range"));
+        }
+        for &Dispatch { handle, .. } in &jobs {
             let at = handle as usize - 1;
             if cull.sources.len() <= at {
                 cull.sources.resize_with(at + 1, || None);
@@ -442,25 +591,33 @@ impl Renderer {
         }
         let made = cull.gpu.as_ref().expect("ensured");
         let mut bytes = vec![0u8; jobs.len() * JOB_STRIDE as usize];
-        for (i, (job, _)) in jobs.iter().enumerate() {
+        for (i, Dispatch { job, .. }) in jobs.iter().enumerate() {
             let at = i * JOB_STRIDE as usize;
             bytes[at..at + std::mem::size_of::<Job>()].copy_from_slice(bytemuck::bytes_of(job));
         }
-        self.queue.write_buffer(&made.jobs, 0, &bytes);
         self.queue
             .write_buffer(&made.args, 0, bytemuck::cast_slice(&args));
+        if jobs.is_empty() {
+            return; // every ranged draw is out of its range: no instances
+        }
+        self.queue.write_buffer(&made.jobs, 0, &bytes);
         let mut pass = encoder.begin_compute_pass(&gpu::ComputePassDescriptor {
             label: Some("instance_cull"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&made.pipeline);
-        for (i, (job, handle)) in jobs.iter().enumerate() {
-            let Some(Some(source)) = cull.sources.get(*handle as usize - 1) else {
+        let mut bound = None;
+        for (i, dispatch) in jobs.iter().enumerate() {
+            let Some(Some(source)) = cull.sources.get(dispatch.handle as usize - 1) else {
                 continue;
             };
+            if bound != Some(dispatch.ranged) {
+                let pipeline = made.range_pipeline.as_ref().filter(|_| dispatch.ranged);
+                pass.set_pipeline(pipeline.unwrap_or(&made.pipeline));
+                bound = Some(dispatch.ranged);
+            }
             pass.set_bind_group(0, &made.bind_group, &[(i as u64 * JOB_STRIDE) as u32]);
             pass.set_bind_group(1, source, &[]);
-            pass.dispatch_workgroups(job.count.div_ceil(GROUP), 1, 1);
+            pass.dispatch_workgroups(dispatch.job.count.div_ceil(GROUP), 1, 1);
         }
     }
 
@@ -522,8 +679,43 @@ mod tests {
 
     #[test]
     fn the_job_fits_its_uniform_step() {
-        assert_eq!(std::mem::size_of::<Job>(), 144);
+        assert_eq!(std::mem::size_of::<Job>(), 176);
         assert!(std::mem::size_of::<Job>() as u64 <= JOB_STRIDE);
+    }
+
+    #[test]
+    fn the_shader_is_valid_and_lays_the_job_out_as_the_cpu_does() {
+        let module = naga::front::wgsl::parse_str(SHADER)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
+        let (members, span) = module
+            .types
+            .iter()
+            .find_map(|(_, ty)| match &ty.inner {
+                naga::TypeInner::Struct { members, span } if ty.name.as_deref() == Some("Job") => {
+                    Some((members, *span))
+                }
+                _ => None,
+            })
+            .expect("the job");
+        assert_eq!(span as usize, std::mem::size_of::<Job>());
+        let at = |name: &str| {
+            let member = members.iter().find(|m| m.name.as_deref() == Some(name));
+            member.expect(name).offset as usize
+        };
+        assert_eq!(at("margin"), std::mem::offset_of!(Job, margin));
+        assert_eq!(at("count"), std::mem::offset_of!(Job, count));
+        assert_eq!(at("first"), std::mem::offset_of!(Job, first));
+        assert_eq!(at("eye"), std::mem::offset_of!(Job, eye));
+        assert_eq!(at("lod"), std::mem::offset_of!(Job, lod));
+        for entry in ["cs_cull", "cs_cull_range"] {
+            assert!(module.entry_points.iter().any(|e| e.name == entry));
+        }
     }
 
     #[test]

@@ -358,6 +358,16 @@ function buildFfiImports() {
     };
   }
 
+  // An instance file, with the five numbers of its distance thinning.
+  imports.bloom_load_instance_buffer = (path, ...thinning) => {
+    if (!bloom.bloom_load_instance_buffer_bytes) return 0;
+    const name = String(path);
+    const data = syncFetchBytes(name);
+    if (data) return bloom.bloom_load_instance_buffer_bytes(name, data, ...thinning);
+    console.error(`bloom: instance file ${name}: not found`);
+    return 0;
+  };
+
   // Virtual geometry's archive: fetched like a model, attached from its bytes.
   imports.bloom_model_attach_virtual_geometry = (handle, path) => {
     if (!bloom.bloom_model_attach_virtual_geometry_bytes) return 0;

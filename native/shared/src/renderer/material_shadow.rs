@@ -345,6 +345,7 @@ impl MaterialSystem {
             }
             if let Some(i) = &mut instance {
                 i.keep *= caster.cast.share;
+                i.range = i.range.map(|range| range.for_shadows(self.view_eye));
             }
             Some((command, instance, caster))
         })
@@ -370,6 +371,14 @@ impl MaterialSystem {
             };
             return !crate::scene::aabb_outside_frustum(planes, min, max);
         };
+        if let Some(runs) = self.range_runs(
+            Some(&instance),
+            self.view_eye,
+            Some((planes, (lmin, lmax))),
+            None,
+        ) {
+            return instance.keep > 0.0 && !runs.is_empty();
+        }
         let buffer = (instance.buffer_handle as usize)
             .checked_sub(1)
             .and_then(|index| self.instance_buffers.get(index)?.as_ref());
@@ -425,6 +434,13 @@ impl MaterialSystem {
                 u64::from(instance.origin[1].to_bits()),
             ] {
                 signature = fnv1a_bytes(signature, &part.to_le_bytes());
+            }
+            // the range's eye goes in steps (`InstanceRange::for_shadows`)
+            if let Some(range) = instance.range {
+                let [x, y, z] = range.eye.unwrap_or_default();
+                for v in [range.near, range.far, x, y, z] {
+                    signature = fnv1a_bytes(signature, &v.to_bits().to_le_bytes());
+                }
             }
         }
         (signature, any)
@@ -521,7 +537,7 @@ impl MaterialSystem {
                 instance.as_ref(),
                 range,
                 Some(&planes),
-                Some(eye),
+                (Some(eye), eye),
                 bounds,
             );
             triangles += u64::from(instances) * u64::from(mesh.index_count / 3);

@@ -173,6 +173,39 @@ pub fn bloom_create_instance_buffer_lod_scratch(
     eng.renderer.create_instance_buffer_lod(&data, count, lod) as f64
 }
 
+/// An instance file by path: the JS glue fetches it and calls `bloom_load_instance_buffer_bytes`.
+#[wasm_bindgen]
+pub fn bloom_load_instance_buffer(
+    _path: f64,
+    _start: f64,
+    _end: f64,
+    _min_fraction: f64,
+    _band: f64,
+    _min_density: f64,
+) -> f64 {
+    0.0
+}
+
+/// An instance file's bytes as an instance buffer; `name` is for the log.
+#[wasm_bindgen]
+pub fn bloom_load_instance_buffer_bytes(
+    name: &str,
+    bytes: &[u8],
+    start: f64,
+    end: f64,
+    min_fraction: f64,
+    band: f64,
+    min_density: f64,
+) -> f64 {
+    let lod = [start, end, min_fraction, band, min_density].map(|v| v as f32);
+    engine().renderer.load_instance_buffer(name, bytes, lod) as f64
+}
+
+#[wasm_bindgen]
+pub fn bloom_instance_buffer_count(handle: f64) -> f64 {
+    engine().renderer.instance_buffer_count(handle as u32) as f64
+}
+
 /// Params arrive via the mesh scratch (reset + push_f32 × N) — the idiom the
 /// TS `setMaterialParams` wrapper uses everywhere (Perry 0.5.x rejects JS
 /// arrays in pointer params). Forwards to the existing floats path.

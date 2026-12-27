@@ -831,6 +831,7 @@ impl Renderer {
                     Some(&mirror_planes),
                     // No distance thinning in a probe: its eye is mirrored.
                     None,
+                    mirror_cam,
                     |handle, idx| {
                         if let Some(Some(meshes)) = cache.get(&handle) {
                             if idx < meshes.len() {
