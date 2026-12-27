@@ -21,7 +21,10 @@ impl Renderer {
     /// The environment and its diffuse map for the custom materials' per-view groups, the main
     /// view's and the planar probes'.
     pub(super) fn material_env_views(&self) -> (gpu::TextureView, gpu::TextureView) {
-        if self.material_env_procedural && self.lighting_bg_is_procedural {
+        if self.material_env_procedural
+            && self.lighting_bg_is_procedural
+            && !self.env_loaded_over_procedural
+        {
             return (
                 self.procedural_sky_equirect_full_view.clone(),
                 self.procedural_env_diffuse_view.clone(),
@@ -37,6 +40,25 @@ impl Renderer {
             view(self.sky_texture.as_ref()),
             view(self.env_diffuse_texture.as_ref()),
         )
+    }
+
+    /// `load_env_from_hdr` put the loaded panorama into the lighting's bind group: the custom
+    /// materials take it too, whichever source the lighting had before.
+    ///
+    /// Over the procedural sky's, `lighting_bg_is_procedural` stays set, as ever: SSR, SSGI and the
+    /// clouds go by it, and the next bake would swap the lighting back. So the materials' side has
+    /// a mark of its own, until the source next swaps.
+    pub(super) fn lighting_reads_loaded_env(&mut self) {
+        self.env_loaded_over_procedural = true;
+        self.drop_material_env_groups();
+    }
+
+    /// The first procedural bake swaps the source inside a frame, after the frame's check of the
+    /// main materials' group: checked again, so that this frame's materials see the sky already.
+    pub(super) fn refresh_materials_after_bake(&mut self) {
+        if self.material_env_procedural {
+            self.keep_material_views_live();
+        }
     }
 
     /// The lighting's source swapped: the custom materials' groups follow it if they are to.
@@ -75,6 +97,7 @@ impl Renderer {
             self.make_lighting_bind_group("lighting_bg_panorama", &env_view, &diffuse_view);
         self.lighting_bind_group = new_bg;
         self.lighting_bg_is_procedural = false;
+        self.env_loaded_over_procedural = false;
         self.follow_env_source_in_materials();
         // The hardware trace's bind group holds the env view (traced room light's sky).
         self.probe_trace_hw_bg_cache = [None, None];
@@ -99,6 +122,7 @@ impl Renderer {
         );
         self.lighting_bind_group = new_bg;
         self.lighting_bg_is_procedural = true;
+        self.env_loaded_over_procedural = false;
         self.follow_env_source_in_materials();
         self.probe_trace_hw_bg_cache = [None, None];
         self.pt_bg = [None, None];

@@ -32,6 +32,42 @@ fn the_far_key_is_the_skys_and_off_it_limits_nothing() {
     assert_eq!(taa_far_key(true), 10_000.0);
     // The shader's keys are 1 / max(|w|, 1e-6): at most 1e6.
     assert!(taa_far_key(false) > 1.0e6 && taa_far_key(false).is_finite());
+    assert_eq!(taa_far_stored(false), taa_far_key(false));
+    assert_eq!(taa_far_stored(true), half::f16::MAX.to_f32());
+}
+
+/// The far match limits both sides of each depth test (the full resolve's and the fast one's) and
+/// not the key that is stored, which the bokeh reads as the distance.
+#[test]
+fn the_far_limit_is_the_comparisons_and_not_the_stored_keys() {
+    let shader = crate::renderer::shaders::TAA_SHADER_WGSL;
+    let count = |text: &str| shader.matches(text).count();
+    assert_eq!(
+        count("let current_depth_key = min(stored_depth_key, u.options.y);"),
+        2
+    );
+    assert_eq!(count("min(history_provenance.r, u.options.y)"), 1);
+    assert_eq!(
+        count("min(textureLoad(history_depth_tex, hc, 0).r, u.options.y)"),
+        1
+    );
+    // No other read of the stored key.
+    assert_eq!(count("textureLoad(history_depth_tex"), 2);
+    assert_eq!(count("history_provenance.r"), 1);
+    // What is written: the stored key, in both.
+    let written = |key: &str| {
+        shader
+            .split(key)
+            .skip(1)
+            .filter(|rest| {
+                rest.trim_start_matches(',')
+                    .trim_start()
+                    .starts_with("pack_temporal")
+            })
+            .count()
+    };
+    assert_eq!(written("stored_depth_key"), 2);
+    assert_eq!(written("current_depth_key"), 0);
 }
 
 /// `source` as naga takes it, on a machine without a graphics card too.
@@ -51,7 +87,7 @@ fn the_taa_shader_validates() {
     validate("taa", crate::renderer::shaders::TAA_SHADER_WGSL);
 }
 
-/// The depth keys TAA stored for a frame over a plain that reaches 60 km, from 300 m up.
+/// The depth keys TAA stored for a frame over a plain that reaches 90 km, from 300 m up.
 fn far_plain_keys(far_match: bool) -> Option<Vec<f32>> {
     let mut eng = engine(256, 256)?;
     let r = &mut eng.renderer;
@@ -63,7 +99,7 @@ fn far_plain_keys(far_match: bool) -> Option<Vec<f32>> {
         eng.begin_frame();
         let r = &mut eng.renderer;
         r.begin_mode_3d(0.0, 300.0, 0.0, 0.0, 300.0, -10.0, 0.0, 1.0, 0.0, 30.0, 0.0);
-        r.draw_plane(0.0, 0.0, 0.0, 120_000.0, 120_000.0, 60.0, 90.0, 60.0, 255.0);
+        r.draw_plane(0.0, 0.0, 0.0, 180_000.0, 180_000.0, 60.0, 90.0, 60.0, 255.0);
         r.end_mode_3d();
         eng.end_frame();
     }
@@ -158,10 +194,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 ";
 
-/// A plain beyond 10 km: its depth keys pass the sky's without the far match, and end at it with
-/// the match; the keys of everything nearer are the same.
+/// A plain beyond 10 km: the far match leaves the stored depth keys the distances they were, for
+/// the bokeh, up to the last one the texture holds.
 #[test]
-fn the_far_match_ends_the_depth_keys_at_the_skys() {
+fn the_far_match_keeps_the_stored_distances() {
     let (Some(off), Some(on)) = (far_plain_keys(false), far_plain_keys(true)) else {
         return;
     };
@@ -171,15 +207,8 @@ fn the_far_match_ends_the_depth_keys_at_the_skys() {
         beyond > 100,
         "only {beyond} keys beyond the sky's: no far plain"
     );
-    let farthest = on.iter().copied().fold(0.0f32, f32::max);
-    assert!(
-        farthest <= 10_000.0,
-        "a key of {farthest} with the far match"
-    );
     for (i, (a, b)) in off.iter().zip(&on).enumerate() {
-        if *a < 9_900.0 {
-            assert_eq!(a, b, "key {i}, nearer than the limit");
-        }
+        assert_eq!(a.min(65_504.0), *b, "key {i}");
     }
 }
 
@@ -475,18 +504,10 @@ fn card() -> crate::models::MeshData {
     }
 }
 
-/// Under a procedural sky a custom material's environment is the flat grey unless the switch is
-/// on: then it is the blue sky, and off again the grey. The planar probes' groups go with it.
-///
-/// Grey as the picture shows it: the same card with a grey written into its shader. (The picture
-/// chain is not neutral: a grey comes out with a few of 255 more red than blue.)
+/// An engine for a picture of `card` under a procedural sky, not yet baked.
 #[cfg(feature = "models3d")]
-#[test]
-fn a_custom_material_sees_the_procedural_sky_when_asked() {
-    const CARD: u64 = 0x5C1A_0001;
-    let Some(mut eng) = engine(128, 128) else {
-        return;
-    };
+fn card_engine() -> Option<EngineState> {
+    let mut eng = engine(128, 128)?;
     let r = &mut eng.renderer;
     r.set_taa_enabled(false);
     r.set_render_scale(1.0);
@@ -498,38 +519,81 @@ fn a_custom_material_sees_the_procedural_sky_when_asked() {
     r.set_manual_exposure(1.0);
     r.set_procedural_sky(true, 1.0, 1.0, 0.1);
     r.set_sun_direction(0.3, 0.8, 0.2, 1.0);
-    let mut compile = |light: &str| {
-        r.compile_material(&HUE.replace("LIGHT", light))
-            .expect("compiles")
-    };
-    let (material, grey) = (compile(ENV_LIGHT), compile("vec3<f32>(1.0)"));
     assert!(r.cache_model_if_static(CARD, &[card()]));
-    r.create_planar_reflection(-2.0, [0.0, 1.0, 0.0], 64);
-    let mut show = |material, on: bool| {
-        eng.renderer.set_material_env_procedural(on);
-        assert!(
-            eng.renderer
-                .planar_probe_view_bgs
-                .iter()
-                .all(Option::is_none),
-            "a planar probe keeps the old environment"
-        );
-        let mut shot = None;
-        for f in 0..4 {
-            eng.begin_frame();
-            let r = &mut eng.renderer;
-            r.begin_mode_3d(0.0, 0.0, 2.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 20.0, 0.0);
-            r.submit_material_draw(material, CARD, 0, [0.0; 3], 1.0, [1.0; 4]);
-            r.screenshot_requested = f == 3;
-            eng.end_frame();
-            shot = eng.renderer.screenshot_data.take().or(shot);
-        }
-        let (w, h, bgra) = shot.expect("a picture");
-        let i = ((h / 2 * w + w / 2) * 4) as usize;
-        // (the screenshot is BGRA)
-        [bgra[i + 2], bgra[i + 1], bgra[i]].map(i32::from)
+    Some(eng)
+}
+
+#[cfg(feature = "models3d")]
+const CARD: u64 = 0x5C1A_0001;
+
+/// `HUE` showing `light`.
+#[cfg(feature = "models3d")]
+fn hue(eng: &mut EngineState, light: &str) -> u32 {
+    eng.renderer
+        .compile_material(&HUE.replace("LIGHT", light))
+        .expect("compiles")
+}
+
+/// The colour of the card, red, green, blue of 255, in the last of `frames` frames.
+#[cfg(feature = "models3d")]
+fn card_colour(eng: &mut EngineState, material: u32, frames: u32) -> [i32; 3] {
+    let mut shot = None;
+    for f in 0..frames {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.begin_mode_3d(0.0, 0.0, 2.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 20.0, 0.0);
+        r.submit_material_draw(material, CARD, 0, [0.0; 3], 1.0, [1.0; 4]);
+        r.screenshot_requested = f + 1 == frames;
+        eng.end_frame();
+        shot = eng.renderer.screenshot_data.take().or(shot);
+    }
+    let (w, h, bgra) = shot.expect("a picture");
+    let i = ((h / 2 * w + w / 2) * 4) as usize;
+    // (the screenshot is BGRA)
+    [bgra[i + 2], bgra[i + 1], bgra[i]].map(i32::from)
+}
+
+/// More blue against red.
+#[cfg(feature = "models3d")]
+fn blue(c: [i32; 3]) -> i32 {
+    c[2] - c[0]
+}
+
+/// Under a procedural sky a custom material's environment is the flat grey unless the switch is
+/// on: then it is the blue sky, and off again the grey. The planar probes' groups go with it.
+///
+/// Grey as the picture shows it: the same card with a grey written into its shader. (The picture
+/// chain is not neutral: a grey comes out with a few of 255 more red than blue.)
+#[cfg(feature = "models3d")]
+#[test]
+fn a_custom_material_sees_the_procedural_sky_when_asked() {
+    let Some(mut eng) = card_engine() else {
+        return;
     };
-    // (the first picture: no group has been made yet)
+    let material = hue(&mut eng, ENV_LIGHT);
+    let grey = hue(&mut eng, "vec3<f32>(1.0)");
+    let r = &mut eng.renderer;
+    let probe = r.create_planar_reflection(-2.0, [0.0, 1.0, 0.0], 64);
+    // (a probe no material reads is not drawn, and has no group to keep)
+    r.set_material_reflection_probe(material, probe);
+    r.set_material_reflection_probe(grey, probe);
+    let mut show = |material, on: bool| {
+        let r = &mut eng.renderer;
+        let swaps = r.material_env_procedural != on;
+        r.set_material_env_procedural(on);
+        if swaps {
+            assert!(
+                r.planar_probe_view_bgs.iter().all(Option::is_none),
+                "a planar probe keeps the old environment"
+            );
+        }
+        let colour = card_colour(&mut eng, material, 4);
+        assert!(
+            eng.renderer.planar_probe_view_bgs[0].is_some(),
+            "the probe was not drawn: nothing to drop"
+        );
+        colour
+    };
     let off = show(material, false);
     let on = show(material, true);
     let again = show(material, false);
@@ -541,11 +605,56 @@ fn a_custom_material_sees_the_procedural_sky_when_asked() {
         off.iter().zip(&grey).all(|(a, b)| (a - b).abs() <= 1),
         "off is not grey: {off:?}, a grey is {grey:?}"
     );
-    // Bluer than the grey: more blue against red, beyond what the picture chain does to a grey.
-    let blue = |c: [i32; 3]| c[2] - c[0];
+    // Bluer than the grey, beyond what the picture chain does to a grey.
     assert!(
         blue(on) > blue(grey) + 20,
         "on is not the blue sky: {on:?}, a grey is {grey:?}"
     );
     assert_eq!(off, again, "off again is not what it was");
+}
+
+/// With the switch on before the sky's first bake, the very first frame's materials see the sky.
+#[cfg(feature = "models3d")]
+#[test]
+fn a_custom_material_sees_the_procedural_sky_in_the_first_frame() {
+    let Some(mut eng) = card_engine() else {
+        return;
+    };
+    let material = hue(&mut eng, ENV_LIGHT);
+    let grey = hue(&mut eng, "vec3<f32>(1.0)");
+    eng.renderer.set_material_env_procedural(true);
+    let first = card_colour(&mut eng, material, 1);
+    let later = card_colour(&mut eng, material, 4);
+    let grey = card_colour(&mut eng, grey, 4);
+    let what = format!("first frame {first:?}, later {later:?}, a grey {grey:?}");
+    eprintln!("custom material's environment: {what}");
+    assert!(blue(later) > blue(grey) + 20, "no blue sky at all: {what}");
+    assert!(blue(first) > blue(grey) + 20, "{what}");
+}
+
+/// A panorama loaded after the procedural bake lights the built-in materials; the custom ones
+/// follow it, and go back to the sky when the lighting does.
+#[cfg(feature = "models3d")]
+#[test]
+fn a_custom_material_follows_a_panorama_loaded_over_the_sky() {
+    let Some(mut eng) = card_engine() else {
+        return;
+    };
+    let material = hue(&mut eng, ENV_LIGHT);
+    let grey = hue(&mut eng, "vec3<f32>(1.0)");
+    eng.renderer.set_material_env_procedural(true);
+    let sky = card_colour(&mut eng, material, 4);
+    let red: Vec<f32> = [1.0, 0.1, 0.1].repeat(16 * 8);
+    eng.renderer.load_env_from_hdr(16, 8, &red);
+    let loaded = card_colour(&mut eng, material, 4);
+    // The sky off and on again: the lighting's source swaps to the panorama, then to the sky.
+    eng.renderer.set_procedural_sky(false, 1.0, 1.0, 0.1);
+    eng.renderer.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    let back = card_colour(&mut eng, material, 4);
+    let grey = card_colour(&mut eng, grey, 4);
+    let what = format!("sky {sky:?}, red panorama {loaded:?}, sky {back:?}, a grey {grey:?}");
+    eprintln!("custom material's environment: {what}");
+    assert!(blue(sky) > blue(grey) + 20, "no blue sky at all: {what}");
+    assert!(blue(loaded) < blue(grey) - 20, "{what}");
+    assert!(blue(back) > blue(grey) + 20, "{what}");
 }

@@ -123,6 +123,7 @@ impl Renderer {
         // which must happen every frame because the camera moves.
         if self.procedural_sky_enabled {
             self.maybe_update_sky_view_lut();
+            self.refresh_materials_after_bake();
             self.dispatch_aerial_perspective_lut();
         }
         self.prepare_gpu_driven_camera(encoder, scene);
