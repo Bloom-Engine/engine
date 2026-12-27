@@ -18,6 +18,17 @@
 //! The clouds' own ambient keeps reading the clear sky's light (`clear_diffuse`, made when the sun
 //! re-bakes the sky): read from a clouded environment, a cloud would light itself.
 //!
+//! Cross-fade (`set_env_cloud_blend`, off by default): without it each sweep replaces the
+//! environment at once, and a mirror (calm water at grazing angles) shows the reflected clouds
+//! jump every sweep. With it, two more copies of the environment (all its mips and the diffuse
+//! map) are kept: `prev`, what was shown just before the sweep's bake, and `next`, the bake. Every
+//! frame one small pass per mip writes mix(prev, next, t) into the environment the scene reads,
+//! t going from 0 to 1 over one sweep's frames, so the clouds glide from one sweep to the next.
+//! The GGX prefilter and the diffuse convolution are linear in the top mip, so blending their
+//! outputs is blending their input. A texel also keeps more of its last sweep (3/4, not 1/2).
+//! A bake for the sun (not the clouds') ends a running fade at the bake's clouds, and the first
+//! sweep after a camera cut is laid at once: the old place's clouds do not fade into the new one's.
+//!
 //! Only the procedural sky: a loaded panorama has whatever clouds it was taken with. Off on the
 //! low device class (`docs/quality-presets.md`); `set_volumetric_cloud_reflections` decides, and
 //! pins it.
@@ -29,6 +40,9 @@ use crate::gpu;
 
 /// Share of the last sweep's value a texel keeps.
 const HISTORY_WEIGHT: f32 = 0.5;
+/// The same with the cross-fade on: the fade hides the lag, so more of the march's noise is
+/// averaged away.
+const BLEND_HISTORY_WEIGHT: f32 = 0.75;
 
 const ENV_WGSL: &str = "
 @group(1) @binding(0) var env_out: texture_storage_2d<rgba16float, write>;
@@ -81,6 +95,50 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 }
 ";
 
+/// The share of the new bake on step `step` (1 is the first) of a fade of `frames` steps.
+fn fade_share(step: u32, frames: u32) -> f32 {
+    (step as f32 / frames.max(1) as f32).min(1.0)
+}
+
+/// mix(prev, next, t) of one mip level (or of the diffuse map) into the environment.
+const BLEND_WGSL: &str = "
+@group(0) @binding(0) var prev_env: texture_2d<f32>;
+@group(0) @binding(1) var next_env: texture_2d<f32>;
+// x: t, the share of the next bake
+@group(0) @binding(2) var<uniform> k: vec4<f32>;
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((vid & 1u) * 4u) - 1.0;
+    let y = f32((vid >> 1u) * 4u) - 1.0;
+    return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(frag.xy);
+    return mix(textureLoad(prev_env, px, 0), textureLoad(next_env, px, 0), k.x);
+}
+";
+
+/// The cross-fade's copies of the environment and the pass that mixes them (made on the first
+/// sweep with the fade on, dropped when it is turned off).
+struct BlendGpu {
+    pipeline: LazyRenderPipeline,
+    t: gpu::Buffer,
+    /// [prev, next]: the equirect (all mips) and the diffuse map.
+    equirect: [gpu::Texture; 2],
+    diffuse: [gpu::Texture; 2],
+    /// One per equirect mip, then the diffuse map: the mix's bind group and its target (a view
+    /// of the environment the scene reads).
+    levels: Vec<(gpu::BindGroup, gpu::TextureView)>,
+    /// The environment's size it was made for.
+    size: (u32, u32, u32),
+}
+
+const PREV: usize = 0;
+const NEXT: usize = 1;
+
 struct EnvGpu {
     march: LazyComputePipeline,
     composite: LazyRenderPipeline,
@@ -112,6 +170,14 @@ pub(in crate::renderer) struct EnvClouds {
     /// The bake running is the clouds' own (not the sun's: the clear sky's light stands).
     refreshing: bool,
     clear_ok: bool,
+    /// The cross-fade between bakes (`set_env_cloud_blend`); off by default.
+    blend: bool,
+    blend_gpu: Option<BlendGpu>,
+    /// The running fade: the steps of it already shown and its length, in frames.
+    fade: Option<(u32, u32)>,
+    /// The sweep in the making started without a history (a camera cut, the first one): it is laid
+    /// at once, not faded to.
+    fresh: bool,
 }
 
 impl EnvClouds {
@@ -127,6 +193,10 @@ impl EnvClouds {
             composited: false,
             refreshing: false,
             clear_ok: false,
+            blend: false,
+            blend_gpu: None,
+            fade: None,
+            fresh: false,
         }
     }
 
@@ -140,6 +210,201 @@ pub(super) fn sweep_frames(quality: Quality) -> u32 {
     match quality {
         Quality::High => 16,
         Quality::Low => 32,
+    }
+}
+
+impl BlendGpu {
+    fn new(r: &Renderer) -> Self {
+        let device = &r.device;
+        let live = &r.procedural_sky_equirect_texture;
+        let live_diffuse = &r.procedural_env_diffuse_texture;
+        let size = (live.width(), live.height(), live.mip_level_count());
+        let make = |label: &str, w: u32, h: u32, mips: u32| {
+            device.create_texture(&gpu::TextureDescriptor {
+                label: Some(label),
+                size: gpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: mips,
+                sample_count: 1,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba16Float,
+                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+        };
+        let equirect = [
+            make("env_blend_prev", size.0, size.1, size.2),
+            make("env_blend_next", size.0, size.1, size.2),
+        ];
+        let diffuse = [
+            make(
+                "env_blend_prev_diffuse",
+                live_diffuse.width(),
+                live_diffuse.height(),
+                1,
+            ),
+            make(
+                "env_blend_next_diffuse",
+                live_diffuse.width(),
+                live_diffuse.height(),
+                1,
+            ),
+        ];
+        let t = device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("env_blend_t"),
+            size: 16,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let fragment = gpu::ShaderStages::FRAGMENT;
+        let tex_entry = |binding: u32| gpu::BindGroupLayoutEntry {
+            binding,
+            visibility: fragment,
+            ty: gpu::BindingType::Texture {
+                sample_type: gpu::TextureSampleType::Float { filterable: true },
+                view_dimension: gpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&gpu::BindGroupLayoutDescriptor {
+            label: Some("env_blend_layout"),
+            entries: &[
+                tex_entry(0),
+                tex_entry(1),
+                gpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: fragment,
+                    ty: gpu::BindingType::Buffer {
+                        ty: gpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
+            label: Some("env_blend_shader"),
+            source: gpu::ShaderSource::Wgsl(BLEND_WGSL.into()),
+        });
+        let pl = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+            label: Some("env_blend_pl"),
+            bind_group_layouts: &[Some(&layout)],
+            ..Default::default()
+        });
+        let pipeline = LazyRenderPipeline::new(
+            device,
+            &gpu::RenderPipelineDescriptor {
+                label: Some("env_blend_pipeline"),
+                layout: Some(&pl),
+                vertex: gpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(gpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(gpu::ColorTargetState {
+                        format: gpu::TextureFormat::Rgba16Float,
+                        blend: None,
+                        write_mask: gpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: gpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: gpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            },
+        );
+        let level_view = |tex: &gpu::Texture, level: u32| {
+            tex.create_view(&gpu::TextureViewDescriptor {
+                label: Some("env_blend_level"),
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let bind = |prev: &gpu::TextureView, next: &gpu::TextureView| {
+            device.create_bind_group(&gpu::BindGroupDescriptor {
+                label: Some("env_blend_bg"),
+                layout: &layout,
+                entries: &[
+                    gpu::BindGroupEntry {
+                        binding: 0,
+                        resource: gpu::BindingResource::TextureView(prev),
+                    },
+                    gpu::BindGroupEntry {
+                        binding: 1,
+                        resource: gpu::BindingResource::TextureView(next),
+                    },
+                    gpu::BindGroupEntry {
+                        binding: 2,
+                        resource: t.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let mut levels = Vec::with_capacity(size.2 as usize + 1);
+        for level in 0..size.2 {
+            let bg = bind(
+                &level_view(&equirect[PREV], level),
+                &level_view(&equirect[NEXT], level),
+            );
+            levels.push((bg, level_view(live, level)));
+        }
+        let bg = bind(
+            &level_view(&diffuse[PREV], 0),
+            &level_view(&diffuse[NEXT], 0),
+        );
+        levels.push((bg, r.procedural_env_diffuse_view.clone()));
+        Self {
+            pipeline,
+            t,
+            equirect,
+            diffuse,
+            levels,
+            size,
+        }
+    }
+
+    /// Copies the environment the scene reads (all its mips and the diffuse map) into `prev` or
+    /// `next`.
+    fn copy_from_live(&self, r: &Renderer, encoder: &mut gpu::CommandEncoder, slot: usize) {
+        let pairs = [
+            (&r.procedural_sky_equirect_texture, &self.equirect[slot]),
+            (&r.procedural_env_diffuse_texture, &self.diffuse[slot]),
+        ];
+        for (src, dst) in pairs {
+            for level in 0..dst.mip_level_count() {
+                encoder.copy_texture_to_texture(
+                    gpu::TexelCopyTextureInfo {
+                        texture: src,
+                        mip_level: level,
+                        origin: gpu::Origin3d::ZERO,
+                        aspect: gpu::TextureAspect::All,
+                    },
+                    gpu::TexelCopyTextureInfo {
+                        texture: dst,
+                        mip_level: level,
+                        origin: gpu::Origin3d::ZERO,
+                        aspect: gpu::TextureAspect::All,
+                    },
+                    gpu::Extent3d {
+                        width: (dst.width() >> level).max(1),
+                        height: (dst.height() >> level).max(1),
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -383,6 +648,27 @@ impl Renderer {
         self.volumetric_clouds.env.enabled = on;
     }
 
+    /// Cross-fade the environment from one clouds' sweep to the next over the sweep's frames (16,
+    /// 32 at low quality), instead of replacing it at once: the reflected clouds glide, not jump.
+    /// Off by default. Two more copies of the environment (0.8 MB) are made on the first sweep with
+    /// it on and freed when it is turned off, which also ends a running fade at its last sweep.
+    pub fn set_env_cloud_blend(&mut self, on: bool) {
+        if self.volumetric_clouds.env.blend == on {
+            return;
+        }
+        if let Some((_, frames)) = self.volumetric_clouds.env.fade {
+            // (only while it was on) the last step: the environment is the bake
+            self.volumetric_clouds.env.fade = Some((frames.saturating_sub(1), frames));
+            self.step_env_blend();
+        }
+        let env = &mut self.volumetric_clouds.env;
+        env.blend = on;
+        env.fade = None;
+        if !on {
+            env.blend_gpu = None;
+        }
+    }
+
     /// The share of its usual samples the environment's bake takes: a quarter when it is the
     /// clouds' own, once a sweep (the full bake took 6 ms of wall time here, a hitch each sweep).
     pub(in crate::renderer) fn env_bake_samples(&self) -> f32 {
@@ -416,6 +702,7 @@ impl Renderer {
         let wanted = self.env_clouds_wanted();
         let env = &mut self.volumetric_clouds.env;
         if !wanted {
+            env.fade = None;
             env.finished = None;
             env.laid = None;
             env.row = 0;
@@ -431,23 +718,117 @@ impl Renderer {
         // millisecond or so, fall on different frames.
         let half = sweep_frames(self.volumetric_clouds.settings.quality) / 2;
         let env = &mut self.volumetric_clouds.env;
-        if env.row > half {
+        if env.row <= half {
+            if let Some(done) = env.finished.take() {
+                self.lay_env_clouds(done);
+            }
+        }
+        self.step_env_blend();
+    }
+
+    /// Bakes the environment with the finished sweep `done` over the sky, or, with the cross-fade
+    /// on, starts the fade to that.
+    fn lay_env_clouds(&mut self, done: usize) {
+        let fade = !self.volumetric_clouds.env.fresh && self.env_blend_ready();
+        if fade {
+            // What is shown now is where the fade starts.
+            self.keep_env_for_blend(PREV);
+        }
+        let env = &mut self.volumetric_clouds.env;
+        env.laid = Some(done);
+        env.refreshing = true;
+        self.bake_procedural_ibl();
+        let env = &mut self.volumetric_clouds.env;
+        env.refreshing = false;
+        env.composited = true;
+        // (a fade still running would mix the sweeps before this one)
+        env.fade = None;
+        if fade {
+            self.keep_env_for_blend(NEXT);
+            let frames = sweep_frames(self.volumetric_clouds.settings.quality);
+            self.volumetric_clouds.env.fade = Some((0, frames));
+        }
+    }
+
+    /// Copies the environment as it is now into the fade's `slot`.
+    fn keep_env_for_blend(&self, slot: usize) {
+        if let Some(b) = self.volumetric_clouds.env.blend_gpu.as_ref() {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            b.copy_from_live(self, &mut encoder, slot);
+            self.queue.submit(std::iter::once(encoder.finish()));
+        }
+    }
+
+    /// With the cross-fade on, its copies made (once; again if the environment's size changed).
+    fn env_blend_ready(&mut self) -> bool {
+        if !self.volumetric_clouds.env.blend {
+            return false;
+        }
+        let size = (
+            self.procedural_sky_equirect_texture.width(),
+            self.procedural_sky_equirect_texture.height(),
+            self.procedural_sky_equirect_texture.mip_level_count(),
+        );
+        if self
+            .volumetric_clouds
+            .env
+            .blend_gpu
+            .as_ref()
+            .map(|b| b.size)
+            != Some(size)
+        {
+            let made = BlendGpu::new(self);
+            self.volumetric_clouds.env.blend_gpu = Some(made);
+        }
+        true
+    }
+
+    /// One frame of the running fade: mix(prev, next, t) into every mip of the environment and
+    /// its diffuse map, t going from 0 to 1 over the fade's frames. It ends once t is 1: the
+    /// environment is then the bake.
+    fn step_env_blend(&mut self) {
+        let env = &mut self.volumetric_clouds.env;
+        let Some((shown, frames)) = env.fade.take() else {
             return;
+        };
+        let Some(b) = env.blend_gpu.as_ref() else {
+            return;
+        };
+        let step = shown + 1;
+        if step < frames {
+            env.fade = Some((step, frames));
         }
-        if let Some(done) = env.finished.take() {
-            env.laid = Some(done);
-            env.refreshing = true;
-            self.bake_procedural_ibl();
-            let env = &mut self.volumetric_clouds.env;
-            env.refreshing = false;
-            env.composited = true;
+        let t = fade_share(step, frames);
+        self.queue
+            .write_buffer(&b.t, 0, bytemuck::cast_slice(&[t, 0.0f32, 0.0, 0.0]));
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        for (bg, target) in &b.levels {
+            let mut pass = encoder.begin_render(&gpu::RenderTargets {
+                label: Some("env_blend"),
+                color: &[Some(gpu::ColorTarget::new(
+                    target,
+                    gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    gpu::StoreOp::Store,
+                ))],
+                depth: None,
+                timestamps: None,
+            });
+            pass.set_pipeline(&b.pipeline);
+            pass.set_bind_group(0, bg, &[]);
+            pass.draw(0..3, 0..1);
         }
+        self.queue.submit(std::iter::once(encoder.finish()));
     }
 
     /// Called by the environment's bake (`bake_procedural_ibl`) once the clear sky is in its top
     /// mip: the clear sky's diffuse light is kept for the clouds' march when the bake is the
     /// sun's, and the last finished sweep is laid over the sky.
     pub(in crate::renderer) fn composite_env_clouds(&mut self, encoder: &mut gpu::CommandEncoder) {
+        if !self.volumetric_clouds.env.refreshing {
+            // A bake for the sun (or the clear sky): the fade's copies hold the old sky; the
+            // environment is this bake now, and the next sweep fades on from it.
+            self.volumetric_clouds.env.fade = None;
+        }
         if !self.env_clouds_wanted() {
             return;
         }
@@ -559,7 +940,10 @@ impl Renderer {
         let g = env.gpu.as_ref().expect("made above");
         let rows = g.size.1;
         let write = (env.sweep & 1) as usize;
-        let weight = if env.history_valid {
+        env.fresh = !env.history_valid;
+        let weight = if env.history_valid && env.blend {
+            BLEND_HISTORY_WEIGHT
+        } else if env.history_valid {
             HISTORY_WEIGHT
         } else {
             0.0
@@ -862,6 +1246,141 @@ mod tests {
         eprintln!(
             "environment re-bake: {:.2} ms with the clouds laid over the sky, {:.2} ms without (median of 21)",
             with[10], without[10]
+        );
+    }
+
+    /// Frame-to-frame change of the environment's sky (mean absolute, top mip, rows 5..45 %)
+    /// over three sweeps, with the clouds on and the cross-fade on or off.
+    fn sky_steps(blend: bool) -> Option<Vec<f32>> {
+        let mut eng = engine()?;
+        sky(&mut eng);
+        eng.renderer
+            .set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
+        eng.renderer.set_env_cloud_blend(blend);
+        for _ in 0..40 {
+            frame(&mut eng);
+        }
+        let rows = |m: &(u32, u32, Vec<[f32; 4]>)| {
+            let (w, h, px) = m;
+            let (y0, y1) = ((*h as f32 * 0.05) as u32, (*h as f32 * 0.45) as u32);
+            (y0..y1)
+                .flat_map(|y| (0..*w).map(move |x| (y * w + x) as usize))
+                .map(|i| px[i])
+                .collect::<Vec<_>>()
+        };
+        let mut last = rows(&mip(&eng.renderer, 0));
+        let mut steps = Vec::new();
+        for _ in 0..48 {
+            frame(&mut eng);
+            let now = rows(&mip(&eng.renderer, 0));
+            let d: f32 = now
+                .iter()
+                .zip(&last)
+                .map(|(a, b)| (0..3).map(|c| (a[c] - b[c]).abs()).sum::<f32>())
+                .sum();
+            steps.push(d / now.len() as f32);
+            last = now;
+        }
+        Some(steps)
+    }
+
+    /// With the cross-fade on, the environment's clouds change a little every frame, not all at
+    /// once a sweep: the largest frame's change is a small share of three sweeps' change (off,
+    /// each sweep's change falls on one frame: a third of it or more).
+    #[test]
+    fn the_cross_fade_spreads_each_sweep_over_its_frames() {
+        let Some(off) = sky_steps(false) else {
+            return;
+        };
+        let Some(on) = sky_steps(true) else {
+            return;
+        };
+        let share = |s: &[f32]| {
+            let total: f32 = s.iter().sum();
+            s.iter().cloned().fold(0.0, f32::max) / total.max(1e-9)
+        };
+        eprintln!(
+            "largest step / total: off {:.3}, on {:.3}",
+            share(&off),
+            share(&on)
+        );
+        assert!(
+            off.iter().sum::<f32>() > 0.0,
+            "the clouds never changed the environment"
+        );
+        assert!(
+            share(&off) > 0.2,
+            "off: the sweeps did not land at once ({:.3})",
+            share(&off)
+        );
+        assert!(
+            share(&on) < 0.1,
+            "on: a frame took {:.3} of the change",
+            share(&on)
+        );
+    }
+
+    #[test]
+    fn the_fade_ends_on_the_bake_and_its_shader_is_valid() {
+        for quality in [super::Quality::High, super::Quality::Low] {
+            let frames = super::sweep_frames(quality);
+            let shares: Vec<f32> = (1..=frames).map(|k| super::fade_share(k, frames)).collect();
+            assert!(shares[0] > 0.0 && shares.windows(2).all(|w| w[1] > w[0]));
+            assert_eq!(shares.last(), Some(&1.0));
+        }
+        assert_eq!(super::fade_share(1, 0), 1.0);
+        let module = gpu::naga::front::wgsl::parse_str(super::BLEND_WGSL).expect("parses");
+        gpu::naga::valid::Validator::new(
+            gpu::naga::valid::ValidationFlags::all(),
+            gpu::naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .expect("valid");
+        assert!(!super::EnvClouds::new().blend, "off by default");
+    }
+
+    /// Turned off in the middle of a fade, the environment is that fade's bake, its copies are
+    /// gone; and the first sweep after a camera cut is laid at once.
+    #[test]
+    fn the_cross_fade_ends_when_turned_off_and_skips_a_cut() {
+        let Some(mut eng) = engine() else {
+            return;
+        };
+        sky(&mut eng);
+        eng.renderer
+            .set_volumetric_clouds(true, 1500.0, 2700.0, 0.7, 0.04);
+        eng.renderer.set_env_cloud_blend(true);
+        let run = |eng: &mut crate::engine::EngineState, until: fn(&super::EnvClouds) -> bool| {
+            for _ in 0..200 {
+                frame(eng);
+                if until(&eng.renderer.volumetric_clouds.env) {
+                    return;
+                }
+            }
+            panic!("not reached in 200 frames");
+        };
+        run(&mut eng, |env| {
+            env.fade.is_some_and(|(shown, _)| shown == 4)
+        });
+        let mid = mip(&eng.renderer, 0);
+        eng.renderer.set_env_cloud_blend(false);
+        let env = &eng.renderer.volumetric_clouds.env;
+        assert!(env.fade.is_none() && env.blend_gpu.is_none());
+        assert!(
+            mid.2 != mip(&eng.renderer, 0).2,
+            "the fade stopped half way"
+        );
+
+        eng.renderer.set_env_cloud_blend(true);
+        run(&mut eng, |env| {
+            env.fade.is_some_and(|(shown, _)| shown == 1)
+        });
+        eng.renderer.reset_temporal_history();
+        run(&mut eng, |env| env.fresh && env.finished.is_some());
+        run(&mut eng, |env| env.finished.is_none());
+        assert!(
+            eng.renderer.volumetric_clouds.env.fade.is_none(),
+            "the old place's clouds fade into the new one's"
         );
     }
 }

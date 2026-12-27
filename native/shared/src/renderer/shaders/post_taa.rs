@@ -22,7 +22,9 @@ struct TaaParams {
     /// history UV.
     prev_vp: mat4x4<f32>,
     /// x = 1: outlines keep their history (setTaaOutlineHistory; off by default).
-    outline: vec4<f32>,
+    /// y = every surface's depth key ends here: 10000, the sky's own key, with setTaaFarMatch (a sea
+    /// that reaches further failed the depth test against the sky along the horizon); 1e30 = off.
+    options: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: TaaParams;
@@ -69,6 +71,8 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 // and bilinearly re-filtered it every frame: distant detail smeared, and the
 // misregistered history laid sky colour along every silhouette.
 const TAA_SKY_DEPTH: f32 = 0.99999994;
+// The depth key of the sky, in metres along the view.
+const TAA_SKY_KEY: f32 = 10000.0;
 // Below this depth the former classification already treated a surface as
 // geometry; everything there stays byte-for-byte as it was.
 const TAA_LEGACY_SKY_DEPTH: f32 = 0.9999;
@@ -235,7 +239,7 @@ fn fs_main(in: VsOut) -> TaaOut {
     let perspective = u.params.w > 0.0;
     let current_depth_key = select(
         depth,
-        select(1.0 / max(abs(world_h.w), 0.000001), 10000.0, depth >= TAA_SKY_DEPTH),
+        select(min(1.0 / max(abs(world_h.w), 0.000001), u.options.y), TAA_SKY_KEY, depth >= TAA_SKY_DEPTH),
         perspective,
     );
     // Surfaces in the far band [TAA_LEGACY_SKY_DEPTH, TAA_SKY_DEPTH) now keep
@@ -247,12 +251,12 @@ fn fs_main(in: VsOut) -> TaaOut {
     var depth_key_quantum = 0.0;
     if (far_band) {
         let w_next = world_h.w + 1.2e-7 * u.inv_vp[2].w;
-        depth_key_quantum = abs(1.0 / max(abs(w_next), 0.000001) - current_depth_key);
+        depth_key_quantum = abs(min(1.0 / max(abs(w_next), 0.000001), u.options.y) - current_depth_key);
     }
     let prev_world_clip = u.prev_vp * vec4<f32>(world, 1.0);
     var expected_prev_depth = select(
         prev_world_clip.z / max(abs(prev_world_clip.w), 0.000001),
-        prev_world_clip.w,
+        min(prev_world_clip.w, u.options.y),
         perspective,
     );
 
@@ -293,7 +297,7 @@ fn fs_main(in: VsOut) -> TaaOut {
         } else {
             prev_uv = in.uv;
         }
-        expected_prev_depth = 10000.0;
+        expected_prev_depth = TAA_SKY_KEY;
     } else {
         // Geometry always owns a velocity texel, and a zero vector is a
         // meaningful result for a static surface. Falling back to prev_vp
@@ -613,7 +617,7 @@ fn fs_main(in: VsOut) -> TaaOut {
     // lost its history on every frame a breath of wind moved it. At most 0.15
     // of an output pixel a frame, so nothing that visibly moves can trail.
     let output_px = f32(textureDimensions(history_tex).x);
-    let keep_outlines = u.outline.x > 0.5;
+    let keep_outlines = u.options.x > 0.5;
     let trembling = keep_outlines && !camera_moving
         && vel_len * output_px < 0.15
         && velocity_divergence * output_px < 0.15;
@@ -653,8 +657,8 @@ fn fs_main(in: VsOut) -> TaaOut {
         }
         // Distance along the view, by the w of the inverse projection (linear in depth).
         let w0 = world_h.w - depth * u.inv_vp[2].w;
-        let near_key = 1.0 / max(abs(w0 + near_depth * u.inv_vp[2].w), 0.000001);
-        let far_key = select(1.0 / max(abs(w0 + far_depth * u.inv_vp[2].w), 0.000001), 10000.0,
+        let near_key = min(1.0 / max(abs(w0 + near_depth * u.inv_vp[2].w), 0.000001), u.options.y);
+        let far_key = select(min(1.0 / max(abs(w0 + far_depth * u.inv_vp[2].w), 0.000001), u.options.y), TAA_SKY_KEY,
             far_depth >= TAA_SKY_DEPTH);
         // (what a running player nears or leaves in a frame, in metres)
         let outline_walk = select(0.0, 0.25, panning);
@@ -919,7 +923,7 @@ fn fs_main_fast(in: VsOut) -> TaaOut {
     let perspective = u.params.w > 0.0;
     let current_depth_key = select(
         depth,
-        select(1.0 / max(abs(world_h.w), 0.000001), 10000.0, depth >= TAA_SKY_DEPTH),
+        select(min(1.0 / max(abs(world_h.w), 0.000001), u.options.y), TAA_SKY_KEY, depth >= TAA_SKY_DEPTH),
         perspective,
     );
     let vel = textureLoad(velocity_tex, closest_coord, 0).rg;
@@ -952,7 +956,7 @@ fn fs_main_fast(in: VsOut) -> TaaOut {
                 let prev_clip = u.prev_vp * vec4<f32>(world, 1.0);
                 let expected = select(
                     prev_clip.z / max(abs(prev_clip.w), 0.000001),
-                    prev_clip.w,
+                    min(prev_clip.w, u.options.y),
                     perspective,
                 );
                 let hd = vec2<i32>(textureDimensions(history_depth_tex));

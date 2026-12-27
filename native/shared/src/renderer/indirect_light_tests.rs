@@ -294,6 +294,23 @@ fn cases() -> Vec<Case> {
     cases
 }
 
+/// `a` has as its box what `b` has as its volume, and they are alike in everything else.
+fn box_for_volume(a: &Case, b: &Case) -> bool {
+    let swapped = Case {
+        volume: a.boxed,
+        boxed: a.volume,
+        ..*a
+    };
+    a.boxed.is_some() && swapped == *b
+}
+
+fn brightest(pixels: &[[f32; 4]]) -> f32 {
+    pixels
+        .iter()
+        .flat_map(|p| &p[..3])
+        .fold(0.0, |a, b| b.max(a))
+}
+
 /// Every kind of custom material, from above and from below (up, side and down facing surfaces).
 #[test]
 fn a_custom_material_gets_the_built_in_materials_indirect_light() {
@@ -323,17 +340,22 @@ fn a_custom_material_gets_the_built_in_materials_indirect_light() {
     for case in cases() {
         for eye_y in [2.5, -2.5] {
             let built_in = picture(&mut eng, case, eye_y, Draw::BuiltIn);
-            let brightest = built_in
-                .iter()
-                .flat_map(|p| &p[..3])
-                .fold(0.0, |a, b| b.max(a));
-            if case.traced {
-                assert_eq!(brightest, 0.0, "{case:?}: the traced light brings it all");
-            } else {
-                assert!(brightest > 0.1, "{case:?}: no light at all");
+            // (the mobile and the low-tier shading do not read the flag of the traced light)
+            let comparable = !(case.traced && super::scene_shading_reduced());
+            let most = brightest(&built_in);
+            if !case.traced {
+                assert!(most > 0.1, "{case:?}: no light at all");
+            } else if comparable {
+                assert_eq!(most, 0.0, "{case:?}: the traced light brings it all");
             }
             for (name, draw) in kinds {
                 let custom = picture(&mut eng, case, eye_y, draw);
+                if case.traced {
+                    assert_eq!(brightest(&custom), 0.0, "{case:?}, {name}: traced light");
+                }
+                if !comparable {
+                    continue;
+                }
                 // (a pixel at the box's outline may fall to the other side)
                 let far = built_in
                     .iter()
@@ -345,8 +367,13 @@ fn a_custom_material_gets_the_built_in_materials_indirect_light() {
                     "{case:?}, {name}, eye at {eye_y}: {far} pixels differ from the built-in"
                 );
             }
-            if eye_y > 0.0 {
+            if eye_y > 0.0 && comparable {
                 for (other, picture) in &seen {
+                    // A box in the very place of a volume may give its picture, rightly: the cube
+                    // out of reach of both shows the open sky.
+                    if box_for_volume(&case, other) || box_for_volume(other, &case) {
+                        continue;
+                    }
                     assert!(
                         built_in != *picture,
                         "{case:?} and {other:?} give one picture: the comparison is empty"
@@ -356,6 +383,22 @@ fn a_custom_material_gets_the_built_in_materials_indirect_light() {
             }
         }
     }
+}
+
+/// The same with the mobile shading, which is chosen once a process, from the environment.
+#[test]
+fn a_custom_material_gets_the_mobile_shadings_indirect_light() {
+    let test = "a_custom_material_gets_the_built_in_materials_indirect_light";
+    let name = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+        .env("BLOOM_MOBILE_SHADING", "1")
+        .output()
+        .expect("run the test binary");
+    let log = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{log}");
+    assert!(log.contains("1 passed"), "it did not run: {log}");
 }
 
 /// A planar probe and the second of two split views have view data of their own.

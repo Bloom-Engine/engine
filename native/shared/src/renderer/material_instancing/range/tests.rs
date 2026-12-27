@@ -78,12 +78,14 @@ fn a_cell_left_out_has_no_instance_in_the_range() {
             for tile in &pack.tiles {
                 let any = (tile.first..tile.first + tile.count)
                     .any(|i| range.holds(distance(&pack, i, eye)));
-                if !range.reaches(eye, tile) {
+                if !range.reaches(eye, [0.0; 3], tile) {
                     left_out += tile.count;
                     assert!(!any, "{near} to {far} from {eye:?}");
                 }
                 // the shadows' wider range keeps every cell the exact one does
-                assert!(!range.reaches(eye, tile) || shadow.reaches(stepped, tile));
+                assert!(
+                    !range.reaches(eye, [0.0; 3], tile) || shadow.reaches(stepped, [0.0; 3], tile)
+                );
             }
             if far == 8.0 {
                 assert!(left_out > COUNT * 3 / 4, "{left_out} left out near by");
@@ -111,8 +113,8 @@ fn a_small_buffer_is_one_cell() {
     let cell = pack.extent.as_ref().expect("one cell");
     assert_eq!((cell.first, cell.count), (0, 100));
     let near = InstanceRange::new(0.0, 8.0);
-    assert!(near.reaches([0.0; 3], cell));
-    assert!(!near.reaches([0.0, 50.0, 0.0], cell));
+    assert!(near.reaches([0.0; 3], [0.0; 3], cell));
+    assert!(!near.reaches([0.0, 50.0, 0.0], [0.0; 3], cell));
     // a tiled one has its tiles instead
     assert!(pack_instances(&raw, COUNT, None, false).extent.is_none());
     let lod = InstanceLod::new(10.0, 40.0, 0.5, 0.1, 0.0);
@@ -189,4 +191,51 @@ fn a_buffer_the_cpu_does_not_know_is_one_run() {
     assert_eq!(runs(&unknown, &info, [900.0; 3], None, None, 0), [0..200]);
     let nothing = draw(8.0, 8.0, 200, 1.0, [0.0; 3]);
     assert!(runs(&unknown, &nothing, [0.0; 3], None, None, 0).is_empty());
+}
+
+/// Far from the world's origin the GPU's sum (instance + origin) is rounded by more than the
+/// difference the CPU takes: the instance is then drawn where its cell seems not to reach.
+#[test]
+fn a_cell_far_from_the_origin_keeps_what_the_gpu_finds_in_the_range() {
+    let mut in_range = 0;
+    for far_out in [1.0e3f32, 1.0e5, 1.0e6, 1.0e7] {
+        for step in 0..200 {
+            let at = 8.0 + step as f32 * 0.0125;
+            let raw = [at, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+            let pack = pack_instances(&raw, 1, None, false);
+            let cell = pack.extent.as_ref().expect("one cell");
+            let origin = [far_out, 0.0, -far_out];
+            let eye = [far_out + 8.0, 0.0, -far_out];
+            // the shader's sum and its distance
+            let d = ((at + origin[0]) - eye[0]).abs();
+            for (near, far) in [(0.0, 0.001), (0.5, 1.0), (1.0, 2.0)] {
+                let range = InstanceRange::new(near, far);
+                if range.holds(d) {
+                    in_range += 1;
+                    assert!(range.reaches(eye, origin, cell), "{at} at {far_out}: {d}");
+                }
+            }
+        }
+    }
+    assert!(in_range > 100, "{in_range} looked at");
+    // near the origin it stays a matter of centimetres
+    let cell = pack_instances(&field(), 100, None, false).extent.unwrap();
+    assert!(cell_slack([300.0, 2.0, -200.0], [0.0; 3], &cell) < 0.021);
+}
+
+/// `loadInstanceBuffer` refuses such numbers; `createInstanceBuffer` takes what it is given.
+#[test]
+fn instances_without_a_place_are_left_out_and_do_not_panic() {
+    let lod = InstanceLod::new(10.0, 40.0, 0.25, 0.1, 0.0);
+    for (count, lod) in [(1, None), (100, None), (COUNT, None), (COUNT, lod)] {
+        for axis in 0..3 {
+            let mut raw = field();
+            raw.chunks_exact_mut(9)
+                .for_each(|inst| inst[axis] = f32::NAN);
+            let pack = pack_instances(&raw, count, lod, false);
+            let info = draw(0.0, f32::INFINITY, count, 1.0, [0.0; 3]);
+            let eye = [50.0, 1.7, 50.0];
+            assert!(runs(&cells(&pack), &info, eye, None, Some(eye), 0).is_empty());
+        }
+    }
 }

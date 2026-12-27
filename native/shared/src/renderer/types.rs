@@ -767,15 +767,16 @@ pub(super) struct SunUniforms {
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct AerialParams {
-    /// xyz = camera world position (engine units, metres assumed),
-    /// w = max distance the LUT covers (km).
-    pub(super) cam_pos: [f32; 4],
-    /// World→clip inverse, used per-voxel to reconstruct view rays
-    /// from NDC.
-    pub(super) inv_vp: [[f32; 4]; 4],
+    /// The view ray under a voxel, in world space and not normalized, is
+    /// `ray_mid + ndc.x * ray_right + ndc.y * ray_up` (w unused). Build them
+    /// with `atmosphere_lut::aerial_params`.
+    pub(super) ray_mid: [f32; 4],
+    pub(super) ray_right: [f32; 4],
+    pub(super) ray_up: [f32; 4],
     /// xyz = sun direction (unit), w = sun intensity scalar.
     pub(super) sun: [f32; 4],
-    /// x = rayleigh density mult, y = mie density mult, zw unused.
+    /// x = rayleigh density mult, y = mie density mult, z = strength,
+    /// w = max distance the LUT covers (km), negative with its slices spread quadratically.
     pub(super) knobs: [f32; 4],
 }
 
@@ -1422,8 +1423,9 @@ pub(super) struct TaaParams {
     pub(super) params: [f32; 4],
     pub(super) inv_vp: [[f32; 4]; 4],
     pub(super) prev_vp: [[f32; 4]; 4],
-    /// x = 1: outlines keep their history (`set_taa_outline_history`), yzw padding.
-    pub(super) outline: [f32; 4],
+    /// x = 1: outlines keep their history (`set_taa_outline_history`); y = the farthest depth key
+    /// told apart (`sky_air::taa_far_key`); zw padding.
+    pub(super) options: [f32; 4],
 }
 
 #[repr(C)]

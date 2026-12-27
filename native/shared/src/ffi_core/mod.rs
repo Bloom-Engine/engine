@@ -72,6 +72,7 @@ mod models;
 mod quality;
 mod ragdoll_ffi;
 mod scene;
+mod sky;
 mod ui;
 mod vfx;
 mod visual;
@@ -96,6 +97,7 @@ macro_rules! define_core_ffi {
         $crate::__bloom_ffi_visual!();
         $crate::__bloom_ffi_foliage!();
         $crate::__bloom_ffi_quality!();
+        $crate::__bloom_ffi_sky!();
         $crate::__bloom_ffi_debug_view!();
         $crate::__bloom_ffi_fabric!();
         $crate::__bloom_ffi_irradiance!();

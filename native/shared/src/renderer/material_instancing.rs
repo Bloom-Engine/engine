@@ -60,8 +60,8 @@ pub struct InstanceBuffer {
 /// One spatial tile of an instance buffer: a contiguous instance range
 /// plus the AABB of the member instances' POSITIONS and their max
 /// scale. At cull time the position AABB is inflated by
-/// `max_scale × (drawn mesh's local half-diagonal)` — conservative for
-/// any rotation, exact enough at tile granularity.
+/// `max_scale × (the drawn mesh's farthest corner from its pivot)` —
+/// conservative for any rotation, exact enough at tile granularity.
 #[derive(Copy, Clone)]
 pub struct InstanceTile {
     pub first: u32,
@@ -167,11 +167,13 @@ impl InstanceLod {
     }
 }
 
-/// Distance from `eye` to the nearest point of an axis-aligned box.
+/// Distance from `eye` to the nearest point of an axis-aligned box. A box without a point (every
+/// position in it is NaN on an axis) is out of any reach.
 fn distance_to_aabb(eye: [f32; 3], bmin: [f32; 3], bmax: [f32; 3]) -> f32 {
     let mut d2 = 0.0f32;
     for a in 0..3 {
-        let c = eye[a].clamp(bmin[a], bmax[a]);
+        // (not `clamp`, which panics for such a box)
+        let c = eye[a].max(bmin[a]).min(bmax[a]);
         d2 += (eye[a] - c) * (eye[a] - c);
     }
     d2.sqrt()
@@ -352,14 +354,10 @@ pub fn pack_instances(
 
 impl InstanceTile {
     /// The box of the tile's instances of a mesh with these local bounds, whatever their rotation:
-    /// the box of their positions, wider by the largest scale times half the mesh's diagonal.
+    /// the box of their positions, wider by the largest scale times the mesh's reach from its
+    /// pivot (half its diagonal when it is centred there, up to all of it when it is not).
     pub(super) fn world_bounds(&self, lmin: [f32; 3], lmax: [f32; 3]) -> ([f32; 3], [f32; 3]) {
-        let half_diag = 0.5
-            * ((lmax[0] - lmin[0]).powi(2)
-                + (lmax[1] - lmin[1]).powi(2)
-                + (lmax[2] - lmin[2]).powi(2))
-            .sqrt();
-        let r = self.max_scale * half_diag;
+        let r = self.max_scale * super::instance_cull::reach(lmin, lmax);
         (self.pmin.map(|v| v - r), self.pmax.map(|v| v + r))
     }
 
@@ -387,7 +385,7 @@ impl MaterialSystem {
     /// Tiled: `commands` holds only the opaque + cutout buckets, so
     /// emitting the visible tile ranges is output-identical to the
     /// full-range draw. Tiles' position AABBs are inflated by
-    /// max_scale × the mesh's local half-diagonal (rotation-safe).
+    /// max_scale × the mesh's reach from its pivot (rotation-safe).
     /// Adjacent visible tiles merge into one draw. With `lod_eye` and a
     /// buffer that opted in, a far tile draws only its leading instances
     /// (see [`InstanceLod`]). A draw with a distance range from `eye` draws the tiles that reach
@@ -821,6 +819,61 @@ mod tests {
         }
         for q in quarters {
             assert!((8..=24).contains(&q), "{quarters:?}");
+        }
+    }
+
+    fn tile(pmin: [f32; 3], pmax: [f32; 3], max_scale: f32) -> InstanceTile {
+        InstanceTile {
+            first: 0,
+            count: 1,
+            pmin,
+            pmax,
+            max_scale,
+            lod_floor: 0.0,
+        }
+    }
+
+    /// Every corner of an off-centre mesh, turned any way about Y, lies in its tile's box.
+    #[test]
+    fn a_tiles_box_holds_a_mesh_whose_pivot_is_not_its_centre() {
+        let tile = tile([10.0, 0.0, -3.0], [12.0, 1.0, 4.0], 2.0);
+        for (lmin, lmax) in [
+            // a trunk on its base, and a piece a long way beside its pivot
+            ([-0.5, 0.0, -0.5], [0.5, 10.0, 0.5]),
+            ([-10.5, -0.5, -0.5], [-9.5, 0.5, 0.5]),
+        ] {
+            let (bmin, bmax) = tile.world_bounds(lmin, lmax);
+            for turn in 0..16 {
+                let (s, c) = (turn as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                for corner in 0..8 {
+                    let at = |a: usize| 2.0 * [lmin, lmax][corner >> a & 1][a];
+                    let v = [c * at(0) + s * at(2), at(1), c * at(2) - s * at(0)];
+                    for a in 0..3 {
+                        assert!(tile.pmin[a] + v[a] >= bmin[a] - 1e-4, "{lmin:?} {turn}");
+                        assert!(tile.pmax[a] + v[a] <= bmax[a] + 1e-4, "{lmin:?} {turn}");
+                    }
+                }
+            }
+        }
+        // for a centred mesh it is half the diagonal, as before
+        let (bmin, bmax) = tile.world_bounds([-1.0, -2.0, -2.0], [1.0, 2.0, 2.0]);
+        assert_eq!((bmin, bmax), ([4.0, -6.0, -9.0], [18.0, 7.0, 10.0]));
+    }
+
+    #[test]
+    fn instances_that_are_nowhere_do_not_panic() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for axis in 0..3 {
+                let mut raw = scatter(600);
+                raw.chunks_exact_mut(9).for_each(|inst| inst[axis] = bad);
+                for lod in [None, InstanceLod::new(10.0, 40.0, 0.25, 0.1, 1.0)] {
+                    let pack = pack_instances(&raw, 600, lod, false);
+                    for tile in &pack.tiles {
+                        let d = distance_to_aabb([1.0; 3], tile.pmin, tile.pmax);
+                        assert_eq!(d, f32::INFINITY, "{bad} on axis {axis}");
+                    }
+                }
+            }
         }
     }
 

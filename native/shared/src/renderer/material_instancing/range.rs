@@ -16,14 +16,24 @@ use super::{distance_to_aabb, InstanceBuffer, InstanceDrawInfo, InstanceLod, Ins
 
 /// Stands for "no far limit".
 const NO_FAR: f32 = 1.0e30;
-/// Metres a cell's box is taken to be wider, against rounding: the GPU adds the draw's origin to
-/// the instance, the CPU takes it from the eye.
+/// Metres a cell's box is taken to be wider at the least: see [`cell_slack`].
 const CELL_SLACK: f32 = 0.02;
 /// The shadow casters' eye moves in steps of this many metres (see [`InstanceRange::for_shadows`]).
 const SHADOW_EYE_STEP: f32 = 4.0;
 /// Instances outside every kept cell that are sent through the GPU's test with their neighbours,
 /// rather than start another dispatch.
 pub(crate) const GPU_GAP: u32 = 1024;
+
+/// Metres a cell's box is taken to be wider, against rounding: the GPU adds the draw's `origin` to
+/// the instance, the CPU takes it from the `eye`. Each sum or difference is off by one step of an
+/// f32 of its size at most (an `EPSILON` of it), so the allowance grows with the coordinates: four
+/// steps of all of them together are more than the few roundings of either side can add up to.
+fn cell_slack(eye: [f32; 3], origin: [f32; 3], tile: &InstanceTile) -> f32 {
+    let size: f32 = (0..3)
+        .map(|a| eye[a].abs() + origin[a].abs() + tile.pmin[a].abs().max(tile.pmax[a].abs()))
+        .sum();
+    CELL_SLACK + 4.0 * f32::EPSILON * size
+}
 
 /// `near <= d < far`. Half open: of two ranges that touch, exactly one has an instance at the
 /// border.
@@ -58,9 +68,12 @@ impl InstanceRange {
         d >= self.near && d < self.far
     }
 
-    /// Whether a cell whose positions lie in this box, seen from `eye`, can hold an instance in
-    /// the range.
-    fn reaches(&self, eye: [f32; 3], tile: &InstanceTile) -> bool {
+    /// Whether a cell whose positions lie in this box, moved by `origin` and seen from `eye`, can
+    /// hold an instance in the range.
+    fn reaches(&self, eye: [f32; 3], origin: [f32; 3], tile: &InstanceTile) -> bool {
+        let slack = cell_slack(eye, origin, tile);
+        // the instances are drawn moved by the draw's origin; the eye moves the other way
+        let eye: [f32; 3] = std::array::from_fn(|k| eye[k] - origin[k]);
         let farthest = (0..3)
             .map(|a| {
                 (eye[a] - tile.pmin[a])
@@ -69,8 +82,8 @@ impl InstanceRange {
             })
             .fold(0.0f32, |sum, d| sum + d * d)
             .sqrt();
-        distance_to_aabb(eye, tile.pmin, tile.pmax) - CELL_SLACK < self.far
-            && farthest + CELL_SLACK >= self.near
+        distance_to_aabb(eye, tile.pmin, tile.pmax) - slack < self.far
+            && farthest + slack >= self.near
     }
 
     /// The range as the shadow passes take it. A cached cascade is drawn again when its casters
@@ -138,10 +151,9 @@ pub(crate) fn runs(
         runs.push(0..count);
         return runs;
     }
-    // the instances are drawn moved by the draw's origin; the eye moves the other way
-    let local = |eye: [f32; 3]| std::array::from_fn(|k| eye[k] - info.origin[k]);
-    let eye = local(range.eye.unwrap_or(view_eye));
+    let eye = range.eye.unwrap_or(view_eye);
     let frustum = frustum.filter(|(_, (lmin, lmax))| lmin[0] <= lmax[0]);
+    let local = |eye: [f32; 3]| std::array::from_fn(|k| eye[k] - info.origin[k]);
     let lod = buffer.lod.zip(lod_eye.map(local));
     // `keep` is a share of a cell's leading instances: a buffer without cells is drawn whole
     let keep = if buffer.tiles.is_empty() {
@@ -152,7 +164,7 @@ pub(crate) fn runs(
     // (what is left out inside a cell must not come back as a gap)
     let gap = if keep < 1.0 || lod.is_some() { 0 } else { gap };
     for tile in cells {
-        if !range.reaches(eye, tile) {
+        if !range.reaches(eye, info.origin, tile) {
             continue;
         }
         if let Some((planes, (lmin, lmax))) = frustum {

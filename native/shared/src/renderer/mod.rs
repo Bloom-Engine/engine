@@ -153,6 +153,7 @@ mod skin_boundary;
 mod skin_lod;
 mod skin_profile;
 pub mod skin_scattering;
+mod sky_air;
 mod sorted_transparency;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 mod specular_occlusion_tests;
@@ -254,8 +255,8 @@ mod atmosphere_lut;
 pub mod capabilities;
 pub mod device_negotiation;
 use atmosphere_lut::{
-    build_multi_scattering_lut, build_transmittance_lut, AERIAL_D, AERIAL_H, AERIAL_MAX_DIST_KM,
-    AERIAL_W, MULTI_SCATTERING_SIZE, SKY_VIEW_H, SKY_VIEW_W, TRANSMITTANCE_H, TRANSMITTANCE_W,
+    build_multi_scattering_lut, build_transmittance_lut, AERIAL_D, AERIAL_H, AERIAL_W,
+    MULTI_SCATTERING_SIZE, SKY_VIEW_H, SKY_VIEW_W, TRANSMITTANCE_H, TRANSMITTANCE_W,
 };
 
 mod formats;
@@ -680,6 +681,8 @@ pub struct Renderer {
     // ambient) on terrain/grass/water, ever. Reset by
     // `load_env_from_hdr` so a late HDR load re-wires the env slots.
     material_per_view_bg_live: bool,
+    /// `set_material_env_procedural`.
+    material_env_procedural: bool,
 
     // Texture management
     pub texture_bind_group_layout: gpu::BindGroupLayout,
@@ -1049,6 +1052,8 @@ pub struct Renderer {
     /// surface. 0 (default) adds it alike at every distance.
     pub sun_shaft_reach: f32,
     taa_outline_history: bool,
+    /// `set_taa_far_match`.
+    taa_far_match: bool,
     /// Sun shaft tint (rgb 0..1).
     pub sun_shaft_color: [f32; 3],
     /// EN-005 Phase 3 — `true` once the user has called
@@ -1799,6 +1804,8 @@ pub struct Renderer {
     sun_rebake: sun_rebake::SunRebake,
     rayleigh_density: f32,
     aerial_strength: f32,
+    /// `set_aerial_far`.
+    aerial_far: bool,
     mie_density: f32,
     ground_albedo: f32,
     sky_view_dirty: bool,
@@ -3502,7 +3509,10 @@ impl Renderer {
             sample_count: 1,
             dimension: gpu::TextureDimension::D2,
             format: gpu::TextureFormat::Rgba16Float,
-            usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::RENDER_ATTACHMENT,
+            // COPY_SRC: the cross-fade between cloud sweeps keeps copies (set_env_cloud_blend)
+            usage: gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let procedural_env_diffuse_view =
@@ -7980,6 +7990,7 @@ impl Renderer {
             joint_upload_scratch: Vec::new(),
             morph,
             material_per_view_bg_live: false,
+            material_env_procedural: false,
             texture_bind_group_layout,
             texture_bind_groups,
             textures,
@@ -8172,6 +8183,7 @@ impl Renderer {
             sun_shaft_decay: 0.96,
             sun_shaft_reach: 0.0,
             taa_outline_history: false,
+            taa_far_match: false,
             sun_shaft_color: [1.0, 0.92, 0.78],
             ssr_rt_texture,
             ssr_rt_view,
@@ -8544,6 +8556,7 @@ impl Renderer {
             sun_rebake: Default::default(),
             rayleigh_density: 1.0,
             aerial_strength: 1.0,
+            aerial_far: false,
             mie_density: 1.0,
             ground_albedo: 0.1,
             sky_view_dirty: true,
@@ -11385,45 +11398,21 @@ impl Renderer {
     /// so unlike the sky-view LUT it can't be gated on a dirty
     /// flag — every frame's view is unique.
     fn dispatch_aerial_perspective_lut(&mut self) {
-        // Compute inverse VP from current view + projection.
-        let v = self.current_view_matrix;
-        let p = self.current_proj_matrix;
-        // Multiply column-major: vp = p * v
-        let mut vp = [[0.0_f32; 4]; 4];
-        for r in 0..4 {
-            for c in 0..4 {
-                let mut s = 0.0;
-                for k in 0..4 {
-                    s += p[k][r] * v[c][k];
-                }
-                vp[c][r] = s;
-            }
-        }
-        let inv_vp = util::mat4_invert(vp);
-
-        // Camera world position from the view matrix. View is
-        // world→camera, so cam_pos = -R^T * t where R is rotation,
-        // t is the translation column. Equivalent: invert view and
-        // take its translation column.
-        let inv_view = util::mat4_invert(v);
-        let cam_pos = [inv_view[3][0], inv_view[3][1], inv_view[3][2]];
-
-        let params = AerialParams {
-            cam_pos: [cam_pos[0], cam_pos[1], cam_pos[2], AERIAL_MAX_DIST_KM],
-            inv_vp,
-            sun: [
-                self.sun_direction[0],
-                self.sun_direction[1],
-                self.sun_direction[2],
-                self.sun_intensity,
-            ],
-            knobs: [
+        // The jittered projection, as scene_compose samples the volume by the
+        // screen uv of the jittered picture. `begin_mode_3d` sets both
+        // matrices for every view, split views too.
+        let params = atmosphere_lut::aerial_params(
+            &self.current_view_matrix,
+            &self.current_proj_matrix,
+            self.sun_direction,
+            self.sun_intensity,
+            [
                 self.rayleigh_density,
                 self.mie_density,
                 self.aerial_strength,
-                0.0,
+                sky_air::aerial_range(self.aerial_far),
             ],
-        };
+        );
         self.aerial_perspective_uniform_buffer
             .write(&self.queue, &params);
 
@@ -12372,20 +12361,7 @@ impl Renderer {
     /// showed correct shadows in reflections. Mirrors that probe group
     /// exactly (mod.rs "planar_probe_per_view_bg_live").
     fn refresh_material_per_view_bg(&mut self) {
-        let sky_view_owned: Option<gpu::TextureView> = self
-            .sky_texture
-            .as_ref()
-            .map(|t| t.create_view(&Default::default()));
-        let env_view: &gpu::TextureView = sky_view_owned
-            .as_ref()
-            .unwrap_or(&self.scene_env_default_view);
-        let diffuse_view_owned: Option<gpu::TextureView> = self
-            .env_diffuse_texture
-            .as_ref()
-            .map(|t| t.create_view(&Default::default()));
-        let env_diffuse_view: &gpu::TextureView = diffuse_view_owned
-            .as_ref()
-            .unwrap_or(&self.scene_env_default_view);
+        let (env_view, env_diffuse_view) = self.material_env_views();
 
         let mut entries = vec![
             gpu::BindGroupEntry {
@@ -12394,7 +12370,7 @@ impl Renderer {
             },
             gpu::BindGroupEntry {
                 binding: 1,
-                resource: gpu::BindingResource::TextureView(env_view),
+                resource: gpu::BindingResource::TextureView(&env_view),
             },
             gpu::BindGroupEntry {
                 binding: 2,
@@ -12402,7 +12378,7 @@ impl Renderer {
             },
             gpu::BindGroupEntry {
                 binding: 3,
-                resource: gpu::BindingResource::TextureView(env_diffuse_view),
+                resource: gpu::BindingResource::TextureView(&env_diffuse_view),
             },
             gpu::BindGroupEntry {
                 binding: 4,

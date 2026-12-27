@@ -13,6 +13,9 @@ use bloom_shared::renderer::{Renderer, Vertex3D};
 const SIZE: u32 = 192;
 const GROUND: u64 = 0x1A5D_0001;
 const CUBE: u64 = 0x1A5D_0002;
+/// The cube `ASIDE_BY` metres along z from its pivot.
+const ASIDE: u64 = 0x1A5D_0003;
+const ASIDE_BY: f32 = -40.0;
 
 const GROUND_SHADER: &str = r#"
 #include "material_abi.wgsl"
@@ -162,7 +165,7 @@ fn mesh(corners: &[[f32; 3]], indices: Vec<u32>) -> MeshData {
     }
 }
 
-/// 8 m of ground, and a cube of 1 m (counter-clockwise from outside).
+/// 8 m of ground, and a cube of 1 m (counter-clockwise from outside), about its pivot and aside.
 fn load_meshes(r: &mut Renderer) {
     let ground = mesh(
         &[
@@ -176,15 +179,19 @@ fn load_meshes(r: &mut Renderer) {
     let corners: Vec<[f32; 3]> = (0..8)
         .map(|i| [0, 1, 2].map(|axis| if i >> axis & 1 == 1 { 0.5 } else { -0.5 }))
         .collect();
-    let cube = mesh(
-        &corners,
-        vec![
-            0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3,
-            1, 4, 5, 7, 4, 7, 6,
-        ],
-    );
+    let aside: Vec<[f32; 3]> = corners
+        .iter()
+        .map(|&[x, y, z]| [x, y, z + ASIDE_BY])
+        .collect();
+    let faces = vec![
+        0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3, 1,
+        4, 5, 7, 4, 7, 6,
+    ];
+    let aside = mesh(&aside, faces.clone());
+    let cube = mesh(&corners, faces);
     assert!(r.cache_model_if_static(GROUND, &[ground]));
     assert!(r.cache_model_if_static(CUBE, &[cube]));
+    assert!(r.cache_model_if_static(ASIDE, &[aside]));
 }
 
 /// 9 floats an instance.
@@ -223,6 +230,13 @@ impl Scene {
         (material, buffer, count): (u32, u32, u32),
         wind: f32,
     ) -> (usize, f32) {
+        self.shadow_of(name, wind, |r| {
+            r.submit_material_draw_instanced(material, CUBE, 0, buffer, count);
+        })
+    }
+
+    /// As `shadow`, of what `draw` submits.
+    fn shadow_of(&mut self, name: &str, wind: f32, draw: impl Fn(&mut Renderer)) -> (usize, f32) {
         let mut shot = None;
         for f in 0..6 {
             self.eng.begin_frame();
@@ -232,7 +246,7 @@ impl Scene {
             r.begin_mode_3d(0.0, 8.0, 4.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 45.0, 0.0);
             r.set_directional_light(0.7, 0.7, 0.1, 255.0, 255.0, 255.0, 1.0);
             r.submit_material_draw(self.ground, GROUND, 0, [0.0; 3], 1.0, [1.0; 4]);
-            r.submit_material_draw_instanced(material, CUBE, 0, buffer, count);
+            draw(r);
             r.screenshot_requested = f == 5;
             if f == 5 {
                 r.pending_screenshot_path = std::env::var("BLOOM_TEST_PICTURES")
@@ -294,6 +308,32 @@ fn an_instanced_material_casts_when_asked() {
     assert!(r.set_material_casts_shadow(material, 0, 1.0, true));
     let (after, _) = scene.shadow("off_again", (material, buffer, 1), 0.0);
     assert_eq!(after, 0, "switched off again");
+}
+
+/// The camera is about 8 m from the origin, and 37 m from the pivot of the cube that lies aside.
+#[test]
+fn a_ranged_draw_casts_inside_its_range() {
+    let Some(mut scene) = Scene::new() else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    let material = scene.caster(&caster_shader("", ""));
+    let r = &mut scene.eng.renderer;
+    assert!(r.set_material_casts_shadow(material, 3, 1.0, false));
+    let here = r.create_instance_buffer(&instances(&[[0.0, 1.0, 0.0, 1.0]]), 1);
+    let aside = r.create_instance_buffer(&instances(&[[0.0, 1.0, -ASIDE_BY, 1.0]]), 1);
+    let mut shadow = |name, mesh, buffer, range| {
+        let (pixels, _) = scene.shadow_of(name, 0.0, |r| {
+            let one = (buffer, 1, 1.0);
+            r.submit_material_draw_instanced_range(material, mesh, 0, one, range, [0.0; 3], 0.0);
+        });
+        println!("{name}: {pixels} pixels in shadow");
+        pixels
+    };
+    assert!(shadow("in_range", CUBE, here, [0.0, 20.0]) > 300);
+    assert_eq!(shadow("out_of_range", CUBE, here, [100.0, 200.0]), 0);
+    // the pivot is far outside the cascade that holds the cube
+    assert!(shadow("pivot_aside", ASIDE, aside, [30.0, 45.0]) > 300);
 }
 
 #[test]
