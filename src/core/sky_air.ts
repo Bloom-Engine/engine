@@ -1,6 +1,7 @@
 // The sky's air and clouds, further settings (re-exported by ../index). Engine side: native/shared/src/renderer/sky_air.rs.
 
 declare function bloom_set_taa_far_match(on: number): number;
+declare function bloom_set_material_env_procedural(on: number): number;
 
 /**
  * Lets temporal anti-aliasing keep the history of a horizon more than 10 km away. TAA compares each
@@ -13,4 +14,16 @@ declare function bloom_set_taa_far_match(on: number): number;
  */
 export function setTaaFarMatch(on: boolean): boolean {
   return bloom_set_taa_far_match(on ? 1 : 0) !== 0;
+}
+
+/**
+ * Lets custom materials reflect the procedural sky (`setProceduralSky`). Their environment maps
+ * (`env_tex`, `env_diffuse_tex` in the material ABI) hold a loaded panorama or, without one, a flat
+ * grey, even while the built-in materials are lit by the procedural sky. On, custom materials get
+ * the procedural sky's maps whenever it lights the scene, in the main view and in planar
+ * reflections; they follow the sun (and the volumetric clouds, `setVolumetricCloudReflections`).
+ * Without a procedural sky it changes nothing. Off by default.
+ */
+export function setMaterialEnvProcedural(on: boolean): boolean {
+  return bloom_set_material_env_procedural(on ? 1 : 0) !== 0;
 }

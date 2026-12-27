@@ -3767,6 +3767,13 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_material_env_procedural",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_ssgi_enabled",
           "params": [
             "f64"

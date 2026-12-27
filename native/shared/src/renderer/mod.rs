@@ -680,6 +680,8 @@ pub struct Renderer {
     // ambient) on terrain/grass/water, ever. Reset by
     // `load_env_from_hdr` so a late HDR load re-wires the env slots.
     material_per_view_bg_live: bool,
+    /// `set_material_env_procedural`.
+    material_env_procedural: bool,
 
     // Texture management
     pub texture_bind_group_layout: gpu::BindGroupLayout,
@@ -7981,6 +7983,7 @@ impl Renderer {
             joint_upload_scratch: Vec::new(),
             morph,
             material_per_view_bg_live: false,
+            material_env_procedural: false,
             texture_bind_group_layout,
             texture_bind_groups,
             textures,
@@ -12382,20 +12385,7 @@ impl Renderer {
     /// showed correct shadows in reflections. Mirrors that probe group
     /// exactly (mod.rs "planar_probe_per_view_bg_live").
     fn refresh_material_per_view_bg(&mut self) {
-        let sky_view_owned: Option<gpu::TextureView> = self
-            .sky_texture
-            .as_ref()
-            .map(|t| t.create_view(&Default::default()));
-        let env_view: &gpu::TextureView = sky_view_owned
-            .as_ref()
-            .unwrap_or(&self.scene_env_default_view);
-        let diffuse_view_owned: Option<gpu::TextureView> = self
-            .env_diffuse_texture
-            .as_ref()
-            .map(|t| t.create_view(&Default::default()));
-        let env_diffuse_view: &gpu::TextureView = diffuse_view_owned
-            .as_ref()
-            .unwrap_or(&self.scene_env_default_view);
+        let (env_view, env_diffuse_view) = self.material_env_views();
 
         let mut entries = vec![
             gpu::BindGroupEntry {
@@ -12404,7 +12394,7 @@ impl Renderer {
             },
             gpu::BindGroupEntry {
                 binding: 1,
-                resource: gpu::BindingResource::TextureView(env_view),
+                resource: gpu::BindingResource::TextureView(&env_view),
             },
             gpu::BindGroupEntry {
                 binding: 2,
@@ -12412,7 +12402,7 @@ impl Renderer {
             },
             gpu::BindGroupEntry {
                 binding: 3,
-                resource: gpu::BindingResource::TextureView(env_diffuse_view),
+                resource: gpu::BindingResource::TextureView(&env_diffuse_view),
             },
             gpu::BindGroupEntry {
                 binding: 4,

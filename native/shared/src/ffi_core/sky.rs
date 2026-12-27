@@ -16,5 +16,13 @@ macro_rules! __bloom_ffi_sky {
                 engine().renderer.set_taa_far_match(on != 0.0);
             })
         }
+
+        // bloom_set_material_env_procedural  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_material_env_procedural(on: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_material_env_procedural", move || {
+                engine().renderer.set_material_env_procedural(on != 0.0);
+            })
+        }
     };
 }

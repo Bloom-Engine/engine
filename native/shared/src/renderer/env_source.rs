@@ -6,6 +6,51 @@ use super::*;
 use crate::gpu;
 
 impl Renderer {
+    /// Custom materials sample the procedural sky's environment while it lights the scene, as the
+    /// built-in ones do, or (off, the default) the loaded panorama or a flat grey as ever.
+    ///
+    /// The views are the bake's own textures, written in place when the sun moves, so the bind
+    /// groups stay valid from bake to bake; they are made again when the source swaps.
+    pub fn set_material_env_procedural(&mut self, on: bool) {
+        if self.material_env_procedural != on {
+            self.material_env_procedural = on;
+            self.drop_material_env_groups();
+        }
+    }
+
+    /// The environment and its diffuse map for the custom materials' per-view groups, the main
+    /// view's and the planar probes'.
+    pub(super) fn material_env_views(&self) -> (gpu::TextureView, gpu::TextureView) {
+        if self.material_env_procedural && self.lighting_bg_is_procedural {
+            return (
+                self.procedural_sky_equirect_full_view.clone(),
+                self.procedural_env_diffuse_view.clone(),
+            );
+        }
+        let view = |texture: Option<&gpu::Texture>| {
+            texture.map_or_else(
+                || self.scene_env_default_view.clone(),
+                |t| t.create_view(&Default::default()),
+            )
+        };
+        (
+            view(self.sky_texture.as_ref()),
+            view(self.env_diffuse_texture.as_ref()),
+        )
+    }
+
+    /// The lighting's source swapped: the custom materials' groups follow it if they are to.
+    fn follow_env_source_in_materials(&mut self) {
+        if self.material_env_procedural {
+            self.drop_material_env_groups();
+        }
+    }
+
+    fn drop_material_env_groups(&mut self) {
+        self.material_per_view_bg_live = false;
+        self.planar_probe_view_bgs.fill_with(|| None);
+    }
+
     /// EN-005 Phase 3 — restore `lighting_bind_group` to the
     /// panorama path. Called when the user disables procedural sky.
     /// Falls back to the 1×1 default env if no HDR was ever loaded.
@@ -30,6 +75,7 @@ impl Renderer {
             self.make_lighting_bind_group("lighting_bg_panorama", &env_view, &diffuse_view);
         self.lighting_bind_group = new_bg;
         self.lighting_bg_is_procedural = false;
+        self.follow_env_source_in_materials();
         // The hardware trace's bind group holds the env view (traced room light's sky).
         self.probe_trace_hw_bg_cache = [None, None];
         self.pt_bg = [None, None];
@@ -53,6 +99,7 @@ impl Renderer {
         );
         self.lighting_bind_group = new_bg;
         self.lighting_bg_is_procedural = true;
+        self.follow_env_source_in_materials();
         self.probe_trace_hw_bg_cache = [None, None];
         self.pt_bg = [None, None];
         // EN-021 — the SSR env-fallback binding should track the active

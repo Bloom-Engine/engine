@@ -517,20 +517,7 @@ impl Renderer {
             // shadow views, the per-probe UBO) are all stable objects;
             // env (re)loads and probe creation clear the cache slot.
             if self.planar_probe_view_bgs[i].is_none() {
-                let sky_view_owned: Option<gpu::TextureView> = self
-                    .sky_texture
-                    .as_ref()
-                    .map(|t| t.create_view(&Default::default()));
-                let env_view: &gpu::TextureView = sky_view_owned
-                    .as_ref()
-                    .unwrap_or(&self.scene_env_default_view);
-                let diffuse_view_owned: Option<gpu::TextureView> = self
-                    .env_diffuse_texture
-                    .as_ref()
-                    .map(|t| t.create_view(&Default::default()));
-                let env_diffuse_view: &gpu::TextureView = diffuse_view_owned
-                    .as_ref()
-                    .unwrap_or(&self.scene_env_default_view);
+                let (env_view, env_diffuse_view) = self.material_env_views();
                 let mut entries = vec![
                     gpu::BindGroupEntry {
                         binding: 0,
@@ -539,7 +526,7 @@ impl Renderer {
                     // env (specular) tex + sampler
                     gpu::BindGroupEntry {
                         binding: 1,
-                        resource: gpu::BindingResource::TextureView(env_view),
+                        resource: gpu::BindingResource::TextureView(&env_view),
                     },
                     gpu::BindGroupEntry {
                         binding: 2,
@@ -548,7 +535,7 @@ impl Renderer {
                     // env diffuse tex
                     gpu::BindGroupEntry {
                         binding: 3,
-                        resource: gpu::BindingResource::TextureView(env_diffuse_view),
+                        resource: gpu::BindingResource::TextureView(&env_diffuse_view),
                     },
                     // BRDF LUT tex + sampler
                     gpu::BindGroupEntry {

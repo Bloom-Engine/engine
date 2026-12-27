@@ -313,6 +313,9 @@
 #[no_mangle] pub extern "C" fn bloom_set_taa_far_match(_p0: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_material_env_procedural(_p0: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_sun_shaft_reach(_p0: f64) -> f64 {
     0.0
 }

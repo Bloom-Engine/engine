@@ -182,3 +182,127 @@ fn the_far_match_ends_the_depth_keys_at_the_skys() {
         }
     }
 }
+
+/// A custom material that shows the hue of its environment's diffuse map near the zenith.
+#[cfg(feature = "models3d")]
+const ENV_HUE: &str = r#"
+#include "material_abi.wgsl"
+struct VsOut {
+  @builtin(position) clip: vec4<f32>,
+};
+@vertex
+fn vs_main(in: VertexInput) -> VsOut {
+  var out: VsOut;
+  out.clip = draw.mvp * vec4<f32>(in.position, 1.0);
+  return out;
+}
+@fragment
+fn fs_main(in: VsOut) -> OpaqueOut {
+  let light = textureSampleLevel(env_diffuse_tex, env_samp, vec2<f32>(0.5, 0.1), 0.0).rgb;
+  let most = max(max(light.r, light.g), max(light.b, 1e-6));
+  var out: OpaqueOut;
+  out.hdr = vec4<f32>(light / most * 0.5, 1.0);
+  out.material = vec2<f32>(0.0, 1.0);
+  out.velocity = vec2<f32>(0.0, 0.0);
+  out.albedo = vec4<f32>(1.0);
+  return out;
+}
+"#;
+
+#[cfg(feature = "models3d")]
+fn card() -> crate::models::MeshData {
+    let vertices: Vec<crate::renderer::Vertex3D> =
+        [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]]
+            .iter()
+            .map(|p: &[f32; 2]| crate::renderer::Vertex3D {
+                position: [p[0], p[1], 0.0],
+                normal: [0.0, 0.0, 1.0],
+                color: [1.0; 4],
+                uv: [0.0; 2],
+                joints: [0.0; 4],
+                weights: [0.0; 4],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            })
+            .collect();
+    crate::models::MeshData {
+        material_name: None,
+        vertices: vertices.into(),
+        indices: vec![0, 1, 2, 0, 2, 3],
+        secondary_tex_coords: None,
+        fabric: None,
+        texture_idx: None,
+        normal_texture_idx: None,
+        metallic_roughness_texture_idx: None,
+        specular_glossiness_factor: None,
+        emissive_texture_idx: None,
+        occlusion_texture_idx: None,
+        metallic_factor: 0.0,
+        roughness_factor: 1.0,
+        emissive_factor: [0.0; 3],
+        alpha_mode: crate::models::MaterialAlphaMode::Opaque,
+        alpha_cutoff: 0.0,
+        alpha_coverage_mips: false,
+        double_sided: true,
+        transmission: Default::default(),
+        layered_pbr: Default::default(),
+        texture_params: Default::default(),
+        morph: None,
+    }
+}
+
+/// Under a procedural sky a custom material's environment is the flat grey unless the switch is
+/// on: then it is the blue sky, and off again the grey. The planar probes' groups go with it.
+#[cfg(feature = "models3d")]
+#[test]
+fn a_custom_material_sees_the_procedural_sky_when_asked() {
+    const CARD: u64 = 0x5C1A_0001;
+    let Some(mut eng) = engine(128, 128) else {
+        return;
+    };
+    let r = &mut eng.renderer;
+    r.set_taa_enabled(false);
+    r.set_render_scale(1.0);
+    r.set_ssao_enabled(false);
+    r.set_ssgi_enabled(false);
+    r.set_ssr_enabled(false);
+    r.set_bloom_enabled(false);
+    r.set_auto_exposure(false);
+    r.set_manual_exposure(1.0);
+    r.set_procedural_sky(true, 1.0, 1.0, 0.1);
+    r.set_sun_direction(0.3, 0.8, 0.2, 1.0);
+    let material = r.compile_material(ENV_HUE).expect("compiles");
+    assert!(r.cache_model_if_static(CARD, &[card()]));
+    r.create_planar_reflection(-2.0, [0.0, 1.0, 0.0], 64);
+    let mut show = |on: bool| {
+        eng.renderer.set_material_env_procedural(on);
+        assert!(
+            eng.renderer
+                .planar_probe_view_bgs
+                .iter()
+                .all(Option::is_none),
+            "a planar probe keeps the old environment"
+        );
+        let mut shot = None;
+        for f in 0..4 {
+            eng.begin_frame();
+            let r = &mut eng.renderer;
+            r.begin_mode_3d(0.0, 0.0, 2.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 20.0, 0.0);
+            r.submit_material_draw(material, CARD, 0, [0.0; 3], 1.0, [1.0; 4]);
+            r.screenshot_requested = f == 3;
+            eng.end_frame();
+            shot = eng.renderer.screenshot_data.take().or(shot);
+        }
+        let (w, h, bgra) = shot.expect("a picture");
+        let i = ((h / 2 * w + w / 2) * 4) as usize;
+        // (the screenshot is BGRA)
+        [bgra[i + 2], bgra[i + 1], bgra[i]].map(i32::from)
+    };
+    // (the first picture: no group has been made yet)
+    let off = show(false);
+    let on = show(true);
+    let again = show(false);
+    eprintln!("custom material's environment: off {off:?}, on {on:?}, off again {again:?}");
+    assert!((off[2] - off[0]).abs() <= 4, "off is not grey: {off:?}");
+    assert!(on[2] > on[0] + 20, "on is not the blue sky: {on:?}");
+    assert_eq!(off, again, "off again is not what it was");
+}
