@@ -327,7 +327,7 @@ pub fn bloom_create_texture_array(
 /// EN-014 — create a texture array from concatenated RGBA8 bytes.
 /// JS glue passes a `Uint8Array` of `layer_count × width × height × 4`
 /// bytes (each layer back-to-back). Layer count is capped at 16; the
-/// rest are silently dropped. Returns a 1-based handle (0 on failure).
+/// rest are dropped, with an error in the console. Returns a 1-based handle (0 on failure).
 #[wasm_bindgen]
 pub fn bloom_create_texture_array_bytes(
     data: &[u8],
@@ -386,6 +386,10 @@ pub fn bloom_create_texture_array_ex_bytes(
         }
         layers.push((&data[start..end], w, h));
     }
+    bloom_shared::renderer::material_system::texture_arrays::report_dropped_layers(
+        layer_count as u32,
+        layers.len() as u32,
+    );
     engine()
         .renderer
         .create_texture_array_ex(&layers, format as u32, mip_levels as u32) as f64

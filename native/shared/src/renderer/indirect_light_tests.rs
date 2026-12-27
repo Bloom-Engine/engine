@@ -177,7 +177,7 @@ fn boxed(origin: f32, step: f32) -> String {
     text
 }
 
-fn bounce_grid() -> String {
+pub(super) fn bounce_grid() -> String {
     let mut words = vec![-4.0, -4.0, 0.5, 16.0];
     for i in 0..16 * 16 * 8 {
         words.push(0.5 + 0.45 * (i as f32 * 0.37).sin());

@@ -872,6 +872,23 @@ fn fs_main(_in: VsOut) -> TranslucentOut {
 }
 "#;
 
+    #[test]
+    fn a_texture_array_keeps_its_first_sixteen_layers() {
+        let Some((device, queue)) = try_create_device() else {
+            return;
+        };
+        let joint_buf = make_joint_buffer(&device);
+        let mut sys = MaterialSystem::new(&device, &queue, &joint_buf);
+        let texel = [255u8; 4];
+        for (passed, kept) in [(16, 16), (17, 16)] {
+            let layers = vec![(&texel[..], 1, 1); passed];
+            let array = sys.create_texture_array_ex(&device, &queue, &layers, 1, 1);
+            assert!(array != 0, "{passed} layers");
+            let array = sys.texture_arrays[array as usize - 1].as_ref().unwrap();
+            assert_eq!(array.layer_count, kept, "{passed} layers");
+        }
+    }
+
     /// EN-014 regression, end-to-end.
     ///
     /// `set_user_params` used to rebuild the per-material bind group with the

@@ -1,6 +1,7 @@
 // The indirect diffuse light of a surface: the sky and the irradiance volume, and the light bounced
 // off sunlit ground and walls. One source for the built-in material (renderer/shaders/core.rs, its
 // mobile and low-tier shadings, the imposters) and for custom materials (common/indirect_light.wgsl).
+// A change to the light here belongs in common/indirect_both_sides.wgsl as well.
 // It reads the lighting block, `lighting`, and BLOOM_DETAILED_SURFACE of the shader round it.
 
 // The rule for the environment's light in the sun's shadow: what is left of the environment's

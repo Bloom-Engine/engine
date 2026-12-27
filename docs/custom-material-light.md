@@ -55,6 +55,7 @@ material compiled by the engine, in the vertex and the fragment stage.
 | function | what |
 |---|---|
 | `indirect_diffuse_irradiance(world_pos, normal) -> vec3<f32>` | The indirect diffuse light at a world position for a unit world normal. Multiply it by the diffuse colour and the occlusion; there is no 1 / π to apply. |
+| `indirect_diffuse_irradiance_both_sides(world_pos, normal) -> IrradianceBothSides` | The same for a thin surface: `.front` is the light for `normal`, `.back` the light for `-normal`, from one lookup. See below. |
 | `indirect_shadow_factor(sun_visibility) -> f32` | What is left of the **environment's** light, diffuse and specular, where this much of the sun (0 to 1) arrives. Do not multiply the ambient light, the volume or the bounce by it: the built-in material doesn't. |
 | `traced_light_carries_diffuse() -> bool` | Traced room light (`setTracedGi`) brings the diffuse sky this frame. `indirect_diffuse_irradiance` is then zero; leave the environment's diffuse light out too. |
 
@@ -67,6 +68,27 @@ The rules are the built-in material's, from the same source (`shaders/common/ind
 
 Two differences remain. Without a volume, the built-in material leaves the occlusion and the
 metalness off the flat ambient part. And room lights (`setRoomBox`) are not in the function.
+
+## Leaves and grass
+
+Light falls through a leaf, so its shading needs the indirect light of both sides. One call gives
+both, equal to two calls of `indirect_diffuse_irradiance` with `n` and `-n` to within rounding:
+
+```wgsl
+let sides = indirect_diffuse_irradiance_both_sides(in.world, n);
+lit += (sides.front * diffuse + sides.back * through) * occlusion; // through: what the leaf lets pass
+```
+
+It reads what one call reads, half of what two do:
+
+| | one call | two calls |
+|---|---|---|
+| probes of the volume or the box | 4 | 8 |
+| the same with `contact` | 8 | 16 |
+| words of the bounce grid (`setBounceGrid`) | 8 | 16 |
+
+The place in the grid and the weights are worked out once as well. The time saved has not been measured.
+Where only one side counts, `indirect_diffuse_irradiance` does less work.
 
 ## The irradiance box
 
@@ -117,4 +139,8 @@ instance's attributes (`instance_pos`, `instance_rot_y`, `instance_scale`; the p
 The include takes these names at module scope: `lighting`, `Lighting`, `SpotLight`,
 `BLOOM_DETAILED_SURFACE`, `IrradianceBox`, `indirect_irradiance`, `irradiance_grid`, `irradiance_box`,
 `irradiance_probe`, `irradiance_validity`, `irradiance_volume_on`, `irradiance_contact`,
-`bounce_irradiance`, `bounce_cell`, `bounce_word`, and the three functions above. A shader that declares one of them itself does not compile.
+`bounce_irradiance`, `bounce_cell`, `bounce_word`, `IrradianceBothSides`, `IrradianceParts`,
+`irradiance_grid_parts`, `irradiance_box_parts`, `irradiance_field_light`, `irradiance_field_sides`,
+`irradiance_grid_both_sides`, `irradiance_box_both_sides`, `indirect_irradiance_both_sides`,
+`bounce_irradiance_both_sides`, and the four functions above. A shader that declares one of them itself
+does not compile.

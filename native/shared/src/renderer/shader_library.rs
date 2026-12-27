@@ -62,6 +62,10 @@ const ENTRIES: &[(&str, &str)] = &[
         include_str!("../../../shared/shaders/common/indirect_diffuse.wgsl"),
     ),
     (
+        "common/indirect_both_sides.wgsl",
+        include_str!("../../../shared/shaders/common/indirect_both_sides.wgsl"),
+    ),
+    (
         "common/indirect_light.wgsl",
         include_str!("../../../shared/shaders/common/indirect_light.wgsl"),
     ),

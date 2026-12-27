@@ -7,6 +7,24 @@ use crate::renderer::material_indirection::{ResidentTexture, TextureColorSpace, 
 
 mod compressed;
 
+/// What to say about a texture array that was given more layers than it can have.
+fn dropped_layers(passed: u32, kept: u32) -> Option<String> {
+    (passed > MAX_TEXTURE_ARRAY_LAYERS).then(|| {
+        format!(
+            "[texture_array] {passed} layers, and an array has at most \
+             {MAX_TEXTURE_ARRAY_LAYERS}: kept the first {kept}, dropped the rest"
+        )
+    })
+}
+
+/// Log an error if `passed` is more layers than an array can have. For a caller that cuts its layers
+/// down to `kept` itself; [`MaterialSystem::create_texture_array_ex`] calls it for those it is given.
+pub fn report_dropped_layers(passed: u32, kept: u32) {
+    if let Some(message) = dropped_layers(passed, kept) {
+        crate::ffi::log_error(&message);
+    }
+}
+
 /// The sampler of the texture arrays, trilinear, with up to `anisotropy` samples along a footprint
 /// that is longer than it is wide.
 pub(super) struct ArraySampler {
@@ -70,6 +88,8 @@ impl MaterialSystem {
     ///
     /// `format` is 0 for sRGB color and 1 for linear data. `mip_levels` is
     /// 1 for a single mip; 0 or values above 1 generate the full chain.
+    ///
+    /// Layers past [`MAX_TEXTURE_ARRAY_LAYERS`] are dropped, with an error in the log.
     pub fn create_texture_array_ex(
         &mut self,
         device: &gpu::Device,
@@ -97,6 +117,8 @@ impl MaterialSystem {
                 return 0;
             }
         }
+
+        report_dropped_layers(layers.len() as u32, layer_count);
 
         let wgpu_format = map_texture_array_format(format);
         let max_mips = (width.max(height) as f32).log2().floor() as u32 + 1;
@@ -233,5 +255,22 @@ impl MaterialSystem {
         }));
         self.texture_array_ids.push(texture_id);
         self.texture_arrays.len() as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dropped_layers;
+
+    #[test]
+    fn too_many_layers_are_an_error_with_both_numbers() {
+        for passed in [0, 1, 15, 16] {
+            assert_eq!(dropped_layers(passed, passed), None, "{passed}");
+        }
+        let message = dropped_layers(23, 16).expect("a message");
+        assert!(message.contains("23 layers"), "{message}");
+        assert!(message.contains("at most 16"), "{message}");
+        assert!(message.contains("first 16"), "{message}");
+        assert!(dropped_layers(17, 16).is_some());
     }
 }
