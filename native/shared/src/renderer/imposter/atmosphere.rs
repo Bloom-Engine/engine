@@ -38,7 +38,8 @@ fn env_mip_count() -> f32 {{ return f32(textureNumLevels(env_tex)); }}
     let module = naga::front::wgsl::parse_str(&src).map_err(|e| e.emit_to_string(&src))?;
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::default(),
+        // (unpack2x16float, core WGSL: the irradiance boxes' probes in the lighting block)
+        naga::valid::Capabilities::default() | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
     )
     .validate(&module)
     .map_err(|e| e.emit_to_string(&src))?;

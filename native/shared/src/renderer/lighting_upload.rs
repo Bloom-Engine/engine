@@ -1,10 +1,11 @@
 //! Dirty-range planning for the renderer's large lighting uniform buffer.
 //!
 //! Lighting setters mutate the CPU snapshot throughout a frame. Uploading the
-//! complete ~9 KiB block after every setter made one ordinary frame enqueue the
+//! complete ~40 KiB block after every setter made one ordinary frame enqueue the
 //! same data many times. This tracker compares the final snapshot against the
 //! last submitted bytes and emits at most one aligned range for each logical
-//! region: fixed/directional fields, point lights, and view/shadow/frame data.
+//! region: fixed/directional fields, point lights, view/shadow/frame data, and
+//! the irradiance boxes, which stay as they are for as long as a scene is loaded.
 
 use crate::gpu;
 use std::ops::Range;
@@ -13,11 +14,13 @@ use super::types::LightingUniforms;
 
 const POINT_LIGHTS_OFFSET: usize = std::mem::offset_of!(LightingUniforms, point_lights);
 const VIEW_DATA_OFFSET: usize = std::mem::offset_of!(LightingUniforms, camera_pos);
+const IRRADIANCE_BOXES_OFFSET: usize = std::mem::offset_of!(LightingUniforms, irradiance_state);
 const LIGHTING_BYTES: usize = std::mem::size_of::<LightingUniforms>();
-const REGIONS: [Range<usize>; 3] = [
+const REGIONS: [Range<usize>; 4] = [
     0..POINT_LIGHTS_OFFSET,
     POINT_LIGHTS_OFFSET..VIEW_DATA_OFFSET,
-    VIEW_DATA_OFFSET..LIGHTING_BYTES,
+    VIEW_DATA_OFFSET..IRRADIANCE_BOXES_OFFSET,
+    IRRADIANCE_BOXES_OFFSET..LIGHTING_BYTES,
 ];
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -27,7 +30,7 @@ pub(super) struct LightingUploadStats {
 }
 
 pub(super) struct LightingUploadBatch {
-    ranges: [Option<Range<usize>>; 3],
+    ranges: [Option<Range<usize>>; 4],
 }
 
 impl LightingUploadBatch {
@@ -83,6 +86,10 @@ fn changed_word_range(
 ) -> Option<Range<usize>> {
     debug_assert_eq!(region.start % gpu::COPY_BUFFER_ALIGNMENT as usize, 0);
     debug_assert_eq!(region.end % gpu::COPY_BUFFER_ALIGNMENT as usize, 0);
+    // (most regions of most frames, the 17 KB of the irradiance boxes in nearly all)
+    if current[region.clone()] == previous[region.clone()] {
+        return None;
+    }
     let alignment = gpu::COPY_BUFFER_ALIGNMENT as usize;
     let first = (region.start..region.end)
         .step_by(alignment)
@@ -114,22 +121,38 @@ mod tests {
     }
 
     #[test]
-    fn changes_are_bounded_to_three_non_overlapping_regions() {
+    fn changes_are_bounded_to_four_non_overlapping_regions() {
         let initial = LightingUniforms::defaults();
         let mut changed = initial;
         changed.ambient[0] = 0.25;
         changed.point_lights[7].position[2] = 42.0;
         changed.camera_pos[0] = 3.0;
+        changed.irradiance_probes[5][1] = 7;
 
         let mut tracker = LightingUploadTracker::new(initial);
         tracker.begin_frame();
         let batch = tracker.plan(&changed);
         let ranges: Vec<_> = batch.ranges().cloned().collect();
 
-        assert_eq!(ranges.len(), 3);
+        assert_eq!(ranges.len(), 4);
         assert!(ranges.windows(2).all(|pair| pair[0].end <= pair[1].start));
-        assert_eq!(tracker.frame_stats().write_count, 3);
+        assert_eq!(tracker.frame_stats().write_count, 4);
         assert!(tracker.frame_stats().byte_count < LIGHTING_BYTES as u64);
+    }
+
+    /// An ordinary frame changes the first and the last field of the view's data.
+    #[test]
+    fn the_irradiance_boxes_do_not_go_up_with_the_views_data() {
+        let initial = LightingUniforms::defaults();
+        let mut changed = initial;
+        changed.camera_pos[0] = 3.0;
+        changed.specular_history[2] = 1.0;
+
+        let mut tracker = LightingUploadTracker::new(initial);
+        let batch = tracker.plan(&changed);
+        let ranges: Vec<_> = batch.ranges().cloned().collect();
+        assert_eq!(ranges.len(), 1);
+        assert!(ranges[0].end <= std::mem::offset_of!(LightingUniforms, irradiance_state));
     }
 
     #[test]

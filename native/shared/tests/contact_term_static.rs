@@ -7,7 +7,8 @@
 //! top of a convex dome, take nothing from it: no pixel moves by more than two 8-bit levels
 //! between the term on and off (a uniform volume, so the probe blends agree). A ledge on the wall
 //! (a 1 cm lip, as up close the term counts only what is that thin) does throw a contact shadow,
-//! so the term is running. `BLOOM_KEEP_CONTACT=<dir>` saves the
+//! so the term is running, and an irradiance box (`set_irradiance_box`) with the same light starts
+//! it as well. `BLOOM_KEEP_CONTACT=<dir>` saves the
 //! pictures.
 
 use bloom_shared::engine::EngineState;
@@ -83,6 +84,16 @@ fn volume() -> String {
     s
 }
 
+/// The same light over the same place from an irradiance box.
+fn boxed() -> String {
+    let mut s = String::from("-10 -10 -10 5 10 5 5 3 5");
+    for _ in 0..5 * 3 * 5 {
+        s.push_str(&" 0.5 0 0 0".repeat(4));
+        s.push_str(" 1");
+    }
+    s
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Set {
     Wall,
@@ -95,12 +106,18 @@ struct Shot {
     /// Toward the light.
     light: [f32; 3],
     set: Set,
+    /// Light from the box, not from the volume.
+    boxed: bool,
 }
 
 fn frame(eng: &mut EngineState, s: &Shot, contact: bool, shot: bool) -> Option<Vec<u8>> {
     eng.begin_frame();
     let r = &mut eng.renderer;
-    assert!(r.set_irradiance_volume(&volume(), contact));
+    if s.boxed {
+        assert!(r.set_irradiance_box(0.0, &boxed(), contact));
+    } else {
+        assert!(r.set_irradiance_volume(&volume(), contact));
+    }
     r.set_clear_color(0.0, 0.0, 0.0, 255.0);
     let [ex, ey, ez] = s.eye;
     let up = if s.set == Set::Dome {
@@ -194,6 +211,7 @@ fn the_contact_term_leaves_an_open_wall_and_a_round_top_alone_at_close_range() {
             eye,
             light: ABOVE,
             set: Set::Wall,
+            boxed: false,
         };
         let most = largest_change(&pictures(name, &shot), whole);
         assert!(
@@ -207,6 +225,7 @@ fn the_contact_term_leaves_an_open_wall_and_a_round_top_alone_at_close_range() {
         eye: [0.0, 0.78, 0.0001],
         light: [0.0, 0.6, -0.8],
         set: Set::Dome,
+        boxed: false,
     };
     let middle = (W / 2 - 30, H / 2 - 30, W / 2 + 30, H / 2 + 30);
     let most = largest_change(&pictures("dome", &dome), middle);
@@ -219,10 +238,25 @@ fn the_contact_term_leaves_an_open_wall_and_a_round_top_alone_at_close_range() {
         eye: [0.0, 0.0, 0.78],
         light: ABOVE,
         set: Set::Ledge,
+        boxed: false,
     };
-    let most = largest_change(&pictures("ledge", &ledge), whole);
+    let of_the_volume = pictures("ledge", &ledge);
+    let most = largest_change(&of_the_volume, whole);
     assert!(
         most > 6,
         "the ledge threw no contact shadow ({most} levels)"
     );
+    let ledge = Shot {
+        boxed: true,
+        ..ledge
+    };
+    let of_the_box = pictures("ledge_box", &ledge);
+    for (which, contact) in ["off", "on"].into_iter().enumerate() {
+        let pair = [of_the_volume[which].clone(), of_the_box[which].clone()];
+        let most = largest_change(&pair, whole);
+        assert!(
+            most <= 2,
+            "contact {contact}: the box's picture is {most} levels from the volume's"
+        );
+    }
 }

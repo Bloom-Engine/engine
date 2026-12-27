@@ -1527,7 +1527,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // (a room's surface, its indirect light baked per vertex: sky and street reach it through the openings, not from the sky its
     // normal faces, so the outdoor light's direction is averaged out and two walls meeting at a corner share light and colour)
     let room_surface = vertex_occlusion < 0.999;
-    if (lighting.probe_origin.w > 0.0 && !traced_diffuse) {
+    if (irradiance_volume_on() && !traced_diffuse) {
         var ind = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a);
         if (room_surface) { ind = 0.5 * (ind + indirect_irradiance(in.world_pos, -n, lighting.ambient.rgb * lighting.ambient.a)); }
         if (any(leaf_through > vec3<f32>(0.0))) {
@@ -1729,7 +1729,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let ms_contribution = f_ms * ems;
 
     let gtao = reproject_gtao(prev_ndc, in.prev_clip.w);
-    let detailed_ao = BLOOM_DETAILED_SURFACE && lighting.probe_step.w >= 0.5;
+    let detailed_ao = BLOOM_DETAILED_SURFACE && irradiance_contact();
     let spec_occ = specular_visibility(n_dot_v_ibl, roughness, occlusion, gtao, 1.0 - shadow_factor, detailed_ao);
     let ibl_spec_raw = prefiltered_env
         * (f0 * brdf.x + vec3<f32>(brdf.y) + ms_contribution);

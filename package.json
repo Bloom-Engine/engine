@@ -2994,6 +2994,16 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_irradiance_box",
+          "params": ["f64","string","f64"],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_irradiance_box_intensity",
+          "params": ["f64","f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_bounce_light",
           "params": ["f64","f64","f64","f64"],
           "returns": "f64"

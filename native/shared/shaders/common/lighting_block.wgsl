@@ -9,6 +9,15 @@ struct SpotLight {
     cone: vec4<f32>,      // x = cos(inner half angle), y = near fade (m), z = sin(upper cut-off), w = 1 cut-off on
 };
 
+// One of the two irradiance boxes (set_irradiance_box): the hull of a grid of probes, first to last.
+struct IrradianceBox {
+    origin: vec4<f32>,  // xyz = first probe, w = intensity
+    step: vec4<f32>,    // xyz = 1 / spacing, w = 1 on, 0 off
+    count: vec4<u32>,   // xyz = probes a side, w = index of the first one (0 or 256)
+    fade_lo: vec4<f32>, // xyz = spacing / metres of fade at the low sides (1e6 = none), w = 1: blend all eight probes (contact)
+    fade_hi: vec4<f32>, // xyz = the same at the high sides
+};
+
 struct Lighting {
     ambient: vec4<f32>,
     light_dir: vec4<f32>,
@@ -39,4 +48,8 @@ struct Lighting {
     room_occ_count: array<vec4<f32>, 3>, // occluders a room (set_room_occluder): room i in word i / 4, lane i % 4
     room_occ: array<vec4<f32>, 384>, // 16 a room, two words each: capsule end + radius, other end
     specular_history: vec4<f32>,
+    irradiance_state: vec4<f32>, // x = 1: an irradiance box is on, y = 1: one of them asks for contact
+    irradiance_boxes: array<IrradianceBox, 2>, // 0 = the outer one, 1 = the inner one (not in use yet)
+    irradiance_validity: array<vec4<u32>, 32>, // a byte a probe, never 0
+    irradiance_probes: array<vec4<u32>, 1024>, // two words a probe: red, green | blue, sky; four half floats (constant, x, y, z) each
 };

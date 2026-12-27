@@ -180,6 +180,8 @@ export {
   setImpulseSpring, setImpulseMemorySeconds,
 } from './core/impulse';
 export { setModelImpulseBend } from './models/impulse_bend';
+// Baked irradiance boxes (core/irradiance.ts).
+export { setIrradianceBox, setIrradianceBoxIntensity } from './core/irradiance';
 // Where the height fog begins (core/fog_start.ts).
 export { setFogStart } from './core/fog_start';
 // Debug views over the finished picture (core/debug_view.ts).

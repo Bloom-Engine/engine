@@ -1,8 +1,8 @@
 # Indirect light in custom materials
 
 A custom material can have the same indirect diffuse light as the built-in material: the ambient
-light, the irradiance volume (`setIrradianceVolume`) and the bounced light (`setBounceLight`,
-`setBounceGrid`). Include one file and call one function:
+light, the irradiance volume (`setIrradianceVolume`) or box (`setIrradianceBox`) and the bounced
+light (`setBounceLight`, `setBounceGrid`). Include one file and call one function:
 
 ```wgsl
 #include "material_abi.wgsl"
@@ -60,13 +60,44 @@ material compiled by the engine, in the vertex and the fragment stage.
 
 The rules are the built-in material's, from the same source (`shaders/common/indirect_diffuse.wgsl`):
 
-- Without an irradiance volume the ambient light is flat. With one, the sky's share and the probes
-  take its place.
+- Without an irradiance volume or box the ambient light is flat. With one, the sky's share and the
+  probes take its place.
 - The bounced light is added to either.
 - Traced room light replaces all of it.
 
 Two differences remain. Without a volume, the built-in material leaves the occlusion and the
 metalness off the flat ambient part. And room lights (`setRoomBox`) are not in the function.
+
+## The irradiance box
+
+`setIrradianceBox(0, data, contact)` is the volume with a probe count of your choice, up to 256, and
+a validity for each probe. The volume and the box take each other's place, and `setIrradianceVolume`
+works as it always has. The box stays from frame to frame, so set it once.
+
+The data is text, numbers separated by white space:
+
+| numbers | what |
+|---|---|
+| 3 | the first probe's position, x y z |
+| 3 | the spacing in metres, x y z |
+| 3 | the probe counts, x y z: each at least 2, 256 in all at most |
+| 17 a probe | x fastest, then y, then z: four rows (constant, x, y, z) for red, green, blue and sky visibility, then the validity |
+
+- The box reaches from the first probe to the last. Outside, its light gives way to the open sky over
+  one probe spacing.
+- The validity, 0 to 1, is the probe's weight in the blend with its neighbours. The engine takes it as
+  it is and judges nothing: with 1 everywhere the blend is the plain one, whatever the probes hold.
+- Only a probe with exactly 0 is unusable, for instance inside a wall. Its numbers are replaced by the
+  mean of the usable probes next to it, the nearer the more, and so on outward. It keeps a very small
+  weight, so a place with no usable probe round it gets the nearest usable light.
+- Weights are kept in steps of 1/255 and are at least 4/255; the other numbers are half floats, 65504
+  at most.
+- `contact` blends all eight probes round a place, not four, and turns the enhanced GTAO on for the
+  whole picture.
+- `setIrradianceBoxIntensity(0, value)` scales red, green and blue, not the sky visibility.
+- Data that is not valid returns false and changes nothing. Box 1 is reserved and returns false.
+
+A lookup in a box costs more than one in the volume, most of all with `contact`.
 
 ## Cost and limits
 
@@ -84,5 +115,6 @@ instance's attributes (`instance_pos`, `instance_rot_y`, `instance_scale`; the p
 `material_abi.wgsl`) and multiplies that by `view.view_proj`.
 
 The include takes these names at module scope: `lighting`, `Lighting`, `SpotLight`,
-`BLOOM_DETAILED_SURFACE`, `indirect_irradiance`, `bounce_irradiance`, `bounce_cell`, `bounce_word`,
-and the three functions above. A shader that declares one of them itself does not compile.
+`BLOOM_DETAILED_SURFACE`, `IrradianceBox`, `indirect_irradiance`, `irradiance_grid`, `irradiance_box`,
+`irradiance_probe`, `irradiance_validity`, `irradiance_volume_on`, `irradiance_contact`,
+`bounce_irradiance`, `bounce_cell`, `bounce_word`, and the three functions above. A shader that declares one of them itself does not compile.

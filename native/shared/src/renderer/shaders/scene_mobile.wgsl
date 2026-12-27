@@ -132,7 +132,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // round the room, not from the open sky its normal faces; the light's direction outdoors (the sun's side of the sky
     // warm, the other blue) is averaged out, so two walls of a room meeting at a corner share their light and its colour)
     let room_surface = vertex_occlusion < 0.999;
-    if (lighting.probe_origin.w > 0.0) {
+    if (irradiance_volume_on()) {
         var ind = indirect_irradiance(in.world_pos, n, lighting.ambient.rgb * lighting.ambient.a);
         if (room_surface) { ind = 0.5 * (ind + indirect_irradiance(in.world_pos, -n, lighting.ambient.rgb * lighting.ambient.a)); }
         lit = ind * light_diffuse * occlusion;
@@ -218,7 +218,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         0.0, 1.0);
     let prev_ndc = in.prev_clip.xy / in.prev_clip.w;
     let gtao = reproject_gtao(prev_ndc, in.prev_clip.w);
-    let detailed_ao = BLOOM_DETAILED_SURFACE && lighting.probe_step.w >= 0.5;
+    let detailed_ao = BLOOM_DETAILED_SURFACE && irradiance_contact();
     let spec_occ = specular_visibility(n_dot_v, roughness, occlusion, gtao, 1.0 - shadow_factor, detailed_ao);
     // Cut-out foliage keeps only the share of the sky's reflection the game asks for
     // (set_cutout_env_specular), as the full shader does; without it every crown is pale mint.

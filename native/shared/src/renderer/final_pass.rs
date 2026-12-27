@@ -63,7 +63,7 @@ impl Renderer {
                 self.color_saturation,
                 self.color_grade.strength,
                 self.color_grade.size as f32,
-                self.lighting_uniforms.probe_step[3],
+                self.lighting_uniforms.irradiance_contact(),
             ],
             night: [
                 self.night_vision[0],
