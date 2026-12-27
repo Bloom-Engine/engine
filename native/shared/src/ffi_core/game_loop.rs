@@ -237,7 +237,10 @@ macro_rules! __bloom_ffi_game_loop {
             _origin_z: f64,
             _margin: f64,
         ) {
-            $crate::ffi::feature_off_warn_once("bloom_submit_material_draw_instanced_range", "models3d");
+            $crate::ffi::feature_off_warn_once(
+                "bloom_submit_material_draw_instanced_range",
+                "models3d",
+            );
         }
 
         // bloom_destroy_instance_buffer  [source: macos]
