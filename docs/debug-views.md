@@ -8,6 +8,7 @@ Where to look when a picture is wrong and the lit result does not say why.
 | Virtual shadow pages | `BLOOM_QUALITY_INTERMEDIATES` with `BLOOM_VSM=1` | page maps, physical pool, legend and cost report: [evidence/issue-132-debug-views-v1.md](evidence/issue-132-debug-views-v1.md), checked by `tools/quality/vsm_debug_views.py` |
 | Path tracer | `BLOOM_PT_DEBUG=<n>` (`Renderer::set_path_tracing_debug_view`) | the path tracer's own channels: [pt/PT-1-progressive-megakernel.md](pt/PT-1-progressive-megakernel.md) |
 | Cost of a custom material | `BLOOM_MATERIAL_COST=1` with `BLOOM_GPU_TIME=1` ([below](#what-a-custom-material-costs)) | a table on stderr: GPU time saved by leaving out each custom material |
+| Content hashes of textures | `BLOOM_CHECK_TEXTURE_HASHES=1` ([below](#a-texture-that-stays-the-old-one)) | a line in the log: an image that changed while its `bloomContentHash` did not |
 | Intermediates | `captureDebugIntermediates(dir)` | HDR, depth, shadow and TAA buffers of one frame as files |
 
 ## Local-light shadows (issue #874)
@@ -146,3 +147,27 @@ effects that read depth afterwards see the hole.
 **Cost.** With none of the variables set: one cached check a frame, and one test of an empty list
 for each dispatch. Code: `native/shared/src/renderer/material_cost.rs`, over the windows of
 `perf_ab.rs`.
+
+## A texture that stays the old one
+
+Models share a texture when their images carry the same `extras.bloomContentHash`, which
+`bloom-cook glb-compress` writes. The engine does not check the hash against the image. If a tool
+changes the image and leaves the hash, the picture loaded first is shown for both.
+
+```sh
+BLOOM_CHECK_TEXTURE_HASHES=1 ./game
+```
+
+compares the encoded bytes of each image that has a hash (their length and an FNV-1a hash, the
+bytes are not kept) with those first seen under it, and logs one line for each hash that stands
+for different images, naming both files. The picture stays as it is. The cure is to run the cook
+tool again on the changed model.
+
+Checked are the images inside a model's file, and with `loadModelAsync` the image files beside it
+too. Images that feed an alpha mask and models loaded with `stageModel` are never shared, so not
+checked. The tiles of a streamed world do share by hash and are not checked. A model the engine
+takes from its source cache is not read again, so not checked again either.
+
+It works in release builds. Unset, it costs one cached check an image. Set, every image with a
+hash is read and hashed in full, so loading takes longer. Code:
+`native/shared/src/renderer/shared_textures.rs`.

@@ -294,6 +294,16 @@ fn import_gltf_with_textures(
             mask,
             crate::models::max_model_texture_size(),
         );
+        crate::renderer::shared_textures::check_source(
+            shared_key,
+            std::path::Path::new(source_label.unwrap_or("a model")),
+            || match image.source() {
+                gltf::image::Source::View { view, .. } => buffer_data
+                    .get(view.buffer().index())?
+                    .get(view.offset()..view.offset() + view.length()),
+                gltf::image::Source::Uri { .. } => None,
+            },
+        );
         if let Some(slot) = renderer.shared_texture_hold(&mut shares, shared_key) {
             texture_indices.push(slot);
             continue;
