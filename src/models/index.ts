@@ -994,6 +994,7 @@ declare function bloom_create_texture_array_from_files(paths: number, format: nu
 ///
 /// An array has at most 16 layers. Of a longer list the first 16 are kept and
 /// the rest dropped, with an error in the log that says how many there were.
+/// Only images that decoded and match the first one's size count towards the 16.
 ///
 /// For large layers, cook them and use `loadTextureArray`: a quarter of the
 /// memory, and no mips to build at load.
