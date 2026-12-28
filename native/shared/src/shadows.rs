@@ -458,11 +458,6 @@ pub struct ShadowMap {
     /// frame — comparing a setter's old-vs-new would always see the
     /// default as the "old" value and invalidate every frame.
     pub rendered_light_dir: Option<[f32; 3]>,
-    /// Scene-graph version counter sampled at the last shadow render.
-    /// `SceneGraph::shadow_version` increments whenever a shadow-casting
-    /// node's transform / cast_shadow / visibility / geometry changes;
-    /// a mismatch here forces a re-render.
-    pub rendered_scene_version: u64,
     /// Shadow-flicker fix — per-cascade accepted pancake extents
     /// (back, far). Animated caster bounds drift a few centimetres per
     /// frame, and the raw 1/16 m ceil() quantization made the fitted VP
@@ -475,9 +470,10 @@ pub struct ShadowMap {
     /// Per-cascade STATIC caster-content signature at the last render
     /// of that cascade's static depth texture (hash of every
     /// non-immediate caster that passed its frustum filter: identity +
-    /// transform). 0 = never rendered. Together with a per-cascade VP
-    /// compare this decides when the static cache must re-render — the
-    /// whole-pass cache above only ever hit for fully-retained scenes.
+    /// transform, and for a scene node its geometry and alpha cut,
+    /// `SceneNode::shadow_content`). 0 = never rendered. Together with a
+    /// per-cascade VP compare this alone decides when a change in the scene
+    /// re-renders the static cache: what is missing from it stays stale.
     pub rendered_cascade_sig: [u64; NUM_CASCADES],
     /// Whether the live cascade texture currently contains dynamic
     /// casters. A cascade whose dynamics all left still needs one
@@ -490,8 +486,8 @@ pub struct ShadowMap {
     /// Whether the cascade's static cache holds only the clear: its last render had no
     /// static caster. Such a cache is not cleared again while it stays empty.
     pub(crate) static_cache_clear: [bool; NUM_CASCADES],
-    /// Static cascade depths drawn since start (`Renderer::shadow_cache_redraws`).
-    pub(crate) static_redraws: u64,
+    /// Static depths drawn since start, per cascade (`Renderer::shadow_cache_redraws`).
+    pub(crate) static_redraws: [u64; NUM_CASCADES],
     /// Whether the live cascade layer holds only the clear: a clear static cache was
     /// copied in and no dynamic caster drawn since. Such a layer is not refreshed.
     pub(crate) live_layer_clear: [bool; NUM_CASCADES],
@@ -1021,14 +1017,13 @@ impl ShadowMap {
             sun_floor: 0.03,
             rendered_light_vps: None,
             rendered_light_dir: None,
-            rendered_scene_version: 0,
             portrait_range: 0.,
             pancake_hysteresis: [[0.0; 2]; NUM_CASCADES],
             rendered_cascade_sig: [0; NUM_CASCADES],
             had_dynamic: [false; NUM_CASCADES],
             live_cascade_generation: [0; NUM_CASCADES],
             static_cache_clear: [false; NUM_CASCADES],
-            static_redraws: 0,
+            static_redraws: [0; NUM_CASCADES],
             live_layer_clear: [false; NUM_CASCADES],
             frame_nonce: 0,
             accepted_fit: [None; NUM_CASCADES],

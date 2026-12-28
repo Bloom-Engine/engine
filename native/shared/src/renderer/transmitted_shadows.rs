@@ -1112,7 +1112,7 @@ impl Renderer {
         }
 
         let mut draws = Vec::new();
-        for (index, (_handle, node)) in scene.nodes.iter().enumerate() {
+        for (handle, node) in scene.nodes.iter() {
             if !node.visible
                 || node.gi_only
                 || !node.cast_shadow
@@ -1137,7 +1137,8 @@ impl Renderer {
                 None
             };
             let mut signature = fnv1a_bytes(FNV_OFFSET, &[0]);
-            signature = fnv1a_bytes(signature, &(index as u64).to_le_bytes());
+            signature = fnv1a_bytes(signature, &handle.to_bits().to_le_bytes());
+            signature = fnv1a_bytes(signature, bytemuck::cast_slice(&node.shadow_content(-1)));
             let world_transform = node.world_transform();
             signature = fnv1a_bytes(signature, bytemuck::bytes_of(&world_transform));
             signature = transmission_hash(signature, node.material.transmission);

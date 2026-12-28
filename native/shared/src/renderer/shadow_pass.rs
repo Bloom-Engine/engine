@@ -497,13 +497,15 @@ impl Renderer {
                 self.shadow_map.light_vps,
             );
 
-            // Cache gate, stage 1 — whole-pass invalidators. Per-cascade
+            // Cache gate, stage 1 — whole-pass invalidators. A change in the
+            // scene is none of them: a caster's signature carries all that its
+            // depth is drawn from, so it redraws the cascades it is in, and
+            // one node that moves every frame does not redraw them all. Per-cascade
             // staleness (VP compare + caster-content signature) is decided
             // after the caster lists are built. Texel-snap + radius
             // quantization + re-fit slack in `compute_cascade_vps` make the
             // per-cascade VP compare exact, so a kept VP + unchanged content
             // means the cascade's cached depth texture is still valid.
-            let scene_ver = scene.shadow_version;
             let light_changed = self
                 .shadow_map
                 .rendered_light_dir
@@ -512,8 +514,7 @@ impl Renderer {
             let force_all = self.shadow_map.always_fresh
                 || self.shadow_map.dirty
                 || light_changed
-                || self.shadow_map.rendered_light_vps.is_none()
-                || self.shadow_map.rendered_scene_version != scene_ver;
+                || self.shadow_map.rendered_light_vps.is_none();
 
             // Receiver-driven VSM marking is opt-in with VSM itself. The
             // default CSM path keeps an empty Option, so it performs neither
@@ -570,6 +571,18 @@ impl Renderer {
                 h = fnv1a_bytes(h, &idx.to_le_bytes());
                 fnv1a_bytes(h, bytemuck::bytes_of(transform))
             }
+            // A scene node's: by its handle, not its place in the list (a node made or destroyed
+            // before it would rename it), with what else its depth is drawn from.
+            fn node_sig(
+                handle: f64,
+                node: &crate::scene::SceneNode,
+                level: i32,
+                index_count: u32,
+                transform: &[[f32; 4]; 4],
+            ) -> u64 {
+                let h = entry_sig(0, handle.to_bits(), index_count as u64, transform);
+                fnv1a_bytes(h, bytemuck::cast_slice(&node.shadow_content(level)))
+            }
             // EN-043 — "was this exact caster, at this exact transform, here last frame?"
             //
             // One combined hash of identity AND transform, looked up in a SET. If it is
@@ -611,7 +624,7 @@ impl Renderer {
             let mut lod_pairs: Vec<(usize, usize)> = Vec::new();
             // Entries of virtual models' stand-in meshes.
             let mut stand_ins: Vec<usize> = Vec::new();
-            for (i, (handle, node)) in scene.nodes.iter().enumerate() {
+            for (handle, node) in scene.nodes.iter() {
                 // gi_only proxies duplicate geometry that already casts through
                 // the material-command path below — including them would
                 // double-render every caster.
@@ -654,6 +667,7 @@ impl Renderer {
                     .filter(|(_, count)| *count == index_count)
                     .map(|(slice, _)| (slice.first_index, slice.base_vertex));
                 let world_transform = node.world_transform();
+                let base_level = if lod.is_some() { node.active_lod() } else { -1 };
                 if node.shadow_proxy {
                     stand_ins.push(shadow_nodes.len());
                 }
@@ -670,7 +684,7 @@ impl Renderer {
                     cutout_idx,
                     cor: None,
                     skinned: false,
-                    sig: entry_sig(0, i as u64, index_count as u64, &world_transform),
+                    sig: node_sig(handle, node, base_level, index_count, &world_transform),
                     cut: self.shadow_cut(node.material.texture_idx, cutout_idx),
                     dynamic: false,
                     joint_offset: 0.0,
@@ -680,7 +694,7 @@ impl Renderer {
                     gpu_opaque_shared: gpu_shared_draw.is_some() && cutout_idx < 0,
                     gpu_index_start: gpu_shared_draw.map_or(0, |draw| draw.0),
                     gpu_base_vertex: gpu_shared_draw.map_or(0, |draw| draw.1),
-                    key: caster_id(0, i as u64, index_count as u64, &world_transform),
+                    key: caster_id(0, handle.to_bits(), index_count as u64, &world_transform),
                     local_cast: node.local_cast_shadow,
                     origin: CasterOrigin::Node(handle.to_bits()),
                 });
@@ -711,7 +725,7 @@ impl Renderer {
                                 cutout_idx: -1,
                                 cor: None,
                                 skinned: false,
-                                sig: entry_sig(0, i as u64, lcount as u64, &world_transform),
+                                sig: node_sig(handle, node, k, lcount, &world_transform),
                                 cut: 0,
                                 dynamic: false,
                                 joint_offset: 0.0,
@@ -721,7 +735,12 @@ impl Renderer {
                                 gpu_opaque_shared: lshared.is_some(),
                                 gpu_index_start: lshared.map_or(0, |draw| draw.0),
                                 gpu_base_vertex: lshared.map_or(0, |draw| draw.1),
-                                key: caster_id(0, i as u64, lcount as u64, &world_transform),
+                                key: caster_id(
+                                    0,
+                                    handle.to_bits(),
+                                    lcount as u64,
+                                    &world_transform,
+                                ),
                                 local_cast: false,
                                 origin: CasterOrigin::Node(handle.to_bits()),
                             });
@@ -940,7 +959,16 @@ impl Renderer {
                                 sig: if moving {
                                     nonce
                                 } else {
-                                    entry_sig(1, cmd.cache_handle, cmd.mesh_idx as u64, &cmd.model)
+                                    // (with the bend it is drawn at while the field is still)
+                                    fnv1a_bytes(
+                                        entry_sig(
+                                            1,
+                                            cmd.cache_handle,
+                                            cmd.mesh_idx as u64,
+                                            &cmd.model,
+                                        ),
+                                        bytemuck::bytes_of(&bend),
+                                    )
                                 },
                                 cut: self.shadow_cut(mesh.material_textures[0], cutout_idx),
                                 dynamic: moving,
@@ -1051,7 +1079,7 @@ impl Renderer {
             {
                 // Scene nodes can receive without casting, so gather them
                 // independently from the caster list.
-                for (i, (_handle, node)) in scene.nodes.iter().enumerate() {
+                for (handle, node) in scene.nodes.iter() {
                     if !node.visible
                         || node.gi_only
                         || !node.receive_shadow
@@ -1068,7 +1096,7 @@ impl Renderer {
                         && !prev_caster_ids.is_empty()
                         && !prev_caster_ids.contains(&caster_id(
                             0,
-                            i as u64,
+                            handle.to_bits(),
                             cast_count as u64,
                             &node.world_transform(),
                         ))
@@ -1863,7 +1891,6 @@ impl Renderer {
             self.shadow_caster_tf = caster_ids_now;
             self.shadow_map.rendered_light_vps = Some(self.shadow_map.light_vps);
             self.shadow_map.rendered_light_dir = Some(light_dir);
-            self.shadow_map.rendered_scene_version = scene_ver;
             self.shadow_map.dirty = false;
         } else {
             self.shadow_map.local_lights.skip_frame(&self.queue);
@@ -1886,3 +1913,6 @@ mod virtual_pages;
 #[cfg(test)]
 #[path = "shadow_empty_cascade_tests.rs"]
 mod empty_cascade_tests;
+#[cfg(test)]
+#[path = "shadow_signature_tests.rs"]
+mod signature_tests;

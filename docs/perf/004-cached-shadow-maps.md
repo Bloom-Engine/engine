@@ -77,7 +77,12 @@ this per 128×128 page. For Bloom, per-cascade is enough for now.
 
 - `native/shared/src/shadows.rs` — `dirty` / `always_fresh` flags,
   per-cascade `rendered_cascade_sig`, static caster caches.
-- `native/shared/src/renderer/shadow_pass.rs` — the shadow pass gates on
-  `scene.shadow_version` (the old single `renderer.rs` was split into the
-  `renderer/` module).
-- `native/shared/src/scene.rs` — bumps `shadow_version` when casters change.
+- `native/shared/src/renderer/shadow_pass.rs` — the per-cascade gate: a
+  cascade redraws when its projection or the content of the casters that
+  reach it changed. (At first any change in the scene, `scene.shadow_version`,
+  redrew every cascade, so one node that moved each frame cost them all.)
+- `native/shared/src/scene/shadow_content.rs` — what a node's shadow is drawn
+  from beside its place. Whatever decides a caster's depth belongs in it, or
+  in the caster list: what is in neither leaves a stale shadow.
+- `native/shared/src/scene.rs` — numbers each geometry upload (`geometry_serial`)
+  for that content.

@@ -74,7 +74,7 @@ pub(super) fn record(
             let keep_clear =
                 nothing_static && sm.static_cache_clear[cascade] && !sm.always_fresh && !is_far;
             if !keep_clear {
-                sm.static_redraws += 1;
+                sm.static_redraws[cascade] += 1;
                 let (static_buffer, static_bind_group, static_base) =
                     match (is_far, sm.far_state.uniforms.as_ref()) {
                         (true, Some(far_uniforms)) => (&far_uniforms.0, &far_uniforms.1, 0usize),

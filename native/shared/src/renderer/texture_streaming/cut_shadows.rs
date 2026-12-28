@@ -5,7 +5,8 @@
 //! such a caster carries its texture's count of raises (`ShadowDrawEntry::cut`), and a cache
 //! drawn with another count is stale. Only casters with a cutoff carry it: a solid one's shadow
 //! does not depend on its texture. A texture that gives levels back is not counted: a shadow
-//! drawn from more detail is still right.
+//! drawn from more detail is still right. A texture whose texels a game writes anew in place
+//! (`Renderer::update_texture` and the like) counts as raised.
 //!
 //! While a scene loads, textures are raised frame after frame. The counts therefore change
 //! together, at most once in [`INTERVAL`] shadow passes; the first raise after a quiet time is
@@ -30,12 +31,19 @@ pub(super) struct CutShadows {
 
 impl CutShadows {
     pub(super) fn raised(&mut self, slot: u32) {
-        self.raised.push(slot);
+        // (once each: a texture may be written every frame, and without shadows no pass empties these)
+        if !self.raised.contains(&slot) {
+            self.raised.push(slot);
+        }
     }
 
     /// The scene's nodes bind the new textures from here on.
     pub(super) fn rebound(&mut self) {
-        self.bound.append(&mut self.raised);
+        for slot in self.raised.drain(..) {
+            if !self.bound.contains(&slot) {
+                self.bound.push(slot);
+            }
+        }
     }
 
     fn pass(&mut self) {
@@ -44,8 +52,6 @@ impl CutShadows {
             return;
         }
         self.wait = INTERVAL;
-        self.bound.sort_unstable();
-        self.bound.dedup();
         for slot in self.bound.drain(..) {
             let cut = self.cuts.entry(slot).or_insert(0);
             *cut = cut.wrapping_add(1).max(1);
@@ -57,6 +63,11 @@ impl Renderer {
     /// Once a shadow pass, before its casters are listed.
     pub(in crate::renderer) fn count_cut_shadows(&mut self) {
         self.texture_streaming.cut_shadows.pass();
+    }
+
+    /// The texels of `slot` were written anew in place: the cached shadows they cut are stale.
+    pub(in crate::renderer) fn note_texels_written(&mut self, slot: u32) {
+        self.texture_streaming.cut_shadows.raised(slot);
     }
 
     /// `ShadowDrawEntry::cut` of a caster with base texture `slot`; 0 without a cutout.
