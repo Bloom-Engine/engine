@@ -83,6 +83,7 @@ impl SceneGraph {
         let shared_gpu_geometry = &mut self.shared_gpu_geometry;
         let retired_gpu_geometry = &mut self.retired_gpu_geometry;
         let shared_mesh_cache = &mut self.shared_mesh_cache;
+        let geometry_serial = &mut self.geometry_serial;
         let gpu_driven_scene_active = self.gpu_driven_scene_active;
         let hidden_residency = self.residency.hidden_frames;
         let counting_hidden = self.residency.budget != 0;
@@ -279,6 +280,8 @@ impl SceneGraph {
                         ));
                         lod.gpu_index_count = lod.indices.len() as u32;
                     }
+                    *geometry_serial += 1;
+                    lod.geometry_serial = *geometry_serial;
                     lod.dirty = false;
                 }
                 let lod_uv1 = match lod.shared.as_ref() {
@@ -445,6 +448,10 @@ impl SceneGraph {
                 }
                 node.gpu_index_count = node.index_count() as u32;
                 node.gpu_vertex_count = node.vertex_count() as u32;
+                if geometry_changed {
+                    *geometry_serial += 1;
+                    node.geometry_serial = *geometry_serial;
+                }
                 node.geo_dirty = false;
                 residency::note_reupload(node, reused_resources);
 

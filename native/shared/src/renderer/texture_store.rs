@@ -164,6 +164,7 @@ impl Renderer {
                 },
             );
         }
+        self.note_texels_written(idx);
         true
     }
 
@@ -197,6 +198,7 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
+        self.note_texels_written(idx);
     }
 
     pub fn replace_texture_no_mips(&mut self, idx: u32, width: u32, height: u32, data: &[u8]) {
@@ -507,6 +509,7 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
+        self.note_texels_written(idx);
     }
 
     pub fn unload_texture(&mut self, idx: u32) {

@@ -116,6 +116,10 @@ pub struct SceneNode {
     /// node stays on the compatibility path and is not offered again until
     /// its geometry changes, so a full arena costs no hashing per frame.
     gpu_geometry_refused: bool,
+    /// Which upload of the node's own geometry its buffers hold, from a count over the whole
+    /// scene: another number, other vertices or indices. Buffers given back and made again from
+    /// the same geometry (`residency.rs`) keep it.
+    geometry_serial: u64,
     /// Shared compatibility resources (VB/IB, BLAS, local SDF). Separate from
     /// the GPU-driven arena key because fallback passes need these on every
     /// backend, including adapters where GPU-driven submission is disabled.
@@ -297,6 +301,8 @@ pub struct LodLevel {
     gpu_geometry: Option<GeometrySlice>,
     gpu_geometry_key: Option<SceneGeometryKey>,
     gpu_geometry_refused: bool,
+    /// As `SceneNode::geometry_serial`, for this level's buffers.
+    geometry_serial: u64,
     dirty: bool,
 }
 
@@ -413,6 +419,7 @@ impl SceneNode {
             gpu_geometry: None,
             gpu_geometry_key: None,
             gpu_geometry_refused: false,
+            geometry_serial: 0,
             gpu_resource_key: None,
             gpu_material_id: MaterialId::FALLBACK,
             gpu_material_key: None,
@@ -562,11 +569,13 @@ pub struct SceneGraph {
     /// Monotonic counter bumped whenever a change lands that affects
     /// what gets drawn into the directional shadow map — transform,
     /// cast_shadow toggle, visibility (of a caster), geometry update,
-    /// or destruction of a visible caster. The renderer's shadow-map
-    /// cache compares this against its last-rendered version to decide
-    /// if it can reuse the cached cascades. Writes that can't affect
-    /// shadows (materials, user_data, etc.) deliberately don't bump it.
+    /// or destruction of a visible caster. It says that something changed,
+    /// not where: the shadow pass does not read it, since one moving node
+    /// would redraw every cascade. Each cascade compares the content of the
+    /// casters that reach it (`SceneNode::shadow_content`).
     pub shadow_version: u64,
+    /// The last `SceneNode::geometry_serial` given out.
+    geometry_serial: u64,
 
     /// Ticket 007b — true when the host renderer's device was created
     /// with `Features::EXPERIMENTAL_RAY_QUERY`. Controls whether the
@@ -665,9 +674,8 @@ impl SceneGraph {
             uniform_pool_capacity: 0,
             next_slot: 0,
             scratch: Vec::new(),
-            // Start at 1 so the shadow-cache's initial 0 always differs
-            // on the first frame and forces an initial render.
             shadow_version: 1,
+            geometry_serial: 0,
             hw_rt_enabled: false,
             ray_scene: true,
             moving_nodes: Vec::new(),
@@ -1253,6 +1261,7 @@ impl SceneGraph {
                 gpu_geometry: None,
                 gpu_geometry_key: None,
                 gpu_geometry_refused: false,
+                geometry_serial: 0,
                 dirty: true,
             });
         }
@@ -1555,6 +1564,7 @@ mod prepare;
 mod ray_scene;
 mod render;
 mod residency;
+mod shadow_content;
 mod shared_mesh;
 pub use blas_compaction::StaticBlasMemory;
 use helpers::*;

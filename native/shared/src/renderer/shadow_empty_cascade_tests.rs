@@ -8,7 +8,7 @@ use crate::gpu;
 use crate::renderer::{Renderer, Vertex3D};
 use crate::shadows::NUM_CASCADES;
 
-fn engine() -> Option<EngineState> {
+pub(super) fn engine() -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::all(),
         ..crate::gpu_env::descriptor()

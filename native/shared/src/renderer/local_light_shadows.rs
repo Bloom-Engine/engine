@@ -1794,7 +1794,7 @@ impl Renderer {
     /// draws over these caches and should not add to either (tests, logs).
     pub fn shadow_cache_redraws(&self) -> [u64; 2] {
         [
-            self.shadow_map.static_redraws,
+            self.shadow_map.static_redraws.iter().sum::<u64>(),
             self.shadow_map.local_lights.faces_built,
         ]
     }
