@@ -10,9 +10,15 @@
 //! model's unload frees a shared slot only when no other model holds it.
 //! Images without a hash (older files, PNG, alpha-mask variants) load as
 //! before, one slot per model.
+//!
+//! The hash is taken on trust. A tool that changes an image and leaves its hash
+//! gets the old picture: `BLOOM_CHECK_TEXTURE_HASHES=1` finds that ([`check_source`]).
 
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
+use super::types::{fnv1a_bytes, FNV_OFFSET};
 use super::Renderer;
 
 /// Content hash (128 bits), normal map, sRGB, and the model texture size cap
@@ -100,6 +106,72 @@ pub(crate) fn content_hash(extras: Option<&str>) -> Option<u128> {
         i += 1;
     }
     None
+}
+
+/// The images seen by [`check_source`], by content hash.
+#[derive(Default)]
+struct SourceCheck(HashMap<u128, SeenSource>);
+
+struct SeenSource {
+    /// Length and FNV-1a of the encoded bytes.
+    print: (usize, u64),
+    file: String,
+    warned: bool,
+}
+
+impl SourceCheck {
+    /// Notes an image; the warning if its hash is known with other bytes, once a hash.
+    fn note(&mut self, hash: u128, print: (usize, u64), file: &Path) -> Option<String> {
+        let seen = self.0.entry(hash).or_insert_with(|| SeenSource {
+            print,
+            file: file.display().to_string(),
+            warned: false,
+        });
+        if seen.print == print || seen.warned {
+            return None;
+        }
+        seen.warned = true;
+        Some(format!(
+            "bloom: bloomContentHash {hash:032x} stands for two different images, in {} and in {}: \
+             models loaded together show the first one loaded. Write the hash anew when an image \
+             changes (bloom-cook glb-compress).",
+            seen.file,
+            file.display()
+        ))
+    }
+}
+
+fn source_print(bytes: &[u8]) -> (usize, u64) {
+    (bytes.len(), fnv1a_bytes(FNV_OFFSET, bytes))
+}
+
+/// With `BLOOM_CHECK_TEXTURE_HASHES=1`: warns, once a hash, when an image comes with a content hash
+/// already seen on other encoded bytes. What is shown stays the same. `bytes` gives the image
+/// as it is in `file`, and is called only with the check on; off, this is one cached flag.
+pub(crate) fn check_source<B: AsRef<[u8]>>(
+    key: Option<SharedTextureKey>,
+    file: &Path,
+    bytes: impl FnOnce() -> Option<B>,
+) {
+    static CHECK: OnceLock<Option<Mutex<SourceCheck>>> = OnceLock::new();
+    let check = CHECK.get_or_init(|| {
+        let on = std::env::var("BLOOM_CHECK_TEXTURE_HASHES").is_ok_and(|v| v.trim() == "1");
+        on.then(Default::default)
+    });
+    let (Some(check), Some((hash, ..))) = (check, key) else {
+        return;
+    };
+    let Some(bytes) = bytes() else {
+        return;
+    };
+    let print = source_print(bytes.as_ref());
+    let warning = check
+        .lock()
+        .ok()
+        .and_then(|mut check| check.note(hash, print, file));
+    if let Some(warning) = warning {
+        crate::ffi::log_error(&warning);
+    }
 }
 
 impl Renderer {
@@ -205,7 +277,24 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
-    use super::content_hash;
+    use super::{content_hash, source_print, SourceCheck};
+    use std::path::Path;
+
+    #[test]
+    fn a_hash_left_on_changed_bytes_warns_once() {
+        let mut check = SourceCheck::default();
+        let mut note = |hash: u128, bytes: &[u8], file: &str| {
+            check.note(hash, source_print(bytes), Path::new(file))
+        };
+        assert_eq!(note(1, b"old", "a.glb"), None);
+        assert_eq!(note(1, b"old", "b.glb"), None, "the same image");
+        assert_eq!(note(2, b"new", "b.glb"), None, "another hash");
+        let warning = note(1, b"new", "c.glb").expect("other bytes, the same length");
+        assert!(warning.contains(&format!("{:032x}", 1)));
+        assert!(warning.contains("a.glb") && warning.contains("c.glb"));
+        assert_eq!(note(1, b"newer", "d.glb"), None, "once a hash");
+        assert!(note(2, b"new, longer", "d.glb").is_some());
+    }
 
     #[test]
     fn the_hash_is_read_from_the_extras() {

@@ -181,6 +181,9 @@ pub(crate) fn prepare(
     };
     let own = source.path == model;
     let key = share_key(&staged, cap);
+    crate::renderer::shared_textures::check_source(key, &source.path, || {
+        read_range(&source.path, source.offset, source.length)
+    });
     if let Some(key) = key.filter(|key| shared.contains(key)) {
         return Tex::Shared { key, staged };
     }
