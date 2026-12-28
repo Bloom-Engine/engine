@@ -7,6 +7,7 @@ Where to look when a picture is wrong and the lit result does not say why.
 | Local-light shadows | `setDebugView` / `BLOOM_DEBUG_VIEW` (below) | the lamps' shadow terms alone, or the cube face of one lamp |
 | Virtual shadow pages | `BLOOM_QUALITY_INTERMEDIATES` with `BLOOM_VSM=1` | page maps, physical pool, legend and cost report: [evidence/issue-132-debug-views-v1.md](evidence/issue-132-debug-views-v1.md), checked by `tools/quality/vsm_debug_views.py` |
 | Path tracer | `BLOOM_PT_DEBUG=<n>` (`Renderer::set_path_tracing_debug_view`) | the path tracer's own channels: [pt/PT-1-progressive-megakernel.md](pt/PT-1-progressive-megakernel.md) |
+| Cost of a custom material | `BLOOM_MATERIAL_COST=1` with `BLOOM_GPU_TIME=1` ([below](#what-a-custom-material-costs)) | a table on stderr: GPU time saved by leaving out each custom material |
 | Intermediates | `captureDebugIntermediates(dir)` | HDR, depth, shadow and TAA buffers of one frame as files |
 
 ## Local-light shadows (issue #874)
@@ -87,3 +88,58 @@ seen from above. All lamps shows both shadows, each lamp alone only its own, the
 covers the scene with the legend's six colours (a shelf over the first lamp gives it a +Y
 face), and with the view off the picture is what it was. `BLOOM_KEEP_DEBUG_VIEW=<dir>` keeps
 the frames.
+
+## What a custom material costs
+
+Per-pass timers cannot tell the materials of one pass apart. These switches leave a material's
+draws out instead, and compare the GPU time of the frames with and without them.
+
+```sh
+BLOOM_GPU_TIME=1 BLOOM_MATERIAL_COST=1 ./game                  # all materials, a table a round
+BLOOM_GPU_TIME=1 BLOOM_PERF_AB=skip:material:grass ./game      # one material, on and off in turn
+BLOOM_SKIP=material:3,material:#1f3a9c02 ./game                # left out for the whole run
+```
+
+**Names.** After `material:` comes the material's handle, the name of the file it was compiled from
+(`compile_material_from_file`; `.wgsl` may be left off), or `#` and the hash of its source. With
+any of these switches on, a line on stderr names each material the first time it draws: handle,
+bucket, file, hash and the first line of comment in its source. Handles follow the order of
+compilation; the hash stays the same until the source changes. Materials compiled from the same
+source share it, and are left out together.
+
+**`BLOOM_MATERIAL_COST=1`.** After the warm-up of `BLOOM_PERF_AB` (240 frames, or
+`BLOOM_PERF_AB_FROM=<frame>`: set it past the end of loading), each custom material that drew
+something is left out in windows of 40 frames in the order on, off, off, on, twice: 320 frames a
+material. The first entry of a round is a control that leaves nothing out; what it "saves" is the
+noise. At the end of the round one table is printed, the dearest material first, and the next
+round begins with the materials that drew something during this one. Keep the scene still.
+
+| Column | Meaning |
+| --- | --- |
+| `draws`, `instances`, `triangles` | asked for by the game, the most in one frame, before culling |
+| `mean` | GPU ms saved by leaving the material out |
+| `least`, `greatest` | the same for single pairs of neighbouring windows |
+
+A saving no larger than the control's, or whose least and greatest differ in sign, is noise. The
+switch does nothing without `BLOOM_GPU_TIME=1`, or beside `BLOOM_PERF_AB`, and says so. In the line
+that `BLOOM_PERF_AB` prints, "saving" is off minus on: there a material that costs time shows a
+negative one.
+
+**What the numbers are not.** They are lower bounds: what lies behind a material left out is
+uncovered and shaded instead. They do not add up to the frame. And the CPU waits for the GPU in
+every frame, so the frame time is no frame rate.
+
+**What is left out.** The draws in the colour passes: the main view, the translucent pass, the
+planar reflections and the platform upscaler's reactive mask. Still there:
+
+- its shadows, in every shadow map it casts into;
+- the GPU culling of its instances, and the imposters that stand in for distant ones;
+- the pass itself, the scene snapshot a scene-reading material asks for, and the planar reflection
+  it shows.
+
+The depth prepass and the ray scene never hold custom materials, so nothing changes there. The
+effects that read depth afterwards see the hole.
+
+**Cost.** With none of the variables set: one cached check a frame, and one test of an empty list
+for each dispatch. Code: `native/shared/src/renderer/material_cost.rs`, over the windows of
+`perf_ab.rs`.

@@ -309,6 +309,7 @@ impl Renderer {
         let handle = self
             .compile_material_with_options(&source, profile, bucket, reads_scene, false)
             .map_err(|e| format!("compile {canonical:?}: {e:?}"))?;
+        self.material_system.cost.compiled_from(handle, &canonical);
         self.material_hot_reload.register(
             handle,
             hot_reload::FileMaterialDesc {
