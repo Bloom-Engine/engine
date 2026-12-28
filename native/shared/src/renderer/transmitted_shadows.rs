@@ -1024,6 +1024,33 @@ fn transmission_hash(mut hash: u64, transmission: crate::models::MaterialTransmi
     hash
 }
 
+/// What a scene node's part of a transmitted-shadow map was drawn from.
+fn scene_caster_signature(handle: f64, node: &crate::scene::SceneNode) -> u64 {
+    let material = &node.material;
+    let mut signature = fnv1a_bytes(FNV_OFFSET, &[0]);
+    signature = fnv1a_bytes(signature, &handle.to_bits().to_le_bytes());
+    signature = fnv1a_bytes(signature, bytemuck::cast_slice(&node.shadow_content(-1)));
+    signature = fnv1a_bytes(signature, bytemuck::bytes_of(&node.world_transform()));
+    signature = transmission_hash(signature, material.transmission);
+    signature = fnv1a_bytes(signature, &material.texture_idx.to_le_bytes());
+    // (`shadow_content` has the transform only for a node with a cut-out, but this caster takes its
+    // tint from the base colour through it whether or not the alpha cuts)
+    let base_uv =
+        &material.texture_transforms[crate::models::StandardMaterialTextureSlot::BaseColor.index()];
+    for value in base_uv.row_0.iter().chain(&base_uv.row_1) {
+        signature = fnv1a_bytes(signature, &value.to_bits().to_le_bytes());
+    }
+    for value in [
+        material.color[0],
+        material.color[1],
+        material.color[2],
+        material.opacity,
+    ] {
+        signature = fnv1a_bytes(signature, &value.to_bits().to_le_bytes());
+    }
+    signature
+}
+
 impl Renderer {
     pub(super) fn ensure_transmitted_shadow_resources(&mut self) {
         if !transmitted_shadows_enabled() || self.transmitted_shadow_resources.is_some() {
@@ -1136,21 +1163,8 @@ impl Renderer {
             } else {
                 None
             };
-            let mut signature = fnv1a_bytes(FNV_OFFSET, &[0]);
-            signature = fnv1a_bytes(signature, &handle.to_bits().to_le_bytes());
-            signature = fnv1a_bytes(signature, bytemuck::cast_slice(&node.shadow_content(-1)));
+            let signature = scene_caster_signature(handle, node);
             let world_transform = node.world_transform();
-            signature = fnv1a_bytes(signature, bytemuck::bytes_of(&world_transform));
-            signature = transmission_hash(signature, node.material.transmission);
-            signature = fnv1a_bytes(signature, &node.material.texture_idx.to_le_bytes());
-            for value in [
-                node.material.color[0],
-                node.material.color[1],
-                node.material.color[2],
-                node.material.opacity,
-            ] {
-                signature = fnv1a_bytes(signature, &value.to_bits().to_le_bytes());
-            }
             let opacity = if node.material.opacity.is_finite() {
                 node.material.opacity
             } else {
@@ -1525,6 +1539,19 @@ mod tests {
         }
         gpu::naga::front::wgsl::parse_str(TRANSMITTED_SHADOW_RESOLVE_WGSL)
             .unwrap_or_else(|error| panic!("transmitted-shadow resolve WGSL failed: {error:?}"));
+    }
+
+    #[test]
+    fn a_moved_base_texture_redraws_a_caster_without_a_cut_out() {
+        let slot = crate::models::StandardMaterialTextureSlot::BaseColor;
+        let mut scene = crate::scene::SceneGraph::new();
+        let handle = scene.create_node();
+        let node = scene.nodes.get_mut(handle).unwrap();
+        let before = scene_caster_signature(handle, node);
+        assert_eq!(scene_caster_signature(handle, node), before);
+        node.material.texture_transforms[slot.index()].row_0[2] = 0.5;
+        assert!(node.gpu_shadow_cutout_bg.is_none(), "no cut-out");
+        assert_ne!(scene_caster_signature(handle, node), before);
     }
 
     #[test]

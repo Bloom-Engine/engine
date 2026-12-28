@@ -159,6 +159,18 @@ pub(crate) fn needed_level(full_dim: u32, density: f32, distance: f32, pixel_met
     (texels_per_pixel.log2() - LEVEL_BIAS).floor().max(0.0) as u32
 }
 
+/// The footprint that decides the level of each of a material's textures (in
+/// the order of [`StandardMaterialTextureSlot`]) when a pixel covers
+/// `pixel_metres` and the temporal mip offset is `offset`: a negative offset has
+/// the shaders read the base colour and the normal map at finer levels; the
+/// others are sampled without a bias.
+///
+/// [`StandardMaterialTextureSlot`]: crate::models::StandardMaterialTextureSlot
+fn slot_pixel_metres(pixel_metres: f32, offset: f32) -> [f32; 5] {
+    let biased = pixel_metres * offset.min(0.0).exp2();
+    [biased, biased, pixel_metres, pixel_metres, pixel_metres]
+}
+
 /// The first level of a texture `full_dim` texels across that is no larger
 /// than `ceiling` (0: no ceiling, level 0).
 pub(crate) fn ceiling_level(full_dim: u32, ceiling: u32) -> u32 {
@@ -1182,7 +1194,8 @@ impl Renderer {
     /// Something drawn asks for its textures: `slots` are the texture slots
     /// of its material, `density` its texture coordinates per metre in world
     /// space, `seen` from how far it is looked at and how closely
-    /// (`sharpest_view`), `figure` whether it is a skinned figure.
+    /// (`sharpest_view`), `figure` whether it is a skinned figure. A texture in
+    /// more than one place gets the sharpest level asked of it.
     fn want_textures(
         &mut self,
         slots: [u32; 5],
@@ -1190,9 +1203,8 @@ impl Renderer {
         (distance, pixel_metres): view::Seen,
         figure: bool,
     ) {
-        // `set_temporal_mip_bias` may have the shaders read finer levels than a pixel's footprint.
-        let pixel_metres = pixel_metres * self.temporal_mip_offset().min(0.0).exp2();
-        for slot in slots {
+        let footprints = slot_pixel_metres(pixel_metres, self.temporal_mip_offset());
+        for (slot, pixel_metres) in slots.into_iter().zip(footprints) {
             if slot == 0 {
                 continue;
             }
@@ -1445,6 +1457,17 @@ mod tests {
             0,
             "unknown density: everything"
         );
+    }
+
+    #[test]
+    fn a_temporal_offset_sharpens_only_the_maps_sampled_with_it() {
+        let pixel = 2.0 / 1080.0;
+        let levels = |offset| {
+            slot_pixel_metres(pixel, offset).map(|pixel| needed_level(2048, 1.0, 4.0, pixel))
+        };
+        assert_eq!(levels(0.0), [2; 5]);
+        assert_eq!(levels(-1.0), [1, 1, 2, 2, 2]);
+        assert_eq!(levels(1.0), [2; 5], "a coarser offset asks for no less");
     }
 
     #[test]

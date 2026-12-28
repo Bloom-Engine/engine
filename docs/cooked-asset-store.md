@@ -93,7 +93,8 @@ time, because the helper needs every stored x to be above 0.
 layers are blended.
 
 **An array has at most 16 layers**, cooked or not. The cooker refuses more. `createTextureArrayFromFiles`
-and the functions that take texels keep the first 16 and log an error with the number they were given.
+and the functions that take texels keep the first 16 and log an error with the number they were given. For files, only images that
+decoded and match the first one's size count.
 
 Which file a device can use depends on its GPU: BC7 on Direct3D 12 and desktop GPUs, ASTC on Apple's
 mobile devices and most Android ones. A package for one platform can leave the other file out. **A web
