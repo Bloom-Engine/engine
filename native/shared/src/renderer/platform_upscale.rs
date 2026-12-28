@@ -58,11 +58,12 @@ fn fs_main() -> @location(0) vec4<f32> {
 /// Where the composite finds the scene's indirect weight, by which it weighs AO.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum AoWeight {
-    /// In the alpha of the picture it reads: every frame without the platform upscaler, and motion
-    /// blur's, which writes alpha 1 whatever it was given.
+    /// In the alpha of the picture it reads: every frame without the platform upscaler.
     Source,
-    /// The same, after the alpha-only pass has carried it into the platform upscaler's output:
-    /// depth of field spreads it with the light, and chromatic aberration reads it between pixels.
+    /// The same, after the alpha-only pass has carried it into the platform upscaler's output.
+    /// Motion blur writes alpha 1 where it blurs but hands a still pixel's alpha on, so only its
+    /// output says which weight holds. Chromatic aberration reads the weight between pixels. Depth
+    /// of field hands the centre pixel's alpha on and could do without; it keeps the pass.
     Carried,
     /// In `composed_rt`, at the composite's own pixel. Subsurface scattering and the sharpening
     /// pass hand their input's alpha on unchanged, so they do not need it either.
@@ -71,9 +72,9 @@ pub(super) enum AoWeight {
 
 impl AoWeight {
     fn choose(platform: bool, motion_blur: bool, dof: bool, chromatic_aberration: bool) -> Self {
-        if !platform || motion_blur {
+        if !platform {
             Self::Source
-        } else if dof || chromatic_aberration {
+        } else if motion_blur || dof || chromatic_aberration {
             Self::Carried
         } else {
             Self::Scene

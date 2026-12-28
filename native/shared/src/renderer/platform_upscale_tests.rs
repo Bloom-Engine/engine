@@ -73,9 +73,9 @@ fn the_weight_is_carried_only_for_a_stage_that_needs_it() {
         (true, false, false, false, Scene),
         (true, false, true, false, Carried),
         (true, false, false, true, Carried),
-        // Motion blur writes alpha 1, whatever ran before it.
-        (true, true, false, false, Source),
-        (true, true, true, true, Source),
+        (true, true, false, false, Carried),
+        (true, true, true, true, Carried),
+        (false, true, false, false, Source),
     ] {
         assert_eq!(
             AoWeight::choose(platform, motion_blur, dof, aberration),
@@ -83,19 +83,42 @@ fn the_weight_is_carried_only_for_a_stage_that_needs_it() {
             "platform {platform}, motion blur {motion_blur}, dof {dof}, aberration {aberration}"
         );
     }
-    // What `Scene` and `Source` rest on: which stages hand their input's alpha on.
-    for (shader, line) in [
-        (SSS_SHADER_WGSL, "return vec4<f32>(result, center_color.a);"),
+    // What the table rests on: the alpha at every way out of the stages between the upscaler and
+    // the composite, early returns included.
+    for (stage, shader, want) in [
         (
-            RCAS_SHADER_WGSL,
-            "return vec4<f32>(clamp(sharpened, floor_rgb, ceil_rgb), center.a);",
+            "subsurface scattering",
+            SSS_SHADER_WGSL,
+            [
+                "return center_color;",
+                "return vec4<f32>(result, center_color.a);",
+            ],
         ),
         (
+            "sharpening pass",
+            RCAS_SHADER_WGSL,
+            [
+                "return center;",
+                "return vec4<f32>(clamp(sharpened, floor_rgb, ceil_rgb), center.a);",
+            ],
+        ),
+        // A still pixel keeps its alpha, a blurred one gets 1: neither `Scene` nor `Source`.
+        (
+            "motion blur",
             MOTION_BLUR_SHADER_WGSL,
-            "return vec4<f32>(color_sum / weight_sum, 1.0);",
+            [
+                "return textureSampleLevel(color_tex, color_samp, in.uv, 0.0);",
+                "return vec4<f32>(color_sum / weight_sum, 1.0);",
+            ],
         ),
     ] {
-        assert!(shader.contains(line), "not in the shader: {line}");
+        let (_, main) = shader.split_once("fn fs_main(").expect(stage);
+        let returns: Vec<_> = main
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("return"))
+            .collect();
+        assert_eq!(returns, want, "{stage}: does it still hand its alpha on?");
     }
 }
 
@@ -360,7 +383,7 @@ fn whole_frames_keep_their_picture() {
                 r.set_motion_blur_enabled(true);
                 r.set_motion_blur_strength(0.5);
             },
-            Source,
+            Carried,
         ),
         (
             "depth of field",
@@ -407,16 +430,15 @@ fn whole_frames_keep_their_picture() {
             "{name}: {most} steps apart at most, {count} of {} values",
             old.len()
         );
-        // The weight's last half-float step can turn an 8-bit rounding, never two; the same route,
-        // or an alpha that nobody reads, nothing.
+        // The weight's last half-float step can turn an 8-bit rounding, never two; the same route
+        // again, nothing.
         assert!(
             most <= u8::from(route == Scene),
             "{name}: {most} steps apart"
         );
-        if route == Scene {
-            // The weight shows in this picture: without it, AO darkens what the sun lights.
-            let (most, _) = apart(&old, &run(Some(Source)).unwrap());
-            assert!(most > 4, "{name}: only {most} steps without the weight");
-        }
+        // The weight shows in every one of these pictures: without it, AO darkens what the sun
+        // lights. So the pass may not be left out where the composite reads its source's alpha.
+        let (most, _) = apart(&old, &run(Some(Source)).unwrap());
+        assert!(most > 4, "{name}: only {most} steps without the weight");
     }
 }

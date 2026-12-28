@@ -12,8 +12,9 @@
     joins the seam (every backend, the external template, `interface.rs`).
   - **No AO before the upscale.** MetalFX writes alpha 1 whatever the colour's alpha (measured in `tests/platform_upscaler.rs`).
     Rather than move AO into compose, the composite reads the indirect weight from `composed_rt.a` itself, bilinear at its
-    own pixel: the weight the plain upscale gives it. With depth of field or chromatic aberration on, which need the
-    weight in the upscaled picture, a bilinear alpha-only pass carries it there first. AO stays after the upscale, as on
+    own pixel: the weight the plain upscale gives it. With motion blur, depth of field or chromatic aberration on, a
+    bilinear alpha-only pass carries it into the upscaled picture first: motion blur hands on a still pixel's alpha and
+    writes 1 where it blurs, and chromatic aberration reads the weight between pixels. AO stays after the upscale, as on
     every path; compose is unchanged.
   - **Reactive mask:** nothing new is allocated each frame. The translucent pass's `transparency-reactive` is handed over on
     frames that have it, and a render-size mask cleared to 0 once on frames without.
