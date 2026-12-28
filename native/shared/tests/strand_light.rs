@@ -354,6 +354,47 @@ fn no_ribbon_is_black_however_few_rows_the_map_has() {
     }
 }
 
+/// The hair's ribbons twist by half a turn at their ends, and a third of them are wound the other
+/// way round. Mirrored, all of them are.
+#[test]
+fn the_faces_left_unlit_are_never_read() {
+    if engine(SIZE).is_none() {
+        eprintln!("skip: no GPU adapter");
+        return;
+    }
+    let mut mirror = IDENTITY;
+    mirror[0][0] = -1.0;
+    for (eye, spacing) in [(0.4, 1.0), (0.4, 8.0), (1.2, 4.0)] {
+        for (turned, joint) in [(1.0, IDENTITY), (-1.0, IDENTITY), (1.0, mirror)] {
+            // An engine each, so both have drawn as many frames.
+            let [all, some] = [true, false].map(|both| {
+                let mut eng = engine(SIZE).expect("as before");
+                cache_hair(&mut eng, 0);
+                assert!(eng.renderer.set_fiber_material_profile("groom_fringe", 2.0));
+                eng.renderer.set_strand_light(spacing);
+                eng.renderer.set_strand_light_both_faces(both);
+                let (picture, draws) = render_from(&mut eng, eye * turned, joint);
+                assert_eq!(draws, 1, "the hair did not take the strand path");
+                let lit = map_alpha(&eng).0.into_iter().filter(|lit| *lit).count();
+                (picture, lit)
+            });
+            let largest = (all.0.iter().zip(&some.0))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            let hair = all.0.chunks_exact(3).filter(|p| p[0] + p[1] + p[2] > 0.02);
+            let hair = hair.count();
+            let mirrored = joint[0][0] < 0.0;
+            println!(
+                "{} m, every {spacing} px, mirrored {mirrored}: {} of {} samples lit, off by {largest}",
+                eye * turned, some.1, all.1
+            );
+            assert!(hair > 500, "the hair is not in the picture: {hair}");
+            assert!(largest < 1e-4, "the picture changed by {largest}");
+            assert!(some.1 * 4 < all.1 * 3, "{} of {} are lit", some.1, all.1);
+        }
+    }
+}
+
 #[test]
 fn the_rows_of_a_small_head_change_seldom() {
     let Some(mut eng) = engine(SIZE) else {

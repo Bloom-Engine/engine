@@ -9,6 +9,9 @@
 //! translucent pass then draws the hair with the light read from the map, and only works out its
 //! coverage per pixel.
 //!
+//! A pixel reads one face only, so a face that no pixel can see stays unlit (`strand_turn.rs`,
+//! `strand_margin`); BLOOM_STRAND_LIGHT_BOTH_FACES=1 lights it all, for comparison.
+//!
 //! Only blended, skinned ribbon meshes with the groom profile (2.0) take this path; everything
 //! else, and all of it while the switch is off, draws as before.
 
@@ -37,7 +40,7 @@ const WIDEST: u32 = PER_LINE * COLUMNS;
 const DEEPEST: u32 = 4096;
 
 /// What a cached hair mesh keeps: the second vertex stream (column, place along it from 0 to 1 of
-/// the longest strand, its own length on that scale, columns).
+/// the longest strand, its own length on that scale, columns; then `StrandRows::turns`).
 pub(super) struct StrandMesh {
     stream: gpu::Buffer,
     rows: u32,
@@ -49,15 +52,17 @@ impl StrandMesh {
         let StrandRows {
             rows,
             coords,
+            turns,
             lengths,
             longest,
             tangents: _,
         } = rows;
-        let stream: Vec<[f32; 4]> = coords
+        let stream: Vec<[f32; 7]> = coords
             .iter()
-            .map(|&[row, at]| {
-                let length = lengths[row as usize];
-                [row, at / longest, length / longest, rows as f32]
+            .zip(&turns)
+            .map(|(&[row, at], &[turn, size, thin])| {
+                let length = lengths[row as usize] / longest;
+                [row, at / longest, length, rows as f32, turn, size, thin]
             })
             .collect();
         Self {
@@ -73,13 +78,20 @@ impl StrandMesh {
 }
 
 fn stream_desc() -> gpu::VertexBufferLayout<'static> {
-    const ATTRIBUTES: [gpu::VertexAttribute; 1] = [gpu::VertexAttribute {
-        offset: 0,
-        shader_location: 7,
-        format: gpu::VertexFormat::Float32x4,
-    }];
+    const ATTRIBUTES: [gpu::VertexAttribute; 2] = [
+        gpu::VertexAttribute {
+            offset: 0,
+            shader_location: 7,
+            format: gpu::VertexFormat::Float32x4,
+        },
+        gpu::VertexAttribute {
+            offset: 16,
+            shader_location: 8,
+            format: gpu::VertexFormat::Float32x3,
+        },
+    ];
     gpu::VertexBufferLayout {
-        array_stride: 16,
+        array_stride: 28,
         step_mode: gpu::VertexStepMode::Vertex,
         attributes: &ATTRIBUTES,
     }
@@ -108,6 +120,9 @@ pub(super) struct Placed {
     top: u32,
     steps: u32,
     lines: u32,
+    /// Pixels a metre is at one metre from the camera, where a face no pixel reads may be left
+    /// out; 0 where both are lit.
+    facing: f32,
     slot: u32,
 }
 
@@ -132,6 +147,8 @@ pub(super) struct StrandLight {
     spacing: f32,
     /// How many samples the longest strand takes.
     pub(super) levels: Levels,
+    /// Light the faces no pixel reads as well.
+    both_faces: bool,
     pipelines: Option<Pipelines>,
     map: Option<Map>,
     /// This frame's draws, by their place in `model_draw_commands`.
@@ -163,6 +180,7 @@ impl StrandLight {
         Self {
             spacing,
             levels: Levels::new(floor),
+            both_faces: std::env::var("BLOOM_STRAND_LIGHT_BOTH_FACES").is_ok_and(|v| v == "1"),
             ..Default::default()
         }
     }
@@ -212,7 +230,13 @@ pub(super) fn light_shader(scene: &str) -> String {
         with_stream(scene),
         "    @location(6) tangent: vec4<f32>,\n    @location(7) strand: vec4<f32>,\n};",
         "    @location(6) tangent: vec4<f32>,\n    @location(7) strand: vec4<f32>,\n    \
-             @location(9) place: vec4<f32>,\n};",
+             @location(8) turn: vec3<f32>,\n    @location(9) place: vec4<f32>,\n};",
+    );
+    // The fragment stage has no use for the number of ribbons.
+    let source = replace_once(
+        source,
+        "        o.strand = in.strand;",
+        "        o.strand = vec4<f32>(in.strand.xyz, strand_margin(in, world4.xyz));",
     );
     // Highlights widen by how far the normal turns in a pixel; a step in the map is more or less.
     let source = replace_once(
@@ -232,7 +256,8 @@ pub(super) fn light_shader(scene: &str) -> String {
         "        o.clip_position = c;",
         "        o.clip_position = strand_texel(in, face);",
     );
-    source
+    // `fs_strand_light` returns early, but only where all four pixels of a quad do.
+    format!("diagnostic(off, derivative_uniformity);\n{source}")
         + r#"
 // Pixels on screen between two samples, across the ribbon and along it.
 var<private> strand_pixels: vec2<f32>;
@@ -252,13 +277,61 @@ fn strand_texel(in: VertexInputScene, face: u32) -> vec4<f32> {
         1.0 - down / f32((ribbons + PER_LINE - 1u) / PER_LINE) * 2.0, 0.0, 1.0);
 }
 
+// How far past edge-on, as a sine, the triangle at a sample must be turned for no pixel to read
+// its hidden face: as far as the triangles a row away are turned against it (strand_turn.rs), as
+// the camera sees them from another side, and as rounding can turn a narrow one. 2 for never.
+fn strand_margin(in: VertexInputScene, at: vec3<f32>) -> f32 {
+    let per_metre = in.place.w;
+    if (per_metre <= 0.0 || in.turn.x >= 1.5) { return 2.0; }
+    // The one joint it hangs on, which must not stretch or shear.
+    let weights = in.weights;
+    let joints_of = in.joints;
+    var heaviest = 0u;
+    for (var k = 1u; k < 4u; k++) {
+        if (weights[k] > weights[heaviest]) { heaviest = k; }
+    }
+    let joint = joints.matrices[u32(joints_of[heaviest] + u.misc.x)];
+    let x = joint[0].xyz;
+    let y = joint[1].xyz;
+    let z = joint[2].xyz;
+    let sizes = vec3<f32>(dot(x, x), dot(y, y), dot(z, z));
+    let most = max(sizes.x, max(sizes.y, sizes.z));
+    let least = min(sizes.x, min(sizes.y, sizes.z));
+    let shear = max(abs(dot(x, y)), max(abs(dot(y, z)), abs(dot(z, x))));
+    if (most <= 0.0 || least < 0.998 * most || shear > 0.001 * most) { return 2.0; }
+    let scale = sqrt(most);
+    let size = in.turn.y * scale;
+    let away = distance(at, lighting.camera_pos.xyz);
+    if (away <= 3.0 * size) { return 2.0; }
+    let sides = asin(size / (away - size));
+    // The rounding of world positions, and of corners on screen to 1/256 of a pixel.
+    let thin = max(in.turn.z * scale, 1e-9);
+    let largest = max(max(abs(at.x), abs(at.y)), abs(at.z));
+    let rounding = (2e-6 * largest + (away + size) / (128.0 * per_metre)) / thin;
+    let angle = in.turn.x + sides + rounding + 0.01;
+    return select(2.0, sin(angle), angle < 1.5);
+}
+
 @fragment
-fn fs_strand_light(unrolled: VertexOutputScene) -> @location(0) vec4<f32> {
+fn fs_strand_light(
+    unrolled: VertexOutputScene, @builtin(front_facing) wound: bool,
+) -> @location(0) vec4<f32> {
     var in = unrolled;
     // Keep every light sample. Only screen pixels share the dither.
     in.dissolve = vec2<f32>(0.0);
     // Four columns a ribbon, from a multiple of four: two of its front, two of its back.
     let front = (u32(unrolled.clip_position.x) & 2u) == 0u;
+    // The side the triangle shows as its front on screen: by its own shape, not by its normals, and
+    // by its corners' order, which the map keeps, so a mirrored figure needs nothing more.
+    let across = cross(dpdx(unrolled.world_pos), dpdy(unrolled.world_pos));
+    let front_side = select(across, -across, wound);
+    let eye = lighting.camera_pos.xyz - unrolled.world_pos;
+    let seen = dot(front_side, eye) * select(-1.0, 1.0, front);
+    let unread = select(
+        0.0, 1.0, seen < -unrolled.strand.w * length(front_side) * length(eye));
+    // Only as whole quads: the others' slopes need every pixel of theirs.
+    let mixed = fwidthFine(unread);
+    if (unread > 0.5 && mixed == 0.0 && fwidthFine(mixed) == 0.0) { return vec4<f32>(0.0); }
     // Lit at 0.36 and 0.64 of the way across, near the shaft's sides, not at the columns' middles.
     let inward = select(-0.22, 0.22, (u32(unrolled.clip_position.x) & 1u) == 0u);
     in.normal += dpdx(unrolled.normal) * inward;
@@ -372,6 +445,12 @@ impl Renderer {
         self.strand_light.map.as_ref().map(|map| &map.texture)
     }
 
+    /// Light every sample of the map, those on faces no pixel reads as well. For comparison.
+    #[doc(hidden)]
+    pub fn set_strand_light_both_faces(&mut self, on: bool) {
+        self.strand_light.both_faces = on;
+    }
+
     /// This frame's hair, placed in the map; what does not fit is lit per pixel.
     fn place_strands(&self, levels: &mut Levels) -> (HashMap<usize, Placed>, (u32, u32)) {
         let mut placed = HashMap::new();
@@ -434,9 +513,9 @@ impl Renderer {
             // A metre of the mesh, in pixels: the draw's scale is in its matrix.
             let x = command.model[0];
             let scale = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
-            let per_metre =
-                scale * 0.5 * height as f32 * self.current_proj_matrix_unjittered[1][1].abs()
-                    / near.max(0.05);
+            let at_one_metre =
+                0.5 * height as f32 * self.current_proj_matrix_unjittered[1][1].abs();
+            let per_metre = scale * at_one_metre / near.max(0.05);
             let columns = strands.rows.min(PER_LINE) * COLUMNS;
             let lines = strands.rows.div_ceil(PER_LINE);
             if column + columns > widest {
@@ -459,6 +538,15 @@ impl Renderer {
             if placed.len() == MAX_PLACED || columns > widest || too_few {
                 continue;
             }
+            // `strand_turn.rs` looked as far as a row of `MIN_STEPS` goes, at the mesh as it was
+            // loaded, and for a camera at a point.
+            let one_face = !self.strand_light.both_faces
+                && steps >= MIN_STEPS as u32
+                && self.current_proj_matrix_unjittered[3][3] == 0.0
+                && self
+                    .morph
+                    .vertex_buffer(command.cache_handle, command.joint_offset, command.mesh_idx)
+                    .is_none();
             placed.insert(
                 id,
                 Placed {
@@ -467,6 +555,7 @@ impl Renderer {
                     top,
                     steps,
                     lines,
+                    facing: if one_face { at_one_metre } else { 0.0 },
                     slot: placed.len() as u32,
                 },
             );
@@ -507,9 +596,9 @@ impl Renderer {
         let pipelines = state.pipelines.as_ref().expect("made above");
         let map = state.map.as_ref().expect("made above");
         for place in placed.values() {
-            let words = [place.column, place.steps, place.top, 0].map(|v| v as f32);
+            let [column, steps, top] = [place.column, place.steps, place.top].map(|v| v as f32);
             // One for each face the light pass draws; the hair on screen reads the first.
-            let words = [words; 2];
+            let words = [[column, steps, top, place.facing]; 2];
             self.queue.write_buffer(
                 &pipelines.places,
                 u64::from(place.slot) * PLACE_STRIDE,

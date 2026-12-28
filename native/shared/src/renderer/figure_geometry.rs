@@ -38,6 +38,7 @@ impl FigureGeometry {
         let strands = self.strands.as_ref().map_or(0, |rows| {
             std::mem::size_of_val(rows.coords.as_slice())
                 + std::mem::size_of_val(rows.lengths.as_slice())
+                + std::mem::size_of_val(rows.turns.as_slice())
         });
         strands
             + std::mem::size_of_val(self.rest.1.as_slice())

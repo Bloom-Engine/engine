@@ -170,6 +170,7 @@ mod ssr_temporal_diagnostics;
 mod strand_light;
 mod strand_rows;
 mod strand_steps;
+mod strand_turn;
 mod sun_rebake;
 mod surface_profile;
 // Post-effect targets made only while their effect is on.
