@@ -8,7 +8,8 @@
 //! of it the angle past edge-on from which none of them can show the face.
 //!
 //! That holds while skinning moves this part of the ribbon as one piece, so all of it must hang
-//! on one and the same joint. Where it does not, both faces are lit.
+//! on one and the same joint. Where it does not, both faces are lit. So are all of a mesh whose
+//! triangles have too many others within a row to look at them all.
 
 use super::strand_light::MIN_STEPS;
 use super::strand_rows::StrandRows;
@@ -19,6 +20,11 @@ use std::f32::consts::PI;
 /// ribbon's end (`last` in `strand_color`), and a little for rounding. The rows are the longest
 /// there are while a face is left out, `MIN_STEPS` of them.
 const REACH_ROWS: f32 = 1.02;
+
+/// Triangles looked at per triangle of the mesh, on average. A row of the longest ribbon holds a
+/// few; a mesh with far more (very finely cut ribbons, triangles many times over) would take time
+/// with the square of its size.
+const MOST_NEAR: usize = 64;
 
 /// Never leave a face out here.
 const BOTH: [f32; 3] = [PI, 0.0, 0.0];
@@ -45,14 +51,15 @@ fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// The joint a vertex hangs on, if it is a single one.
+/// The joint a vertex hangs on, if it is a single one. Any weight on a second one bends the
+/// ribbon in a way neither this nor the shader measures.
 fn only_joint(vertex: &Vertex3D) -> Option<u32> {
     let k = (0..4).find(|&k| (vertex.weights[k] - 1.0).abs() <= 1e-4)?;
     let rest: f32 = (0..4)
         .filter(|&other| other != k)
         .map(|other| vertex.weights[other].abs())
         .sum();
-    (rest <= 1e-4).then_some(vertex.joints[k] as u32)
+    (rest == 0.0).then_some(vertex.joints[k] as u32)
 }
 
 fn piece(vertices: &[Vertex3D], corners: [u32; 3], rows: &StrandRows) -> Piece {
@@ -124,6 +131,7 @@ pub(super) fn turns(vertices: &[Vertex3D], indices: &[u32], rows: &StrandRows) -
     let reach = REACH_ROWS * rows.longest / MIN_STEPS;
     let mut out = vec![[0.0, 0.0, f32::MAX]; vertices.len()];
     let mut near = Vec::new();
+    let mut left = MOST_NEAR.saturating_mul(pieces.len());
     for (i, one) in pieces.iter().enumerate() {
         near.clear();
         // Along a ribbon both ends of the triangles only grow.
@@ -134,6 +142,10 @@ pub(super) fn turns(vertices: &[Vertex3D], indices: &[u32], rows: &StrandRows) -
         near.extend(
             (pieces[i..].iter()).take_while(|p| p.ribbon == one.ribbon && p.from <= one.to + reach),
         );
+        let Some(rest) = left.checked_sub(near.len()) else {
+            return vec![BOTH; vertices.len()];
+        };
+        left = rest;
         let [turn, size, thin] = around(vertices, one, &near);
         for &corner in &one.corners {
             let held = &mut out[corner as usize];
@@ -219,6 +231,21 @@ mod tests {
             vertex.weights = [0.5, 0.5, 0.0, 0.0];
         }
         assert!(turns_of(&mesh).iter().all(|turn| turn[0] == PI));
+        // However little of it is on the second.
+        for vertex in &mut mesh.0 {
+            vertex.weights = [1.0 - 6e-5, 6e-5, 0.0, 0.0];
+        }
+        assert!(turns_of(&mesh).iter().all(|turn| turn[0] == PI));
+    }
+
+    #[test]
+    fn a_mesh_with_too_much_within_a_row_keeps_both_faces() {
+        let (vertices, indices) = ribbon(|_| 0.0, |_| 0.0);
+        let twice = (vertices.clone(), indices.repeat(2));
+        assert!(turns_of(&twice).iter().all(|turn| turn[0] < 1e-3));
+        // Every triangle twenty times over: each has some two hundred within a row.
+        let often = (vertices, indices.repeat(20));
+        assert!(turns_of(&often).iter().all(|&turn| turn == BOTH));
     }
 
     #[test]

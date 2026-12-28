@@ -323,11 +323,26 @@ fn no_ribbon_is_black_however_few_rows_the_map_has() {
     eng.renderer.set_strand_light(64.0);
     for (floor, most) in [(2.0, 8), (4.0, 8), (24.0, 24)] {
         eng.renderer.set_strand_light_steps(floor);
+        // By default, from 24 rows up, the faces no pixel reads are left out.
+        eng.renderer.set_strand_light_both_faces(false);
         let (strands, draws) = render(&mut eng, false);
         let rows = eng.renderer.strand_light_steps();
         assert_eq!(draws, 1, "the hair did not take the strand path");
         assert!(rows >= floor as u32 && rows <= most, "{rows} rows");
-        // Every row a ribbon is read from is lit, on both faces.
+        let (mut hair, mut black) = (0, 0);
+        for (a, b) in today.chunks_exact(3).zip(strands.chunks_exact(3)) {
+            if a.iter().sum::<f32>() > 0.02 {
+                hair += 1;
+                black += usize::from(b.iter().sum::<f32>() < 0.001);
+            }
+        }
+        println!("{rows} rows: {black} of {hair} pixels black");
+        assert!(hair > 1000, "the hair is not in the picture: {hair}");
+        assert!(black * 200 <= hair, "{black} of {hair} pixels are black");
+        // With both faces lit, every row a ribbon is read from is lit on both.
+        eng.renderer.set_strand_light_both_faces(true);
+        render(&mut eng, false);
+        assert_eq!(eng.renderer.strand_light_steps(), rows);
         let (lit, width) = map_alpha(&eng);
         for ribbon in 0..RIBBONS {
             let last = (long(ribbon) * rows as f32 - 0.51).floor().max(0.0) as usize;
@@ -341,16 +356,6 @@ fn no_ribbon_is_black_however_few_rows_the_map_has() {
                 }
             }
         }
-        let (mut hair, mut black) = (0, 0);
-        for (a, b) in today.chunks_exact(3).zip(strands.chunks_exact(3)) {
-            if a.iter().sum::<f32>() > 0.02 {
-                hair += 1;
-                black += usize::from(b.iter().sum::<f32>() < 0.001);
-            }
-        }
-        println!("{rows} rows: {black} of {hair} pixels black");
-        assert!(hair > 1000, "the hair is not in the picture: {hair}");
-        assert!(black * 200 <= hair, "{black} of {hair} pixels are black");
     }
 }
 

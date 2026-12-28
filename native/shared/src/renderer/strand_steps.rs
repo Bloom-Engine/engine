@@ -9,6 +9,7 @@
 //! lowest number is not above it), so a change between two of them is as small as the error that
 //! spacing was chosen for.
 
+use super::skin_lod::PoseKey;
 use super::strand_light::{MAX_STEPS, MIN_STEPS};
 use std::collections::HashMap;
 
@@ -61,17 +62,19 @@ pub(super) struct Figure {
     pub view: u32,
 }
 
-/// Who a hair is on: the animation handle its pose came with, or else its place among the poses.
+/// Who a hair is on: the animation handle its pose came with, or else its place in the order the
+/// poses were staged, or else where its pose is in the joint buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Who {
     /// The handle, and how many poses this frame had it before.
     Animation(u64, u32),
+    Slot(usize),
     Place(u32),
 }
 
 pub(super) struct Levels {
     floor: u32,
-    /// This frame's poses that came with an animation handle, by their place in the joint buffer.
+    /// Whose this frame's staged poses are, by their place in the joint buffer.
     poses: HashMap<u32, Who>,
     /// Poses each handle has had this frame.
     count: HashMap<u64, u32>,
@@ -107,16 +110,21 @@ impl Levels {
         self.count.clear();
     }
 
-    /// A pose was packed at `offset` in the joint buffer (as bits), staged with `key` if it has one.
-    pub(super) fn note_pose(&mut self, offset: u32, key: Option<u64>) {
+    /// A pose was packed at `offset` in the joint buffer (as bits), staged as `key`.
+    pub(super) fn note_pose(&mut self, offset: u32, key: Option<PoseKey>) {
         if self.floor == DEFAULT {
             return;
         }
-        if let Some(key) = key {
-            let nth = self.count.entry(key).or_default();
-            self.poses.insert(offset, Who::Animation(key, *nth));
-            *nth += 1;
-        }
+        let who = match key {
+            Some(PoseKey::Animation(key)) => {
+                let nth = self.count.entry(key).or_default();
+                *nth += 1;
+                Who::Animation(key, *nth - 1)
+            }
+            Some(PoseKey::Slot(slot)) => Who::Slot(slot),
+            Some(PoseKey::Unstaged) | None => return,
+        };
+        self.poses.insert(offset, who);
     }
 
     /// Rows for the figure's longest strand, which asks for `wanted`, in this frame.
@@ -230,24 +238,43 @@ mod tests {
             view: 0,
         };
         let mut levels = Levels::new(4);
-        levels.note_pose(0, Some(70));
-        levels.note_pose(64, Some(71));
+        levels.note_pose(0, Some(PoseKey::Animation(70)));
+        levels.note_pose(64, Some(PoseKey::Animation(71)));
         assert_eq!(levels.steps(hair(0), 11.0, 1), 12);
         assert_eq!(levels.steps(hair(64), 5.0, 1), 6);
         // The other is drawn first now. 7.0 is under 8 but not clearly.
         levels.begin_frame();
-        levels.note_pose(0, Some(71));
-        levels.note_pose(64, Some(70));
+        levels.note_pose(0, Some(PoseKey::Animation(71)));
+        levels.note_pose(64, Some(PoseKey::Animation(70)));
         assert_eq!(levels.steps(hair(64), 7.0, 2), 12);
         assert_eq!(levels.steps(hair(0), 5.0, 2), 6);
         levels.set_floor(4);
         assert_eq!(levels.steps(hair(64), 7.0, 2), 12);
         // Long out of sight, it is new.
         levels.begin_frame();
-        levels.note_pose(0, Some(72));
+        levels.note_pose(0, Some(PoseKey::Animation(72)));
         levels.steps(hair(0), 5.0, 3 + KEPT);
         levels.begin_frame();
-        levels.note_pose(0, Some(70));
+        levels.note_pose(0, Some(PoseKey::Animation(70)));
         assert_eq!(levels.steps(hair(0), 7.0, 4 + KEPT), 8);
+    }
+
+    #[test]
+    fn a_pose_without_a_handle_is_known_by_its_slot() {
+        let hair = |joint_offset| Figure {
+            joint_offset,
+            handle: 1,
+            mesh: 0,
+            view: 0,
+        };
+        let mut levels = Levels::new(4);
+        levels.note_pose(64, Some(PoseKey::Slot(1)));
+        levels.note_pose(128, Some(PoseKey::Slot(2)));
+        assert_eq!(levels.steps(hair(64), 5.0, 1), 6);
+        assert_eq!(levels.steps(hair(128), 11.0, 1), 12);
+        // A figure before them has more joints now, so the second is where the third was.
+        levels.begin_frame();
+        levels.note_pose(128, Some(PoseKey::Slot(1)));
+        assert_eq!(levels.steps(hair(128), 7.0, 2), 8);
     }
 }
