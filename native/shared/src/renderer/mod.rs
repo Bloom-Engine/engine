@@ -103,6 +103,7 @@ pub(crate) mod local_light_shadows;
 pub mod low_tier;
 mod luminance_meter;
 mod material_api;
+mod material_cost;
 pub mod material_indirection;
 pub(crate) mod material_instancing;
 mod mobile_shading;
@@ -12700,7 +12701,7 @@ impl Renderer {
         scene: &mut crate::scene::SceneGraph,
         profiler: &mut crate::profiler::Profiler,
     ) {
-        perf_ab::begin_frame();
+        self.begin_diagnostic_frame();
         self.select_surface_passes();
         self.prewarm_pipelines(true);
         self.prepare_imposters();

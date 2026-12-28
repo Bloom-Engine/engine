@@ -159,7 +159,11 @@ impl material_system::MaterialSystem {
         F: FnMut(u64, usize) -> Option<MeshDrawRef<'pass>>,
     {
         let mut last_material = None;
+        let left_out = self.cost.left_out();
         for command in &self.translucent_commands {
+            if left_out.is_some_and(|list| list.contains(&command.material)) {
+                continue;
+            }
             if let Some(mesh) = mesh_fetch(command.mesh_handle, command.mesh_idx) {
                 let key = (
                     command.material,
@@ -393,11 +397,13 @@ impl Renderer {
                 .then_with(|| left.stable_id.cmp(&right.stable_id))
         });
         let mut imported = imported.into_iter().peekable();
+        let left_out = self.material_system.cost.left_out();
         let mut custom = self
             .material_system
             .translucent_commands
             .iter()
             .enumerate()
+            .filter(|(_, command)| left_out.is_none_or(|list| !list.contains(&command.material)))
             .peekable();
 
         let imported_pipelines = if reactive {

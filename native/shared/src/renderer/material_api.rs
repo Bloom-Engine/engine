@@ -309,6 +309,7 @@ impl Renderer {
         let handle = self
             .compile_material_with_options(&source, profile, bucket, reads_scene, false)
             .map_err(|e| format!("compile {canonical:?}: {e:?}"))?;
+        self.material_system.cost.compiled_from(handle, &canonical);
         self.material_hot_reload.register(
             handle,
             hot_reload::FileMaterialDesc {
@@ -365,6 +366,7 @@ impl Renderer {
                     {
                         if let Some(slot) = self.material_system.pipelines.get_mut(old_idx) {
                             *slot = Some(pipeline);
+                            self.material_system.cost.reloaded(handle, new_handle);
                             if !old_impulse && !new_impulse {
                                 self.material_system.reload_caster(&self.device, handle);
                             }

@@ -16,7 +16,9 @@
 //!   from line to line, is noise. A block is printed when the next one begins.
 //!
 //!   A tag of the form `skip:<BLOOM_SKIP tag>` leaves that pass out of the
-//!   off windows instead, which measures what the pass costs.
+//!   off windows instead, which measures what the pass costs: the line's saving is
+//!   off minus on, so a pass that costs something shows a negative one.
+//!   `skip:material:<name>` leaves out one custom material (material_cost.rs).
 //! - `BLOOM_PERF_AB_FROM=<frame>`: the frame the first window begins at
 //!   (default [`WARM_UP_FRAMES`]). Before it everything is on and nothing is
 //!   counted. Set it past the end of loading: the engine does not wait for that
@@ -27,6 +29,9 @@
 //! states, and is no frame rate. And a pass left out can uncover pixels behind
 //! what it drew, which later passes then shade: `skip:` gives the frame's
 //! difference, not the pass's own time.
+//!
+//! `BLOOM_MATERIAL_COST=1` runs these windows over every custom material in turn
+//! (material_cost.rs).
 //!
 //! Tags: `overlay` (the 2D overlay drawn in the pass that writes the output),
 //! `shadow_restore` (a cascade's static depth restored by a draw in its
@@ -79,17 +84,17 @@ fn listed(list: &[String], tag: &str) -> bool {
 
 /// Where a frame lies once the warm-up is over.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Place {
+pub(super) struct Place {
     /// The report it belongs to.
-    block: u32,
+    pub(super) block: u32,
     /// The window within the block.
-    window: usize,
+    pub(super) window: usize,
     /// Past the window's first frames, so it counts.
     settled: bool,
 }
 
 /// `None` while `frame` is before `from`: warm-up.
-fn place(frame: u32, from: u32) -> Option<Place> {
+pub(super) fn place(frame: u32, from: u32) -> Option<Place> {
     let at = frame.checked_sub(from)?;
     let window = at / WINDOW_FRAMES;
     Some(Place {
@@ -100,12 +105,27 @@ fn place(frame: u32, from: u32) -> Option<Place> {
 }
 
 /// On, off, off, on, and again.
-fn is_off(window: usize) -> bool {
+pub(super) fn is_off(window: usize) -> bool {
     matches!(window % 4, 1 | 2)
 }
 
 fn off_window(frame: u32, from: u32) -> bool {
     place(frame, from).is_some_and(|place| is_off(place.window))
+}
+
+/// The entries of `BLOOM_PERF_AB`.
+pub(super) fn alternating() -> &'static [String] {
+    &config().alternate
+}
+
+/// Where the frame being recorded lies; `None` during the warm-up.
+pub(super) fn place_now() -> Option<Place> {
+    place(FRAME.load(Ordering::Relaxed), config().from)
+}
+
+/// Whether the frame being recorded is in an off window.
+pub(super) fn in_off_window() -> bool {
+    place_now().is_some_and(|place| is_off(place.window))
 }
 
 /// Whether the optimisation `tag` applies to the frame being recorded.
@@ -138,14 +158,14 @@ pub(super) fn skip_window(tag: &str) -> bool {
 /// (`BLOOM_GPU_TIME=1` only).
 static CPU_CLOCK: Mutex<(Option<crate::Instant>, f64)> = Mutex::new((None, 0.0));
 
-fn gpu_time_enabled() -> bool {
+pub(super) fn gpu_time_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("BLOOM_GPU_TIME").is_ok_and(|value| value == "1"))
 }
 
 /// Once per frame, before anything queries [`enabled`].
 pub(super) fn begin_frame() {
-    if !config().alternate.is_empty() {
+    if !config().alternate.is_empty() || super::material_cost::sweeping() {
         FRAME.fetch_add(1, Ordering::Relaxed);
     }
     if gpu_time_enabled() {
@@ -204,13 +224,13 @@ impl Sum {
 
 /// The windows of one report.
 #[derive(Clone, Copy)]
-struct Block {
-    index: u32,
+pub(super) struct Block {
+    pub(super) index: u32,
     windows: [Sum; REPORT_WINDOWS as usize],
 }
 
 impl Block {
-    const fn new(index: u32) -> Self {
+    pub(super) const fn new(index: u32) -> Self {
         const NOTHING: Sum = Sum {
             gpu_ms: 0.0,
             cpu_ms: 0.0,
@@ -224,7 +244,7 @@ impl Block {
 
     /// Count a frame at `place`. The first one of another block starts that
     /// block from nothing and gives back the one before it.
-    fn record(&mut self, place: Place, gpu_ms: f64, cpu_ms: f64) -> Option<Self> {
+    pub(super) fn record(&mut self, place: Place, gpu_ms: f64, cpu_ms: f64) -> Option<Self> {
         let finished =
             (place.block != self.index).then(|| std::mem::replace(self, Self::new(place.block)));
         if place.settled {
@@ -267,6 +287,19 @@ impl Block {
             })
     }
 
+    /// What the thing left out in the off windows costs: on minus off. `None`
+    /// if no pair of windows has frames.
+    pub(super) fn cost_of_on(&self) -> Option<Cost> {
+        let (least, most) = self.spread()?;
+        let (on_ms, _) = self.total(false).mean()?;
+        let (off_ms, _) = self.total(true).mean()?;
+        Some(Cost {
+            mean: on_ms - off_ms,
+            least: 0.0 - most,
+            most: 0.0 - least,
+        })
+    }
+
     /// The printed line; `None` if no pair of windows has frames. Scripts read
     /// its fields in this order: add new ones at the end.
     fn line(&self, tags: &str, from: u32) -> Option<String> {
@@ -287,17 +320,37 @@ impl Block {
     }
 }
 
+/// GPU milliseconds by [`Block::cost_of_on`].
+#[derive(Clone, Copy)]
+pub(super) struct Cost {
+    pub(super) mean: f64,
+    /// The least and the greatest of the pairs of neighbouring windows.
+    pub(super) least: f64,
+    pub(super) most: f64,
+}
+
+/// The mean GPU time of the on frames of `blocks`.
+pub(super) fn mean_on_ms<'a>(blocks: impl Iterator<Item = &'a Block>) -> Option<f64> {
+    let on = blocks.fold(Sum::default(), |sum, block| sum.and(block.total(false)));
+    on.mean().map(|(gpu_ms, _)| gpu_ms)
+}
+
 /// The GPU time of the frame just finished (`BLOOM_GPU_TIME=1`).
 pub(super) fn record_gpu_frame_ms(ms: f64) {
     let config = config();
-    if config.alternate.is_empty() {
+    let sweeping = super::material_cost::sweeping();
+    if config.alternate.is_empty() && !sweeping {
         return;
     }
-    let Some(place) = place(FRAME.load(Ordering::Relaxed), config.from) else {
+    let Some(place) = place_now() else {
         return;
     };
     static BLOCK: Mutex<Block> = Mutex::new(Block::new(0));
     let cpu_ms = CPU_CLOCK.lock().unwrap().1;
+    if sweeping {
+        super::material_cost::record_gpu_frame_ms(place, ms, cpu_ms);
+        return;
+    }
     let finished = BLOCK.lock().unwrap().record(place, ms, cpu_ms);
     let line = finished.and_then(|block| block.line(&config.alternate.join(","), config.from));
     if let Some(line) = line {

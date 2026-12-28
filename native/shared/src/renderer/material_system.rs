@@ -391,6 +391,8 @@ pub struct MaterialSystem {
     pub(crate) view_eye: [f32; 3],
     /// #767: this frame's GPU culling of instanced draws.
     pub(crate) instance_cull: super::instance_cull::InstanceCull,
+    /// What the material diagnostics leave out of this frame.
+    pub(super) cost: super::material_cost::MaterialCost,
 
     /// EN-014 — texture arrays, indexed by 1-based handle (0 = invalid).
     /// Each entry owns a wgpu D2Array texture + view + layer-count.
@@ -799,6 +801,7 @@ impl MaterialSystem {
             instance_buffers: Vec::new(),
             view_eye: [0.0; 3],
             instance_cull: Default::default(),
+            cost: Default::default(),
             texture_arrays: Vec::new(),
             texture_array_ids: Vec::new(),
             material_texture_arrays: Vec::new(),
@@ -865,6 +868,7 @@ impl MaterialSystem {
         self.material_ids.push(material_id);
         self.probe_visible.push(true);
         let handle = self.pipelines.len() as MaterialHandle;
+        self.cost.compiled(handle, wgsl_source);
         if desc.reads_impulse && !desc.wants_instancing {
             self.set_shadow_cast(
                 device,
@@ -1765,8 +1769,9 @@ impl MaterialSystem {
 
         // The material and vertex format (vertex_formats.rs) bound last.
         let mut bound = None;
+        let left_out = self.cost.left_out();
         for cmd in &self.commands {
-            if !accept(cmd.material) {
+            if left_out.is_some_and(|list| list.contains(&cmd.material)) || !accept(cmd.material) {
                 continue;
             }
             let mat = match self.pipelines.get(cmd.material as usize - 1) {
@@ -2002,7 +2007,11 @@ impl MaterialSystem {
         }
 
         let mut last_material = None;
+        let left_out = self.cost.left_out();
         for cmd in &self.translucent_commands {
+            if left_out.is_some_and(|list| list.contains(&cmd.material)) {
+                continue;
+            }
             if let Some(mesh) = mesh_fetch(cmd.mesh_handle, cmd.mesh_idx) {
                 let shader = cmd.skin_module();
                 let key = (cmd.material, mesh.layout, shader.is_some());

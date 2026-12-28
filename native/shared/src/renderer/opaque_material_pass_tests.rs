@@ -283,6 +283,90 @@ fn unflagged_material_loop_matches_main() {
     }
 }
 
+/// A material left out by the diagnostics (material_cost.rs) is missing from the picture and the
+/// others are not, in the main pass and in the translucent one.
+#[test]
+fn a_material_left_out_is_the_only_one_missing() {
+    use crate::renderer::material_pipeline::{Bucket, FragmentProfile};
+    let Some(mut eng) = engine(false) else { return };
+    let r = &mut eng.renderer;
+    r.set_bloom_enabled(false);
+    r.set_auto_exposure(false);
+    let shader = |output: &str, color: &str| {
+        format!(
+            r#"
+#include "material_abi.wgsl"
+@vertex fn vs_main(v: VertexInput) -> @builtin(position) vec4<f32> {{
+    return draw.mvp * vec4<f32>(v.position, 1.);
+}}
+@fragment fn fs_main() -> {output} {{
+    var out: {output};
+    out.hdr = {color};
+    return out;
+}}
+"#
+        )
+    };
+    let red = r
+        .compile_material(&shader("OpaqueOut", "vec4<f32>(1., 0., 0., 1.)"))
+        .expect("the red compiles");
+    let green = r
+        .compile_material(&shader("OpaqueOut", "vec4<f32>(0., 1., 0., 1.)"))
+        .expect("the green compiles");
+    let blue = r
+        .compile_material_with_options(
+            &shader("TranslucentOut", "vec4<f32>(0., 0., 1., 1.)"),
+            FragmentProfile::Translucent,
+            Bucket::Transparent,
+            false,
+            false,
+        )
+        .expect("the blue compiles");
+    let materials = [red, green, blue];
+    for left_out in [None, Some(0), Some(1), Some(2)] {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0., 0., 0., 255.);
+        r.begin_mode_3d(0., 0., 5., 0., 0., 0., 0., 1., 0., 45., 0.);
+        for (i, material) in materials.into_iter().enumerate() {
+            let at = [i as f32 - 1., 0., 0.];
+            r.submit_material_draw(material, BOX, 0, at, 0.4, [1.; 4]);
+        }
+        r.material_system.cost.left_out =
+            left_out.map(|i: usize| materials[i]).into_iter().collect();
+        r.screenshot_requested = true;
+        eng.end_frame();
+        let (_, _, mut pixels) = eng.renderer.screenshot_data.take().expect("a picture");
+        // The bytes are in the surface's order, which is BGRA without a window. Here it matters
+        // which of the three is red.
+        if matches!(
+            eng.renderer.surface_format(),
+            gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
+        ) {
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+        }
+        for i in 0..3 {
+            let visible = pixels
+                .chunks_exact(4)
+                .filter(|p| {
+                    let other = p[(i + 1) % 3].max(p[(i + 2) % 3]);
+                    p[i].saturating_sub(other) > 20
+                })
+                .count();
+            if left_out == Some(i) {
+                assert_eq!(visible, 0, "channel {i} is left out");
+            } else {
+                assert!(
+                    visible > 100,
+                    "only {visible} pixels of channel {i} without {left_out:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A mirror: the probe's picture where the floor is.
 const MIRROR: &str = r#"
 #include "material_abi.wgsl"
