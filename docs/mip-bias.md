@@ -39,7 +39,8 @@ level, which brings back thin twigs and can make distant leaves shimmer. Shadow 
 take no bias, so shadows stay as they are.
 
 Streamed textures (`setTextureStreaming`) are asked for as many levels finer as the
-offset says, inside the same budget.
+offset says, inside the same budget. Only base colour and normal maps are: the others
+are sampled without the bias.
 
 ## In a custom material
 

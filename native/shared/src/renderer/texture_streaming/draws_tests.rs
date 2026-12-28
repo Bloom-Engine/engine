@@ -516,6 +516,29 @@ fn a_fabric_shows_the_raised_texture() {
     );
 }
 
+/// The temporal mip offset sharpens what is asked of the base colour and the normal map, which are
+/// sampled with it, and of no other map; a texture used both ways gets the sharper level.
+#[test]
+fn a_temporal_offset_asks_more_of_the_biased_maps_only() {
+    let Some(mut r) = renderer() else { return };
+    r.taa_enabled = true;
+    assert!(r.set_temporal_mip_bias(-1.0));
+    // (slots no texture has: only what is asked of them counts)
+    let slots = [9001, 9002, 9003, 9004, 9005];
+    for slot in slots {
+        let entry = super::StreamedTexture::test_entry();
+        r.texture_streaming.entries.insert(slot, entry);
+    }
+    let mut asked = |slots: [u32; 5]| {
+        r.want_textures(slots, 1.0, (4.0, 2.0 / 1080.0), false);
+        slots.map(|slot| r.texture_streaming.entries[&slot].wanted)
+    };
+    assert_eq!(asked(slots), [1, 1, 2, 2, 2]);
+    // the occlusion texture is another material's base colour, and stays the sharper
+    assert_eq!(asked([9005, 9002, 9003, 9004, 9005]), [1, 1, 2, 2, 1]);
+    assert_eq!(asked(slots), [1, 1, 2, 2, 1]);
+}
+
 #[test]
 fn the_largest_stretch_is_the_largest_scale_and_never_less_than_the_real_one() {
     let (s, c) = 0.7f32.sin_cos();
