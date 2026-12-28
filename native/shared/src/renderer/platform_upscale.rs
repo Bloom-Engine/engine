@@ -18,8 +18,10 @@
 //! - **Output:** `upscale_rt`, made with the usages the upscaler asks for; the post chain after it
 //!   reads it as it reads the plain upscale's output. MetalFX writes alpha 1 (measured in
 //!   bgpu/tests/platform_upscaler.rs), and the composite weighs AO by the scene's indirect
-//!   weight in alpha, so a bilinear alpha-only pass from `composed_rt` follows it: the weight the
-//!   plain upscale gives the composite. AO stays after the upscale, as on every other path.
+//!   weight in alpha. So the composite reads the weight from `composed_rt` itself, bilinear at its
+//!   own pixel: the weight the plain upscale gives it. Only where a stage in between needs it in
+//!   the upscaled picture does an alpha-only pass carry it there first (`AoWeight`). AO stays after
+//!   the upscale, as on every other path.
 //! - **Resets:** every place that drops TAA history clears `taa_history_valid`; the upscaler's
 //!   `reset` is that flag, so a cut, a resize, a scale change, a TAA toggle or a raster/path-tracer
 //!   switch resets both paths alike.
@@ -52,6 +54,32 @@ fn fs_main() -> @location(0) vec4<f32> {
     return vec4<f32>(textureLoad(exposure_tex, vec2<i32>(0, 0), 0).r, 0.0, 0.0, 1.0);
 }
 "#;
+
+/// Where the composite finds the scene's indirect weight, by which it weighs AO.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AoWeight {
+    /// In the alpha of the picture it reads: every frame without the platform upscaler, and motion
+    /// blur's, which writes alpha 1 whatever it was given.
+    Source,
+    /// The same, after the alpha-only pass has carried it into the platform upscaler's output:
+    /// depth of field spreads it with the light, and chromatic aberration reads it between pixels.
+    Carried,
+    /// In `composed_rt`, at the composite's own pixel. Subsurface scattering and the sharpening
+    /// pass hand their input's alpha on unchanged, so they do not need it either.
+    Scene,
+}
+
+impl AoWeight {
+    fn choose(platform: bool, motion_blur: bool, dof: bool, chromatic_aberration: bool) -> Self {
+        if !platform || motion_blur {
+            Self::Source
+        } else if dof || chromatic_aberration {
+            Self::Carried
+        } else {
+            Self::Scene
+        }
+    }
+}
 
 /// The switch, what the device offers, and the upscaler in use.
 pub(crate) struct PlatformUpscale {
@@ -87,6 +115,9 @@ pub(crate) struct PlatformUpscale {
     reactive_none: Option<(gpu::Texture, bool)>,
     /// The upscale shader writing only alpha (module docs).
     alpha_pipeline: Option<gpu::RenderPipeline>,
+    /// A stand-in for the upscaler, where there is none.
+    #[cfg(test)]
+    probe: tests::Probe,
 }
 
 impl PlatformUpscale {
@@ -107,10 +138,16 @@ impl PlatformUpscale {
             exposure_copy: None,
             reactive_none: None,
             alpha_pipeline: None,
+            #[cfg(test)]
+            probe: Default::default(),
         }
     }
 
     pub(super) fn is_active(&self) -> bool {
+        #[cfg(test)]
+        if self.probe.stand_in.is_some() {
+            return true;
+        }
         self.active.is_some()
     }
 
@@ -174,6 +211,20 @@ impl Renderer {
         ];
         self.platform_upscale.motion_sign = flip(motion, 1.0);
         self.platform_upscale.sky_motion_off = !sky_motion;
+    }
+
+    /// Where this frame's composite finds the indirect weight.
+    pub(super) fn ao_weight(&self) -> AoWeight {
+        #[cfg(test)]
+        if let Some(forced) = self.platform_upscale.probe.ao_weight {
+            return forced;
+        }
+        AoWeight::choose(
+            self.taa_enabled && self.platform_upscale.is_active(),
+            self.motion_blur_on(),
+            self.dof_on(),
+            self.chromatic_aberration > 0.0,
+        )
     }
 
     /// The sky's motion flag (`SkyUniforms::intensity.w`): 1 while the platform upscaler is in
@@ -254,7 +305,11 @@ impl Renderer {
             state.reactive_none = Some((texture, false));
         }
         if state.active.is_some() && state.alpha_pipeline.is_none() {
-            state.alpha_pipeline = Some(alpha_pipeline(&self.device, &self.upscale_layout));
+            state.alpha_pipeline = Some(masked_upscale_pipeline(
+                &self.device,
+                &self.upscale_layout,
+                gpu::ColorWrites::ALPHA,
+            ));
         }
         if state.active.is_some() && state.exposure.is_none() {
             state.exposure = Some(self.device.create_texture(&gpu::TextureDescriptor {
@@ -320,6 +375,10 @@ impl Renderer {
     ) -> bool {
         if !self.platform_upscale.is_active() {
             return false;
+        }
+        #[cfg(test)]
+        if self.record_stand_in(encoder) {
+            return true;
         }
         self.record_platform_upscale_exposure(encoder);
         if let Some((texture, cleared @ false)) = self.platform_upscale.reactive_none.as_mut() {
@@ -536,8 +595,12 @@ fn exposure_copy_pipeline(
     (pipeline, layout, [None, None])
 }
 
-/// The upscale shader (bilinear through its uniform) writing only alpha into upscale_rt.
-fn alpha_pipeline(device: &gpu::Device, layout: &gpu::BindGroupLayout) -> gpu::RenderPipeline {
+/// The upscale shader (bilinear through its uniform) writing only some channels of upscale_rt.
+fn masked_upscale_pipeline(
+    device: &gpu::Device,
+    layout: &gpu::BindGroupLayout,
+    write_mask: gpu::ColorWrites,
+) -> gpu::RenderPipeline {
     let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("platform_upscale_alpha_shader"),
         source: gpu::ShaderSource::Wgsl(UPSCALE_SHADER_WGSL.into()),
@@ -562,7 +625,7 @@ fn alpha_pipeline(device: &gpu::Device, layout: &gpu::BindGroupLayout) -> gpu::R
             targets: &[Some(gpu::ColorTargetState {
                 format: HDR_FORMAT,
                 blend: None,
-                write_mask: gpu::ColorWrites::ALPHA,
+                write_mask,
             })],
             compilation_options: Default::default(),
         }),
@@ -573,3 +636,7 @@ fn alpha_pipeline(device: &gpu::Device, layout: &gpu::BindGroupLayout) -> gpu::R
         cache: None,
     })
 }
+
+#[cfg(test)]
+#[path = "platform_upscale_tests.rs"]
+mod tests;

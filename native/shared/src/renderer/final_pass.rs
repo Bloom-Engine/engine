@@ -3,7 +3,7 @@
 //! Kept in one module so the compiled frame graph can execute the complete
 //! visible frame without growing `renderer/mod.rs`.
 
-use super::{CompositeParams, Renderer};
+use super::{platform_upscale::AoWeight, CompositeParams, Renderer};
 use crate::gpu;
 
 impl Renderer {
@@ -36,6 +36,7 @@ impl Renderer {
         // ownership would visibly switch filters when the traced image takes
         // over; raster depth is also not authoritative after that handoff.
         let path_tracing_active = self.pt_active();
+        let weight_from_scene = f32::from(u8::from(self.ao_weight() == AoWeight::Scene));
         let params = CompositeParams {
             params: [
                 self.tonemap_kind as f32,
@@ -77,11 +78,11 @@ impl Renderer {
                 [
                     self.current_proj_matrix[2][2],
                     self.current_proj_matrix[3][2],
-                    0.0,
+                    weight_from_scene,
                     0.0,
                 ]
             } else {
-                [0.0; 4]
+                [0.0, 0.0, weight_from_scene, 0.0]
             },
         };
         self.composite_uniform_buffer.write(&self.queue, &params);
@@ -140,6 +141,12 @@ impl Renderer {
                     gpu::BindGroupEntry {
                         binding: 10,
                         resource: gpu::BindingResource::TextureView(&self.albedo_rt_view),
+                    },
+                    // Read only for AoWeight::Scene, but always bound: the cache is keyed by the
+                    // source alone.
+                    gpu::BindGroupEntry {
+                        binding: 11,
+                        resource: gpu::BindingResource::TextureView(&self.composed_rt_view),
                     },
                 ],
             });
