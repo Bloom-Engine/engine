@@ -178,6 +178,17 @@ impl MaterialCost {
         }
     }
 
+    /// `material` was compiled again from its edited file, under the handle `temporary`, and
+    /// its new pipeline has moved to its own handle: the source follows, and the legend names
+    /// the material again.
+    pub(super) fn reloaded(&mut self, material: MaterialHandle, temporary: MaterialHandle) {
+        if let Some(mut source) = self.sources.remove(&temporary) {
+            source.file = self.sources.remove(&material).and_then(|old| old.file);
+            self.sources.insert(material, source);
+            self.listed.remove(&material);
+        }
+    }
+
     /// `bucket` and source of a material, for the legend and the table.
     fn describe(
         &self,

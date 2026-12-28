@@ -194,6 +194,30 @@ fn a_material_is_named_by_its_handle_file_or_hash() {
 }
 
 #[test]
+fn a_reloaded_material_has_its_new_source_and_its_old_file() {
+    let mut cost = MaterialCost::default();
+    cost.sources.insert(3, Source::new("// Wind"));
+    cost.compiled_from(3, std::path::Path::new("shaders/grass.wgsl"));
+    cost.listed.extend([3, 4]);
+    let old = cost.sources[&3].text();
+
+    // Nothing was compiled under the temporary handle: all stays as it was.
+    cost.reloaded(3, 9);
+    assert_eq!(cost.sources[&3].text(), old);
+    assert!(cost.listed.contains(&3));
+
+    let edited = Source::new("// Storm");
+    let hash = format!("#{:08x}", edited.hash);
+    cost.sources.insert(9, edited);
+    cost.reloaded(3, 9);
+    let source = &cost.sources[&3];
+    assert_eq!(source.text(), format!("grass.wgsl {hash} \"Storm\""));
+    assert!(is_named(&hash, 3, Some(source)) && is_named("grass", 3, Some(source)));
+    assert!(!cost.sources.contains_key(&9));
+    assert!(!cost.listed.contains(&3) && cost.listed.contains(&4));
+}
+
+#[test]
 fn the_tags_are_picked_out_of_the_lists() {
     let tags = "ssgi, material:3 ,material:grass,material_pass,material:";
     assert_eq!(names(tags.split(','), TAG), ["3", "grass"]);

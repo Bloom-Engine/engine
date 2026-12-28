@@ -105,7 +105,10 @@ BLOOM_SKIP=material:3,material:#1f3a9c02 ./game                # left out for th
 any of these switches on, a line on stderr names each material the first time it draws: handle,
 bucket, file, hash and the first line of comment in its source. Handles follow the order of
 compilation; the hash stays the same until the source changes. Materials compiled from the same
-source share it, and are left out together.
+source share it, and a tag with that hash leaves them all out, as a file's name does for all
+compiled from that file. A handle means one material, and the round of `BLOOM_MATERIAL_COST` takes
+one handle at a time. After a hot reload a material keeps its handle and file, has the hash of the
+edited source, and is named again.
 
 **`BLOOM_MATERIAL_COST=1`.** After the warm-up of `BLOOM_PERF_AB` (240 frames, or
 `BLOOM_PERF_AB_FROM=<frame>`: set it past the end of loading), each custom material that drew

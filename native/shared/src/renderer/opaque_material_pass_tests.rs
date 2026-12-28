@@ -336,7 +336,17 @@ fn a_material_left_out_is_the_only_one_missing() {
             left_out.map(|i: usize| materials[i]).into_iter().collect();
         r.screenshot_requested = true;
         eng.end_frame();
-        let (_, _, pixels) = eng.renderer.screenshot_data.take().expect("a picture");
+        let (_, _, mut pixels) = eng.renderer.screenshot_data.take().expect("a picture");
+        // The bytes are in the surface's order, which is BGRA without a window. Here it matters
+        // which of the three is red.
+        if matches!(
+            eng.renderer.surface_format(),
+            gpu::TextureFormat::Bgra8Unorm | gpu::TextureFormat::Bgra8UnormSrgb
+        ) {
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+        }
         for i in 0..3 {
             let visible = pixels
                 .chunks_exact(4)

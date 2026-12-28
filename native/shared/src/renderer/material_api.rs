@@ -366,6 +366,7 @@ impl Renderer {
                     {
                         if let Some(slot) = self.material_system.pipelines.get_mut(old_idx) {
                             *slot = Some(pipeline);
+                            self.material_system.cost.reloaded(handle, new_handle);
                             if !old_impulse && !new_impulse {
                                 self.material_system.reload_caster(&self.device, handle);
                             }
