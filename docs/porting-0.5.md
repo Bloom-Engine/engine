@@ -224,8 +224,8 @@ Each of these is off by default:
   - atmosphere: `setVolumetricFog`, `setVolumetricClouds`, `setAerialPerspective`, `setWeather`;
   - upscaling: `setPlatformUpscaler` (MetalFX on Apple).
 - **Characters and materials:** `setSkinMaterialProfile`, `setFiberMaterialProfile`,
-  `setEyeMaterialProfile`, `setStrandLight`, `setCharacterShadows`, `setSkinScattering`,
-  `registerFabric`.
+  `setEyeMaterialProfile`, `setStrandLight`, `setStrandLightSteps`, `setCharacterShadows`,
+  `setSkinScattering`, `registerFabric`.
 - **Audio:** `unloadSound`, `unloadMusic`, `setMusicLowpass`.
 - **New modules:**
   - `@bloomengine/engine/stream` for open worlds: `openWorld`, `addTile`, `updateWorld`, entities,

@@ -117,6 +117,7 @@ impl Renderer {
         self.model_draw_commands.clear();
         self.proxy_draws.clear();
         self.character_shadows.poses.clear();
+        self.strand_light.levels.begin_frame();
         std::mem::swap(
             &mut self.cached_model_motion.previous,
             &mut self.cached_model_motion.current,
@@ -1263,7 +1264,8 @@ impl Renderer {
     /// buffer — the player's — rendering as a giant mangled blob glued to
     /// the player's position.
     pub(super) fn take_staged_skin_offset(&mut self) -> StagedSkin {
-        let key = match self.morph.next_pose_key() {
+        let staged = self.morph.next_pose_key();
+        let key = match staged {
             Some(PoseKey::Animation(key)) => Some(key),
             _ => None,
         };
@@ -1290,6 +1292,7 @@ impl Renderer {
         match self.place_staged_joint_group(&group, &prev_group) {
             Some(offset) => {
                 self.character_shadows.note_pose(offset.to_bits(), key);
+                self.strand_light.levels.note_pose(offset.to_bits(), staged);
                 StagedSkin::At(offset)
             }
             None => StagedSkin::Dropped,

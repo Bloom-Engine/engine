@@ -630,6 +630,7 @@
 #[no_mangle] pub extern "C" fn bloom_scene_set_indirect_occlusion(_h: f64, _a: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_model_sheet_transmission(_m: f64, _a: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_strand_light(_pixels: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_set_strand_light_steps(_steps: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_fiber_material_profile(_name: *const u8, _value: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_leaf_material_profile(_name: *const u8, _r: f64, _g: f64, _b: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_model_leaf_transmission(_handle: f64, _r: f64, _g: f64, _b: f64) -> f64 { 0.0 }

@@ -22,6 +22,8 @@ pub(super) struct StrandRows {
     /// Per vertex: a glTF tangent, across the ribbon, whose bitangent runs along the hair.
     /// The way along turns evenly from step to step, where the triangles' own jumps.
     pub tangents: Vec<[f32; 4]>,
+    /// Per vertex: how the ribbon turns around it (`strand_turn.rs`).
+    pub turns: Vec<[f32; 3]>,
     /// Per ribbon: its length in metres.
     pub lengths: Vec<f32>,
     /// The longest ribbon, in metres.
@@ -130,6 +132,7 @@ pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRo
         rows: 0,
         coords: vec![[0.0; 2]; vertices.len()],
         tangents: vec![[0.0; 4]; vertices.len()],
+        turns: Vec::new(),
         lengths: Vec::new(),
         longest: 0.0,
     };
@@ -206,7 +209,10 @@ pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRo
         let steps = [t[0], t[1], t[2]].map(|i| step_of[i as usize]);
         steps.iter().max().unwrap() - steps.iter().min().unwrap() == 1
     });
-    joined.then_some(out)
+    joined.then(|| {
+        out.turns = super::strand_turn::turns(vertices, indices, &out);
+        out
+    })
 }
 
 #[cfg(test)]

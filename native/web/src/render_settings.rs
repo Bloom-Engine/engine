@@ -355,6 +355,11 @@ pub fn bloom_set_strand_light(pixels: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_strand_light_steps(steps: f64) -> f64 {
+    engine().renderer.set_strand_light_steps(steps as f32);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_cutout_reconstruction(value: f64) -> f64 {
     engine().renderer.set_cutout_reconstruction(value != 0.);
     1.0

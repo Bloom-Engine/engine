@@ -3096,6 +3096,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_strand_light_steps",
+          "params": ["f64"],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_cutout_reconstruction",
           "params": ["f64"],
           "returns": "f64"
