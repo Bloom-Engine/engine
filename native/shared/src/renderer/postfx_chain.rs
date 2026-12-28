@@ -808,9 +808,9 @@ impl Renderer {
         // pass and the upscale pass (platform_upscale.rs): it writes
         // upscale_rt, which the stages below then read.
         let platform = self.taa_enabled && self.record_platform_upscale(encoder, profiler);
-        if platform {
-            // It writes alpha 1; the composite weighs AO by the scene's
-            // indirect weight in alpha, so that is carried around it.
+        if platform && self.ao_weight() == platform_upscale::AoWeight::Carried {
+            // It writes alpha 1, and a later stage needs the scene's
+            // indirect weight there, so that is carried around it.
             self.record_upscale(encoder, profiler, PostFxSource::Composed, true);
         }
         if self.taa_enabled && !platform {
@@ -1483,7 +1483,8 @@ impl Renderer {
     /// Upscale pass: a render-resolution `source` (the composed scene, or the
     /// TAA output when TAA resolves at the render resolution) → the
     /// full-surface upscale_rt, with the `upscale_mode` filter. With
-    /// `alpha_only`, after the platform upscaler: only alpha, bilinear.
+    /// `alpha_only`, after the platform upscaler: only alpha, bilinear
+    /// (`AoWeight::Carried`).
     fn record_upscale(
         &mut self,
         encoder: &mut gpu::CommandEncoder,

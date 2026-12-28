@@ -874,7 +874,8 @@ struct CompositeParams {
     /// scene radiance (0 = off), y = the blue shift's strength (0..1).
     night: vec4<f32>,
     white_balance: array<vec4<f32>, 3>,
-    /// x = proj[2][2], y = proj[3][2]: linear depth for the AO upsample.
+    /// x = proj[2][2], y = proj[3][2]: linear depth for the AO upsample;
+    /// z = 1: the indirect weight is in scene_tex's alpha, not in hdr_tex's.
     depth: vec4<f32>,
 };
 
@@ -889,6 +890,8 @@ struct CompositeParams {
 @group(0) @binding(8) var tonemap_lut: texture_3d<f32>;
 @group(0) @binding(9) var grade_lut: texture_3d<f32>;
 @group(0) @binding(10) var receiver_albedo: texture_2d<f32>;
+// The composed scene at render size, for its alpha after a platform upscaler.
+@group(0) @binding(11) var scene_tex: texture_2d<f32>;
 
 fn balance(c: vec3<f32>) -> vec3<f32> {
     if (u.white_balance[0].w == 0.0) { return c; }
@@ -1057,7 +1060,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // and the offset reads a colour difference of a few percent
     // instead of a 10× ratio.
     let centre_sample = textureSample(hdr_tex, hdr_samp, sample_uv);
-    let indirect_weight = centre_sample.a;
+    var indirect_weight = centre_sample.a;
+    if (u.depth.z > 0.5) {
+        // The platform upscaler keeps no alpha: the weight as a bilinear
+        // upscale would have left it at this pixel (platform_upscale.rs).
+        indirect_weight = textureSampleLevel(scene_tex, hdr_samp, sample_uv, 0.0).a;
+    }
 
     // Last-chance NaN/Inf scrub before tonemap. The main HDR pass
     // already self-compares its output, but compose mixes SSR + SSGI

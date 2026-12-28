@@ -4169,6 +4169,17 @@ impl Renderer {
                     },
                     count: None,
                 },
+                // The composed scene, for its alpha (platform_upscale.rs, AoWeight).
+                gpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: gpu::ShaderStages::FRAGMENT,
+                    ty: gpu::BindingType::Texture {
+                        sample_type: gpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: gpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let composite_pl_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
