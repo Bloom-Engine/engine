@@ -13,6 +13,7 @@
 //! else, and all of it while the switch is off, draws as before.
 
 use super::strand_rows::StrandRows;
+use super::strand_steps::{sane_floor, Figure, Levels};
 use super::*;
 use crate::gpu;
 use crate::gpu::util::DeviceExt;
@@ -21,9 +22,10 @@ use crate::gpu::util::DeviceExt;
 const PLACE_STRIDE: u64 = 256;
 /// Heads lit along their strands in one frame; more are lit per pixel.
 const MAX_PLACED: usize = 32;
-/// Rows of the map, so samples along the longest strand.
-const MIN_STEPS: f32 = 24.0;
-const MAX_STEPS: f32 = 1024.0;
+/// Rows of the map, so samples along the longest strand. The lowest number is a setting
+/// (`strand_steps.rs`), and this is its default.
+pub(super) const MIN_STEPS: f32 = 24.0;
+pub(super) const MAX_STEPS: f32 = 1024.0;
 const GROOM_PROFILE: f32 = 2.0;
 /// Columns a ribbon takes: two across its front, which `strand_color` reads between, and two
 /// across its back.
@@ -83,6 +85,20 @@ fn stream_desc() -> gpu::VertexBufferLayout<'static> {
     }
 }
 
+/// A draw's `Placed` once more, for the light pass's vertices: the same for both faces.
+fn place_desc() -> gpu::VertexBufferLayout<'static> {
+    const ATTRIBUTES: [gpu::VertexAttribute; 1] = [gpu::VertexAttribute {
+        offset: 0,
+        shader_location: 9,
+        format: gpu::VertexFormat::Float32x4,
+    }];
+    gpu::VertexBufferLayout {
+        array_stride: 16,
+        step_mode: gpu::VertexStepMode::Instance,
+        attributes: &ATTRIBUTES,
+    }
+}
+
 /// Where in the map a draw's strands are lit.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Placed {
@@ -104,6 +120,7 @@ struct Pipelines {
 }
 
 struct Map {
+    texture: gpu::Texture,
     view: gpu::TextureView,
     size: (u32, u32),
     group: gpu::BindGroup,
@@ -113,6 +130,8 @@ struct Map {
 pub(super) struct StrandLight {
     /// Pixels between two samples along a strand; 0 is off.
     spacing: f32,
+    /// How many samples the longest strand takes.
+    pub(super) levels: Levels,
     pipelines: Option<Pipelines>,
     map: Option<Map>,
     /// This frame's draws, by their place in `model_draw_commands`.
@@ -137,8 +156,13 @@ impl StrandLight {
             .ok()
             .and_then(|value| value.trim().parse().ok())
             .map_or(0.0, sane_spacing);
+        let floor = std::env::var("BLOOM_STRAND_LIGHT_STEPS")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .map_or(MIN_STEPS as u32, sane_floor);
         Self {
             spacing,
+            levels: Levels::new(floor),
             ..Default::default()
         }
     }
@@ -150,13 +174,6 @@ fn sane_spacing(pixels: f32) -> f32 {
     } else {
         0.0
     }
-}
-
-/// Samples along the longest strand: one every `spacing` pixels at `pixels_per_metre`.
-fn steps(longest: f32, pixels_per_metre: f32, spacing: f32) -> u32 {
-    (longest * pixels_per_metre / spacing)
-        .clamp(MIN_STEPS, MAX_STEPS)
-        .ceil() as u32
 }
 
 fn replace_once(source: String, from: &str, to: &str) -> String {
@@ -191,9 +208,15 @@ fn with_stream(source: &str) -> String {
 
 /// The mesh unrolled into the map, lit as the scene lights it.
 pub(super) fn light_shader(scene: &str) -> String {
-    // Highlights widen by how far the normal turns in a pixel; a step in the map is more or less.
     let source = replace_once(
         with_stream(scene),
+        "    @location(6) tangent: vec4<f32>,\n    @location(7) strand: vec4<f32>,\n};",
+        "    @location(6) tangent: vec4<f32>,\n    @location(7) strand: vec4<f32>,\n    \
+             @location(9) place: vec4<f32>,\n};",
+    );
+    // Highlights widen by how far the normal turns in a pixel; a step in the map is more or less.
+    let source = replace_once(
+        source,
         "    let nm_dx = dpdx(geometric_n);\n    let nm_dy = dpdy(geometric_n);",
         "    let nm_dx = dpdx(geometric_n) / strand_pixels.x;\n    \
              let nm_dy = dpdy(geometric_n) / strand_pixels.y;",
@@ -219,7 +242,11 @@ fn strand_texel(in: VertexInputScene, face: u32) -> vec4<f32> {
     let ribbon = u32(in.strand.x + 0.5);
     let ribbons = u32(in.strand.w + 0.5);
     let across = f32(ribbon % PER_LINE) + 0.5 * (f32(face) + select(0.0, 1.0, in.uv.x > 0.5));
-    let down = f32(ribbon / PER_LINE) + in.strand.y;
+    // A ribbon that ends before the middle of its first row would leave that row, which
+    // `strand_color` reads for it, unlit: it is drawn over the whole row.
+    let rows = in.strand.z * in.place.y;
+    let along = select(in.strand.y, in.strand.y / max(rows, 1e-6), rows < 0.51);
+    let down = f32(ribbon / PER_LINE) + along;
     return vec4<f32>(
         across / f32(min(ribbons, PER_LINE)) * 2.0 - 1.0,
         1.0 - down / f32((ribbons + PER_LINE - 1u) / PER_LINE) * 2.0, 0.0, 1.0);
@@ -325,9 +352,34 @@ impl Renderer {
         self.strand_light.placed.len()
     }
 
+    /// The fewest samples the longest strand of a head takes, however small it is on screen:
+    /// 2 to 24. 24 is the default, and anything that is not a count brings it back.
+    pub fn set_strand_light_steps(&mut self, steps: f32) {
+        self.strand_light.levels.set_floor(sane_floor(steps));
+    }
+
+    /// Samples along the longest strand in the last frame, the most of any draw. For tests and
+    /// stats.
+    pub fn strand_light_steps(&self) -> u32 {
+        let placed = self.strand_light.placed.values();
+        placed.map(|place| place.steps).max().unwrap_or(0)
+    }
+
+    /// The map as the last frame left it: four columns a ribbon, alpha 1 where a sample was lit.
+    /// For tests.
+    #[doc(hidden)]
+    pub fn strand_light_map(&self) -> Option<&gpu::Texture> {
+        self.strand_light.map.as_ref().map(|map| &map.texture)
+    }
+
     /// This frame's hair, placed in the map; what does not fit is lit per pixel.
-    fn place_strands(&self) -> (HashMap<usize, Placed>, (u32, u32)) {
+    fn place_strands(&self, levels: &mut Levels) -> (HashMap<usize, Placed>, (u32, u32)) {
         let mut placed = HashMap::new();
+        let view = if self.split.active {
+            self.split.index
+        } else {
+            0
+        };
         // Side by side, and in a new band below where the width is used up.
         let (mut column, mut top, mut band) = (0, 0, 0);
         let mut size = (0, 0);
@@ -392,8 +444,19 @@ impl Renderer {
             }
             // Longer steps where the map would grow too deep.
             let room = (deepest - top) / lines;
-            let steps = steps(strands.longest, per_metre, self.strand_light.spacing).min(room);
-            if placed.len() == MAX_PLACED || columns > widest || steps < MIN_STEPS as u32 {
+            let wanted = levels.steps(
+                Figure {
+                    joint_offset: command.joint_offset.to_bits(),
+                    handle: command.cache_handle,
+                    mesh: command.mesh_idx,
+                    view,
+                },
+                strands.longest * per_metre / self.strand_light.spacing,
+                self.skin_motion_epoch,
+            );
+            let steps = wanted.min(room);
+            let too_few = steps < wanted.min(MIN_STEPS as u32);
+            if placed.len() == MAX_PLACED || columns > widest || too_few {
                 continue;
             }
             placed.insert(
@@ -428,7 +491,9 @@ impl Renderer {
         {
             return;
         }
-        let (placed, size) = self.place_strands();
+        let mut levels = std::mem::take(&mut self.strand_light.levels);
+        let (placed, size) = self.place_strands(&mut levels);
+        self.strand_light.levels = levels;
         if placed.is_empty() {
             return;
         }
@@ -443,6 +508,8 @@ impl Renderer {
         let map = state.map.as_ref().expect("made above");
         for place in placed.values() {
             let words = [place.column, place.steps, place.top, 0].map(|v| v as f32);
+            // One for each face the light pass draws; the hair on screen reads the first.
+            let words = [words; 2];
             self.queue.write_buffer(
                 &pipelines.places,
                 u64::from(place.slot) * PLACE_STRIDE,
@@ -485,6 +552,8 @@ impl Renderer {
                     cor,
                     &mut joint_page,
                 );
+                let at = u64::from(place.slot) * PLACE_STRIDE;
+                pass.set_vertex_buffer(2, pipelines.places.slice(at..at + 32));
                 self.draw_strand_mesh(&mut pass, id, 2);
             }
         }
@@ -581,7 +650,9 @@ impl Renderer {
             sample_count: 1,
             dimension: gpu::TextureDimension::D2,
             format: HDR_FORMAT,
-            usage: gpu::TextureUsages::RENDER_ATTACHMENT | gpu::TextureUsages::TEXTURE_BINDING,
+            usage: gpu::TextureUsages::RENDER_ATTACHMENT
+                | gpu::TextureUsages::TEXTURE_BINDING
+                | gpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&gpu::TextureViewDescriptor::default());
@@ -608,7 +679,12 @@ impl Renderer {
                 },
             ],
         });
-        self.strand_light.map = Some(Map { view, size, group });
+        self.strand_light.map = Some(Map {
+            texture,
+            view,
+            size,
+            group,
+        });
     }
 
     fn create_strand_pipelines(&self) -> Pipelines {
@@ -692,6 +768,7 @@ impl Renderer {
                         layout: &cor_pipeline::Layout,
                         module: &cor_pipeline::Shader,
                         entry,
+                        buffers: &[gpu::VertexBufferLayout<'_>],
                         targets: &[Option<gpu::ColorTargetState>],
                         depth| {
             let pipeline = LazyRenderPipeline::skinnable(
@@ -704,7 +781,7 @@ impl Renderer {
                     vertex: gpu::VertexState {
                         module,
                         entry_point: Some("vs_main_scene"),
-                        buffers: &[Vertex3D::desc(), stream_desc()],
+                        buffers,
                         compilation_options: Default::default(),
                     },
                     fragment: Some(gpu::FragmentState {
@@ -750,6 +827,7 @@ impl Renderer {
                 &light_layout,
                 &light,
                 "fs_strand_light",
+                &[Vertex3D::desc(), stream_desc(), place_desc()],
                 &[color(None)],
                 None,
             ),
@@ -759,6 +837,7 @@ impl Renderer {
                     &hair_layout,
                     &hair,
                     "fs_strand",
+                    &[Vertex3D::desc(), stream_desc()],
                     &[blended.clone()],
                     Some(depth.clone()),
                 ),
@@ -767,6 +846,7 @@ impl Renderer {
                     &hair_layout,
                     &hair,
                     "fs_strand_reactive",
+                    &[Vertex3D::desc(), stream_desc()],
                     &[blended, reactive],
                     Some(depth),
                 ),
@@ -775,7 +855,9 @@ impl Renderer {
             places: device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("strand_light_places"),
                 size: PLACE_STRIDE * MAX_PLACED as u64,
-                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+                usage: gpu::BufferUsages::UNIFORM
+                    | gpu::BufferUsages::VERTEX
+                    | gpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
         }
@@ -785,15 +867,6 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn samples_follow_the_size_on_screen_within_limits() {
-        // 0.19 m of strand at 6,500 pixels a metre, one sample every 4 pixels.
-        assert_eq!(steps(0.192, 6500.0, 4.0), 312);
-        assert_eq!(steps(0.192, 6500.0, 2.0), 624);
-        assert_eq!(steps(0.192, 100.0, 4.0), MIN_STEPS as u32);
-        assert_eq!(steps(0.192, 1e6, 4.0), MAX_STEPS as u32);
-    }
 
     #[test]
     fn a_spacing_that_is_none_is_off() {

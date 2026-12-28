@@ -117,6 +117,7 @@ impl Renderer {
         self.model_draw_commands.clear();
         self.proxy_draws.clear();
         self.character_shadows.poses.clear();
+        self.strand_light.levels.begin_frame();
         std::mem::swap(
             &mut self.cached_model_motion.previous,
             &mut self.cached_model_motion.current,
@@ -1290,6 +1291,7 @@ impl Renderer {
         match self.place_staged_joint_group(&group, &prev_group) {
             Some(offset) => {
                 self.character_shadows.note_pose(offset.to_bits(), key);
+                self.strand_light.levels.note_pose(offset.to_bits(), key);
                 StagedSkin::At(offset)
             }
             None => StagedSkin::Dropped,

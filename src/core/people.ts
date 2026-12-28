@@ -39,6 +39,14 @@ declare function bloom_set_strand_light(pixels: number): number;
 export function setStrandLight(pixels: number): void {
   bloom_set_strand_light(pixels);
 }
+declare function bloom_set_strand_light_steps(steps: number): number;
+/** The fewest samples setStrandLight takes along the longest strand of a head, however small it is on screen: 2 to 24.
+ * 24 is the default. A head two metres away and more needs only a few, so a lower number makes distant hair
+ * cheaper, and close hair stays as it is; 6 is a good first try. Under 24 the number of samples changes in a few
+ * fixed steps, and only once a head has clearly come nearer or gone further away. */
+export function setStrandLightSteps(steps: number): void {
+  bloom_set_strand_light_steps(steps);
+}
 declare function bloom_set_eye_material_profile(suffix: string, value: number): number;
 /** Set wet eye or socket shading on skinned material names ending in suffix. Positive values add a corneal lobe, negative values strengthen the authored occlusion shell. Zero clears the profile. */
 export function setEyeMaterialProfile(suffix: string, value: number): boolean {

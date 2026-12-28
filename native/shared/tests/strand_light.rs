@@ -64,6 +64,11 @@ fn engine(size: u32) -> Option<EngineState> {
 /// steps, as hair does at its tips: there one triangle of a step shows its front and the other
 /// its back. `unseen` more ribbons come first in the mesh, a metre above the picture.
 fn cache_hair(eng: &mut EngineState, unseen: u32) {
+    cache_hair_of(eng, unseen, |_| 1.0);
+}
+
+/// The same, each ribbon `long(ribbon)` times as long.
+fn cache_hair_of(eng: &mut EngineState, unseen: u32, long: impl Fn(u32) -> f32) {
     let (mut vertices, mut indices) = (Vec::<Vertex3D>::new(), Vec::<u32>::new());
     for index in 0..unseen + RIBBONS {
         let (ribbon, above) = match index.checked_sub(unseen) {
@@ -82,8 +87,9 @@ fn cache_hair(eng: &mut EngineState, unseen: u32) {
                 vertices.push(Vertex3D {
                     position: [
                         x + (side as f32 - 0.5) * 0.0038 * twist.cos(),
-                        above + 0.05 - 0.1 * v,
-                        0.02 * (1.0 - bend * bend) + (side as f32 - 0.5) * 0.0038 * twist.sin(),
+                        above + 0.05 - 0.1 * v * long(ribbon),
+                        0.02 * (1.0 - bend * bend) * long(ribbon)
+                            + (side as f32 - 0.5) * 0.0038 * twist.sin(),
                     ],
                     // 17 degrees either way across, as a ribbon standing for a round lock has
                     normal: [(side as f32 - 0.5) * 0.6, -0.6 * bend, 0.8],
@@ -139,6 +145,22 @@ fn cache_hair(eng: &mut EngineState, unseen: u32) {
 /// The HDR picture, rgb, and how many draws were lit along their strands. `turned`: the hair
 /// seen from behind.
 fn render(eng: &mut EngineState, turned: bool) -> (Vec<f32>, usize) {
+    render_from(eng, if turned { -0.4 } else { 0.4 }, IDENTITY)
+}
+
+/// One frame of the hair, its one joint at `joint`, from `eye` metres in front of it.
+fn draw_hair(r: &mut Renderer, eye: f32, joint: [[f32; 4]; 4]) {
+    r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+    r.begin_mode_3d(0.05, 0.03, eye, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 18.0, 0.0);
+    r.set_directional_light(0.5, 0.6, 0.62, 255.0, 240.0, 220.0, 2.0);
+    r.set_ambient_light(255.0, 255.0, 255.0, 0.2);
+    r.add_point_light(-0.15, 0.1, 0.2, 1.0, 1.0, 0.6, 0.3, 1.5);
+    r.add_point_light(0.2, -0.1, -0.2, 1.0, 0.3, 0.5, 1.0, 1.5);
+    r.set_joint_matrices_scaled(0x10_0001, &[joint], 1.0, [0.0; 3], 0.0, 1.0);
+    r.draw_model_cached_skinned(HAIR, [0.0; 3], 1.0, [1.0, 1.0, 1.0, 1.0]);
+}
+
+fn render_from(eng: &mut EngineState, eye: f32, joint: [[f32; 4]; 4]) -> (Vec<f32>, usize) {
     // The tests run side by side: a folder each time.
     static PICTURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let picture = PICTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -150,15 +172,7 @@ fn render(eng: &mut EngineState, turned: bool) -> (Vec<f32>, usize) {
     for f in 0..frames {
         eng.begin_frame();
         let r = &mut eng.renderer;
-        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
-        let eye = if turned { -0.4 } else { 0.4 };
-        r.begin_mode_3d(0.05, 0.03, eye, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 18.0, 0.0);
-        r.set_directional_light(0.5, 0.6, 0.62, 255.0, 240.0, 220.0, 2.0);
-        r.set_ambient_light(255.0, 255.0, 255.0, 0.2);
-        r.add_point_light(-0.15, 0.1, 0.2, 1.0, 1.0, 0.6, 0.3, 1.5);
-        r.add_point_light(0.2, -0.1, -0.2, 1.0, 0.3, 0.5, 1.0, 1.5);
-        r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
-        r.draw_model_cached_skinned(HAIR, [0.0; 3], 1.0, [1.0, 1.0, 1.0, 1.0]);
+        draw_hair(r, eye, joint);
         if f + 1 == frames {
             r.screenshot_requested = true;
             r.pending_quality_capture_dir = Some(dir.to_string_lossy().into_owned());
@@ -234,6 +248,147 @@ fn looks_as_lit_per_pixel(unseen: u32) {
             println!("turned {turned}, every {spacing} px: {pixels} pixels, mean {mean:.4}, off by {off:.4}, p99 {p99:.4}, p99.9 {p999:.4}");
             assert!(pixels > 5000, "the hair is not in the picture: {pixels}");
             assert!(off < 0.02 && p999 < 0.10, "off by {off}, p99.9 {p999}");
+        }
+    }
+}
+
+/// The map's alpha, row by row, and its width: 1 where a sample was lit.
+fn map_alpha(eng: &EngineState) -> (Vec<bool>, usize) {
+    let r = &eng.renderer;
+    let map = r.strand_light_map().expect("a map");
+    let (width, height) = (map.width(), map.height());
+    let bpr = (width * 8).next_multiple_of(256);
+    let buffer = r.device.create_buffer(&gpu::BufferDescriptor {
+        label: Some("strand_map_readback"),
+        size: u64::from(bpr) * u64::from(height),
+        usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = r
+        .device
+        .create_command_encoder(&gpu::CommandEncoderDescriptor { label: None });
+    encoder.copy_texture_to_buffer(
+        gpu::TexelCopyTextureInfo {
+            texture: map,
+            mip_level: 0,
+            origin: gpu::Origin3d::ZERO,
+            aspect: gpu::TextureAspect::All,
+        },
+        gpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: gpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bpr),
+                rows_per_image: Some(height),
+            },
+        },
+        gpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    r.queue.submit(std::iter::once(encoder.finish()));
+    let slice = buffer.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(gpu::MapMode::Read, move |result| {
+        let _ = tx.send(result);
+    });
+    let _ = r.device.poll(gpu::PollType::Wait {
+        submission_index: None,
+        timeout: None,
+    });
+    rx.recv().expect("map callback").expect("map ok");
+    let data = slice.get_mapped_range();
+    let lit = data
+        .chunks_exact(bpr as usize)
+        .flat_map(|row| row[..width as usize * 8].chunks_exact(8))
+        // 1.0 as a half float
+        .map(|texel| u16::from_le_bytes([texel[6], texel[7]]) == 0x3C00)
+        .collect();
+    (lit, width as usize)
+}
+
+/// With few rows a short ribbon ends before the middle of its first one.
+#[test]
+fn no_ribbon_is_black_however_few_rows_the_map_has() {
+    let Some(mut eng) = engine(SIZE) else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    let long = |ribbon: u32| [1.0, 0.06, 0.3, 0.01][ribbon as usize % 4];
+    cache_hair_of(&mut eng, 0, long);
+    assert!(eng.renderer.set_fiber_material_profile("groom_fringe", 2.0));
+    let (today, _) = render(&mut eng, false);
+    eng.renderer.set_strand_light(64.0);
+    for (floor, most) in [(2.0, 8), (4.0, 8), (24.0, 24)] {
+        eng.renderer.set_strand_light_steps(floor);
+        let (strands, draws) = render(&mut eng, false);
+        let rows = eng.renderer.strand_light_steps();
+        assert_eq!(draws, 1, "the hair did not take the strand path");
+        assert!(rows >= floor as u32 && rows <= most, "{rows} rows");
+        // Every row a ribbon is read from is lit, on both faces.
+        let (lit, width) = map_alpha(&eng);
+        for ribbon in 0..RIBBONS {
+            let last = (long(ribbon) * rows as f32 - 0.51).floor().max(0.0) as usize;
+            for row in 0..=last {
+                for column in 0..4 {
+                    let at = row * width + ribbon as usize * 4 + column;
+                    assert!(
+                        lit[at],
+                        "ribbon {ribbon}, row {row} of {rows}, column {column}"
+                    );
+                }
+            }
+        }
+        let (mut hair, mut black) = (0, 0);
+        for (a, b) in today.chunks_exact(3).zip(strands.chunks_exact(3)) {
+            if a.iter().sum::<f32>() > 0.02 {
+                hair += 1;
+                black += usize::from(b.iter().sum::<f32>() < 0.001);
+            }
+        }
+        println!("{rows} rows: {black} of {hair} pixels black");
+        assert!(hair > 1000, "the hair is not in the picture: {hair}");
+        assert!(black * 200 <= hair, "{black} of {hair} pixels are black");
+    }
+}
+
+#[test]
+fn the_rows_of_a_small_head_change_seldom() {
+    let Some(mut eng) = engine(SIZE) else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    cache_hair(&mut eng, 0);
+    assert!(eng.renderer.set_fiber_material_profile("groom_fringe", 2.0));
+    eng.renderer.set_strand_light(16.0);
+    let rows_at = |eng: &mut EngineState, eye: f32| {
+        eng.begin_frame();
+        draw_hair(&mut eng.renderer, eye, IDENTITY);
+        eng.end_frame();
+        eng.renderer.strand_light_steps()
+    };
+    assert_eq!(rows_at(&mut eng, 1.0), 24, "the default");
+    eng.renderer.set_strand_light_steps(3.0);
+    let away: Vec<(f32, u32)> = (0..60)
+        .map(|i| 0.4 * 1.03f32.powi(i))
+        .map(|eye| (eye, rows_at(&mut eng, eye)))
+        .collect();
+    println!("rows by distance: {away:?}");
+    assert!(away.windows(2).all(|pair| pair[1].1 <= pair[0].1));
+    let changes: Vec<f32> = away
+        .windows(2)
+        .filter(|pair| pair[0].1 != pair[1].1)
+        .map(|pair| pair[1].0)
+        .collect();
+    assert!((2..=7).contains(&changes.len()), "{changes:?}");
+    // Swaying by 4 % around each place the rows changed at.
+    for eye in changes {
+        let first = rows_at(&mut eng, eye * 1.04);
+        for i in 0..12 {
+            let sway = if i % 2 == 0 { 0.96 } else { 1.04 };
+            assert_eq!(rows_at(&mut eng, eye * sway), first, "at {eye} m");
         }
     }
 }
