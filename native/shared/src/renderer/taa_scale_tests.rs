@@ -123,12 +123,12 @@ fn engine() -> Option<EngineState> {
     Some(eng)
 }
 
+/// What a frame draws, with its camera `at` somewhere along its way.
+type Scene = fn(&mut Renderer, f32);
+
 /// Dark poles and wires a pixel or less across before the sky, bright stakes on dark ground, all
-/// leaning, seen by a camera that has moved `x` metres sideways and turns a little with it. The
-/// picture's brightness, 0 to 255, or nothing without a `shot`.
-fn frame(eng: &mut EngineState, x: f32, shot: bool) -> Vec<f32> {
-    eng.begin_frame();
-    let r = &mut eng.renderer;
+/// leaning, seen by a camera that has moved `x` metres sideways and turns a little with it.
+fn thin_lines(r: &mut Renderer, x: f32) {
     r.set_clear_color(140.0, 170.0, 210.0, 255.0);
     r.begin_mode_3d(x, 1.6, 6.0, x * 1.3, 1.2, -10.0, 0.2, 1.0, 0.0, 50.0, 0.0);
     r.set_directional_light(0.4, 0.8, 0.4, 255.0, 250.0, 240.0, 2.0);
@@ -148,7 +148,13 @@ fn frame(eng: &mut EngineState, x: f32, shot: bool) -> Vec<f32> {
         let (x, z) = ((i - 14) as f64 * 0.5, -1.0 - (i % 5) as f64 * 2.0);
         r.draw_cube(x, 0.12, z, 0.03, 0.24, 0.03, 235.0, 235.0, 235.0, 255.0);
     }
-    r.screenshot_requested = shot;
+}
+
+/// The brightness of a picture of `scene`, 0 to 255, or nothing without a `shot`.
+fn frame(eng: &mut EngineState, scene: Scene, at: f32, shot: bool) -> Vec<f32> {
+    eng.begin_frame();
+    scene(&mut eng.renderer, at);
+    eng.renderer.screenshot_requested = shot;
     eng.end_frame();
     if !shot {
         return Vec::new();
@@ -160,15 +166,16 @@ fn frame(eng: &mut EngineState, x: f32, shot: bool) -> Vec<f32> {
         .collect()
 }
 
-/// The counted pictures of a drive at `speed` metres a frame, with the same jitter in every one.
-fn drive(eng: &mut EngineState, scale: f32, speed: f32) -> Vec<Vec<f32>> {
+/// The counted pictures of a drive through `scene` at `speed` a frame, with the same jitter in
+/// every one.
+fn drive(eng: &mut EngineState, scene: Scene, scale: f32, speed: f32) -> Vec<Vec<f32>> {
     eng.renderer.set_render_scale(scale);
     eng.renderer.reset_temporal_history();
     for i in 0..WARM {
-        frame(eng, i as f32 * speed, false);
+        frame(eng, scene, i as f32 * speed, false);
     }
     (WARM..WARM + COUNTED)
-        .map(|i| frame(eng, i as f32 * speed, true))
+        .map(|i| frame(eng, scene, i as f32 * speed, true))
         .collect()
 }
 
@@ -196,6 +203,21 @@ fn dots(picture: &[f32]) -> usize {
 
 fn mean_dots(pictures: &[Vec<f32>]) -> f64 {
     pictures.iter().map(|p| dots(p)).sum::<usize>() as f64 / pictures.len() as f64
+}
+
+/// The mean absolute Laplacian: how much fine detail the pictures hold, real or not.
+fn sharpness(pictures: &[Vec<f32>]) -> f64 {
+    let (w, h) = (W as usize, H as usize);
+    let mut sum = 0.0;
+    for picture in pictures {
+        for y in 1..h - 1 {
+            for i in y * w + 1..(y + 1) * w - 1 {
+                let around = picture[i - 1] + picture[i + 1] + picture[i - w] + picture[i + w];
+                sum += f64::from((4.0 * picture[i] - around).abs());
+            }
+        }
+    }
+    sum / (pictures.len() * (w - 2) * (h - 2)) as f64
 }
 
 /// The mean change of a pixel from one picture to the next.
@@ -352,14 +374,22 @@ fn the_variants_with_a_part_put_back_are_valid() {
     }
 }
 
-/// 0.67 leaves about as many dots as 0.75, and changes about as much from picture to picture in a
-/// slow drive, where a filter that pulses shows. Many of the dots are real: thin leaning poles have
-/// them in a supersampled picture too, so a blurrier resolve has fewer, half scale the fewest.
-/// The limits: a model of this resolve on the processor, over scenes like this one, had 0.88 to
+/// 0.67 leaves about as many dots as 0.75, keeps the fine detail, and changes about as much from
+/// picture to picture in a slow drive, where a filter that pulses shows. Many of the dots are real:
+/// thin leaning poles have them in a supersampled picture too, so a blurrier resolve has fewer, half
+/// scale the fewest. Hence the limits on both sides.
+///
+/// The upper ones: a model of this resolve on the processor, over scenes like this one, had 0.88 to
 /// 1.02 times the dots of 0.75 at 0.67 and up to 1.2 times its change; a game had 0.65 times the
-/// dots. In that model the path as it was stays below the limit too: this bounds what the full path
-/// does and does not show that it is the better one. Which path is taken is the first test's. The
-/// parts put back are printed only.
+/// dots. The lower one on the dots: on one GPU 0.67 had 0.90 times the dots of 0.75, the path as it
+/// was 0.78 and half scale 0.27, so 0.6 is between a resolve that keeps the poles and one that loses
+/// them. The lower one on the sharpness is reasoned, not measured: a line thinner than a render
+/// pixel is drawn wider and fainter by the ratio of the scales, 0.89, which without any help from
+/// the history leaves 0.89 squared, 0.8, of its Laplacian; half scale would leave 0.44.
+///
+/// The path as it was is within these limits too: they bound what the full path does and do not
+/// show that it is the better one. Which path is taken is the first test's. The parts put back are
+/// printed only.
 #[test]
 fn thin_detail_in_motion_is_as_calm_at_two_thirds_as_at_three_quarters() {
     let Some(mut eng) = engine() else {
@@ -367,20 +397,31 @@ fn thin_detail_in_motion_is_as_calm_at_two_thirds_as_at_three_quarters() {
     };
     // About a third of an output pixel a frame at ten metres; then a tenth of that.
     let (drive_speed, slow) = (0.015, 0.0015);
-    let [three_quarters, two_thirds, half] =
-        [0.75, 0.67, 0.5].map(|scale| mean_dots(&drive(&mut eng, scale, drive_speed)));
+    let [(three_quarters, sharp_three_quarters), (two_thirds, sharp_two_thirds), (half, sharp_half)] =
+        [0.75, 0.67, 0.5].map(|scale| {
+            let pictures = drive(&mut eng, thin_lines, scale, drive_speed);
+            (mean_dots(&pictures), sharpness(&pictures))
+        });
     report(&format!(
         "dots per picture: {three_quarters:.1} at 0.75, {two_thirds:.1} at 0.67, {half:.1} at 0.5"
     ));
+    report(&format!(
+        "sharpness: {sharp_three_quarters:.3} at 0.75, {sharp_two_thirds:.3} at 0.67, \
+         {sharp_half:.3} at 0.5"
+    ));
     let [slow_three_quarters, slow_two_thirds] =
-        [0.75, 0.67].map(|scale| mean_step(&drive(&mut eng, scale, slow)));
+        [0.75, 0.67].map(|scale| mean_step(&drive(&mut eng, thin_lines, scale, slow)));
     report(&format!(
         "change per picture, slow: {slow_three_quarters:.3} at 0.75, {slow_two_thirds:.3} at 0.67"
     ));
     for (name, edits) in PUT_BACK {
         eng.renderer.taa_pipeline = pipeline(&eng.renderer, put_back(edits));
-        let count = mean_dots(&drive(&mut eng, 0.67, drive_speed));
-        report(&format!("dots at 0.67 with {name}: {count:.1}"));
+        let pictures = drive(&mut eng, thin_lines, 0.67, drive_speed);
+        report(&format!(
+            "dots at 0.67 with {name}: {:.1}, sharpness {:.3}",
+            mean_dots(&pictures),
+            sharpness(&pictures)
+        ));
     }
     assert!(
         three_quarters >= 10.0,
@@ -391,7 +432,242 @@ fn thin_detail_in_motion_is_as_calm_at_two_thirds_as_at_three_quarters() {
         "{two_thirds} dots at 0.67, {three_quarters} at 0.75"
     );
     assert!(
+        two_thirds >= 0.6 * three_quarters,
+        "thin detail is lost: {two_thirds} dots at 0.67, {three_quarters} at 0.75"
+    );
+    assert!(
+        sharp_two_thirds >= 0.7 * sharp_three_quarters,
+        "detail is lost: sharpness {sharp_two_thirds} at 0.67, {sharp_three_quarters} at 0.75"
+    );
+    assert!(
         slow_two_thirds <= 1.35 * slow_three_quarters,
         "0.67 changes by {slow_two_thirds} a picture, 0.75 by {slow_three_quarters}"
     );
+}
+
+/// The kind of picture a game counted its dots in: a distant stand of small cut-out trees, dark
+/// before a bright sky and before each other, and a far island's edge before the same sky.
+#[cfg(all(feature = "models3d", not(target_arch = "wasm32")))]
+mod distant_stand {
+    use super::*;
+    use crate::models::{MaterialAlphaMode, MeshData};
+    use crate::renderer::Vertex3D;
+
+    const STAND: u64 = 0x07AA_57A2;
+    /// The tree picture's size.
+    const TEXELS: u32 = 32;
+    const ROWS: u32 = 13;
+    /// Metres of the camera above the sea.
+    const EYE: f32 = 60.0;
+    /// The island's distance: past the 10 km from which the far match counts all as equally far.
+    const ISLAND: f32 = 14_000.0;
+
+    /// 0 to 1, always the same for the same `i`.
+    fn noise(i: u32) -> f32 {
+        let mut h = i.wrapping_mul(0x9E37_79B9);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x85EB_CA6B);
+        h ^= h >> 13;
+        (h & 0xFFFF) as f32 / 65_535.0
+    }
+
+    /// A ragged crown with holes and a few lighter clumps, on a trunk.
+    fn tree() -> Vec<u8> {
+        (0..TEXELS * TEXELS)
+            .flat_map(|i| {
+                let (x, y) = (i % TEXELS, i / TEXELS);
+                let clump = noise(1000 + y / 3 * 16 + x / 3);
+                let half = (y + 2) as f32 * 0.45 * (0.6 + 0.4 * noise(2000 + y / 4));
+                let off = (x as f32 - 15.5).abs();
+                let solid = if y < 28 {
+                    off < half && clump > 0.22
+                } else {
+                    off < 2.0
+                };
+                let [r, g, b] = if clump > 0.8 {
+                    [92, 100, 70]
+                } else {
+                    [46, 54, 38]
+                };
+                [r, g, b, if solid { 255 } else { 0 }]
+            })
+            .collect()
+    }
+
+    /// A row's distance and the height of its ground, a slope that rises past the horizon.
+    fn row(row: u32) -> (f32, f32) {
+        let away = 260.0 + row as f32 * 50.0;
+        (away, EYE + away * (-0.1 + 0.0125 * row as f32))
+    }
+
+    fn vertex(position: [f32; 3], shade: f32, uv: [f32; 2]) -> Vertex3D {
+        Vertex3D {
+            position,
+            normal: [0.0, 0.0, 1.0],
+            color: [shade, shade, shade, 1.0],
+            uv,
+            ..Default::default()
+        }
+    }
+
+    fn mesh(vertices: Vec<Vertex3D>, indices: Vec<u32>, cutout: Option<u32>) -> MeshData {
+        MeshData {
+            material_name: None,
+            vertices: vertices.into(),
+            secondary_tex_coords: None,
+            fabric: None,
+            indices,
+            texture_idx: cutout,
+            normal_texture_idx: None,
+            metallic_roughness_texture_idx: None,
+            specular_glossiness_factor: None,
+            emissive_texture_idx: None,
+            occlusion_texture_idx: None,
+            metallic_factor: 0.0,
+            roughness_factor: 1.0,
+            emissive_factor: [0.0; 3],
+            alpha_mode: if cutout.is_some() {
+                MaterialAlphaMode::Mask
+            } else {
+                MaterialAlphaMode::Opaque
+            },
+            alpha_cutoff: 0.5,
+            alpha_coverage_mips: cutout.is_some(),
+            double_sided: true,
+            transmission: Default::default(),
+            layered_pbr: Default::default(),
+            texture_params: Default::default(),
+            morph: None,
+        }
+    }
+
+    /// About 1,270 cards, 9 to 15 metres high, four metres apart in rows: 4 to 20 pixels each.
+    fn trees(texture: u32) -> MeshData {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        for i in 0..ROWS {
+            let (away, ground) = row(i);
+            for column in 0..(away * 0.7 / 4.0) as u32 {
+                let k = i * 200 + column;
+                let x = -0.6 * away + column as f32 * 4.0 + 3.0 * noise(k);
+                let height = 9.0 + 6.0 * noise(k + 5000);
+                let z = -away - 20.0 * noise(k + 9000);
+                let shade = 0.5 + 0.5 * noise(k + 13_000);
+                let (half, low) = (height * 0.5, ground - 1.0);
+                let first = vertices.len() as u32;
+                vertices.extend([
+                    vertex([x - half, low, z], shade, [0.0, 1.0]),
+                    vertex([x + half, low, z], shade, [1.0, 1.0]),
+                    vertex([x + half, low + height, z], shade, [1.0, 0.0]),
+                    vertex([x - half, low + height, z], shade, [0.0, 0.0]),
+                ]);
+                indices.extend([0, 1, 2, 0, 2, 3].map(|corner| first + corner));
+            }
+        }
+        mesh(vertices, indices, Some(texture))
+    }
+
+    /// The island: a dark face whose upper edge has a step of up to 70 metres every 30 metres. A
+    /// pixel is some 40 metres there.
+    fn island() -> MeshData {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        for i in 0..=512u32 {
+            let along = i as f32;
+            let hills = (along / 512.0 * std::f32::consts::PI).sin()
+                * (0.6 + 0.4 * (along * 0.043).sin())
+                * 240.0;
+            let x = along * 30.0 - 3000.0;
+            let top = 120.0 + hills + 70.0 * noise(20_000 + i);
+            vertices.push(vertex([x, 0.0, -ISLAND], 0.1, [0.0; 2]));
+            vertices.push(vertex([x, top, -ISLAND], 0.1, [0.0; 2]));
+            if i > 0 {
+                let here = i * 2;
+                indices.extend([here - 2, here, here + 1, here - 2, here + 1, here - 1]);
+            }
+        }
+        mesh(vertices, indices, None)
+    }
+
+    /// The scene from `z`, turned by `yaw` to the right, leaning a little so that no edge lies
+    /// along the pixels.
+    fn view(r: &mut Renderer, z: f32, yaw: f32) {
+        r.set_clear_color(215.0, 228.0, 245.0, 255.0);
+        let (sin, cos) = yaw.sin_cos();
+        let (x, ahead) = (sin * 100.0, z - cos * 100.0);
+        r.begin_mode_3d(0.0, EYE, z, x, EYE, ahead, 0.05, 1.0, 0.0, 30.0, 0.0);
+        r.set_directional_light(0.4, 0.8, 0.4, 255.0, 250.0, 240.0, 1.0);
+        r.set_ambient_light(200.0, 210.0, 230.0, 0.5);
+        r.draw_plane(0.0, 0.0, 0.0, 60_000.0, 60_000.0, 60.0, 75.0, 90.0, 255.0);
+        for i in 0..ROWS {
+            // The ground behind each row, below the crowns: the last ones stand before the sky.
+            let (away, ground) = row(i);
+            let (away, top) = (f64::from(away), f64::from(ground) - 5.0);
+            r.draw_cube(
+                away * -0.25,
+                top * 0.5,
+                -away - 24.0,
+                away * 0.72,
+                top,
+                4.0,
+                40.0,
+                46.0,
+                34.0,
+                255.0,
+            );
+        }
+        r.draw_model_cached(STAND, [0.0; 3], 1.0, [1.0; 4]);
+    }
+
+    /// Straight ahead by `metres`.
+    fn approach(r: &mut Renderer, metres: f32) {
+        view(r, -metres, 0.0);
+    }
+
+    /// On the spot, to the right by `angle` radians.
+    fn turn(r: &mut Renderer, angle: f32) {
+        view(r, 0.0, angle);
+    }
+
+    /// Prints the dots and the sharpness at 0.75, at 0.67, and at 0.67 with the path as it was, each
+    /// without and with the far match. Which has fewer dots is what this is to find out, so nothing
+    /// is asserted about it: only that there is something to count. (A supersampled drawing of the
+    /// scene on the processor has some 100 dots, all of them real.)
+    #[test]
+    fn a_distant_stand_and_a_far_edge_before_the_sky() {
+        let Some(mut eng) = engine() else {
+            return;
+        };
+        let r = &mut eng.renderer;
+        r.set_camera_clip_planes(1.0, 100_000.0);
+        let texture =
+            r.register_texture_kind_with_alpha_coverage(TEXELS, TEXELS, &tree(), false, Some(0.5));
+        assert!(r.cache_model_if_static(STAND, &[trees(texture), island()]));
+        // The approach moves the nearest trees by up to about a pixel a frame and the island not at
+        // all; the turn moves everything by 0.4 of a pixel.
+        let motions: [(&str, Scene, f32); 2] =
+            [("approach", approach, 1.5), ("slow turn", turn, 0.0012)];
+        let mut least = f64::MAX;
+        for (path, scales) in [("full path", &[0.75, 0.67][..]), ("old path", &[0.67][..])] {
+            if path == "old path" {
+                let (_, edits) = PUT_BACK[0];
+                eng.renderer.taa_pipeline = pipeline(&eng.renderer, put_back(edits));
+            }
+            for (motion, scene, speed) in motions {
+                for far_match in [false, true] {
+                    eng.renderer.set_taa_far_match(far_match);
+                    for &scale in scales {
+                        let pictures = drive(&mut eng, scene, scale, speed);
+                        let dots = mean_dots(&pictures);
+                        least = least.min(if scale == 0.75 { dots } else { f64::MAX });
+                        report(&format!(
+                            "distant stand, {motion}, far match {}, {scale} {path}: {dots:.1} \
+                             dots, sharpness {:.3}",
+                            if far_match { "on" } else { "off" },
+                            sharpness(&pictures)
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(least >= 10.0, "nothing to count: {least} dots at 0.75");
+    }
 }
