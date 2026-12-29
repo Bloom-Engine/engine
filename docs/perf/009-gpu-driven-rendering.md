@@ -39,7 +39,7 @@ feature flags. Check adapter support at device creation.
 
 The fast path requires Tier-A global material indirection and at least 32
 eligible draws. Smaller scenes keep the lower-overhead CPU loop. Skinned,
-active-LOD, and order-sensitive retained alpha scenes also stay on the
+layered-material, active-LOD, and order-sensitive retained alpha scenes also stay on the
 compatibility path. The `BLOOM_GPU_DRIVEN=0` environment override remains an
 explicit qualification oracle.
 

@@ -96,6 +96,8 @@ mod layered_pbr_refraction;
 pub(crate) mod layered_pbr_scene;
 pub(crate) mod layered_pbr_ssr;
 mod layered_pbr_tiles;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod layered_static_draw_tests;
 pub(crate) mod lazy_pipeline;
 mod light_api;
 mod lighting;

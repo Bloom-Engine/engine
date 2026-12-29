@@ -84,6 +84,43 @@ pub enum MeshGeometry {
     },
 }
 
+impl super::GpuMesh {
+    /// The arena slice of a cached mesh the GPU-driven path can draw, `None` for one the per-mesh
+    /// loops keep: skinned, blended, refractive, layered (their pipelines are not the batches'), or
+    /// with buffers of its own. The one test for both sides: `prepare_gpu_driven_camera` submits by
+    /// it and the loops skip by it (`Renderer::gpu_driven_draws`), so each mesh is drawn once.
+    #[inline]
+    pub(super) fn gpu_driven_slice(
+        &self,
+        skinned: bool,
+        imported_refraction_enabled: bool,
+    ) -> Option<&GeometrySlice> {
+        let MeshGeometry::Shared(slice) = &self.geometry else {
+            return None;
+        };
+        (!skinned
+            && self.alpha_mode != crate::models::MaterialAlphaMode::Blend
+            && !(imported_refraction_enabled && self.transmission.is_active())
+            && !self.layered_pbr.is_active())
+        .then_some(slice)
+    }
+}
+
+impl Renderer {
+    /// Whether this frame's GPU-driven batches draw the command's mesh, so a per-mesh loop skips it.
+    #[inline]
+    pub(super) fn gpu_driven_draws(
+        &self,
+        command: &super::CachedModelDraw,
+        mesh: &super::GpuMesh,
+    ) -> bool {
+        self.gpu_driven.submitting()
+            && mesh
+                .gpu_driven_slice(command.skinned, self.imported_refraction_enabled)
+                .is_some()
+    }
+}
+
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct GpuDrawRecord {
