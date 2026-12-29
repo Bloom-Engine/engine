@@ -22,23 +22,39 @@ const EMPTY: [f32; 3] = [-1.0, 1.5, 0.0];
 const CAMERA_Z: f32 = 6.0;
 const FOV: f32 = 60.0;
 
+/// A line that shows in the log of a passing test too: libtest keeps what the print macros write until
+/// a test fails, and the log has to tell a run from a skip.
+fn report(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "layered-static: {line}");
+}
+
 fn engine() -> Option<EngineState> {
     let instance = gpu::Instance::new(gpu::InstanceDescriptor {
         backends: gpu::Backends::from_env().unwrap_or(gpu::Backends::all()),
         ..crate::gpu_env::descriptor()
     });
-    let adapter = crate::test_device::found(
+    let Some(adapter) = crate::test_device::found(
         "layered static draws: no GPU",
         pollster::block_on(instance.request_adapter(&gpu::RequestAdapterOptions::default())).ok(),
-    )?;
-    println!("layered static draws on {}", adapter.get_info().name);
-    let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
-        required_limits: adapter.limits(),
-        // (the GPU-driven path wants the indirect and the table features)
-        required_features: adapter.features(),
-        ..Default::default()
-    }))
-    .ok()?;
+    ) else {
+        report("skip: no GPU adapter");
+        return None;
+    };
+    report(&format!("adapter: {}", adapter.get_info().name));
+    let Some((device, queue)) = crate::test_device::found(
+        "layered static draws: no device",
+        pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+            required_limits: adapter.limits(),
+            // (the GPU-driven path wants the indirect and the table features)
+            required_features: adapter.features(),
+            ..Default::default()
+        }))
+        .ok(),
+    ) else {
+        report("skip: the adapter gave no device");
+        return None;
+    };
     let mut eng = EngineState::new(Renderer::new_headless(device, queue, SIZE, SIZE));
     eng.set_quality_fixed_timestep(Some(1.0 / 60.0));
     let r = &mut eng.renderer;
@@ -203,8 +219,17 @@ fn static_layered_models_are_drawn_beside_the_gpu_driven_batches() {
     let Some(mut eng) = engine() else {
         return;
     };
-    if !eng.renderer.gpu_driven.enabled() || !eng.renderer.scene_layered_pbr_available() {
-        eprintln!("skip: no GPU-driven draws or no layered pipelines on this device");
+    let missing = match (
+        eng.renderer.gpu_driven.enabled(),
+        eng.renderer.scene_layered_pbr_available(),
+    ) {
+        (true, true) => None,
+        (false, true) => Some("GPU-driven draws"),
+        (true, false) => Some("layered pipelines"),
+        (false, false) => Some("GPU-driven draws and layered pipelines"),
+    };
+    if let Some(missing) = missing {
+        report(&format!("skip: no {missing} on this device"));
         return;
     }
     cache_models(&mut eng);
@@ -224,7 +249,9 @@ fn static_layered_models_are_drawn_beside_the_gpu_driven_batches() {
     );
     for (name, _, at) in LAYERED {
         let (alone, batched) = (brightness(&few, at), brightness(&many, at));
-        println!("{name}: {alone:.1} alone, {batched:.1} beside the batches");
+        report(&format!(
+            "{name}: {alone:.1} alone, {batched:.1} beside the batches"
+        ));
         assert!(alone > 40.0, "{name}: not drawn in a small scene");
         assert!(
             (batched - alone).abs() < 4.0,
@@ -234,11 +261,14 @@ fn static_layered_models_are_drawn_beside_the_gpu_driven_batches() {
     assert!(brightness(&many, EMPTY) < 10.0, "nothing stands there");
 
     // Iridescence has a second pass that skips by the same test: its Fresnel for the reflections.
+    // The flag says that pass was recorded with a draw, not what it wrote: its target is no copy
+    // source, so no pixel of it is read here.
     eng.renderer.set_ssr_enabled(true);
     picture(&mut eng, 40);
     assert!(eng.renderer.gpu_driven.submitting());
     assert!(
         eng.renderer.iridescence_ssr_active,
-        "the iridescent square is in the reflections' Fresnel target"
+        "no draw reached the reflections' Fresnel pass"
     );
+    report("all squares checked");
 }
