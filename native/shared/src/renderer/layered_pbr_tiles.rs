@@ -1,9 +1,10 @@
 //! Coated (layered) characters and the character shadow tiles: the opaque layered pipelines once
 //! more, with the tiles' lookup in their shader (`crate::character_shadows::scene_shader`).
 //!
-//! Built only where tiles are in use and a skinned mesh with a layered material is loaded, and
-//! then only for the texture coordinates such a mesh reads. Everything else (scenery with a coat,
-//! a game without tiles) keeps the pipelines of `layered_pbr_scene.rs`.
+//! Built only once tiles are in use and a skinned mesh with a layered material is loaded (one
+//! loaded while they are switched off waits for the switch), kept from then on, and only for the
+//! texture coordinates such a mesh reads. Everything else (scenery with a coat, a game without
+//! tiles) keeps the pipelines of `layered_pbr_scene.rs`.
 use super::layered_pbr_scene::{
     layered_opaque_source, layered_pipeline_layout, opaque_material_pipeline,
     strip_prepassed_discard, SceneLayeredPbrResources,
@@ -60,10 +61,11 @@ impl Renderer {
         self.ensure_layered_tile_pipelines();
     }
 
-    /// Build what is wanted and missing, once both the tiles' and the layered pipelines exist.
-    /// Whichever comes second calls this.
+    /// Build what is wanted and missing, while tiles are switched on and the plain characters'
+    /// pipelines with the lookup exist. Called at each step that can complete this: such a mesh
+    /// loaded, the tiles switched on, the scene pipelines built again.
     pub(super) fn ensure_layered_tile_pipelines(&mut self) {
-        if self.character_tile_pipelines.is_none() {
+        if self.character_shadows.active == 0 || self.character_tile_pipelines.is_none() {
             return;
         }
         for secondary_uv in [false, true] {

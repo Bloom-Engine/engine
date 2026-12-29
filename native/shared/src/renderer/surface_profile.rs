@@ -114,6 +114,8 @@ impl Renderer {
     pub(super) fn select_surface_passes(&mut self) {
         if self.character_shadows.active > 0 {
             self.ensure_character_tile_pipelines();
+            // (that returns early once its own exist: a coated character loaded since then)
+            self.ensure_layered_tile_pipelines();
         }
         self.select_edge_filter_pass();
         // (the tiles' pipelines are their own, detailed always: the rest of the scene does not
