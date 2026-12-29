@@ -187,11 +187,12 @@ fn fs_main(in: VsOut) -> TaaOut {
     // using the unshifted output UV could cross a low-resolution texel boundary
     // and make reprojection/provenance belong to a different surface sample.
     // Native and half-scale TAA deliberately keep their established geometry
-    // lookups byte-for-byte. The default 0.75 tier owns this correction during
-    // real camera motion, where the moving native-reference corpus qualifies
-    // it independently from settled and legacy-half reconstruction.
+    // lookups byte-for-byte. The tiers between (TAA_FULL_FILTER_MIN_SCALE and
+    // up, the default 0.75 among them) own this correction during real camera
+    // motion, where the moving native-reference corpus qualifies it at 0.75
+    // independently from settled and legacy-half reconstruction.
     let reconstruction_geometry_phase =
-        reconstruction_scale >= 0.75 && reconstruction_scale < 0.95 && camera_moving;
+        reconstruction_scale >= TAA_FULL_FILTER_MIN_SCALE && reconstruction_scale < 0.95 && camera_moving;
     var geometry_uv = in.uv;
     if (reconstruction_geometry_phase) {
         geometry_uv = geometry_uv + u.params.yz;
@@ -379,21 +380,21 @@ fn fs_main(in: VsOut) -> TaaOut {
         // At half scale, the Lanczos taps move substantially with source
         // phase. Reusing their moments as a history-clamp neighborhood makes
         // the clamp breathe as the Halton phase advances. Keep history
-        // validation on the stable output-footprint cross below 0.75 while
-        // retaining the sharper sample itself.
-        use_fractional_statistics = reconstruction_scale >= 0.75;
+        // validation on the stable output-footprint cross below
+        // TAA_FULL_FILTER_MIN_SCALE while retaining the sharper sample itself.
+        use_fractional_statistics = reconstruction_scale >= TAA_FULL_FILTER_MIN_SCALE;
         // Preserve the separable kernel's phase coverage through accumulation.
-        // At 0.75 its average raw weight is approximately 0.74 over a jitter
-        // cycle; normalizing around that mean keeps Bloom's authored temporal
-        // window while low-coverage phases contribute proportionally less.
-        // The 0.5 path freezes coverage at the measured mean over all sixteen
-        // Halton phases and both output-pixel parities. Per-phase coverage
-        // changes are useful at 0.75, but at half scale they modulate alpha
+        // Up to 0.75 the kernel is the same in input texels, so its average raw
+        // weight over a jitter cycle is 0.58 at every such scale; over the
+        // authored 0.74 that is a mean coverage of 0.784, and low-coverage
+        // phases contribute proportionally less. The half-scale path freezes
+        // coverage at that mean over all sixteen Halton phases and both
+        // output-pixel parities: there, per-phase changes modulated alpha
         // enough to make a slow pan alternate between sharp and soft frames.
         fractional_coverage = select(
             0.784,
             clamp(reconstructed.weight / 0.74, 0.25, 2.0),
-            reconstruction_scale >= 0.75,
+            reconstruction_scale >= TAA_FULL_FILTER_MIN_SCALE,
         );
         current_weight = 1.0 - pow(1.0 - current_weight, fractional_coverage);
     } else {
@@ -468,15 +469,17 @@ fn fs_main(in: VsOut) -> TaaOut {
     // into input texels. At 0.75 scale the old one-input-texel offsets mixed a
     // 33% wider spatial neighborhood into every history decision and softened
     // detail after confidence converged. Using the exact output footprint at
-    // 0.75 and above remains stable in the slow-pan corpus. Lower tiers keep
-    // the proven 0.8-input-pixel floor, where adjacent output positions are
-    // too strongly correlated for a tighter statistical window. Packing scale
+    // 0.75 and above remains stable in the slow-pan corpus. The half-scale
+    // tiers (below TAA_FULL_FILTER_MIN_SCALE) keep the proven 0.8-input-pixel
+    // floor, where adjacent output positions are too strongly correlated for a
+    // tighter statistical window. From there to 0.95 only the frames without
+    // history take this cross; all others use the kernel's own. Packing scale
     // into the existing projection flag adds no uniform bytes, bindings,
     // samples, or passes.
     let statistics_footprint = select(
         0.80,
         reconstruction_scale,
-        reconstruction_scale >= 0.75,
+        reconstruction_scale >= TAA_FULL_FILTER_MIN_SCALE,
     );
     let statistics_texel = input_texel * statistics_footprint;
     // Keep the center statistical sample bilinear. The reconstructed current
@@ -829,7 +832,7 @@ fn fs_main(in: VsOut) -> TaaOut {
     let reconstruction_detail_weight = select(
         0.20,
         3.0 * alpha,
-        reconstruction_scale >= 0.75,
+        reconstruction_scale >= TAA_FULL_FILTER_MIN_SCALE,
     );
     // Retain the qualified two-percent moving residual on every fractional
     // surface. Pixels already admitted by the production high-frequency

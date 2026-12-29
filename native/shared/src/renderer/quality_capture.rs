@@ -288,6 +288,10 @@ fn rgba8_rgb(data: &[u8], width: u32, height: u32, padded_bytes_per_row: u32) ->
     rgb
 }
 
+/// The lowest render scale whose TAA takes the full reconstruction: the shader's
+/// constant of the same name (taa_reconstruction.wgsl).
+pub(super) const TAA_FULL_FILTER_MIN_SCALE: f32 = 0.65;
+
 impl Renderer {
     /// Resolve logical graph resource names to the renderer-owned imports and
     /// encode their copies. Unknown names fail loudly instead of silently
@@ -1126,7 +1130,8 @@ impl Renderer {
         let taa_output_width = taa_size.width.max(1);
         let taa_output_height = taa_size.height.max(1);
         let taa_scale = self.taa_scale();
-        let taa_footprint_input_pixels = if taa_scale >= 0.75 { taa_scale } else { 0.80 };
+        let taa_full_filter = taa_scale >= TAA_FULL_FILTER_MIN_SCALE;
+        let taa_footprint_input_pixels = if taa_full_filter { taa_scale } else { 0.80 };
         let taa_footprint_output_x =
             taa_footprint_input_pixels * taa_output_width as f32 / taa_input_width.max(1) as f32;
         let taa_footprint_output_y =
@@ -1144,7 +1149,7 @@ impl Renderer {
                 &self.prev_proj_matrix_unjittered,
             );
         let taa_camera_motion_phase_active =
-            taa_camera_moving && taa_scale >= 0.75 && taa_scale < 0.95;
+            taa_camera_moving && taa_full_filter && taa_scale < 0.95;
         let output_detail_uses_depth = !taa_camera_moving && !self.pt_active();
         let (
             taa_source_filter,
@@ -1152,7 +1157,7 @@ impl Renderer {
             taa_statistics_filter,
             taa_statistics_additional_samples,
             taa_composed_source_samples,
-        ) = if taa_scale >= 0.75 && taa_scale < 0.95 {
+        ) = if taa_full_filter && taa_scale < 0.95 {
             (
                 "approximate-separable-lanczos2",
                 9,
@@ -1160,7 +1165,7 @@ impl Renderer {
                 0,
                 9,
             )
-        } else if taa_scale >= 0.5 && taa_scale < 0.75 {
+        } else if taa_scale >= 0.5 && !taa_full_filter {
             (
                 "approximate-radial-lanczos2",
                 5,
@@ -1204,11 +1209,13 @@ impl Renderer {
         out.push_str(",\"stationary_reconstruction_detail_clamp\":0.08");
         out.push_str(",\"stationary_reconstruction_detail_policy\":\"alpha-weighted-high-scale\"");
         out.push_str(",\"stationary_reconstruction_detail_alpha_gain\":3.0");
-        out.push_str(",\"stationary_reconstruction_detail_min_scale\":0.75");
+        out.push_str(",\"stationary_reconstruction_detail_min_scale\":");
+        out.push_str(&TAA_FULL_FILTER_MIN_SCALE.to_string());
         out.push_str(",\"stationary_reconstruction_additional_samples\":0");
         out.push_str(",\"stationary_reconstruction_motion_gated\":true");
         out.push_str(",\"camera_motion_source_phase\":\"jitter-aligned-input-depth\"");
-        out.push_str(",\"camera_motion_source_phase_min_scale\":0.75");
+        out.push_str(",\"camera_motion_source_phase_min_scale\":");
+        out.push_str(&TAA_FULL_FILTER_MIN_SCALE.to_string());
         out.push_str(",\"camera_motion_source_phase_max_scale\":0.95");
         out.push_str(",\"camera_motion_source_phase_active\":");
         out.push_str(if taa_camera_motion_phase_active {

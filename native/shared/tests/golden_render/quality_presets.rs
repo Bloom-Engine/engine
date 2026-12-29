@@ -1536,7 +1536,7 @@ fn default_and_ultra_presets_resolve_more_detail_than_legacy_half_scale() {
     );
     assert_eq!(
         reconstruction["stationary_reconstruction_detail_min_scale"].as_f64(),
-        Some(0.75)
+        Some(0.65)
     );
     assert_eq!(
         reconstruction["stationary_reconstruction_additional_samples"].as_u64(),
@@ -1552,7 +1552,7 @@ fn default_and_ultra_presets_resolve_more_detail_than_legacy_half_scale() {
     );
     assert_eq!(
         reconstruction["camera_motion_source_phase_min_scale"].as_f64(),
-        Some(0.75)
+        Some(0.65)
     );
     assert_eq!(
         reconstruction["camera_motion_source_phase_max_scale"].as_f64(),
