@@ -10,7 +10,8 @@ const SIZE: u32 = 64;
 /// The picture's side, in texels. It covers `REPEAT` pixels of the target.
 const TEXELS: usize = 4;
 const REPEAT: usize = 16;
-/// From this row down the shader reads the picture's last mip level, its average.
+/// From this row down the shader reads the picture's last mip level, its average. On Android the
+/// picture has level 0 only ([`build_rgba_mip_chain`](super::texture_store::build_rgba_mip_chain)).
 const AVERAGE_FROM: usize = 48;
 /// `load_texture_rgba8`'s kind for linear numbers.
 const DATA: u32 = 2;
@@ -120,7 +121,7 @@ fn target(eng: &EngineState) -> Vec<[f32; 4]> {
 }
 
 /// What [`PICTURE`] shows of `picture` at a pixel: a repeating bilinear filter over the stored
-/// numbers, or their average.
+/// numbers, or their average where there are mip levels.
 fn wanted(picture: &Picture, x: usize, y: usize) -> [f32; 3] {
     let texel = |x: usize, y: usize, c: usize| {
         f32::from(picture[(y % TEXELS) * TEXELS + x % TEXELS][c]) / 255.0
@@ -132,7 +133,7 @@ fn wanted(picture: &Picture, x: usize, y: usize) -> [f32; 3] {
     };
     std::array::from_fn(|c| {
         let c = if x >= SIZE as usize / 2 { 3 } else { c };
-        if y >= AVERAGE_FROM {
+        if y >= AVERAGE_FROM && !cfg!(target_os = "android") {
             let sum: f32 = (0..picture.len()).map(|i| texel(i, i / TEXELS, c)).sum();
             return sum / picture.len() as f32;
         }
@@ -173,16 +174,27 @@ fn a_material_shows_the_texture_as_stored_and_white_again_with_zero() {
     assert_shows(&mut eng, material, &picture, "bound");
 
     // Refused, and what is bound stays.
+    let id = f64::from(material);
     let refused = [
-        (material, 5.0, texture),
-        (material, -1.0, texture),
-        (material, f64::NAN, texture),
-        (material, OCCLUSION, 9999.0),
-        (0, OCCLUSION, texture),
-        (material + 1, OCCLUSION, texture),
+        (id, 5.0, texture),
+        (id, -1.0, texture),
+        (id, f64::NAN, texture),
+        (id, OCCLUSION, 9999.0),
+        (0.0, OCCLUSION, texture),
+        (id + 1.0, OCCLUSION, texture),
+        // Not whole numbers: cut off, each would name what is bound.
+        (id, OCCLUSION + 0.5, 0.0),
+        (id + 0.5, OCCLUSION, 0.0),
+        (id, OCCLUSION, texture + 0.5),
+        (f64::INFINITY, OCCLUSION, 0.0),
     ];
     for (material, slot, texture) in refused {
-        assert!(!bind(&mut eng, material, slot, texture), "slot {slot}");
+        let r = &mut eng.renderer;
+        assert!(
+            !eng.textures
+                .set_material_texture(r, material, slot, texture),
+            "material {material}, slot {slot}, texture {texture}"
+        );
     }
     assert_shows(&mut eng, material, &picture, "after refused calls");
 
