@@ -183,6 +183,16 @@ fn safe_scene_tangent(tangent: vec3<f32>) -> vec3<f32> {
     );
 }
 
+// The part of a mesh tangent across the unit normal n, both at unit length before
+// the subtraction. Zero for a mesh without tangents. A tangent that runs along
+// the normal leaves (nearly) nothing, which must not be normalized: the NaN
+// spreads through the later passes. Normal mapping takes compute_tbn for both.
+fn mesh_tangent_across(tangent: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    if (dot(tangent, tangent) <= 0.0001) { return vec3<f32>(0.0); }
+    let t = normalize(tangent);
+    return t - n * dot(n, t);
+}
+
 @vertex
 fn vs_main_scene(in: VertexInputScene) -> VertexOutputScene {
     if (u.misc.y > 0.5) {
@@ -1275,7 +1285,7 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let baked_variance = nm_sample4.w;
     let toksvig_len2 = clamp(dot(nm_raw, nm_raw), 0.01, 1.0);
     let nm_sample = nm_raw * inverseSqrt(toksvig_len2);
-    // Derivatives for the no-tangent TBN fallback, taken here in uniform
+    // Derivatives for the derivative TBN fallback, taken here in uniform
     // control flow (inside the branch below they would fail WGSL uniformity
     // analysis on WebGPU).
     let tbn_dp1 = dpdx(in.world_pos);
@@ -1283,9 +1293,9 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let tbn_duv1 = dpdx(normal_uv);
     let tbn_duv2 = dpdy(normal_uv);
     let tlen2 = dot(in.tangent.xyz, in.tangent.xyz);
-    if (tlen2 > 0.0001) {
-        let t = normalize(in.tangent.xyz);
-        let t_ortho = normalize(t - n * dot(n, t));
+    let t_across = mesh_tangent_across(in.tangent.xyz, n);
+    if (dot(t_across, t_across) > 1e-8) {
+        let t_ortho = normalize(t_across);
         let b = cross(n, t_ortho) * in.tangent.w;
         n = normalize(t_ortho * nm_sample.x + b * nm_sample.y + n * nm_sample.z);
     } else {

@@ -22,6 +22,31 @@ fn scene_vertex_shader_preserves_the_missing_tangent_sentinel() {
     assert!(!SCENE_SHADER.contains("normalize((u.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz)"));
 }
 
+/// Every shading that orthogonalizes the mesh tangent does it through the guarded helper.
+#[test]
+fn a_tangent_along_the_normal_is_never_normalized() {
+    let [full, mobile, _] = super::super::mobile_shading::every_scene_shader(SCENE_SHADER);
+    let refractive = scene_refractive_shader_source(SCENE_SHADER, false, false, false);
+    for (name, source, uses) in [
+        ("full", &full, 1),
+        ("mobile", &mobile, 1),
+        ("refractive", &refractive, 2),
+    ] {
+        assert_eq!(
+            source
+                .matches("= mesh_tangent_across(in.tangent.xyz, n);")
+                .count(),
+            uses,
+            "{name}"
+        );
+        assert!(!source.contains("normalize(t - n * dot(n, t))"), "{name}");
+        assert!(
+            !source.contains("normalize(tangent - n * dot(n, tangent))"),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn textured_specular_glossiness_keeps_authored_diffuse_and_f0_independent() {
     gpu::naga::front::wgsl::parse_str(SCENE_SHADER)

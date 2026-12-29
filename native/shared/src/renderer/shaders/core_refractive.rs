@@ -476,22 +476,20 @@ fn refractive_scene_normal(in: VertexOutputScene, front_facing: bool) -> vec3<f3
         normal_sample.z,
     );
     let mapped = scaled_normal_sample / max(length(scaled_normal_sample), 0.000001);
-    let tangent_len2 = dot(in.tangent.xyz, in.tangent.xyz);
-    if (tangent_len2 > 0.0001) {{
-        let tangent = normalize(in.tangent.xyz);
-        let tangent_ortho = normalize(tangent - n * dot(n, tangent));
+    // In uniform control flow: the branch below differs from pixel to pixel.
+    let tbn_dp1 = dpdx(in.world_pos);
+    let tbn_dp2 = dpdy(in.world_pos);
+    let tbn_duv1 = dpdx(normal_uv);
+    let tbn_duv2 = dpdy(normal_uv);
+    let tangent_across = mesh_tangent_across(in.tangent.xyz, n);
+    if (dot(tangent_across, tangent_across) > 1e-8) {{
+        let tangent_ortho = normalize(tangent_across);
         let bitangent = cross(n, tangent_ortho) * in.tangent.w;
         n = normalize(
             tangent_ortho * mapped.x + bitangent * mapped.y + n * mapped.z,
         );
     }} else {{
-        let tbn = compute_tbn(
-            dpdx(in.world_pos),
-            dpdy(in.world_pos),
-            dpdx(normal_uv),
-            dpdy(normal_uv),
-            n,
-        );
+        let tbn = compute_tbn(tbn_dp1, tbn_dp2, tbn_duv1, tbn_duv2, n);
         n = normalize(tbn * mapped);
     }}
     if (!front_facing) {{

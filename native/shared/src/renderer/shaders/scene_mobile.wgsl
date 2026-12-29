@@ -34,15 +34,18 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
         material.uv_transforms[3].w,
         1.0,
     ));
-    if (dot(in.tangent.xyz, in.tangent.xyz) > 0.0001) {
-        let t = normalize(in.tangent.xyz);
-        let t_ortho = normalize(t - n * dot(n, t));
+    // In uniform control flow: the branch below differs from pixel to pixel.
+    let tbn_dp1 = dpdx(in.world_pos);
+    let tbn_dp2 = dpdy(in.world_pos);
+    let tbn_duv1 = dpdx(normal_uv);
+    let tbn_duv2 = dpdy(normal_uv);
+    let t_across = mesh_tangent_across(in.tangent.xyz, n);
+    if (dot(t_across, t_across) > 1e-8) {
+        let t_ortho = normalize(t_across);
         let b = cross(n, t_ortho) * in.tangent.w;
         n = normalize(t_ortho * nm_sample.x + b * nm_sample.y + n * nm_sample.z);
     } else {
-        let tbn = compute_tbn(
-            dpdx(in.world_pos), dpdy(in.world_pos), dpdx(normal_uv), dpdy(normal_uv), n,
-        );
+        let tbn = compute_tbn(tbn_dp1, tbn_dp2, tbn_duv1, tbn_duv2, n);
         n = normalize(tbn * nm_sample);
     }
 
