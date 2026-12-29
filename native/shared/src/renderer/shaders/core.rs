@@ -1758,12 +1758,13 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     // × its strength (dir_light_count.z, written per frame; 0 when SSR
     // is disabled so the full IBL term returns). Kills the metal
     // double-count on hits (round-2 audit F10) without darkening
-    // off-screen reflections.
-    let ssr_own = clamp(
+    // off-screen reflections. Only an opaque draw is in the depth and
+    // material SSR reads: a transparent one keeps its whole sky.
+    let ssr_own = select(0.0, clamp(
         // Match the SSR pass exactly: a quarter-resolution single-ray trace
         // is reserved for lobes narrow enough to converge without shimmer.
         lighting.dir_light_count.z * (1.0 - smoothstep(0.45, 0.70, roughness)),
-        0.0, 1.0);
+        0.0, 1.0), opaque_receiver);
     // Cut-out foliage: a leaf card inside a crown mirrors mostly other leaves, not the open
     // sky, and its shading normal is a made-up crown normal (or one flipped toward the viewer),
     // so the full sky reflection laid an even pale-blue sheen over every canopy that was as

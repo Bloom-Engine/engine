@@ -1,7 +1,9 @@
 use super::core::SCENE_SHADER;
 use super::core_refractive::scene_refractive_shader_source;
 use super::legacy::SHADER_2D;
+use super::weighted::scene_weighted_transparency_shader_source;
 use crate::gpu;
+use crate::renderer::temporal_reactive::scene_transparent_reactive_shader_source;
 
 #[test]
 fn extracted_batched_2d_shader_parses() {
@@ -44,6 +46,41 @@ fn a_tangent_along_the_normal_is_never_normalized() {
             !source.contains("normalize(tangent - n * dot(n, tangent))"),
             "{name}"
         );
+    }
+}
+
+/// SSR reads the opaque draws' depth and material: only those may leave it a share of their sky.
+/// The low tier has no sky reflection to share.
+#[test]
+fn only_opaque_draws_leave_ssr_a_share_of_their_sky() {
+    let [full, mobile, low] = super::super::mobile_shading::every_scene_shader(SCENE_SHADER);
+    for (name, source) in [("full", &full), ("mobile", &mobile)] {
+        let (_, share) = source
+            .split_once("let ssr_own = select(0.0, clamp(")
+            .unwrap_or_else(|| panic!("{name}: the share is not selected by the draw"));
+        let (share, _) = share.split_once(';').unwrap();
+        assert!(share.contains("lighting.dir_light_count.z"), "{name}");
+        assert!(share.ends_with("0.0, 1.0), opaque_receiver)"), "{name}");
+        assert_eq!(source.matches("let ssr_own =").count(), 1, "{name}");
+        assert_eq!(source.matches("(1.0 - ssr_own)").count(), 1, "{name}");
+    }
+    assert!(!low.contains("ssr_own"));
+
+    // The opaque entry point opts in, and none of the transparent ones added to it does.
+    for scene in [&full, &mobile, &low] {
+        for source in [
+            scene.clone(),
+            scene_transparent_reactive_shader_source(scene),
+            scene_weighted_transparency_shader_source(scene),
+            scene_refractive_shader_source(scene, false, false, false),
+        ] {
+            gpu::naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|error| panic!("scene WGSL failed: {error}"));
+            assert_eq!(source.matches("opaque_receiver = true;").count(), 1);
+            let (_, opaque) = source.split_once("fn fs_main_scene(").unwrap();
+            let (opaque, _) = opaque.split_once("\n}").unwrap();
+            assert!(opaque.contains("opaque_receiver = true;"));
+        }
     }
 }
 
