@@ -27,6 +27,7 @@ use super::types::Vertex3D;
 
 mod impulse;
 pub mod texture_arrays;
+mod textures;
 pub use impulse::ViewGroups;
 
 // =====================================================================
@@ -408,6 +409,8 @@ pub struct MaterialSystem {
     /// `MaterialHandle - 1`, parallel to `material_per_material_bgs`
     /// / `material_reflection_probe`.
     pub material_texture_arrays: Vec<[Option<u32>; 3]>,
+    /// The game's own textures in bindings 0, 2, 4, 6 and 8.
+    material_textures: textures::MaterialTextures,
 
     /// EN-012 — per-material `MaterialFactorsUniforms` UBO. `None` means
     /// the material uses the shared `_default_material_factors_buffer`
@@ -805,6 +808,7 @@ impl MaterialSystem {
             texture_arrays: Vec::new(),
             texture_array_ids: Vec::new(),
             material_texture_arrays: Vec::new(),
+            material_textures: Default::default(),
             // EN-012 — per-material MaterialFactors UBOs are lazy.
             // Until a material calls `set_shading_model` /
             // `set_foliage`, it shares the default factors buffer.
@@ -1003,6 +1007,11 @@ impl MaterialSystem {
         if params.is_empty() {
             self.material_params_buffers[idx] = None;
             self.material_per_material_bgs[idx] = None;
+            // The shared default group has no textures of the game's.
+            if self.material_textures.any(idx) {
+                let probe_view = self.default_black_view.clone();
+                self.rebuild_per_material_bg(device, idx, &probe_view);
+            }
             return Ok(());
         }
 
@@ -1242,13 +1251,14 @@ impl MaterialSystem {
             .and_then(|b| b.as_ref())
             .unwrap_or(&self._default_user_params_buffer);
         let [albedo_view, normal_view, mr_view] = self.resolve_array_views(idx);
+        let textures = self.material_textures.views(idx, &self._default_white_view);
 
         let bg = self.layouts.material_group(
             device,
             &[
                 gpu::BindGroupEntry {
                     binding: 0,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(textures[0]),
                 },
                 gpu::BindGroupEntry {
                     binding: 1,
@@ -1256,7 +1266,7 @@ impl MaterialSystem {
                 },
                 gpu::BindGroupEntry {
                     binding: 2,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(textures[1]),
                 },
                 gpu::BindGroupEntry {
                     binding: 3,
@@ -1264,7 +1274,7 @@ impl MaterialSystem {
                 },
                 gpu::BindGroupEntry {
                     binding: 4,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(textures[2]),
                 },
                 gpu::BindGroupEntry {
                     binding: 5,
@@ -1272,7 +1282,7 @@ impl MaterialSystem {
                 },
                 gpu::BindGroupEntry {
                     binding: 6,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(textures[3]),
                 },
                 gpu::BindGroupEntry {
                     binding: 7,
@@ -1280,7 +1290,7 @@ impl MaterialSystem {
                 },
                 gpu::BindGroupEntry {
                     binding: 8,
-                    resource: gpu::BindingResource::TextureView(&self._default_white_view),
+                    resource: gpu::BindingResource::TextureView(textures[4]),
                 },
                 gpu::BindGroupEntry {
                     binding: 9,

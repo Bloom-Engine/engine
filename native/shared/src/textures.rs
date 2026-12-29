@@ -221,6 +221,23 @@ impl TextureManager {
         }
     }
 
+    /// Bind a texture to one of a custom material's 2D slots, 0 to 4
+    /// ([`Renderer::set_material_texture`]), or the engine's white again with `texture` 0. False,
+    /// and nothing changed, for an unknown material, slot or texture.
+    pub fn set_material_texture(
+        &self,
+        renderer: &mut Renderer,
+        material: f64,
+        slot: f64,
+        texture: f64,
+    ) -> bool {
+        let index = self.get(texture).map(|texture| texture.bind_group_idx);
+        // (as a u32 a negative slot would be the first one)
+        (index.is_some() || texture == 0.0)
+            && slot >= 0.0
+            && renderer.set_material_texture(material as u32, slot as u32, index)
+    }
+
     pub fn get(&self, handle: f64) -> Option<&TextureData> {
         self.textures.get(handle)
     }

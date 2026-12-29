@@ -67,6 +67,7 @@ declare function bloom_destroy_instance_buffer(handle: number): void;
 declare function bloom_create_planar_reflection(planeY: number, normalX: number, normalY: number, normalZ: number, resolution: number): number;
 declare function bloom_set_material_reflection_probe(material: number, probe: number): number;
 declare function bloom_set_material_texture_array(material: number, slot: number, array: number): number;
+declare function bloom_set_material_texture(material: number, slot: number, texture: number): number;
 declare function bloom_set_material_shading_model(material: number, model: number): number;
 declare function bloom_set_material_probe_visible(material: number, visible: number): number;
 declare function bloom_set_planar_reflection_distance(probe: number, metres: number): number;
@@ -1063,6 +1064,30 @@ export function setTextureArrayAnisotropy(samples: number): boolean {
 /// for a non-PBR splat-mapped terrain.
 export function setMaterialTextureArray(material: number, slot: number, array: number): boolean {
   return bloom_set_material_texture_array(material, slot, array) !== 0;
+}
+
+/// Slot indices for `setMaterialTexture`, each a texture and its sampler in
+/// material_abi.wgsl: `base_color_tex`, `normal_tex`, `mr_tex`, `em_tex` and
+/// `occ_tex`. The names are the usual use; a slot takes any 2D texture.
+export const MATERIAL_TEXTURE_BASE_COLOR = 0;
+export const MATERIAL_TEXTURE_NORMAL     = 1;
+export const MATERIAL_TEXTURE_MR         = 2;
+export const MATERIAL_TEXTURE_EMISSIVE   = 3;
+export const MATERIAL_TEXTURE_OCCLUSION  = 4;
+
+/// Bind one of the game's own textures to a slot of a custom material, whose
+/// fragment shader samples it, repeating and linearly filtered. `texture` is a
+/// texture's `handle`; 0 gives the slot the engine's white back.
+///
+/// For numbers rather than colours (noise, masks) make the texture with
+/// `createTextureRgba8(rgba, width, height, TEXTURE_KIND_DATA)`: it stays
+/// uncompressed and at its size, and its mip levels are plain averages.
+///
+/// `unloadTexture` gives white back wherever the texture is bound. Returns
+/// false, and changes nothing, for an unknown material, slot or texture. See
+/// docs/material-textures.md.
+export function setMaterialTexture(material: number, slot: number, texture: number): boolean {
+  return bloom_set_material_texture(material, slot, texture) !== 0;
 }
 
 /// EN-012 — shading-model selectors. Pass to `setMaterialShadingModel`.

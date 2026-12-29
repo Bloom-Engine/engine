@@ -280,6 +280,28 @@ macro_rules! __bloom_ffi_assets {
             })
         }
 
+        // Bind a texture to one of a custom material's 2D slots (0: white again): 1 when bound.
+        #[no_mangle]
+        pub extern "C" fn bloom_set_material_texture(
+            material: f64,
+            slot: f64,
+            texture: f64,
+        ) -> f64 {
+            $crate::ffi::guard("bloom_set_material_texture", move || {
+                let eng = engine();
+                let $crate::engine::EngineState {
+                    ref textures,
+                    ref mut renderer,
+                    ..
+                } = *eng;
+                if textures.set_material_texture(renderer, material, slot, texture) {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+        }
+
         // bloom_unload_texture  [source: curated]
         #[no_mangle]
         pub extern "C" fn bloom_unload_texture(handle: f64) {
