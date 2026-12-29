@@ -350,7 +350,10 @@ fn transparent_surfaces_keep_their_sky_while_ssr_runs() {
 }
 
 /// Under a closed cloud deck the sky in a clearcoat goes grey, as the one in a bare surface does.
-/// The coated box reflects by its coat alone (its base has no specular).
+/// The coated box reflects by its coat alone (its base has no specular). The mobile and low-tier
+/// scene shadings carry no weather in their sky, so the bare box's closed deck is checked under
+/// the full shading only; a layered material takes the full shader under any of them, where the
+/// device has the textures for that path.
 #[test]
 fn a_clearcoat_mirrors_the_weathers_sky() {
     let Some(mut eng) = try_engine() else {
@@ -358,6 +361,19 @@ fn a_clearcoat_mirrors_the_weathers_sky() {
         return;
     };
     let node = black_box_under_sky(&mut eng, [0.6, 1.5, 4.5]);
+    // The scene shading's own rule (renderer/mobile_shading.rs, which is private).
+    let mobile = match std::env::var("BLOOM_MOBILE_SHADING").as_deref() {
+        Ok("1") => true,
+        Ok("0") => false,
+        _ => cfg!(target_os = "android"),
+    };
+    let full_shading = !mobile && !bloom_shared::renderer::low_tier::low_tier();
+    let report: serde_json::Value =
+        serde_json::from_str(&eng.renderer.renderer_capability_report_json())
+            .expect("the capability report is JSON");
+    let layered = report["runtime_support"]["layered_pbr"]["scene_available"]
+        .as_bool()
+        .expect("the report says whether the layered path is available");
     let coat = MaterialLayeredPbr {
         clearcoat_authored: true,
         clearcoat_factor: 1.0,
@@ -367,6 +383,11 @@ fn a_clearcoat_mirrors_the_weathers_sky() {
         ..Default::default()
     };
     for (label, material) in [("bare", MaterialLayeredPbr::default()), ("coated", coat)] {
+        let coated = label == "coated";
+        if coated && !layered {
+            eprintln!("skip: weather-sky coated: this device has no layered material path");
+            continue;
+        }
         eng.scene.set_material_layered_pbr(node, material);
         // Blue over red: no weather, a clear day, a closed deck.
         let [unset, clear, closed] = [-1.0, 0.0, 1.0].map(|cover| {
@@ -380,10 +401,14 @@ fn a_clearcoat_mirrors_the_weathers_sky() {
             unset >= 1.5 && (clear - unset).abs() <= 0.02,
             "{label}: an open sky must stay blue: unset={unset:.4}, clear={clear:.4}"
         );
-        assert!(
-            (0.9..=1.2).contains(&closed),
-            "{label}: the sky under a closed deck must be grey: {closed:.4}"
-        );
+        if coated || full_shading {
+            assert!(
+                (0.9..=1.2).contains(&closed),
+                "{label}: the sky under a closed deck must be grey: {closed:.4}"
+            );
+        } else {
+            eprintln!("skip: weather-sky bare closed deck: this shading has no weather in its sky");
+        }
     }
 }
 
