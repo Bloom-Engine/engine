@@ -523,10 +523,10 @@ fn layered_secondary_uv(in: VertexOutputScene) -> vec2<f32> {
         0.0,
     );
     let clearcoat_reflection = reflect(-v, layered_surface.clearcoat_normal);
-    let clearcoat_prefiltered = env_sample_lod(
+    let clearcoat_prefiltered = weather_sky_light(env_sample_lod(
         clearcoat_reflection,
         layered_surface.clearcoat_roughness * max_spec_mip,
-    );
+    ));
     let clearcoat_brdf = textureSample(
         brdf_lut_tex,
         brdf_lut_samp,
@@ -1811,6 +1811,10 @@ mod tests {
             assert_eq!(source.matches("@group(2) @binding(21)").count(), 1);
             assert_eq!(source.matches("var layered_sampler: sampler;").count(), 1);
             assert!(source.contains("fn layered_eval_iridescence("));
+            // The coat's sky follows the weather, as the base's does.
+            assert!(
+                source.contains("weather_sky_light(env_sample_lod(\n        clearcoat_reflection,")
+            );
             assert_eq!(source.matches("let layered_model_handedness =").count(), 2);
             assert!(source.contains("in.tangent.w * layered_model_handedness"));
             assert_eq!(source.contains("@location(7) secondary_uv"), secondary_uv);

@@ -239,6 +239,154 @@ fn smooth_dark_dielectric_retains_environment_specular_without_ssr() {
     );
 }
 
+/// The mean colour of the middle of the picture, 0 to 255 a channel.
+fn middle_mean(image: &[u8]) -> [f64; 3] {
+    let mut sum = [0.0; 3];
+    for y in 96..160 {
+        for x in 96..160 {
+            let pixel = ((y * W + x) * 4) as usize;
+            for (channel, sum) in sum.iter_mut().enumerate() {
+                *sum += f64::from(image[pixel + channel]);
+            }
+        }
+    }
+    sum.map(|sum| sum / (64.0 * 64.0))
+}
+
+/// A black, smooth box under an even sky of this radiance: all it sends back is that sky.
+fn black_box_under_sky(eng: &mut EngineState, sky: [f32; 3]) -> f64 {
+    let r = &mut eng.renderer;
+    r.set_taa_enabled(false);
+    r.set_render_scale(1.0);
+    r.set_ssao_enabled(false);
+    r.set_ssgi_enabled(false);
+    r.set_ssr_enabled(false);
+    r.set_bloom_enabled(false);
+    r.set_auto_exposure(false);
+    r.set_manual_exposure(1.0);
+    r.set_motion_blur_enabled(false);
+    r.set_shadows_enabled(false);
+    r.set_sharpen_strength(0.0);
+    r.set_env_intensity(1.0);
+    r.load_env_from_hdr(64, 32, &sky.repeat(64 * 32));
+
+    let (vertices, indices) = cube_verts(0.5, [0.0, 0.0, 0.0, 1.0]);
+    let node = eng.scene.create_node();
+    eng.scene.update_geometry(node, vertices, indices);
+    eng.scene.set_transform(
+        node,
+        [
+            [2.4, 0.0, 0.0, 0.0],
+            [0.0, 2.4, 0.0, 0.0],
+            [0.0, 0.0, 0.3, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+    );
+    eng.scene.set_material_pbr(node, 0.02, 0.0);
+    eng.scene.set_material_color(node, 0.0, 0.0, 0.0, 1.0);
+    node
+}
+
+fn draw_unlit_black_box(eng: &mut EngineState) {
+    let r = &mut eng.renderer;
+    r.set_clear_color(0.0, 0.0, 0.0, 1.0);
+    r.begin_mode_3d(0.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 45.0, 0.0);
+    r.set_ambient_light(0.0, 0.0, 0.0, 0.0);
+    r.set_directional_light(0.0, 1.0, 0.0, 255.0, 255.0, 255.0, 0.0);
+}
+
+/// SSR reads the opaque depth and material, so it gives a transparent surface nothing back:
+/// such a surface must keep its whole sky reflection while SSR runs.
+#[test]
+fn transparent_surfaces_keep_their_sky_while_ssr_runs() {
+    for (label, mode, taa) in [
+        ("sorted", 0, false),
+        ("reactive", 0, true),
+        ("weighted", 2, false),
+        ("weighted-reactive", 2, true),
+    ] {
+        let Some(mut eng) = try_engine() else {
+            eprintln!("skip: no GPU adapter");
+            return;
+        };
+        let node = black_box_under_sky(&mut eng, [3.0; 3]);
+        eng.scene
+            .set_material_gltf_alpha(node, MaterialAlphaMode::Blend, 0.0, false);
+        eng.renderer.set_transparency_composition_mode(mode);
+        eng.renderer.set_taa_enabled(taa);
+
+        let mut capture = |ssr: bool, env_intensity: f32| {
+            let r = &mut eng.renderer;
+            r.set_env_intensity(env_intensity);
+            r.set_ssr_enabled(ssr);
+            r.set_ssr_strength(1.0);
+            r.reset_temporal_history();
+            let image = render(&mut eng, 8, draw_unlit_black_box).2;
+            assert_eq!(
+                eng.renderer.active_transparency_composition_mode_code(),
+                u32::from(mode == 2),
+                "{label}"
+            );
+            middle_mean(&image)[1]
+        };
+        let dark = capture(false, 0.0);
+        let without_ssr = capture(false, 1.0);
+        let with_ssr = capture(true, 1.0);
+        eprintln!(
+            "transparent-sky {label} dark={dark:.4} without_ssr={without_ssr:.4} \
+             with_ssr={with_ssr:.4}"
+        );
+        assert!(
+            without_ssr >= dark + 20.0,
+            "{label}: the surface shows no sky to lose: dark={dark:.4}, sky={without_ssr:.4}"
+        );
+        let ratio = with_ssr / without_ssr;
+        assert!(
+            (0.95..=1.05).contains(&ratio),
+            "{label}: SSR changed a transparent surface's sky: \
+             off={without_ssr:.4}, on={with_ssr:.4}, ratio={ratio:.4}"
+        );
+    }
+}
+
+/// Under a closed cloud deck the sky in a clearcoat goes grey, as the one in a bare surface does.
+/// The coated box reflects by its coat alone (its base has no specular).
+#[test]
+fn a_clearcoat_mirrors_the_weathers_sky() {
+    let Some(mut eng) = try_engine() else {
+        eprintln!("skip: no GPU adapter");
+        return;
+    };
+    let node = black_box_under_sky(&mut eng, [0.6, 1.5, 4.5]);
+    let coat = MaterialLayeredPbr {
+        clearcoat_authored: true,
+        clearcoat_factor: 1.0,
+        clearcoat_roughness_factor: 0.05,
+        specular_authored: true,
+        specular_factor: 0.0,
+        ..Default::default()
+    };
+    for (label, material) in [("bare", MaterialLayeredPbr::default()), ("coated", coat)] {
+        eng.scene.set_material_layered_pbr(node, material);
+        // Blue over red: no weather, a clear day, a closed deck.
+        let [unset, clear, closed] = [-1.0, 0.0, 1.0].map(|cover| {
+            eng.renderer.set_weather(cover, 0.0);
+            let [red, _, blue] = middle_mean(&render(&mut eng, 3, draw_unlit_black_box).2);
+            eprintln!("weather-sky {label} cover={cover} red={red:.4} blue={blue:.4}");
+            assert!(blue >= 20.0, "{label}: no sky at cover {cover}: {blue:.4}");
+            blue / red.max(1.0)
+        });
+        assert!(
+            unset >= 1.5 && (clear - unset).abs() <= 0.02,
+            "{label}: an open sky must stay blue: unset={unset:.4}, clear={clear:.4}"
+        );
+        assert!(
+            (0.9..=1.2).contains(&closed),
+            "{label}: the sky under a closed deck must be grey: {closed:.4}"
+        );
+    }
+}
+
 #[test]
 fn dark_interior_ssr_rejects_fireflies_and_preserves_smooth_reflections() {
     let Some(mut eng) = try_engine() else {

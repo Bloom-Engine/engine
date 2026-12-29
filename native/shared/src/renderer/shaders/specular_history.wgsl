@@ -1,7 +1,8 @@
 @group(1) @binding(18) var previous_gtao: texture_2d<f32>;
 @group(1) @binding(19) var previous_depth: texture_2d<f32>;
 
-// Only opaque entry points opt in. Translucency shares the shading function.
+// Only opaque entry points opt in. Translucency shares the shading function,
+// but is in neither the previous AO nor the depth and material SSR reads.
 var<private> opaque_receiver: bool;
 
 fn reproject_gtao(prev_ndc: vec2<f32>, depth: f32) -> vec2<f32> {

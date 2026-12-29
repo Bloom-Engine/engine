@@ -215,10 +215,10 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let max_spec_mip = max(f32(textureNumLevels(env_tex)) - 1.0, 0.0);
     let prefiltered_env = env_sample_lod(reflect(-v, n), roughness * max_spec_mip);
     // SSR owns the smooth lobes when it runs (dir_light_count.z), as in the
-    // full shader.
-    let ssr_own = clamp(
+    // full shader; a transparent draw, which SSR never sees, keeps its whole sky.
+    let ssr_own = select(0.0, clamp(
         lighting.dir_light_count.z * (1.0 - smoothstep(0.45, 0.70, roughness)),
-        0.0, 1.0);
+        0.0, 1.0), opaque_receiver);
     let prev_ndc = in.prev_clip.xy / in.prev_clip.w;
     let gtao = reproject_gtao(prev_ndc, in.prev_clip.w);
     let detailed_ao = BLOOM_DETAILED_SURFACE && irradiance_contact();

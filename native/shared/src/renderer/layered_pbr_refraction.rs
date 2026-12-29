@@ -97,11 +97,11 @@ pub(super) fn scene_layered_refractive_shader_source(
     let coat_n_dot_v = max(dot(layered_surface.clearcoat_normal, v), 0.0);
     let coat_fresnel = layered_clearcoat_fresnel(layered_surface, coat_n_dot_v);
     let coat_reflection_direction = reflect(-v, layered_surface.clearcoat_normal);
-    let coat_reflection_raw = env_sample_lod(
+    let coat_reflection_raw = weather_sky_light(env_sample_lod(
         coat_reflection_direction,
         layered_surface.clearcoat_roughness
             * max(f32(textureNumLevels(env_tex)) - 1.0, 0.0),
-    ) * coat_fresnel;
+    )) * coat_fresnel;
     let coat_luma = dot(
         coat_reflection_raw,
         vec3<f32>(0.2126, 0.7152, 0.0722),
@@ -1000,6 +1000,8 @@ mod tests {
                     assert!(source.contains("@group(2) @binding(15)"));
                     assert!(source.contains("@group(2) @binding(28)"));
                     assert!(source.contains("let dielectric_below_coat ="));
+                    assert!(source
+                        .contains("let coat_reflection_raw = weather_sky_light(env_sample_lod("));
                     assert!(source.contains("let reflected_direction = layered_ibl_reflection("));
                 }
             }
