@@ -666,6 +666,7 @@ pub(crate) struct SceneLayeredPbrResources {
     weighted_double_sided: Option<MeshPipelines>,
     weighted_uv1: Option<MeshPipelines>,
     weighted_uv1_double_sided: Option<MeshPipelines>,
+    pub(super) tiles: layered_pbr_tiles::LayeredTilePipelines,
 }
 
 pub(crate) struct SceneSheenAlbedoLut {
@@ -846,6 +847,21 @@ fn create_layered_material_layout(device: &gpu::Device) -> gpu::BindGroupLayout 
             uniform(23, gpu::ShaderStages::FRAGMENT),
         ],
     })
+}
+
+/// The source of the opaque and the plain transparent layered pipelines.
+pub(super) fn layered_opaque_source(
+    clustered: bool,
+    virtual_shadows: bool,
+    secondary_uv: bool,
+) -> String {
+    let source = specialized_scene_shader_source_from(
+        scene_layered_shader_source(SCENE_SHADER, secondary_uv).into(),
+        clustered,
+        virtual_shadows,
+    )
+    .into_owned();
+    apply_layered_capture_debug(source, std::env::var("BLOOM_LAYERED_DEBUG").ok().as_deref())
 }
 
 pub(super) fn strip_prepassed_discard(source: &str) -> String {
@@ -1082,6 +1098,7 @@ impl Renderer {
             if old.weighted.is_some() {
                 self.ensure_scene_layered_pbr_weighted_resources();
             }
+            self.refresh_layered_tile_pipelines(&old.tiles);
         }
     }
 
@@ -1117,15 +1134,10 @@ impl Renderer {
             },
         );
         let source = |secondary_uv| {
-            let source = specialized_scene_shader_source_from(
-                scene_layered_shader_source(SCENE_SHADER, secondary_uv).into(),
+            layered_opaque_source(
                 self.froxel.is_some(),
                 self.shadow_map.virtual_map.requested(),
-            )
-            .into_owned();
-            apply_layered_capture_debug(
-                source,
-                std::env::var("BLOOM_LAYERED_DEBUG").ok().as_deref(),
+                secondary_uv,
             )
         };
         let scalar_source = source(false);
@@ -1273,6 +1285,7 @@ impl Renderer {
             weighted_double_sided: None,
             weighted_uv1: None,
             weighted_uv1_double_sided: None,
+            tiles: Default::default(),
         });
         self.created_pipelines(8);
         log::info!(
@@ -1534,7 +1547,10 @@ impl Renderer {
     }
 }
 
-fn layered_pipeline_layout(renderer: &Renderer, label: &'static str) -> cor_pipeline::Layout {
+pub(super) fn layered_pipeline_layout(
+    renderer: &Renderer,
+    label: &'static str,
+) -> cor_pipeline::Layout {
     let material_layout = &renderer
         .scene_layered_pbr_resources
         .as_ref()

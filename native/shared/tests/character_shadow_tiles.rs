@@ -10,7 +10,7 @@
 
 use bloom_shared::engine::EngineState;
 use bloom_shared::gpu;
-use bloom_shared::models::{MaterialAlphaMode, MeshData};
+use bloom_shared::models::{MaterialAlphaMode, MaterialLayeredPbr, MeshData};
 use bloom_shared::renderer::{Renderer, Vertex3D};
 
 const W: u32 = 512;
@@ -23,6 +23,9 @@ const PLANK_DISTANCE: f32 = 4.0;
 // left, this far toward the sun
 const WALL: u64 = 0xC4A2_0003;
 const WALL_DISTANCE: f32 = 0.4;
+// the character again with a clearcoat; and with a map placed by its second texture coordinates
+const COATED: u64 = 0xC4A2_000A;
+const COATED_UV1: u64 = 0xC4A2_000B;
 const IDENTITY: [[f32; 4]; 4] = [
     [1.0, 0.0, 0.0, 0.0],
     [0.0, 1.0, 0.0, 0.0],
@@ -101,6 +104,22 @@ fn push_box(vertices: &mut Vec<Vertex3D>, indices: &mut Vec<u32>, lo: [f32; 3], 
 }
 
 fn cache_character(eng: &mut EngineState) {
+    cache_character_as(eng, HANDLE, Default::default());
+}
+
+/// The same character under a rough coat: lit much as the plain one, with nothing mirrored in it.
+fn cache_coated(eng: &mut EngineState, handle: u64) {
+    let coat = MaterialLayeredPbr {
+        clearcoat_authored: true,
+        clearcoat_factor: 1.0,
+        clearcoat_roughness_factor: 0.8,
+        occlusion_uv1: handle == COATED_UV1,
+        ..Default::default()
+    };
+    cache_character_as(eng, handle, coat);
+}
+
+fn cache_character_as(eng: &mut EngineState, handle: u64, layered: MaterialLayeredPbr) {
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     push_box(&mut vertices, &mut indices, SLAB_MIN, SLAB_MAX);
     push_box(
@@ -109,8 +128,8 @@ fn cache_character(eng: &mut EngineState) {
         [-ROD_HALF_WIDTH, 1.0, ROD_Z - ROD_HALF_WIDTH],
         [ROD_HALF_WIDTH, 1.75, ROD_Z + ROD_HALF_WIDTH],
     );
-    cache_boxes(eng, HANDLE, vertices, indices);
-    assert!(eng.renderer.is_model_skinned(HANDLE));
+    cache_boxes_as(eng, handle, vertices, indices, layered);
+    assert!(eng.renderer.is_model_skinned(handle));
 }
 
 /// The plank: over the slab's right half, `PLANK_DISTANCE` toward the sun.
@@ -156,12 +175,25 @@ fn cache_plank(eng: &mut EngineState) {
 }
 
 fn cache_boxes(eng: &mut EngineState, handle: u64, vertices: Vec<Vertex3D>, indices: Vec<u32>) {
+    cache_boxes_as(eng, handle, vertices, indices, Default::default());
+}
+
+fn cache_boxes_as(
+    eng: &mut EngineState,
+    handle: u64,
+    vertices: Vec<Vertex3D>,
+    indices: Vec<u32>,
+    layered_pbr: MaterialLayeredPbr,
+) {
+    let secondary_tex_coords = layered_pbr
+        .occlusion_uv1
+        .then(|| vec![[0.0; 2]; vertices.len()]);
     assert!(eng.renderer.cache_model_if_static(
         handle,
         &[MeshData {
             material_name: None,
             vertices: vertices.into(),
-            secondary_tex_coords: None,
+            secondary_tex_coords,
             fabric: None,
             indices,
             texture_idx: None,
@@ -178,7 +210,7 @@ fn cache_boxes(eng: &mut EngineState, handle: u64, vertices: Vec<Vertex3D>, indi
             alpha_coverage_mips: false,
             double_sided: false,
             transmission: Default::default(),
-            layered_pbr: Default::default(),
+            layered_pbr,
             texture_params: Default::default(),
             morph: None,
         }]
@@ -190,6 +222,16 @@ fn render(eng: &mut EngineState, frames: u32, plank: bool) -> Vec<u8> {
 }
 
 fn render_with(eng: &mut EngineState, frames: u32, plank: bool, wall: bool) -> Vec<u8> {
+    render_character(eng, HANDLE, frames, plank, wall)
+}
+
+fn render_character(
+    eng: &mut EngineState,
+    handle: u64,
+    frames: u32,
+    plank: bool,
+    wall: bool,
+) -> Vec<u8> {
     let mut shot = None;
     for i in 0..frames {
         eng.begin_frame();
@@ -212,7 +254,7 @@ fn render_with(eng: &mut EngineState, frames: u32, plank: bool, wall: bool) -> V
         r.set_ambient_light(255.0, 255.0, 255.0, 0.15);
         r.draw_plane(0.0, 0.0, 0.0, 12.0, 12.0, 0.6, 0.55, 0.5, 1.0);
         r.set_joint_matrices_scaled(0x10_0001, &[IDENTITY], 1.0, [0.0; 3], 0.0, 1.0);
-        r.draw_model_cached_skinned(HANDLE, [0.0; 3], 1.0, [0.8, 0.7, 0.6, 1.0]);
+        r.draw_model_cached_skinned(handle, [0.0; 3], 1.0, [0.8, 0.7, 0.6, 1.0]);
         if plank {
             r.draw_model_cached(PLANK, [0.0; 3], 1.0, [0.5, 0.5, 0.5, 1.0]);
         }
@@ -630,6 +672,17 @@ fn rod_darkness(rgba: &[u8]) -> f32 {
         .fold(f32::MAX, f32::min)
 }
 
+/// The largest step of a colour channel between two pictures, and how many pixels differ at all.
+fn difference(a: &[u8], b: &[u8]) -> (u8, usize) {
+    let steps = a
+        .chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .map(|(p, q)| (0..3).map(|c| p[c].abs_diff(q[c])).max().unwrap_or(0));
+    steps.fold((0u8, 0usize), |(most, pixels), step| {
+        (most.max(step), pixels + usize::from(step > 0))
+    })
+}
+
 /// Tiles in use with no character within their range (the camera 1.5 m off, the range 1 m): no
 /// tile pass, the same passes and the same picture as with the tiles off. Then the character comes
 /// within range, and the very first frame has its tile: the rod's shadow, with one more pass.
@@ -648,15 +701,12 @@ fn idle_tiles_cost_nothing(eng: &mut EngineState) {
         off_passes[1..],
         "tiles with no character in range ran passes of their own"
     );
-    let most = |a: &[u8], b: &[u8]| {
-        a.chunks(4)
-            .zip(b.chunks(4))
-            .map(|(p, q)| (0..3).map(|c| p[c].abs_diff(q[c])).max().unwrap_or(0))
-            .max()
-            .unwrap_or(0)
-    };
-    let (noise, idle_off) = (most(&off, &off_again), most(&off_again, &idle));
-    eprintln!("largest step: tiles off twice {noise}, off and idle {idle_off}");
+    let (noise, noise_pixels) = difference(&off, &off_again);
+    let (idle_off, idle_pixels) = difference(&off_again, &idle);
+    eprintln!(
+        "largest step: tiles off twice {noise} ({noise_pixels} px), \
+         off and idle {idle_off} ({idle_pixels} px)"
+    );
     assert!(
         idle_off <= noise.max(1),
         "tiles with no character in range change the picture: {idle_off} against {noise}"
@@ -697,6 +747,8 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     cache_character(&mut eng);
     cache_plank(&mut eng);
     cache_wall(&mut eng);
+    // (one coated character before the tiles are in use, one later: `coated_characters_too`)
+    cache_coated(&mut eng, COATED);
     eng.renderer.set_shadows_enabled(true);
     eng.renderer.set_sun_angular_diameter(0.53);
     assert!(
@@ -894,6 +946,103 @@ fn tiles_resolve_a_thin_caster_and_leave_everything_else_alone() {
     );
 
     seed_by_cells_is_the_same_picture(&mut eng);
+    coated_characters_too(&mut eng);
+}
+
+/// How many pixels of a row across the slab are in the rod's shadow: darker than halfway between
+/// the row's darkest and its median. The widest of the main test's three rows.
+fn rod_width(rgba: &[u8]) -> usize {
+    let (left, top) = project([SLAB_MIN[0], SLAB_MAX[1], SLAB_MAX[2]]);
+    let (right, bottom) = project([SLAB_MAX[0], SLAB_MIN[1], SLAB_MAX[2]]);
+    let (x0, x1) = (left as u32 + 6, right as u32 - 6);
+    (1..4)
+        .map(|k| {
+            let y = (top + (bottom - top) * k as f32 / 4.0) as u32;
+            let (min, mid) = row_profile(rgba, y, x0, x1);
+            let half = 0.5 * (min + mid);
+            (x0..x1).filter(|&x| luma(rgba, x, y) < half).count()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// A character with a layered material (here a clearcoat) takes the tiles as a plain one does: the
+/// rod's shadow as dark and as narrow. It was the one opaque kind of character without them, its
+/// shadow the cascades' with the tiles on or off. With the tiles off again its picture is the one
+/// it had, whether it was loaded before the tiles were in use or while they were switched off.
+///
+/// Every picture here starts from an empty temporal history. The bounce light's probes turn their
+/// rays through 16 phases, a frame each, and blend with the frames before (`ssgi_pass.rs`), and
+/// the ambient occlusion keeps a history too (`hiz.rs`): of two pictures of the same scene taken
+/// one after the other, the second has other rays and part of what the first one showed. Without
+/// the reset two pictures with the tiles off differ by up to 3 (`idle_tiles_cost_nothing`).
+fn coated_characters_too(eng: &mut EngineState) {
+    // (loaded while the tiles are off, after they were in use: its pipelines come with the switch)
+    assert!(eng.renderer.set_character_shadows(0, 10.0));
+    cache_coated(eng, COATED_UV1);
+    let shoot = |eng: &mut EngineState, handle: u64, tiles: u32| {
+        assert!(eng.renderer.set_character_shadows(tiles, 10.0));
+        eng.renderer.reset_temporal_history();
+        let rgba = render_character(eng, handle, 4, false, false);
+        assert_eq!(eng.renderer.character_shadow_tiles_drawn(), tiles.min(1));
+        rgba
+    };
+    let plain_before = shoot(eng, HANDLE, 0);
+    let plain_off = rod_darkness(&plain_before);
+    let plain = shoot(eng, HANDLE, 2);
+    // (the control: what the same switching changes in the plain character's picture)
+    let plain_changed = difference(&plain_before, &shoot(eng, HANDLE, 0));
+    let plain_gain = difference(&plain_before, &plain);
+    eprintln!(
+        "plain: (largest step, pixels) on and off again {plain_changed:?}, off to on {plain_gain:?}"
+    );
+    let (plain_on, plain_width) = (rod_darkness(&plain), rod_width(&plain));
+    for (name, handle) in [("coated", COATED), ("coated, second uv", COATED_UV1)] {
+        let before = shoot(eng, handle, 0);
+        let noise = difference(&before, &shoot(eng, handle, 0));
+        let on = shoot(eng, handle, 2);
+        let after = shoot(eng, handle, 0);
+        if let Some(directory) = std::env::var_os("BLOOM_KEEP_CHARACTER_TILES") {
+            for (state, rgba) in [("off", &before), ("on", &on)] {
+                let path = std::path::Path::new(&directory)
+                    .join(format!("character-tiles-{handle:x}-{state}.png"));
+                image::save_buffer(&path, rgba, W, H, image::ColorType::Rgba8).unwrap();
+            }
+        }
+        let (dark_off, dark_on, width) = (rod_darkness(&before), rod_darkness(&on), rod_width(&on));
+        eprintln!(
+            "{name}: rod {dark_on:.2} with tiles, {dark_off:.2} without, {width} px wide \
+             (plain: {plain_on:.2}, {plain_off:.2}, {plain_width} px)"
+        );
+        // (a share of the plain one's gain: the coat's own reflection of the sky is not shadowed)
+        assert!(
+            dark_off - dark_on > 0.7 * (plain_off - plain_on),
+            "{name}: the tiles do not darken the rod's shadow as they do the plain character's"
+        );
+        assert!(
+            width <= plain_width + 2,
+            "{name}: the rod's shadow is {width} px wide, the plain character's {plain_width}"
+        );
+        let changed = difference(&before, &after);
+        let gain = difference(&before, &on);
+        eprintln!(
+            "{name}: (largest step, pixels) off twice {noise:?}, on and off again {changed:?}, \
+             off to on {gain:?}"
+        );
+        let limit = noise.0.max(plain_changed.0).max(1);
+        // A tile still read after the switch would leave the picture with the tiles on, or part of
+        // it: that must stand well above the limit, or the comparison after it proves nothing.
+        assert!(
+            gain.0 > limit.saturating_mul(4),
+            "{name}: the tiles change the picture by {}, too little to tell from the limit {limit}",
+            gain.0
+        );
+        assert!(
+            changed.0 <= limit,
+            "{name}: tiles on and off again change the picture by {changed:?}, against {noise:?} \
+             with them off and {plain_changed:?} for the plain character"
+        );
+    }
 }
 
 /// The seed drawn as one quad a cascade texel gives the picture the full-tile triangle gives,

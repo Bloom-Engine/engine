@@ -95,6 +95,7 @@ mod layered_pbr_pt;
 mod layered_pbr_refraction;
 pub(crate) mod layered_pbr_scene;
 pub(crate) mod layered_pbr_ssr;
+mod layered_pbr_tiles;
 pub(crate) mod lazy_pipeline;
 mod light_api;
 mod lighting;
@@ -14068,6 +14069,12 @@ impl Renderer {
                     })
                     .unwrap_or((None, None, false))
                 };
+                if is_skinned
+                    && layered_material_bg.is_some()
+                    && mesh.alpha_mode != MaterialAlphaMode::Blend
+                {
+                    self.note_layered_character(layered_uses_uv1);
+                }
                 let layered_uv1_buffer = if layered_uses_uv1 {
                     valid_secondary_tex_coords.map(|coords| {
                         self.device

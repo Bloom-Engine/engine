@@ -308,6 +308,7 @@ impl Renderer {
             .flat_map(|pipelines| pipelines.warm_handles())
             .collect();
         super::lazy_pipeline::prewarm(&mut self.prewarming, warm);
+        self.ensure_layered_tile_pipelines();
     }
 }
 
