@@ -815,15 +815,14 @@ impl Renderer {
                                             .scene_layered_pbr_resources
                                             .as_ref()
                                             .expect("layered material initialized its pipelines");
-                                        pass.set_pipeline(
-                                            resources
-                                                .opaque_pipeline(
-                                                    layered_uv1,
-                                                    cached_prepassed,
-                                                    draw.layout,
-                                                )
-                                                .for_skin(cmd.cor),
-                                        );
+                                        let which = (layered_uv1, cached_prepassed, draw.layout);
+                                        let pipeline = resources
+                                            .tile_pipeline(which.0, which.1, which.2)
+                                            .filter(|_| tiled)
+                                            .unwrap_or_else(|| {
+                                                resources.opaque_pipeline(which.0, which.1, which.2)
+                                            });
+                                        pass.set_pipeline(pipeline.for_skin(cmd.cor));
                                     } else if fabric.is_some() {
                                         pass.set_pipeline(
                                             self.fabric_pipeline(lamps, fine, cached_prepassed)

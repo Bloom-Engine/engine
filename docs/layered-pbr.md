@@ -363,6 +363,12 @@ Base-only materials retain the exact established shader, bind-group layout,
 GPU-driven record, and pipeline selection; they do not load or branch on the
 layered ABI and do not allocate the LUT.
 
+Opaque and masked skinned draws take the character shadow tiles
+(`setCharacterShadows`) as plain skinned draws do. Their pipelines with the
+tiles' lookup are built only where tiles are in use and a skinned mesh with a
+layered material is loaded: two for each texture-coordinate variant such
+meshes read.
+
 The CPU scene tracer and GPU path tracer now share the version-1 base equations.
 GPU PT also has the isolated transport foundation for the remaining lobes:
 `InstanceGiData` is unchanged, while the first contributing layered TLAS
