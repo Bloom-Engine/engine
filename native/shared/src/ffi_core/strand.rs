@@ -15,5 +15,12 @@ macro_rules! __bloom_ffi_strand {
                 engine().renderer.set_strand_light_steps(steps as f32);
             })
         }
+
+        #[no_mangle]
+        pub extern "C" fn bloom_strand_light_ready() -> f64 {
+            $crate::ffi::guard("bloom_strand_light_ready", move || {
+                engine().strand_light_ready() as u8 as f64
+            })
+        }
     };
 }

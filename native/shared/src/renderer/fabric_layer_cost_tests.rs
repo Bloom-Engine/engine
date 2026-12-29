@@ -289,6 +289,70 @@ fn the_fabrics_say_when_they_can_be_drawn() {
     }
 }
 
+fn wait_until_ready(eng: &mut EngineState) {
+    let start = std::time::Instant::now();
+    while !eng.renderer.fabrics_ready() {
+        assert!(start.elapsed().as_secs() < 240, "never ready");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A figure that fades between its mesh levels leaves the depth prepass, and its cloth takes other
+/// pipelines: those are compiled with the rest, and once more after a model skinned round its own
+/// centres made all of them new, then with the twins that such a garment is drawn with.
+#[test]
+fn a_fading_garment_finds_its_shaders_compiled() {
+    // Past libtest, which keeps the prints of a test that passes.
+    let say = |line: &str| {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "fading garment: {line}");
+    };
+    let Some(mut eng) = engine() else {
+        say("skipped, no GPU with timestamps here");
+        return;
+    };
+    register(&mut eng);
+    wait_until_ready(&mut eng);
+    let r = &mut eng.renderer;
+    let ways: &[f32] = match r.fabric_level_by_size() {
+        true => &[1.0, 0.5, 0.0],
+        false => &[1.0],
+    };
+    let prepass = crate::renderer::scene_pass::depth_prepass_draws_default();
+    let passes: &[bool] = if prepass { &[true, false] } else { &[false] };
+    let forms = passes.len() * ways.len() * 2;
+    let compiled = |r: &Renderer, centred: bool| {
+        let full = crate::renderer::vertex_formats::VertexLayout::Full96;
+        for &prepassed in passes {
+            for &fine in ways {
+                for lamps in [false, true] {
+                    let pipeline = r.fabric_pipeline(lamps, fine, prepassed).get(full);
+                    let built = match centred {
+                        true => pipeline.cor_built(),
+                        false => pipeline.is_built(),
+                    };
+                    assert!(
+                        built,
+                        "prepassed {prepassed}, fine {fine}, lamps {lamps}, centred {centred}"
+                    );
+                }
+            }
+        }
+    };
+    assert_eq!(r.fabrics_drawn_with().len(), forms, "and nothing else");
+    compiled(r, false);
+
+    r.enable_center_pipelines();
+    r.fabric_layer.note_centred();
+    assert!(!r.fabrics_ready(), "all of them are new");
+    wait_until_ready(&mut eng);
+    let r = &eng.renderer;
+    assert_eq!(r.fabrics_drawn_with().len(), 2 * forms);
+    compiled(r, false);
+    compiled(r, true);
+    say(&format!("ran, {forms} forms"));
+}
+
 #[test]
 #[ignore = "a measurement: shows that the clocks above grow with the layer's work"]
 fn the_clock_sees_the_layers_work() {

@@ -115,6 +115,7 @@ mod model_rigid;
 mod occlusion;
 mod opaque_material_pass;
 mod perf_ab;
+mod pipelines_ahead;
 mod planar_pass;
 mod platform_upscale;
 mod postfx_chain;
@@ -1670,6 +1671,7 @@ pub struct Renderer {
     /// Per-frame O(1) translucent-pass gate for cached-model draws.
     has_blend_model_draws: bool,
     strand_light: strand_light::StrandLight,
+    models_seen: pipelines_ahead::ModelsSeen,
     has_layered_blend_model_draws: bool,
     has_refractive_model_draws: bool,
     has_refractive_scene_nodes: bool,
@@ -8513,6 +8515,7 @@ impl Renderer {
             cached_model_motion: Default::default(),
             has_blend_model_draws: false,
             strand_light: strand_light::StrandLight::new(),
+            models_seen: Default::default(),
             has_layered_blend_model_draws: false,
             has_refractive_model_draws: false,
             has_refractive_scene_nodes: false,
@@ -14172,6 +14175,12 @@ impl Renderer {
                     }
                     Some(stream)
                 });
+                if strands.is_some() {
+                    self.models_seen.cached();
+                }
+                if cor.is_some() && fabric_layer::candidate(mesh, is_skinned).is_some() {
+                    self.fabric_layer.note_centred();
+                }
                 GpuMesh {
                     cor,
                     cor_bounds,

@@ -287,6 +287,7 @@ impl EngineState {
         // the frame's new glyphs, once, before it is drawn
         self.text.upload(&mut self.renderer);
         self.heap_after_load.frame();
+        self.look_at_loaded_models();
         // BLOOM_MEM_STATS: where the memory goes, once a second (the shares are the models', so
         // without models3d the line keeps them at 0)
         #[cfg(feature = "models3d")]
@@ -430,6 +431,24 @@ impl EngineState {
         } else {
             self.pace_due = None;
         }
+    }
+
+    /// `Renderer::fabrics_ready`, garments that are loaded and not drawn yet among them.
+    pub fn fabrics_ready(&mut self) -> bool {
+        self.look_at_loaded_models();
+        self.renderer.fabrics_ready()
+    }
+
+    /// `Renderer::strand_light_ready`, hair that is loaded and not drawn yet among it.
+    pub fn strand_light_ready(&mut self) -> bool {
+        self.look_at_loaded_models();
+        self.renderer.strand_light_ready()
+    }
+
+    /// Cloth and hair among the loaded models: their shaders compile ahead of their first draw.
+    fn look_at_loaded_models(&mut self) {
+        #[cfg(feature = "models3d")]
+        self.renderer.look_at_loaded_models(&self.models.models);
     }
 
     pub fn get_fps(&self) -> f64 {
