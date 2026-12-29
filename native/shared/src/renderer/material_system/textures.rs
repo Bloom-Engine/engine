@@ -20,12 +20,6 @@ pub(super) struct MaterialTextures {
 }
 
 impl MaterialTextures {
-    pub(super) fn any(&self, idx: usize) -> bool {
-        self.links
-            .get(idx)
-            .is_some_and(|slots| slots.iter().any(Option::is_some))
-    }
-
     /// The view of each slot for the material's bind group.
     pub(super) fn views<'a>(
         &'a self,
