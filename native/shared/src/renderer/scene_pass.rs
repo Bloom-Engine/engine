@@ -299,10 +299,7 @@ impl Renderer {
                                 {
                                     continue;
                                 }
-                                if self.gpu_driven.submitting()
-                                    && !cmd.skinned
-                                    && matches!(&mesh.geometry, gpu_driven::MeshGeometry::Shared(_))
-                                {
+                                if self.gpu_driven_draws(cmd, mesh) {
                                     continue;
                                 }
                                 let (wmin, wmax) = cmd.bounds_override.unwrap_or_else(|| {
@@ -743,10 +740,7 @@ impl Renderer {
                                 {
                                     continue;
                                 }
-                                if self.gpu_driven.submitting()
-                                    && !cmd.skinned
-                                    && matches!(&mesh.geometry, gpu_driven::MeshGeometry::Shared(_))
-                                {
+                                if self.gpu_driven_draws(cmd, mesh) {
                                     continue;
                                 }
                                 // Skinned draws carry a pre-computed joint-union
@@ -1224,23 +1218,15 @@ impl Renderer {
                 compatibility += 1;
                 continue;
             };
-            if mesh.alpha_mode == MaterialAlphaMode::Blend
-                || (self.imported_refraction_enabled && mesh.transmission.is_active())
-                || mesh.layered_pbr.is_active()
-            {
-                compatibility += 1;
-                continue;
-            }
-            let gpu_driven::MeshGeometry::Shared(slice) = &mesh.geometry else {
+            // Only this test may leave a mesh to the per-mesh loops: they skip by the same one.
+            let Some(slice) = mesh.gpu_driven_slice(cmd.skinned, self.imported_refraction_enabled)
+            else {
                 compatibility += 1;
                 continue;
             };
-            if cmd.skinned {
-                compatibility += 1;
-                continue;
-            }
             let uniform_offset = cmd.uniform_slot * MODEL_UNIFORM_STRIDE;
             let uniform_end = uniform_offset + std::mem::size_of::<Uniforms3D>();
+            // (every recorded draw staged its uniforms: none is lost here)
             let Some(bytes) = self.model_uniform_scratch.get(uniform_offset..uniform_end) else {
                 compatibility += 1;
                 continue;

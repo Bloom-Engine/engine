@@ -395,9 +395,7 @@ impl Renderer {
                 || mesh.alpha_mode == MaterialAlphaMode::Blend
                 || (self.imported_refraction_enabled && mesh.transmission.is_active())
                 || mesh.layered_material_bg.is_none()
-                || (self.gpu_driven.submitting()
-                    && !command.skinned
-                    && matches!(&mesh.geometry, gpu_driven::MeshGeometry::Shared(_)))
+                || self.gpu_driven_draws(command, mesh)
             {
                 return false;
             }
@@ -427,9 +425,7 @@ impl Renderer {
             if !mesh.layered_pbr.has_iridescence()
                 || mesh.alpha_mode == MaterialAlphaMode::Blend
                 || (self.imported_refraction_enabled && mesh.transmission.is_active())
-                || (self.gpu_driven.submitting()
-                    && !command.skinned
-                    && matches!(&mesh.geometry, gpu_driven::MeshGeometry::Shared(_)))
+                || self.gpu_driven_draws(command, mesh)
             {
                 continue;
             }
