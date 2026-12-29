@@ -2096,6 +2096,15 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_material_texture",
+          "params": [
+            "f64",
+            "f64",
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_material_shading_model",
           "params": [
             "f64",

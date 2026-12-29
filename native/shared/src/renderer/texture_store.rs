@@ -288,6 +288,7 @@ impl Renderer {
         self.texture_sizes[i] = (width, height);
         self.texture_means.remove(&idx);
         self.global_texture_ids[i] = global_id;
+        self.material_texture_changed(idx);
     }
 
     /// Register a texture with optional normal-map preprocessing.
@@ -538,6 +539,7 @@ impl Renderer {
         self.texture_bind_groups[i] = self.texture_bind_groups[0].clone();
         self.texture_sizes[i] = (0, 0);
         self.texture_means.remove(&idx);
+        self.material_texture_changed(idx);
     }
 
     /// Drop a model's cached GPU meshes. Must be called when the model is

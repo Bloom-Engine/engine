@@ -14,6 +14,9 @@ mod array_anisotropy_tests;
 #[path = "hdr_array_tests.rs"]
 mod hdr_array_tests;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+#[path = "material_texture_tests.rs"]
+mod material_texture_tests;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 #[path = "mip_bias_picture_tests.rs"]
 mod mip_bias_picture_tests;
 #[cfg(test)]
@@ -776,6 +779,42 @@ impl Renderer {
             array,
             &probe_view,
         );
+    }
+
+    /// Bind a registered texture to one of a custom material's five 2D slots (0 base colour,
+    /// 1 normal, 2 metallic-roughness, 3 emissive, 4 occlusion), or the engine's white again with
+    /// `None`. The slot's sampler repeats and filters linearly, between mip levels too. False, and
+    /// nothing changed, for an unknown material or slot or an unloaded texture.
+    pub fn set_material_texture(&mut self, material: u32, slot: u32, texture: Option<u32>) -> bool {
+        let texture = match texture {
+            None => None,
+            Some(index) => {
+                let i = index as usize;
+                // (an unloaded texture's slot stays, with the size 0 x 0)
+                if !self.texture_sizes.get(i).is_some_and(|size| size.0 > 0) {
+                    return false;
+                }
+                let view = self.textures[i].create_view(&gpu::TextureViewDescriptor::default());
+                Some((index, view))
+            }
+        };
+        let probe_view = self.resolve_probe_view_for_material(material);
+        self.material_system.set_material_texture(
+            &self.device,
+            material,
+            slot,
+            texture,
+            &probe_view,
+        )
+    }
+
+    /// The registered texture `index` is now another one, or unloaded: the custom materials that
+    /// have it bound get what is there now, or white.
+    pub(super) fn material_texture_changed(&mut self, index: u32) {
+        let loaded = self.texture_sizes[index as usize].0 > 0;
+        for (material, slot) in self.material_system.material_texture_links(index) {
+            self.set_material_texture(material, slot, loaded.then_some(index));
+        }
     }
 
     /// Set the material shading model.

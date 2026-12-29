@@ -309,6 +309,9 @@
 #[no_mangle] pub extern "C" fn bloom_set_material_texture_array(_p0: f64, _p1: f64, _p2: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_material_texture(_p0: f64, _p1: f64, _p2: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_material_shading_model(_p0: f64, _p1: f64) -> f64 {
     0.0
 }

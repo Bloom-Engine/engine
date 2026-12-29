@@ -406,6 +406,20 @@ pub fn bloom_set_material_texture_array(material: f64, slot: f64, array: f64) ->
     1.0
 }
 
+/// Bind a texture to one of a custom material's 2D slots (0: white again): 1 when bound.
+#[wasm_bindgen]
+pub fn bloom_set_material_texture(material: f64, slot: f64, texture: f64) -> f64 {
+    let eng = engine();
+    if eng
+        .textures
+        .set_material_texture(&mut eng.renderer, material, slot, texture)
+    {
+        1.0
+    } else {
+        0.0
+    }
+}
+
 /// EN-012 — set the shading model for a material (0=default lit,
 /// 1=foliage, 2=subsurface V2 stub).
 #[wasm_bindgen]

@@ -1001,6 +1001,7 @@ impl Renderer {
         }
         self.texture_sizes[i] = (image.width, image.height);
         self.refresh_cached_model_materials(idx);
+        self.material_texture_changed(idx);
         self.texture_streaming.replaced.push(idx);
         // The path tracer binds every texture view in one group; it is made
         // again from the slots as they are now.
