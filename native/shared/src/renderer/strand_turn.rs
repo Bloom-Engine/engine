@@ -128,24 +128,36 @@ pub(super) fn turns(vertices: &[Vertex3D], indices: &[u32], rows: &StrandRows) -
             .then(a.from.total_cmp(&b.from))
             .then(a.to.total_cmp(&b.to))
     });
+    // How far each triangle or one before it on its ribbon goes. `to` itself is in no order: a long
+    // triangle may lie before a short one.
+    let mut furthest: Vec<f32> = Vec::with_capacity(pieces.len());
+    for (i, piece) in pieces.iter().enumerate() {
+        let before = match furthest.last() {
+            Some(&to) if pieces[i - 1].ribbon == piece.ribbon => to,
+            _ => piece.to,
+        };
+        furthest.push(before.max(piece.to));
+    }
     let reach = REACH_ROWS * rows.longest / MIN_STEPS;
     let mut out = vec![[0.0, 0.0, f32::MAX]; vertices.len()];
     let mut near = Vec::new();
     let mut left = MOST_NEAR.saturating_mul(pieces.len());
     for (i, one) in pieces.iter().enumerate() {
-        near.clear();
-        // Along a ribbon both ends of the triangles only grow.
-        near.extend(
-            (pieces[..i].iter().rev())
-                .take_while(|p| p.ribbon == one.ribbon && p.to >= one.from - reach),
-        );
-        near.extend(
-            (pieces[i..].iter()).take_while(|p| p.ribbon == one.ribbon && p.from <= one.to + reach),
-        );
-        let Some(rest) = left.checked_sub(near.len()) else {
+        // Along a ribbon `furthest` and `from` only grow.
+        let before = (0..i)
+            .rev()
+            .take_while(|&k| pieces[k].ribbon == one.ribbon && furthest[k] >= one.from - reach)
+            .count();
+        let after = (pieces[i..].iter())
+            .take_while(|p| p.ribbon == one.ribbon && p.from <= one.to + reach)
+            .count();
+        // (every triangle looked at counts, near or not)
+        let Some(rest) = left.checked_sub(before + after) else {
             return vec![BOTH; vertices.len()];
         };
         left = rest;
+        near.clear();
+        near.extend((pieces[i - before..i + after].iter()).filter(|p| p.to >= one.from - reach));
         let [turn, size, thin] = around(vertices, one, &near);
         for &corner in &one.corners {
             let held = &mut out[corner as usize];
@@ -236,6 +248,40 @@ mod tests {
             vertex.weights = [1.0 - 6e-5, 6e-5, 0.0, 0.0];
         }
         assert!(turns_of(&mesh).iter().all(|turn| turn[0] == PI));
+    }
+
+    /// A triangle from step 0 to step 10, one from 1 to 2 after it, and one from 10 to 11 at a
+    /// right angle to them, with corners of its own.
+    #[test]
+    fn a_long_triangle_before_a_short_one_counts_at_its_far_end() {
+        let at = |x: f32, step: f32, z: f32| Vertex3D {
+            position: [x, -0.01 * step, z],
+            weights: [1.0, 0.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        let vertices = [
+            [at(0.0, 0.0, 0.0), at(0.002, 0.0, 0.0), at(0.0, 10.0, 0.0)],
+            [at(0.0, 1.0, 0.0), at(0.002, 1.0, 0.0), at(0.0, 2.0, 0.0)],
+            [at(0.0, 10.0, 0.0), at(0.0, 10.0, 0.002), at(0.0, 11.0, 0.0)],
+        ]
+        .concat();
+        let rows = StrandRows {
+            rows: 1,
+            coords: vertices.iter().map(|v| [0.0, -v.position[1]]).collect(),
+            tangents: Vec::new(),
+            turns: Vec::new(),
+            lengths: vec![0.24],
+            longest: 0.24,
+        };
+        let turns = turns(&vertices, &[0, 1, 2, 3, 4, 5, 6, 7, 8], &rows);
+        for vertex in [0, 1, 2, 6, 7, 8] {
+            let turn = turns[vertex][0];
+            assert!((turn - PI / 2.0).abs() < 1e-3, "vertex {vertex}: {turn}");
+        }
+        // The short one is within a row of the long one only.
+        for vertex in 3..6 {
+            assert!(turns[vertex][0] < 1e-3, "{vertex}: {:?}", turns[vertex]);
+        }
     }
 
     #[test]
