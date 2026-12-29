@@ -164,9 +164,11 @@ for different images, naming both files. The picture stays as it is. The cure is
 tool again on the changed model.
 
 Checked are the images inside a model's file, and with `loadModelAsync` the image files beside it
-too. Images that feed an alpha mask and models loaded with `stageModel` are never shared, so not
-checked. The tiles of a streamed world do share by hash and are not checked. A model the engine
-takes from its source cache is not read again, so not checked again either.
+too. Not checked are images written into the model as a `data:` URI and, with `loadModelAsync`,
+those in a buffer of their own beside the file (`.bin`). Images that feed an alpha mask and models
+loaded with `stageModel` are never shared, so not checked. The tiles of a streamed world do share by
+hash and are not checked. A model the engine takes from its source cache is not read again, so not
+checked again either.
 
 It works in release builds. Unset, it costs one cached check an image. Set, every image with a
 hash is read and hashed in full, so loading takes longer. Code:

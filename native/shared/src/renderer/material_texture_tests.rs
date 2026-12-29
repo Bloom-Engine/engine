@@ -268,6 +268,47 @@ fn the_texture_stays_when_the_bind_group_is_made_again() {
     assert_shows(&mut eng, material, &picture, "no reflection probe");
 }
 
+/// The same for a linked probe's picture, here a texture in the probe's place.
+#[test]
+fn a_linked_probe_stays_when_parameters_are_set() {
+    let Some(mut eng) = engine() else { return };
+    let shader = PICTURE.replace(
+        "occ_tex, occ_samp",
+        "planar_reflection_tex, planar_reflection_samp",
+    );
+    let material = compile(&mut eng, &shader);
+    let picture = picture();
+    load(&mut eng, &picture);
+    let r = &mut eng.renderer;
+    let loaded = r.textures.last().expect("the picture's texture");
+    let view = loaded.create_view(&Default::default());
+    r.material_system
+        .set_reflection_probe(&r.device, material, 1, &view)
+        .expect("the probe is linked");
+    assert_shows(&mut eng, material, &picture, "linked");
+
+    let params = |eng: &mut EngineState, params: &[u8]| {
+        let r = &mut eng.renderer;
+        r.material_system
+            .set_user_params(&r.device, &r.queue, material, params)
+            .expect("the parameters are taken");
+    };
+    params(&mut eng, &[]);
+    assert_shows(&mut eng, material, &picture, "no parameters yet");
+    params(&mut eng, &[1; 16]);
+    assert_shows(&mut eng, material, &picture, "the first parameters");
+    params(&mut eng, &[2; 16]);
+    assert_shows(&mut eng, material, &picture, "other parameters");
+    params(&mut eng, &[]);
+    assert_shows(&mut eng, material, &picture, "no parameters");
+
+    // Unlinked, it does not come back.
+    eng.renderer.set_material_reflection_probe(material, 0);
+    params(&mut eng, &[1; 16]);
+    let black = [[0; 4]; TEXELS * TEXELS];
+    assert_shows(&mut eng, material, &black, "unlinked");
+}
+
 /// A reload that makes the shader an impulse reader, or an ordinary one again, moves the material to
 /// the other bind group layout.
 #[test]

@@ -326,6 +326,8 @@ pub struct MaterialSystem {
     /// the probe's texture even though the engine repaints the
     /// texture each frame (the wgpu Texture identity stays stable).
     pub material_reflection_probe: Vec<Option<u32>>,
+    /// The linked probes' pictures, by the same index, for `set_user_params`.
+    probe_views: std::collections::HashMap<usize, gpu::TextureView>,
 
     // Per-draw uniforms: one pooled buffer with a 256-byte slot per draw.
     // `submit_draw*` fills `per_draw_scratch`; `flush_per_draw` uploads the
@@ -783,6 +785,7 @@ impl MaterialSystem {
             material_params_buffers: Vec::new(),
             material_per_material_bgs: Vec::new(),
             material_reflection_probe: Vec::new(),
+            probe_views: Default::default(),
             per_draw_pool: None,
             per_draw_scratch: Vec::new(),
             per_draw_bg: None,
@@ -1003,13 +1006,11 @@ impl MaterialSystem {
             self.material_per_material_bgs.push(None);
         }
 
-        // Reverting to default — drop the per-material entries.
+        // Reverting to default: only the parameters go. The group is made
+        // again without them; its textures, arrays, factors and probe stay.
         if params.is_empty() {
-            self.material_params_buffers[idx] = None;
-            self.material_per_material_bgs[idx] = None;
-            // The shared default group has no textures of the game's.
-            if self.material_textures.any(idx) {
-                let probe_view = self.default_black_view.clone();
+            if self.material_params_buffers[idx].take().is_some() {
+                let probe_view = self.linked_probe_view(idx);
                 self.rebuild_per_material_bg(device, idx, &probe_view);
             }
             return Ok(());
@@ -1017,10 +1018,7 @@ impl MaterialSystem {
 
         // Allocate the per-material UBO + BG on first set. Padded to 256 B
         // so the ABI cap is reflected in the buffer size and write_buffer
-        // never partially fills. EN-011 bindings 12/13 default to the
-        // shared 1×1 black reflection texture; if a probe was previously
-        // linked via `set_reflection_probe`, the reflection BG will be
-        // rebuilt by that path the next time the link changes.
+        // never partially fills.
         if self.material_params_buffers[idx].is_none() {
             let buf = device.create_buffer(&gpu::BufferDescriptor {
                 label: Some("material_user_params"),
@@ -1029,8 +1027,8 @@ impl MaterialSystem {
                 mapped_at_creation: false,
             });
             self.material_params_buffers[idx] = Some(buf);
-            // The factors and the array links stay: the rebuild resolves them.
-            let probe_view = self.default_black_view.clone();
+            // The factors, the array links and the probe stay.
+            let probe_view = self.linked_probe_view(idx);
             self.rebuild_per_material_bg(device, idx, &probe_view);
         }
 
@@ -1040,6 +1038,12 @@ impl MaterialSystem {
         let buf = self.material_params_buffers[idx].as_ref().unwrap();
         queue.write_buffer(buf, 0, &padded);
         Ok(())
+    }
+
+    /// The picture of the probe linked to material `idx`, or black.
+    fn linked_probe_view(&self, idx: usize) -> gpu::TextureView {
+        let linked = self.probe_views.get(&idx);
+        linked.unwrap_or(&self.default_black_view).clone()
     }
 
     /// Per-material BG when set, otherwise the shared default.
@@ -1105,6 +1109,7 @@ impl MaterialSystem {
             self.material_reflection_probe.push(None);
         }
         self.material_reflection_probe[idx] = Some(probe_handle);
+        self.probe_views.insert(idx, probe_view.clone());
 
         self.rebuild_per_material_bg(device, idx, probe_view);
         Ok(())

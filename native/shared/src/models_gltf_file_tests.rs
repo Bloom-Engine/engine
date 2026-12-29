@@ -8,6 +8,8 @@ struct File {
     data: Vec<u8>,
     views: Vec<String>,
     accessors: Vec<String>,
+    /// JSON after the first buffer's, with its comma.
+    more_buffers: String,
 }
 
 impl File {
@@ -72,8 +74,9 @@ impl File {
     /// The file as a GLB; `rest`: its meshes, nodes and so on.
     fn glb(&self, rest: &str) -> Vec<u8> {
         let mut json = format!(
-            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}],{rest}}}"#,
+            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{}}}{}],"bufferViews":[{}],"accessors":[{}],{rest}}}"#,
             self.data.len(),
+            self.more_buffers,
             self.views.join(","),
             self.accessors.join(","),
         )
@@ -441,6 +444,75 @@ fn pictures_that_are_not_there_are_named() {
             "pictures that cannot be decoded in image \"Broken\" (white instead)",
         ]
     );
+}
+
+/// A picture in a GLB's binary chunk is left there by the load that refers to pictures; one in a buffer
+/// beside the file is not taken from the same place in the chunk.
+#[test]
+fn a_picture_in_a_buffer_beside_the_glb_is_read_from_there() {
+    let texels: Vec<u8> = (0..16)
+        .map(|i| if i % 4 == 3 { 255 } else { i * 9 })
+        .collect();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_raw(2, 2, texels.clone())
+        .unwrap()
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let dir = std::env::temp_dir().join(format!("bloom-picture-buffer-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("picture.bin"), &png).unwrap();
+    let staged = |buffer: usize| {
+        let mut file = File::default();
+        let positions = file.floats(&ROOF[..3]);
+        let offset = if buffer == 0 { file.data.len() } else { 0 };
+        file.data.extend(&png);
+        while file.data.len() % 4 != 0 {
+            file.data.push(0);
+        }
+        file.views.push(format!(
+            r#"{{"buffer":{buffer},"byteOffset":{offset},"byteLength":{}}}"#,
+            png.len()
+        ));
+        file.more_buffers = format!(r#",{{"uri":"picture.bin","byteLength":{}}}"#, png.len());
+        let glb = file.glb(&format!(
+            r#""meshes":[{{"primitives":[{{"attributes":{{"POSITION":{positions}}},"material":0}}]}}],
+            "materials":[{{"pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}}}}}}],
+            "textures":[{{"source":0}}],"images":[{{"bufferView":1,"mimeType":"image/png"}}]"#
+        ));
+        let mut textures = load_gltf_staged_referenced(&glb, &dir.join("model.glb"))
+            .expect("staged load")
+            .textures;
+        assert_eq!(textures.len(), 1);
+        let source = textures[0].source.take();
+        if let Some(source) = &source {
+            let from = source.offset as usize;
+            assert_eq!(glb[from..from + source.length as usize], png);
+        }
+        (source.is_some(), std::mem::take(&mut textures[0].data))
+    };
+    assert_eq!(staged(0), (true, Vec::new()));
+    assert_eq!(staged(1), (false, texels));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_buffer_view_past_its_buffer_has_no_bytes() {
+    let gltf = gltf::Gltf::from_slice_without_validation(
+        br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":4},{"byteLength":4}],"bufferViews":[
+        {"buffer":0,"byteOffset":1,"byteLength":3},
+        {"buffer":0,"byteOffset":1,"byteLength":4},
+        {"buffer":0,"byteOffset":5,"byteLength":1},
+        {"buffer":0,"byteOffset":18446744073709551615,"byteLength":2},
+        {"buffer":1,"byteLength":1}]}"#,
+    )
+    .unwrap();
+    let buffers = [Cow::Borrowed(&[1_u8, 2, 3, 4][..])];
+    let found: Vec<_> = gltf
+        .views()
+        .map(|view| view_bytes(&buffers, &view))
+        .collect();
+    assert_eq!(found, [Some(&[2_u8, 3, 4][..]), None, None, None, None]);
 }
 
 /// Column-major 4x4 matrices as a MAT4 accessor.

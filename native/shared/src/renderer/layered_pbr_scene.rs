@@ -599,7 +599,7 @@ fn apply_layered_capture_debug(source: String, mode: Option<&str>) -> String {
         "normal" => Some("    let hdr_raw = n * 0.5 + vec3<f32>(0.5);"),
         "normal-texel" => Some("    let hdr_raw = nm_sample4.rgb;"),
         "normal-tangent-length" => Some(
-            "    let layered_debug_tangent_length = min(tlen2, 1.0);\n\
+            "    let layered_debug_tangent_length = min(dot(in.tangent.xyz, in.tangent.xyz), 1.0);\n\
              let hdr_raw = vec3<f32>(layered_debug_tangent_length);",
         ),
         "geometric-normal" => Some(

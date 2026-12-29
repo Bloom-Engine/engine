@@ -15,6 +15,8 @@ const COLUMN_SPACING: f32 = 0.55;
 const ROW_SPACING: f32 = 0.8;
 const CHILD_OUTPUT: &str = "BLOOM_VISIBILITY_PARITY_CHILD_OUTPUT";
 const CHILD_MRT_DIR: &str = "BLOOM_VISIBILITY_PARITY_CHILD_MRT_DIR";
+/// Set: the child leaves the lamp out.
+const CHILD_NO_LAMP: &str = "BLOOM_VISIBILITY_PARITY_CHILD_NO_LAMP";
 const EXPECTED_COMPATIBILITY_DRAWS: u64 = 7;
 
 fn layered_compatibility_materials() -> [MaterialLayeredPbr; 6] {
@@ -330,6 +332,14 @@ fn render_scene(path: &Path) {
     engine
         .renderer
         .set_directional_light(0.35, 0.42, 1.0, 255.0, 235.0, 215.0, 1.35);
+    // A lamp that reaches the triangles but not the camera, 5.4 m from it: a pixel that takes its
+    // clustered lights from the slice at the camera loses it.
+    assert!(engine.renderer.froxel.is_some(), "clustered lights are off");
+    if std::env::var_os(CHILD_NO_LAMP).is_none() {
+        engine
+            .renderer
+            .add_point_light(0.0, 3.0, 1.5, 4.7, 1.0, 0.9, 0.8, 40.0);
+    }
     let mrt_capture_dir =
         std::env::var(CHILD_MRT_DIR).expect("MRT parity child capture directory is set");
     engine.renderer.pending_mrt_capture_dir = Some(mrt_capture_dir.clone());
@@ -374,8 +384,14 @@ fn visibility_shading_child_capture() {
     render_scene(Path::new(&output));
 }
 
-fn run_child(mode: &str, output: &Path, mrt_dir: &Path) {
-    let status = std::process::Command::new(std::env::current_exe().expect("current test binary"))
+fn run_child(mode: &str, lamp: bool, output: &Path, mrt_dir: &Path) {
+    let mut child =
+        std::process::Command::new(std::env::current_exe().expect("current test binary"));
+    if !lamp {
+        child.env(CHILD_NO_LAMP, "1");
+    }
+    let status = child
+        .env_remove("BLOOM_DISABLE_FROXEL")
         .arg("--exact")
         .arg("visibility_shading_child_capture")
         .arg("--nocapture")
@@ -473,12 +489,16 @@ fn visibility_shading_matches_forward_reference() {
     let visibility_path = base.with_extension("visibility.rgba");
     let forward_mrt = base.with_extension("forward-mrt");
     let visibility_mrt = base.with_extension("visibility-mrt");
-    run_child("off", &forward_path, &forward_mrt);
-    run_child("shade", &visibility_path, &visibility_mrt);
+    let unlit_path = base.with_extension("unlit.rgba");
+    let unlit_mrt = base.with_extension("unlit-mrt");
+    run_child("off", true, &forward_path, &forward_mrt);
+    run_child("shade", true, &visibility_path, &visibility_mrt);
+    run_child("off", false, &unlit_path, &unlit_mrt);
     let forward = std::fs::read(&forward_path).expect("read forward parity screenshot");
     let visibility = std::fs::read(&visibility_path).expect("read visibility parity screenshot");
     let _ = std::fs::remove_file(forward_path);
     let _ = std::fs::remove_file(visibility_path);
+    let _ = std::fs::remove_file(unlit_path);
     if forward.is_empty() || visibility.is_empty() {
         eprintln!("skip: parity child had no native GPU adapter");
         return;
@@ -617,6 +637,16 @@ fn visibility_shading_matches_forward_reference() {
 
     let forward_hdr = read_attachment(&forward_mrt, "hdr-scene", 8);
     let visibility_hdr = read_attachment(&visibility_mrt, "hdr-scene", 8);
+    // Without the lamp the picture is another one, by more than the comparison lets pass.
+    let unlit_hdr = read_attachment(&unlit_mrt, "hdr-scene", 8);
+    let lamp_lit = half_values(&forward_hdr)
+        .zip(half_values(&unlit_hdr))
+        .filter(|(lit, unlit)| lit - unlit > 0.02)
+        .count();
+    assert!(
+        lamp_lit > 1_000,
+        "the lamp adds light to {lamp_lit} components only"
+    );
     assert_half_parity("hdr-scene", &forward_hdr, &visibility_hdr, 0.01, 0.000_01);
     let forward_material = read_attachment(&forward_mrt, "material-properties", 2);
     let visibility_material = read_attachment(&visibility_mrt, "material-properties", 2);
@@ -647,4 +677,5 @@ fn visibility_shading_matches_forward_reference() {
 
     let _ = std::fs::remove_dir_all(forward_mrt);
     let _ = std::fs::remove_dir_all(visibility_mrt);
+    let _ = std::fs::remove_dir_all(unlit_mrt);
 }

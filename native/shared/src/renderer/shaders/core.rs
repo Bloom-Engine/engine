@@ -1292,7 +1292,6 @@ fn shade_main_scene(in: VertexOutputScene, front_facing: bool) -> SceneOut {
     let tbn_dp2 = dpdy(in.world_pos);
     let tbn_duv1 = dpdx(normal_uv);
     let tbn_duv2 = dpdy(normal_uv);
-    let tlen2 = dot(in.tangent.xyz, in.tangent.xyz);
     let t_across = mesh_tangent_across(in.tangent.xyz, n);
     if (dot(t_across, t_across) > 1e-8) {
         let t_ortho = normalize(t_across);

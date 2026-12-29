@@ -163,9 +163,11 @@ fn check(eng: &mut EngineState, shading: &str) {
     );
 }
 
-/// One test: the second engine is built under a process-wide switch.
+/// One test: each engine is built under process-wide switches, whatever the caller's are.
 #[test]
 fn tangents_along_the_normal_shade_like_missing_ones() {
+    std::env::set_var("BLOOM_LOW_TIER", "0");
+    std::env::set_var("BLOOM_MOBILE_SHADING", "0");
     let Some(mut full) = engine() else {
         return;
     };

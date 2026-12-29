@@ -534,7 +534,13 @@ fn fs_visibility_shade(in: VisibilityVertexOut) -> SceneOut {
     );
 
     var fragment: VertexOutputScene;
-    fragment.clip_position = in.position;
+    // The triangle's own depth and 1/w, as the rasterizer gives them: `in` is the full-screen
+    // triangle's, and the clustered lights pick their depth slice by z.
+    fragment.clip_position = vec4<f32>(
+        in.position.xy,
+        current_clip.z / current_clip.w,
+        1.0 / current_clip.w,
+    );
     fragment.normal = fragment_normal;
     fragment.color = bloom_interpolate4(vertex0.color, vertex1.color, vertex2.color, bary)
         * draw.uniforms.model_tint;

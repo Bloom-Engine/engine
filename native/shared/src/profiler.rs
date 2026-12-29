@@ -14,8 +14,13 @@
 //! At `frame_end()` the profiler copies per-frame samples into a rolling
 //! window (default 120 frames) and computes averages. `summary()` returns
 //! a human-readable table. Every frame counts for every row: one in which a
-//! phase or pass did not run counts as 0. Only a frame whose GPU times never
-//! came back is left out of the GPU averages.
+//! phase or pass did not run counts as 0. GPU times go to the frame they were
+//! measured in, however late they come. A pass whose timestamps the GPU did not
+//! write (Metal: one that only clears) counts as a pass without work; a row
+//! none of whose passes has a time is not known for that frame. Passes past the
+//! timing budget are missing work: such a frame's total, and the rows that lack
+//! a pass, are left out of the GPU averages. Only a window without one whole
+//! frame shows the totals of the passes that were timed, which are too low.
 //!
 //! This module intentionally keeps the data model flat (Vec of named
 //! samples, not a tree) — post-FX passes are already flat and a tree
@@ -27,7 +32,7 @@ use crate::Instant;
 #[cfg(feature = "web")]
 use web_time::Instant;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 
 const ROLLING_FRAMES: usize = 120;
@@ -44,7 +49,17 @@ struct CpuSample {
 struct FrameSample {
     label: &'static str,
     cpu_us: f64,
-    gpu_us: Option<f64>,
+}
+
+/// A frame of the window whose GPU report has not come. In a browser it comes a frame or more late.
+struct Waiting {
+    /// Its number in the pass timings (`gpu::FrameReport::frame`).
+    frame: u64,
+    /// Its number here (`Profiler::frame_count`) and its place in the window.
+    count: u64,
+    slot: usize,
+    /// The labels that asked for GPU timing, one entry a pass.
+    asked: Vec<&'static str>,
 }
 
 pub struct Profiler {
@@ -56,9 +71,10 @@ pub struct Profiler {
     open_cpu: HashMap<&'static str, CpuSample>,
     /// This frame's samples, one a label.
     frame: Vec<FrameSample>,
-    /// The labels that asked for GPU timing this frame, kept only where the
-    /// frame's report may lack one of them (`apply_timestamps`).
+    /// The labels that asked for GPU timing this frame, one entry a pass.
     asked: Vec<&'static str>,
+    /// The frames whose GPU report has not come, oldest first.
+    waiting: VecDeque<Waiting>,
     rolling: HashMap<&'static str, RollingStats>,
     frame_count: u64,
 
@@ -81,8 +97,17 @@ pub struct Profiler {
     /// buffer indexed by `histogram_idx`; consumers pass through
     /// `bloom_profiler_frame_history` and render a bar chart.
     frame_total_cpu_us: [f64; ROLLING_FRAMES],
-    /// `None`: no GPU times came back for the frame.
+    /// The frame's GPU busy time: the union of every pass interval.
+    /// Passes overlap on tile-based GPUs (the next pass's vertex work
+    /// starts while the previous pass's fragments run), so a sum
+    /// counts the same GPU time several times. `None`: no report has come
+    /// back for the frame, or one with passes past the budget.
     frame_total_gpu_us: [Option<f64>; ROLLING_FRAMES],
+    /// The same of the frames with passes past the budget: too low, without
+    /// those (`gpu_totals`).
+    frame_short_gpu_us: [Option<f64>; ROLLING_FRAMES],
+    /// The labels that asked in a frame and have no time in its report.
+    without_time: [Vec<&'static str>; ROLLING_FRAMES],
     histogram_idx: usize,
     histogram_filled: usize,
 
@@ -90,12 +115,6 @@ pub struct Profiler {
     /// phases nest (`queue_submit` runs inside `render_total`), so the
     /// total is the time covered by any phase, not the sum of them.
     cpu_spans: Vec<(Instant, Instant)>,
-    /// This frame's GPU busy time: the union of every pass interval.
-    /// Passes overlap on tile-based GPUs (the next pass's vertex work
-    /// starts while the previous pass's fragments run), so a sum
-    /// counts the same GPU time several times. `None` while no report with
-    /// a pass in it has come back.
-    gpu_union_us: Option<f64>,
 }
 
 /// Split GPU busy time between the passes that were running, so the parts add
@@ -214,14 +233,13 @@ pub fn serial_split(
     });
 }
 
+/// One row's samples, at the same places in the window as the frame totals.
 struct RollingStats {
     cpu: [f64; ROLLING_FRAMES],
     /// `None`: not known for that frame, left out of the average.
     gpu: [Option<f64>; ROLLING_FRAMES],
     /// A GPU pass of this label was timed. Without one the row has no GPU time, not 0.
     has_gpu: bool,
-    idx: usize,
-    filled: usize,
     /// Frame index of the most recent sample. A pass that stops running
     /// (feature toggled off) must drop out of the readouts instead of
     /// showing its frozen average forever.
@@ -289,34 +307,33 @@ fn push_json_string(out: &mut String, value: &str) {
 }
 
 impl RollingStats {
-    fn new() -> Self {
+    /// A row that first appears now. It did not run in the window's earlier frames: 0, but on the
+    /// GPU only where the frame's times are known (`whole_totals`) and the label did not ask in
+    /// vain (`without_time`).
+    fn new(
+        label: &'static str,
+        whole_totals: &[Option<f64>; ROLLING_FRAMES],
+        without_time: &[Vec<&'static str>; ROLLING_FRAMES],
+    ) -> Self {
         Self {
             cpu: [0.0; ROLLING_FRAMES],
-            gpu: [None; ROLLING_FRAMES],
+            gpu: std::array::from_fn(|slot| {
+                let known = whole_totals[slot].is_some() && !without_time[slot].contains(&label);
+                known.then_some(0.0)
+            }),
             has_gpu: false,
-            idx: 0,
-            filled: 0,
             last_frame: 0,
         }
     }
-    fn push(&mut self, cpu: f64, gpu: Option<f64>) {
-        self.cpu[self.idx] = cpu;
-        self.gpu[self.idx] = gpu;
-        self.idx = (self.idx + 1) % ROLLING_FRAMES;
-        self.filled = (self.filled + 1).min(ROLLING_FRAMES);
+    /// The averages over the window's first `filled` places.
+    fn avg_cpu(&self, filled: usize) -> f64 {
+        mean(self.cpu.iter().take(filled).copied()).unwrap_or(0.0)
     }
-    fn avg_cpu(&self) -> f64 {
-        if self.filled == 0 {
-            return 0.0;
-        }
-        let sum: f64 = self.cpu.iter().take(self.filled).sum();
-        sum / self.filled as f64
-    }
-    fn avg_gpu(&self) -> Option<f64> {
+    fn avg_gpu(&self, filled: usize) -> Option<f64> {
         if !self.has_gpu {
             return None;
         }
-        mean(self.gpu.iter().take(self.filled).copied().flatten())
+        mean(self.gpu.iter().take(filled).copied().flatten())
     }
 }
 
@@ -329,6 +346,7 @@ impl Profiler {
             open_cpu: HashMap::new(),
             frame: Vec::new(),
             asked: Vec::new(),
+            waiting: VecDeque::new(),
             rolling: HashMap::new(),
             frame_count: 0,
             timings: None,
@@ -339,10 +357,11 @@ impl Profiler {
             budget_warned: false,
             frame_total_cpu_us: [0.0; ROLLING_FRAMES],
             frame_total_gpu_us: [None; ROLLING_FRAMES],
+            frame_short_gpu_us: [None; ROLLING_FRAMES],
+            without_time: std::array::from_fn(|_| Vec::new()),
             histogram_idx: 0,
             histogram_filled: 0,
             cpu_spans: Vec::new(),
-            gpu_union_us: None,
         }
     }
 
@@ -352,9 +371,19 @@ impl Profiler {
         // The query sets come when a pass is first timed (`timer`), not here: an engine that never
         // profiles holds none. (Made here, every engine held three, one a frame in flight, and a
         // process with many engines, a test suite, ran out of Metal's counter sample buffers.)
-        self.timings = None;
+        self.forget_timings();
         self.gpu_enabled = device.features().contains(gpu::Features::TIMESTAMP_QUERY);
         self.timing_device = self.gpu_enabled.then(|| (device.clone(), queue.clone()));
+    }
+
+    /// Lets the pass timings go. The next ones count their frames from 0 again, so everything that
+    /// goes by their count starts over with them.
+    fn forget_timings(&mut self) {
+        self.timings = None;
+        self.timed_frames = 0;
+        self.waiting.clear();
+        self.asked.clear();
+        self.clock = None;
     }
 
     /// The pass timings, made on first use.
@@ -387,8 +416,10 @@ impl Profiler {
             // until the rolling window refills and skew the first seconds
             // of every new session.
             self.rolling.clear();
+            self.waiting.clear();
             self.frame_total_cpu_us = [0.0; ROLLING_FRAMES];
             self.frame_total_gpu_us = [None; ROLLING_FRAMES];
+            self.frame_short_gpu_us = [None; ROLLING_FRAMES];
             self.histogram_idx = 0;
             self.histogram_filled = 0;
         }
@@ -423,11 +454,7 @@ impl Profiler {
             // (a phase that runs twice in a frame is one sample: the window counts frames)
             match self.frame.iter_mut().find(|s| s.label == label) {
                 Some(sample) => sample.cpu_us += us,
-                None => self.frame.push(FrameSample {
-                    label,
-                    cpu_us: us,
-                    gpu_us: None,
-                }),
+                None => self.frame.push(FrameSample { label, cpu_us: us }),
             }
         }
     }
@@ -474,12 +501,12 @@ impl Profiler {
         }
     }
 
-    /// Notes a pass that asked for timing after the frame's `MAX_GPU_PAIRS` were given out.
+    /// Warns once of passes that asked for timing after the frame's `MAX_GPU_PAIRS` were given out.
     fn note_dropped(&mut self, dropped: u32) {
         if dropped > 0 && !self.budget_warned {
             self.budget_warned = true;
             eprintln!(
-                "bloom profiler: GPU timestamp budget ({} pairs) exhausted — later passes report CPU time only",
+                "bloom profiler: GPU timestamp budget ({} pairs) exhausted — later passes report CPU time only, and the GPU total is too low if every frame has such passes",
                 MAX_GPU_PAIRS
             );
         }
@@ -539,7 +566,6 @@ impl Profiler {
             self.asked.clear();
             self.open_cpu.clear();
             self.cpu_spans.clear();
-            self.gpu_union_us = None;
             if self.frame_clock && self.gpu_enabled {
                 // The clock alone: this frame goes on its way back, and whatever frames have
                 // come back since are read, never waited for.
@@ -547,7 +573,7 @@ impl Profiler {
                     timings.end_frame(device);
                     timings.take_reports()
                 });
-                self.timed_frames += 1;
+                self.count_timed_frame();
                 self.clock_from(&reports);
             } else if let Some(timings) = self.timings.as_mut() {
                 timings.discard_frame();
@@ -605,36 +631,47 @@ impl Profiler {
         }
 
         // Natively this frame's timestamps, waited for; in a browser, where a poll cannot wait,
-        // the frames that have come back since (a frame or more old) fold into this frame's
-        // samples.
+        // those of the frames that have come back since (a frame or more old).
+        let mut reports: Vec<gpu::FrameReport> = Vec::new();
         if self.gpu_enabled {
-            #[cfg(not(target_arch = "wasm32"))]
-            let reports: Vec<gpu::FrameReport> = self
-                .timings
-                .as_mut()
-                .and_then(|timings| timings.wait_report(device))
-                .into_iter()
-                .collect();
-            #[cfg(target_arch = "wasm32")]
-            let reports = self.timings.as_mut().map_or_else(Vec::new, |timings| {
-                timings.end_frame(device);
-                timings.take_reports()
-            });
-            self.timed_frames += 1;
-            if self.frame_clock {
-                self.clock_from(&reports);
-            }
-            for report in reports {
-                self.note_dropped(report.dropped);
-                self.apply_timestamps(&report);
+            if let Some(timings) = self.timings.as_mut() {
+                #[cfg(not(target_arch = "wasm32"))]
+                reports.extend(timings.wait_report(device));
+                #[cfg(target_arch = "wasm32")]
+                {
+                    timings.end_frame(device);
+                    reports = timings.take_reports();
+                }
             }
         }
 
+        // The frame takes its place in the window first, then the times go to their frames.
         self.frame_end_cpu();
+        self.count_timed_frame();
+        if self.frame_clock {
+            self.clock_from(&reports);
+        }
+        for report in &reports {
+            self.note_dropped(report.dropped);
+            self.apply_timestamps(report);
+        }
     }
 
-    /// Folds one frame's pass times into this frame's samples.
+    /// Counts a frame ended through the pass timings, which count from the first timed one. Only
+    /// where `frame_end` ended it there: not with `gpu_enabled` switched off.
+    fn count_timed_frame(&mut self) {
+        if self.gpu_enabled && self.timings.is_some() {
+            self.timed_frames += 1;
+        }
+    }
+
+    /// Puts a report's pass times into the window, at the frame they were measured in. A report of
+    /// a frame that has left the window, or came before it, is ignored.
     fn apply_timestamps(&mut self, report: &gpu::FrameReport) {
+        let at = self.waiting.iter().position(|w| w.frame == report.frame);
+        let Some(waited) = at.and_then(|at| self.waiting.remove(at)) else {
+            return;
+        };
         // A label can cover several passes (the bloom mip chain), and
         // on tile-based GPUs consecutive passes overlap.
         let mut labels = Vec::with_capacity(report.passes.len());
@@ -650,40 +687,57 @@ impl Profiler {
         let ticks_to_us = |ns: f64| ns / 1000.0;
         // Each label reports its SHARE of the GPU's busy time (see
         // `use_completion_shares`), so the rows add up to the frame total.
-        let mut by_label: HashMap<&'static str, f64> = HashMap::new();
+        // (with how many of its passes came)
+        let mut by_label: HashMap<&'static str, (f64, usize)> = HashMap::new();
         let shares = if use_completion_shares() {
             completion_shares(&all)
         } else {
             fair_shares(&all)
         };
         for (label, share) in labels.iter().zip(shares) {
-            *by_label.entry(*label).or_default() += ticks_to_us(share);
+            let (us, came) = by_label.entry(*label).or_default();
+            *us += ticks_to_us(share);
+            *came += 1;
+        }
+        // Passes past the budget are missing work. Skipped ones are not: they did nothing the GPU
+        // took a time of. With both in a report nothing tells which label lost which, so it
+        // counts as one with missing work.
+        let whole = report.dropped == 0;
+        self.without_time[waited.slot] = waited
+            .asked
+            .iter()
+            .copied()
+            .filter(|label| !by_label.contains_key(label))
+            .collect();
+        for &label in by_label.keys() {
+            let stats = self.rolling.entry(label).or_insert_with(|| {
+                RollingStats::new(label, &self.frame_total_gpu_us, &self.without_time)
+            });
+            stats.has_gpu = true;
+            stats.last_frame = stats.last_frame.max(waited.count);
         }
         if !all.is_empty() {
-            self.gpu_union_us = Some(ticks_to_us(gpu::union_ns(&all) as f64));
+            let busy = ticks_to_us(gpu::union_ns(&all) as f64);
+            if whole {
+                self.frame_total_gpu_us[waited.slot] = Some(busy);
+            } else {
+                self.frame_short_gpu_us[waited.slot] = Some(busy);
+            }
         }
-        for s in self.frame.iter_mut() {
-            s.gpu_us = by_label.remove(s.label);
-        }
-        // A label the report lacks did not run, unless passes are missing from the report
-        // (past the budget, or with unreadable timestamps): then one that asked is not known.
-        if report.dropped == 0 && report.skipped == 0 {
-            self.asked.clear();
-        }
-        // GPU samples without a CPU counterpart — record them too.
-        for (label, us) in by_label {
-            self.frame.push(FrameSample {
-                label,
-                cpu_us: 0.0,
-                gpu_us: Some(us),
-            });
+        // A row that asked for no pass did not run: 0. One that asked is known if any of its
+        // passes came, and where work is missing only if all of them did.
+        for (label, stats) in self.rolling.iter_mut() {
+            let (us, came) = by_label.get(label).copied().unwrap_or_default();
+            let asked = waited.asked.iter().filter(|a| *a == label).count();
+            let known = came >= asked || (whole && came > 0);
+            stats.gpu[waited.slot] = known.then_some(us);
         }
     }
 
-    /// CPU-only end-of-frame: histogram update + drain into rolling.
+    /// CPU-only end-of-frame: gives the frame its place in the window, with
+    /// its CPU times and its GPU times not known yet (`apply_timestamps`).
     /// Split out so tests don't need a gpu::Device. Production
-    /// callers go through `frame_end` which handles GPU readback
-    /// first and then delegates here.
+    /// callers go through `frame_end`.
     fn frame_end_cpu(&mut self) {
         // Phase 8 — sum the per-pass samples into a per-frame total
         // for the histogram before draining.
@@ -702,34 +756,39 @@ impl Profiler {
                 .collect();
             frame_cpu = gpu::union_ns(&spans) as f64 / 1000.0;
         }
-        let frame_gpu = self.gpu_union_us.take();
-        self.frame_total_cpu_us[self.histogram_idx] = frame_cpu;
-        self.frame_total_gpu_us[self.histogram_idx] = frame_gpu;
-        self.histogram_idx = (self.histogram_idx + 1) % ROLLING_FRAMES;
+        let fc = self.frame_count;
+        let slot = self.histogram_idx;
+        self.frame_total_cpu_us[slot] = frame_cpu;
+        self.frame_total_gpu_us[slot] = None;
+        self.frame_short_gpu_us[slot] = None;
+        self.without_time[slot].clear();
+        self.histogram_idx = (slot + 1) % ROLLING_FRAMES;
         self.histogram_filled = (self.histogram_filled + 1).min(ROLLING_FRAMES);
 
-        let fc = self.frame_count;
-        // The GPU time of a label without one: 0 where the frame's report came back and shows
-        // that it did not run, else not known.
-        let asked = &self.asked;
-        let not_run =
-            |label: &'static str| (frame_gpu.is_some() && !asked.contains(&label)).then_some(0.0);
-        for s in self.frame.drain(..) {
-            let entry = self
-                .rolling
-                .entry(s.label)
-                .or_insert_with(RollingStats::new);
-            entry.push(s.cpu_us, s.gpu_us.or_else(|| not_run(s.label)));
-            entry.has_gpu |= s.gpu_us.is_some();
-            entry.last_frame = fc;
-        }
         // The labels without a sample did not run this frame.
-        for (&label, stats) in self.rolling.iter_mut() {
-            if stats.last_frame != fc {
-                stats.push(0.0, not_run(label));
-            }
+        for stats in self.rolling.values_mut() {
+            stats.cpu[slot] = 0.0;
+            stats.gpu[slot] = None;
         }
-        self.asked.clear();
+        for s in self.frame.drain(..) {
+            let stats = self.rolling.entry(s.label).or_insert_with(|| {
+                RollingStats::new(s.label, &self.frame_total_gpu_us, &self.without_time)
+            });
+            stats.cpu[slot] = s.cpu_us;
+            stats.last_frame = fc;
+        }
+
+        // This frame has taken the place of the one a whole window ago.
+        self.waiting
+            .retain(|w| fc.saturating_sub(w.count) < ROLLING_FRAMES as u64);
+        if !self.asked.is_empty() {
+            self.waiting.push_back(Waiting {
+                frame: self.timed_frames,
+                count: fc,
+                slot,
+                asked: std::mem::take(&mut self.asked),
+            });
+        }
         // Drop entries that have not reported for several windows so a
         // disabled feature's passes leave the map instead of lingering.
         self.rolling
@@ -741,7 +800,8 @@ impl Profiler {
     /// Phase 8 — frame-history snapshot for the overlay's bar chart.
     /// Returns `(cpu_us, gpu_us)` pairs in chronological order, oldest
     /// first, exactly `ROLLING_FRAMES.min(filled)` entries long. A frame
-    /// whose GPU times never came back shows 0 here; the averages skip it.
+    /// whose GPU total is not known (`gpu_totals`) shows 0 here; the averages
+    /// skip it.
     pub fn frame_history(&self) -> Vec<(f64, f64)> {
         let n = self.histogram_filled;
         if n == 0 {
@@ -752,18 +812,39 @@ impl Profiler {
         } else {
             self.histogram_idx
         };
+        let gpu_totals = self.gpu_totals();
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             let idx = (start + i) % ROLLING_FRAMES;
-            let gpu = self.frame_total_gpu_us[idx].unwrap_or(0.0);
+            let gpu = gpu_totals[idx].unwrap_or(0.0);
             out.push((self.frame_total_cpu_us[idx], gpu));
         }
         out
     }
 
-    /// The GPU totals of the window's frames whose times came back.
+    /// The rows with a sample in the window, and for one frame more: there a
+    /// row that stopped has come down to 0.
+    fn shown_rows(&self) -> impl Iterator<Item = (&'static str, &RollingStats)> + '_ {
+        let oldest = self.frame_count.saturating_sub(ROLLING_FRAMES as u64 + 1);
+        self.rolling
+            .iter()
+            .filter(move |(_, s)| s.last_frame >= oldest)
+            .map(|(&label, stats)| (label, stats))
+    }
+
+    /// The window's GPU totals by place: those of its whole frames, or, if it holds none, those of
+    /// the frames with passes past the budget, which are too low.
+    fn gpu_totals(&self) -> &[Option<f64>; ROLLING_FRAMES] {
+        if self.frame_total_gpu_us.iter().any(Option::is_some) {
+            &self.frame_total_gpu_us
+        } else {
+            &self.frame_short_gpu_us
+        }
+    }
+
+    /// The totals of `gpu_totals` that are known.
     fn known_gpu_totals(&self) -> impl Iterator<Item = f64> + '_ {
-        let filled = self.frame_total_gpu_us.iter().take(self.histogram_filled);
+        let filled = self.gpu_totals().iter().take(self.histogram_filled);
         filled.copied().flatten()
     }
 
@@ -771,35 +852,30 @@ impl Profiler {
         if !self.enabled {
             return String::from("profiler: disabled\n");
         }
-        let fc = self.frame_count;
-        let mut entries: Vec<(&&str, &RollingStats)> = self
-            .rolling
-            .iter()
-            .filter(|(_, s)| fc.saturating_sub(s.last_frame) <= ROLLING_FRAMES as u64)
-            .map(|(k, v)| (k, v))
-            .collect();
+        let filled = self.histogram_filled;
+        let mut entries: Vec<(&'static str, &RollingStats)> = self.shown_rows().collect();
         entries.sort_by(|a, b| {
-            b.1.avg_cpu()
-                .partial_cmp(&a.1.avg_cpu())
+            b.1.avg_cpu(filled)
+                .partial_cmp(&a.1.avg_cpu(filled))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
         let mut out = String::new();
         out.push_str(&format!(
             "profiler (avg over last {} frames, gpu={}):\n",
-            ROLLING_FRAMES.min(entries.first().map(|(_, s)| s.filled).unwrap_or(0)),
+            filled,
             if self.gpu_enabled { "yes" } else { "no" },
         ));
         out.push_str("  phase                         cpu us     gpu us\n");
         for (label, stats) in entries {
             let gpu = stats
-                .avg_gpu()
+                .avg_gpu(filled)
                 .map(|v| format!("{:>9.1}", v))
                 .unwrap_or_else(|| "        -".to_string());
             out.push_str(&format!(
                 "  {:<28} {:>9.1}   {}\n",
                 label,
-                stats.avg_cpu(),
+                stats.avg_cpu(filled),
                 gpu
             ));
         }
@@ -814,7 +890,9 @@ impl Profiler {
     }
 
     /// Average GPU frame time where available: the time the frame's
-    /// timed passes kept the GPU busy (overlapping passes once).
+    /// timed passes kept the GPU busy (overlapping passes once). Frames
+    /// with passes past the timing budget are left out, unless that is all of
+    /// them: then the average is of what was timed, and too low.
     pub fn avg_frame_gpu_us(&self) -> f64 {
         mean(self.known_gpu_totals()).unwrap_or(0.0)
     }
@@ -824,12 +902,10 @@ impl Profiler {
     /// label/cpu/gpu out via the accessors below — HashMap iteration
     /// order would jitter the overlay otherwise.
     pub fn snapshot(&mut self) -> Vec<(&'static str, f64, Option<f64>)> {
-        let fc = self.frame_count;
+        let filled = self.histogram_filled;
         let mut v: Vec<(&'static str, f64, Option<f64>)> = self
-            .rolling
-            .iter()
-            .filter(|(_, s)| fc.saturating_sub(s.last_frame) <= ROLLING_FRAMES as u64)
-            .map(|(k, s)| (*k, s.avg_cpu(), s.avg_gpu()))
+            .shown_rows()
+            .map(|(label, s)| (label, s.avg_cpu(filled), s.avg_gpu(filled)))
             .collect();
         v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         v
@@ -944,11 +1020,17 @@ mod tests {
         p.frame.push(FrameSample {
             label: "fake",
             cpu_us,
-            gpu_us: None,
         });
         // Skip the gpu readback path (no device available) and go
         // straight to the CPU-only histogram + drain path.
         p.frame_end_cpu();
+    }
+
+    /// Ends a frame as `frame_end` does, its report still out. The frame's number.
+    fn end_frame(p: &mut Profiler) -> u64 {
+        p.frame_end_cpu();
+        p.timed_frames += 1;
+        p.timed_frames - 1
     }
 
     /// One frame through `apply_timestamps`: the CPU phases `phases`, and a report of the passes
@@ -962,15 +1044,21 @@ mod tests {
             p.begin(label);
             p.end(label);
         }
-        if let Some(passes) = passes {
-            p.apply_timestamps(&report_of(passes));
+        for &(label, _) in passes.unwrap_or_default() {
+            p.note_asked(label);
         }
-        p.frame_end_cpu();
+        let frame = end_frame(p);
+        if let Some(passes) = passes {
+            p.apply_timestamps(&report_of(frame, passes));
+        }
     }
 
-    fn report_of(passes: &[(&'static str, u64)]) -> gpu::FrameReport {
+    fn report_of(frame: u64, passes: &[(&'static str, u64)]) -> gpu::FrameReport {
         let mut at = 1_000;
-        let mut report = gpu::FrameReport::default();
+        let mut report = gpu::FrameReport {
+            frame,
+            ..Default::default()
+        };
         for &(label, us) in passes {
             report.passes.push(gpu::PassTime {
                 label: label.into(),
@@ -1055,12 +1143,191 @@ mod tests {
         );
         p.note_asked("main");
         p.note_asked("late");
-        let mut report = report_of(&[("main", 100)]);
+        let frame = end_frame(&mut p);
+        let mut report = report_of(frame, &[("main", 900)]);
         report.dropped = 1;
         p.apply_timestamps(&report);
-        p.frame_end_cpu();
         assert_us(gpu_of(&mut p, "late"), 40.0);
         assert_us(gpu_of(&mut p, "idle"), 30.0);
+        // The pass that came counts, the frame's total does not.
+        assert_us(gpu_of(&mut p, "main"), 500.0);
+        assert_us(Some(p.avg_frame_gpu_us()), 200.0);
+        let report = p.quality_report_json(0, 0, 1, 0.0, 0, 1.0, 1.0, "{}", "{}");
+        assert!(report.contains("\"gpu_frame_max_ms\":0.200000"));
+    }
+
+    #[test]
+    fn a_part_of_a_labels_passes_is_not_its_time() {
+        let mut p = Profiler::new();
+        p.set_enabled(true);
+        gpu_frame(&mut p, &[], Some(&[("blur", 30), ("blur", 50)]));
+        p.note_asked("blur");
+        p.note_asked("blur");
+        let frame = end_frame(&mut p);
+        let mut report = report_of(frame, &[("blur", 30)]);
+        report.dropped = 1;
+        p.apply_timestamps(&report);
+        assert_us(gpu_of(&mut p, "blur"), 80.0);
+
+        // The same where a skipped pass may be another label's.
+        p.note_asked("blur");
+        p.note_asked("blur");
+        let frame = end_frame(&mut p);
+        let mut report = report_of(frame, &[("blur", 30)]);
+        report.dropped = 1;
+        report.skipped = 1;
+        p.apply_timestamps(&report);
+        assert_us(gpu_of(&mut p, "blur"), 80.0);
+        assert_us(Some(p.avg_frame_gpu_us()), 80.0);
+    }
+
+    /// As on Metal, which writes no end for a pass that only clears.
+    #[test]
+    fn a_skipped_pass_in_every_frame_keeps_the_total() {
+        let mut p = Profiler::new();
+        p.set_enabled(true);
+        for _ in 0..ROLLING_FRAMES {
+            for label in ["shadow", "shadow", "clear", "main"] {
+                p.note_asked(label);
+            }
+            let frame = end_frame(&mut p);
+            let mut report = report_of(frame, &[("shadow", 30), ("main", 100)]);
+            report.skipped = 2;
+            p.apply_timestamps(&report);
+        }
+        assert_us(Some(p.avg_frame_gpu_us()), 130.0);
+        assert_us(gpu_of(&mut p, "shadow"), 30.0);
+        assert_us(gpu_of(&mut p, "main"), 100.0);
+        assert!(!p.snapshot().iter().any(|row| row.0 == "clear"));
+        let report = p.quality_report_json(0, 0, 1, 0.0, 0, 1.0, 1.0, "{}", "{}");
+        assert!(report.contains("\"gpu_frame_mean_ms\":0.130000"));
+
+        // Its first time is not averaged with the frames that asked in vain.
+        gpu_frame(&mut p, &[], Some(&[("main", 100), ("clear", 50)]));
+        assert_us(gpu_of(&mut p, "clear"), 50.0);
+    }
+
+    #[test]
+    fn a_window_of_dropped_frames_only_shows_the_incomplete_total() {
+        let mut p = Profiler::new();
+        p.set_enabled(true);
+        for _ in 0..3 {
+            p.note_asked("main");
+            p.note_asked("late");
+            let frame = end_frame(&mut p);
+            let mut report = report_of(frame, &[("main", 100)]);
+            report.dropped = 1;
+            p.apply_timestamps(&report);
+        }
+        assert_us(Some(p.avg_frame_gpu_us()), 100.0);
+        assert!(p.frame_history().iter().all(|&(_, gpu)| gpu == 100.0));
+        let report = p.quality_report_json(0, 0, 1, 0.0, 0, 1.0, 1.0, "{}", "{}");
+        assert!(report.contains("\"gpu_frame_p50_ms\":0.100000"));
+
+        // One whole frame, and only that one counts.
+        gpu_frame(&mut p, &[], Some(&[("main", 100), ("late", 40)]));
+        assert_us(Some(p.avg_frame_gpu_us()), 140.0);
+        assert_eq!(p.frame_history()[0].1, 0.0);
+    }
+
+    /// What `init_gpu` does before it takes the new device.
+    #[test]
+    fn new_pass_timings_count_from_zero_again() {
+        let mut p = Profiler::new();
+        p.set_enabled(true);
+        gpu_frame(&mut p, &[], Some(&[("main", 100)]));
+        gpu_frame(&mut p, &[], Some(&[("main", 100)]));
+        gpu_frame(&mut p, &[], None);
+        p.note_asked("main");
+        end_frame(&mut p);
+        p.clock = Some((1_000, 3));
+        p.forget_timings();
+        assert_eq!(p.timed_frames, 0);
+        assert!(p.waiting.is_empty());
+        assert_eq!(p.gpu_frame_time(), None);
+
+        p.note_asked("main");
+        assert_eq!(end_frame(&mut p), 0);
+        let report = report_of(0, &[("main", 400)]);
+        p.clock_from(std::slice::from_ref(&report));
+        p.apply_timestamps(&report);
+        assert_us(gpu_of(&mut p, "main"), 200.0);
+        assert_eq!(p.gpu_frame_time(), Some((0.4, 0)));
+    }
+
+    /// As in a browser: reports come frames later, several at once.
+    #[test]
+    fn late_reports_count_for_their_own_frames() {
+        let mut p = Profiler::new();
+        p.set_enabled(true);
+        p.note_asked("main");
+        p.note_asked("late");
+        let first = end_frame(&mut p);
+        p.note_asked("main");
+        let second = end_frame(&mut p);
+        p.note_asked("late");
+        let third = end_frame(&mut p);
+        assert!(p.snapshot().is_empty());
+
+        p.apply_timestamps(&report_of(first, &[("main", 100), ("late", 40)]));
+        p.apply_timestamps(&report_of(second, &[("main", 100)]));
+        assert_us(gpu_of(&mut p, "late"), 20.0);
+        assert_us(gpu_of(&mut p, "main"), 100.0);
+        assert_us(Some(p.avg_frame_gpu_us()), 120.0);
+
+        // The third frame's `late` has no time, whatever the frame in between asked for.
+        p.note_asked("main");
+        end_frame(&mut p);
+        let mut report = report_of(third, &[]);
+        report.dropped = 1;
+        p.apply_timestamps(&report);
+        assert_us(gpu_of(&mut p, "late"), 20.0);
+        assert_us(gpu_of(&mut p, "main"), 200.0 / 3.0);
+    }
+
+    #[test]
+    fn a_report_older_than_the_window_is_ignored() {
+        let mut p = Profiler::new();
+        p.set_enabled(true);
+        p.note_asked("main");
+        let old = end_frame(&mut p);
+        for _ in 0..ROLLING_FRAMES {
+            gpu_frame(&mut p, &[], Some(&[("main", 100)]));
+        }
+        p.apply_timestamps(&report_of(old, &[("main", 9_000)]));
+        assert_us(gpu_of(&mut p, "main"), 100.0);
+        assert!(p.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_row_that_comes_late_counts_the_frames_before_it() {
+        let mut p = Profiler::new();
+        p.set_enabled(true);
+        for _ in 1..ROLLING_FRAMES {
+            gpu_frame(&mut p, &[], Some(&[("main", 100)]));
+        }
+        p.frame.push(FrameSample {
+            label: "late",
+            cpu_us: 240.0,
+        });
+        gpu_frame(&mut p, &[], Some(&[("main", 100), ("late", 240)]));
+        let rows = p.snapshot();
+        let late = rows.iter().find(|row| row.0 == "late").unwrap();
+        assert_us(Some(late.1), 240.0 / ROLLING_FRAMES as f64);
+        assert_us(late.2, 240.0 / ROLLING_FRAMES as f64);
+    }
+
+    #[test]
+    fn a_gpu_only_row_that_stops_reaches_zero_before_it_goes() {
+        let mut p = Profiler::new();
+        p.set_enabled(true);
+        gpu_frame(&mut p, &[], Some(&[("main", 100), ("bare", 240)]));
+        for _ in 0..ROLLING_FRAMES {
+            gpu_frame(&mut p, &[], Some(&[("main", 100)]));
+        }
+        assert_us(gpu_of(&mut p, "bare"), 0.0);
+        gpu_frame(&mut p, &[], Some(&[("main", 100)]));
+        assert!(!p.snapshot().iter().any(|row| row.0 == "bare"));
     }
 
     #[test]
@@ -1187,7 +1454,6 @@ mod tests {
         p.frame.push(FrameSample {
             label: "once",
             cpu_us: 5.0,
-            gpu_us: None,
         });
         p.frame_end_cpu();
         for _ in 0..(ROLLING_FRAMES + 1) {

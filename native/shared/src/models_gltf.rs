@@ -61,7 +61,7 @@ use bake::{
 };
 use texture_io::{
     base64_decode, decode_texture_bytes, decode_texture_bytes_capped, register_compressed_image,
-    stage_texture_bytes, swap_extension,
+    stage_texture_bytes, swap_extension, view_bytes, view_file_range,
 };
 use texture_semantics::srgb_material_image_indices;
 
@@ -298,9 +298,7 @@ fn import_gltf_with_textures(
             shared_key,
             std::path::Path::new(source_label.unwrap_or("a model")),
             || match image.source() {
-                gltf::image::Source::View { view, .. } => buffer_data
-                    .get(view.buffer().index())?
-                    .get(view.offset()..view.offset() + view.length()),
+                gltf::image::Source::View { view, .. } => view_bytes(&buffer_data, &view),
                 gltf::image::Source::Uri { .. } => None,
             },
         );
@@ -310,45 +308,35 @@ fn import_gltf_with_textures(
         }
         match image.source() {
             gltf::image::Source::View { view, .. } => {
-                let buf_idx = view.buffer().index();
-                if buf_idx < buffer_data.len() {
-                    let offset = view.offset();
-                    let length = view.length();
-                    if offset + length <= buffer_data[buf_idx].len() {
-                        let img_data = &buffer_data[buf_idx][offset..offset + length];
-                        // KTX2 blocks upload as they are; PNG/JPEG decode.
-                        if let Some(index) = register_compressed_image(
+                if let Some(img_data) = view_bytes(&buffer_data, &view) {
+                    // KTX2 blocks upload as they are; PNG/JPEG decode.
+                    if let Some(index) = register_compressed_image(
+                        renderer,
+                        img_data,
+                        is_normal,
+                        is_srgb,
+                        mask_coverage_references.contains_key(&image_idx),
+                        view_file_range(data, &view),
+                    ) {
+                        renderer.shared_texture_register(&mut shares, shared_key, index);
+                        texture_indices.push(index);
+                    } else if let Some((rgba, w, h)) =
+                        decode_texture_bytes(img_data, "embedded-image")
+                    {
+                        texture_indices.push(register_gltf_image_with_mask_variants(
                             renderer,
-                            img_data,
+                            image_idx,
+                            w,
+                            h,
+                            &rgba,
                             is_normal,
                             is_srgb,
-                            mask_coverage_references.contains_key(&image_idx),
-                            crate::renderer::texture_streaming::glb_view_file_range(
-                                data, offset, length,
-                            ),
-                        ) {
-                            renderer.shared_texture_register(&mut shares, shared_key, index);
-                            texture_indices.push(index);
-                        } else if let Some((rgba, w, h)) =
-                            decode_texture_bytes(img_data, "embedded-image")
-                        {
-                            texture_indices.push(register_gltf_image_with_mask_variants(
-                                renderer,
-                                image_idx,
-                                w,
-                                h,
-                                &rgba,
-                                is_normal,
-                                is_srgb,
-                                mask_coverage_references.get(&image_idx).map(Vec::as_slice),
-                                mask_only_images.contains(&image_idx),
-                                &mut mask_texture_indices,
-                            ));
-                        } else {
-                            texture_indices.push(0); // fallback to white
-                        }
+                            mask_coverage_references.get(&image_idx).map(Vec::as_slice),
+                            mask_only_images.contains(&image_idx),
+                            &mut mask_texture_indices,
+                        ));
                     } else {
-                        texture_indices.push(0);
+                        texture_indices.push(0); // fallback to white
                     }
                 } else {
                     texture_indices.push(0);
@@ -965,12 +953,8 @@ fn load_gltf_staged_impl(
             );
             match image.source() {
                 gltf::image::Source::View { view, .. } => {
-                    crate::renderer::texture_streaming::glb_view_file_range(
-                        data,
-                        view.offset(),
-                        view.length(),
-                    )
-                    .map(|(offset, length)| {
+                    // (one in another buffer is read and decoded below)
+                    view_file_range(data, &view).map(|(offset, length)| {
                         crate::staging::StagedImageSource {
                             path: file.to_path_buf(),
                             offset,
@@ -1015,24 +999,8 @@ fn load_gltf_staged_impl(
             continue;
         }
         let decoded = match image.source() {
-            gltf::image::Source::View { view, .. } => {
-                let buf_idx = view.buffer().index();
-                if let Some(buffer) = buffer_data.get(buf_idx) {
-                    let offset = view.offset();
-                    let length = view.length();
-                    if offset + length <= buffer.len() {
-                        stage_texture_bytes(
-                            &buffer[offset..offset + length],
-                            "embedded-image",
-                            masked,
-                        )
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            }
+            gltf::image::Source::View { view, .. } => view_bytes(&buffer_data, &view)
+                .and_then(|bytes| stage_texture_bytes(bytes, "embedded-image", masked)),
             gltf::image::Source::Uri { uri, .. } => {
                 let (bytes, effective_uri) = if let Some(encoded) = uri.strip_prefix("data:") {
                     let decoded = encoded.find(";base64,").map(|position| {
