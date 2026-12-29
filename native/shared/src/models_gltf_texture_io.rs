@@ -1,6 +1,26 @@
 //! Texture-byte and URI helpers for the glTF loader.
 
 use crate::compressed_texture::CompressedImage;
+use std::borrow::Cow;
+
+/// The bytes of a buffer view. `None` where it runs past the end of its buffer.
+pub(super) fn view_bytes<'a>(
+    buffers: &'a [Cow<'_, [u8]>],
+    view: &gltf::buffer::View<'_>,
+) -> Option<&'a [u8]> {
+    // (cut twice: offset and length of a broken file may add up to more than a usize)
+    let buffer = buffers.get(view.buffer().index())?;
+    buffer.get(view.offset()..)?.get(..view.length())
+}
+
+/// Where a buffer view is in `file`, the GLB it belongs to: only for one in the GLB's own binary
+/// chunk, not in a buffer beside the file or in a `data:` URI.
+pub(super) fn view_file_range(file: &[u8], view: &gltf::buffer::View<'_>) -> Option<(u64, u64)> {
+    let gltf::buffer::Source::Bin = view.buffer().source() else {
+        return None;
+    };
+    crate::renderer::texture_streaming::glb_view_file_range(file, view.offset(), view.length())
+}
 
 /// Upload a KTX2 image (ASTC / BC7 blocks with authored mips) without
 /// decoding it. `None` when the bytes are something else, the adapter lacks
