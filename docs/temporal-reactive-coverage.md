@@ -80,8 +80,24 @@ and a reactive frame is to be expected: a material with an authored
 with N custom translucent materials then compiles N more pipelines, plus the
 TAA variant; one whose materials have no `fs_reactive`, and that draws no
 imported transparency, compiles none, as does one with TAA off. A draw that
-comes before its sibling is ready waits for that one. `materialsReady()` tells
-a loading screen when they are done. On the web they compile on first use.
+comes before its sibling is ready waits for that one.
+
+`materialsReady()` tells a loading screen when there is nothing left to wait
+for. That is not always the same as compiled:
+
+- Before anything has started it is true as well. A game whose only coverage
+  comes from imported transparency starts nothing until its first reactive
+  frame, and `materialsReady()` is true until then.
+- On the web pipelines compile on first use, and it is always true.
+- If no background thread can be started, it is true once none is compiling.
+  It is not tried again.
+
+In each case the first draw compiles what it needs, and its frame waits.
+`fabricsReady()` and `strandLightReady()` are the same on the web and without
+a background thread. A pipeline that failed to compile is an error, which none
+of the three reports: the engine panics with the pipeline's name, and where
+the process survives that, drawing with the pipeline panics again, or for a
+skinned mesh's pipeline tries the compile again.
 
 Set `BLOOM_TEMPORAL_REACTIVE=0` before renderer creation for an exact A/B
 diagnostic. This restores the previous graph topology and all established

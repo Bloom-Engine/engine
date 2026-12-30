@@ -195,3 +195,7 @@ impl super::Renderer {
         Some(centred && self.material_system.centers_enabled)
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "ready_calls_tests.rs"]
+mod ready_calls_tests;

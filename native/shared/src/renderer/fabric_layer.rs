@@ -690,12 +690,13 @@ impl Renderer {
         Ok(())
     }
 
-    /// Whether cloth can be drawn without waiting for its shaders, which compile in the
+    /// Whether nothing is left to wait for before cloth is drawn: its shaders compile in the
     /// background; asked early, it starts that. It waits for every form cloth can be drawn in,
     /// those of a figure that fades between its mesh levels among them, so that no change in the
-    /// picture has to. True with no fabric registered, and on the web, where nothing compiles
-    /// ahead of its first use. A game asks `EngineState::fabrics_ready`, which looks at the loaded
-    /// models first.
+    /// picture has to. Also true with no fabric registered, on the web, where nothing compiles
+    /// ahead of its first use, and when no background thread is left to compile them
+    /// (`Prewarming::compiling`): the draw then compiles what it needs. A game asks
+    /// `EngineState::fabrics_ready`, which looks at the loaded models first.
     pub fn fabrics_ready(&mut self) -> bool {
         if cfg!(target_arch = "wasm32") || self.fabric_layer.pipelines.is_none() {
             return true;
@@ -704,7 +705,7 @@ impl Renderer {
         if !cold.is_empty() {
             super::lazy_pipeline::prewarm(&mut self.prewarming, cold);
         }
-        self.fabrics_drawn_with().iter().all(|p| p.is_built())
+        self.fabrics_drawn_with().iter().all(|p| p.is_built()) || !self.prewarming.compiling()
     }
 
     /// Whether materials whose name ends with `suffix` have their tile-sized cells moved by
@@ -1024,7 +1025,7 @@ impl Renderer {
     /// What a frame can draw cloth with, for the background compile: after the depth prepass, and
     /// as a fading figure, which the prepass leaves out (scene_pass.rs). Where no draw is
     /// prepassed the two are one.
-    fn fabrics_drawn_with(&self) -> Vec<super::lazy_pipeline::WarmHandle> {
+    pub(super) fn fabrics_drawn_with(&self) -> Vec<super::lazy_pipeline::WarmHandle> {
         let passes: &[bool] = if super::scene_pass::depth_prepass_draws_default() {
             &[true, false]
         } else {

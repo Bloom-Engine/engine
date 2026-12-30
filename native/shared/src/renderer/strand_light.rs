@@ -453,11 +453,12 @@ impl Renderer {
         self.strand_light.spacing > 0.0 && !scene_shading_reduced()
     }
 
-    /// Whether hair can be drawn without waiting for the shaders that light it along its strands,
-    /// which compile in the background; asked early, it starts that. True while `set_strand_light`
-    /// is off or no hair for it is there, and on the web, where nothing compiles ahead of its
-    /// first use. A game asks `EngineState::strand_light_ready`, which looks at the loaded models
-    /// first.
+    /// Whether nothing is left to wait for before hair is drawn: the shaders that light it along
+    /// its strands compile in the background; asked early, it starts that. Also true while
+    /// `set_strand_light` is off or no hair for it is there, on the web, where nothing compiles
+    /// ahead of its first use, and when no background thread is left to compile them
+    /// (`Prewarming::compiling`): the draw then compiles what it needs. A game asks
+    /// `EngineState::strand_light_ready`, which looks at the loaded models first.
     pub fn strand_light_ready(&mut self) -> bool {
         if cfg!(target_arch = "wasm32") || !self.strand_light_on() {
             return true;
@@ -466,7 +467,7 @@ impl Renderer {
         if !cold.is_empty() {
             super::lazy_pipeline::prewarm(&mut self.prewarming, cold);
         }
-        self.strands_drawn_with().iter().all(|p| p.is_built())
+        self.strands_drawn_with().iter().all(|p| p.is_built()) || !self.prewarming.compiling()
     }
 
     /// How many of the pipelines hair is drawn with now are compiled. For tests.
@@ -509,7 +510,7 @@ impl Renderer {
     }
 
     /// What a frame draws hair with, as last given to the prewarm threads.
-    fn strands_drawn_with(&self) -> Vec<WarmHandle> {
+    pub(super) fn strands_drawn_with(&self) -> Vec<WarmHandle> {
         let state = &self.strand_light;
         let (Some(pipelines), Some(forms)) = (&state.pipelines, state.warmed) else {
             return Vec::new();

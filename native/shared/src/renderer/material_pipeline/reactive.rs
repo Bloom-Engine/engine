@@ -167,7 +167,7 @@ pub(crate) struct ReactiveSibling {
     pair: Lazy<MeshPipelinePair>,
     /// Kept for a shader with its own coverage.
     recipe: Option<Recipe>,
-    /// The prewarm threads have it.
+    /// It was given to the prewarm threads.
     started: bool,
 }
 
@@ -242,7 +242,8 @@ impl MaterialPipeline {
         }))
     }
 
-    /// Whether the prewarm threads have nothing left to do for the sibling.
+    /// Whether the sibling is made, or was never given to the prewarm threads. It stays false if
+    /// they could not make it: `Prewarming::compiling` tells.
     pub(crate) fn reactive_warmed(&self) -> bool {
         let started = self.reactive.as_ref().is_some_and(|s| s.started);
         !started || self.reactive_ahead().is_some_and(|ahead| ahead.is_built())
