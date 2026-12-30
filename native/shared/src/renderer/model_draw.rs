@@ -4,6 +4,7 @@
 //! shadow_pass.rs).
 
 use super::skin_lod::PoseKey;
+use super::skin_motion::{place_scaled, place_transformed};
 use super::weighted_transparency::BlendPlacement;
 use super::*;
 use crate::gpu;
@@ -131,7 +132,7 @@ impl Renderer {
     /// last morph weights and its morphed vertex buffers. For an animation
     /// that is freed; a handle used again starts with no history.
     pub fn forget_animation(&mut self, key: u64) {
-        self.skin_prev_palettes.remove(&key);
+        self.skin_prev_palettes.forget(key);
         self.morph.forget_animation(key);
         self.skin_lod.forget_animation(key);
     }
@@ -232,8 +233,12 @@ impl Renderer {
     }
 
     /// `key` pairs this pose with the same model's pose in the immediately
-    /// preceding frame. World placement is baked into each matrix, so the
-    /// previous palette captures both skeletal deformation and locomotion.
+    /// preceding frame. The same pose may be staged again under the key for
+    /// each further model it draws (a body, then its hair): all get the same
+    /// previous pose. Different poses under one key in one frame are taken for
+    /// different figures, see `KeyedHistory` (skin_motion.rs). World placement
+    /// is baked into each matrix, so the previous palette captures both
+    /// skeletal deformation and locomotion.
     pub fn set_joint_matrices_scaled(
         &mut self,
         key: u64,
@@ -243,40 +248,8 @@ impl Renderer {
         rot_sin: f32,
         rot_cos: f32,
     ) {
-        let mut scaled = Vec::with_capacity(matrices.len());
-        for matrix in matrices {
-            let mut transformed = *matrix;
-            for col in 0..4 {
-                transformed[col][0] *= scale;
-                transformed[col][1] *= scale;
-                transformed[col][2] *= scale;
-            }
-            for col in 0..4 {
-                let x = transformed[col][0];
-                let z = transformed[col][2];
-                transformed[col][0] = rot_cos * x + rot_sin * z;
-                transformed[col][2] = -rot_sin * x + rot_cos * z;
-            }
-            transformed[3][0] += position[0];
-            transformed[3][1] += position[1];
-            transformed[3][2] += position[2];
-            scaled.push(transformed);
-        }
-
-        let previous = match self.skin_prev_palettes.get(&key) {
-            Some((epoch, palette))
-                if epoch.wrapping_add(1) == self.skin_motion_epoch
-                    && palette.len() == scaled.len() =>
-            {
-                palette.clone()
-            }
-            _ => scaled.clone(),
-        };
-        self.pending_skin_groups_prev.push(previous);
-        self.skin_prev_palettes
-            .insert(key, (self.skin_motion_epoch, scaled.clone()));
-        self.pending_skin_groups.push(scaled);
-        self.morph.note_group(PoseKey::Animation(key));
+        let placed = place_scaled(matrices, scale, position, rot_sin, rot_cos);
+        self.stage_keyed_pose(key, placed);
     }
 
     /// `set_joint_matrices_scaled` for a character carried by something that
@@ -289,31 +262,18 @@ impl Renderer {
         matrices: &[[[f32; 4]; 4]],
         model: [[f32; 4]; 4],
     ) {
-        let mut placed = Vec::with_capacity(matrices.len());
-        for matrix in matrices {
-            let mut out = [[0.0f32; 4]; 4];
-            for col in 0..4 {
-                for row in 0..4 {
-                    out[col][row] = model[0][row] * matrix[col][0]
-                        + model[1][row] * matrix[col][1]
-                        + model[2][row] * matrix[col][2]
-                        + model[3][row] * matrix[col][3];
-                }
-            }
-            placed.push(out);
-        }
-        let previous = match self.skin_prev_palettes.get(&key) {
-            Some((epoch, palette))
-                if epoch.wrapping_add(1) == self.skin_motion_epoch
-                    && palette.len() == placed.len() =>
-            {
-                palette.clone()
-            }
-            _ => placed.clone(),
-        };
+        self.stage_keyed_pose(key, place_transformed(matrices, model));
+    }
+
+    /// Queue a placed pose for the next draw, with the pose the same figure had last frame.
+    fn stage_keyed_pose(&mut self, key: u64, placed: Vec<[[f32; 4]; 4]>) {
+        let previous = self
+            .skin_prev_palettes
+            .stage(key, self.skin_motion_epoch, &placed)
+            .filter(|previous| previous.len() == placed.len())
+            .unwrap_or(&placed)
+            .to_vec();
         self.pending_skin_groups_prev.push(previous);
-        self.skin_prev_palettes
-            .insert(key, (self.skin_motion_epoch, placed.clone()));
         self.pending_skin_groups.push(placed);
         self.morph.note_group(PoseKey::Animation(key));
     }

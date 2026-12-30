@@ -222,8 +222,8 @@ pub(super) struct MorphPass {
     pose_open: bool,
     /// The morph state of the pose `take_staged_skin_offset` just popped.
     current: Option<StagedMorph>,
-    /// Last weights per animation handle, with the frame they were staged.
-    prev: HashMap<u64, (u64, Vec<f32>)>,
+    /// The last two frames' weights per animation handle.
+    prev: super::skin_motion::KeyedHistory<f32>,
     /// This frame's weights: per staged instance, current then previous.
     weights: Vec<f32>,
     jobs: Vec<Job>,
@@ -363,7 +363,7 @@ impl MorphPass {
             pending: Vec::new(),
             pose_open: false,
             current: None,
-            prev: HashMap::new(),
+            prev: Default::default(),
             weights: Vec::new(),
             jobs: Vec::new(),
             arena_cursor: 0,
@@ -472,8 +472,14 @@ impl MorphPass {
 
     /// An animation handle's last weights and its morphed vertex buffers.
     pub(super) fn forget_animation(&mut self, key: u64) {
-        self.prev.remove(&key);
+        self.prev.forget(key);
         self.instances.retain(|k, _| k.0 != key);
+    }
+
+    /// This frame's weights: per staged pose, current then previous.
+    #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+    pub(super) fn staged_weights(&self) -> &[f32] {
+        &self.weights
     }
 
     pub(super) fn instance_count(&self) -> usize {
@@ -553,16 +559,11 @@ impl Renderer {
         if !std::mem::replace(&mut m.pose_open, false) {
             return;
         }
-        if weights.is_empty() && !m.prev.contains_key(&key) {
+        if weights.is_empty() && !m.prev.contains(key) {
             return;
         }
-        let frame = m.frame;
         let nonzero = weights.iter().any(|w| *w != 0.0);
-        let prev = m
-            .prev
-            .get(&key)
-            .filter(|(f, _)| f.wrapping_add(1) == frame)
-            .map(|(_, w)| w.as_slice());
+        let prev = m.prev.stage(key, m.frame, weights);
         let prev_nonzero = prev.is_some_and(|p| p.iter().any(|w| *w != 0.0));
         if nonzero || prev_nonzero {
             let n = weights.len().max(prev.map_or(0, |p| p.len()));
@@ -571,7 +572,7 @@ impl Renderer {
             m.weights.resize(offset + n, 0.0);
             match prev {
                 Some(p) => m.weights.extend_from_slice(p),
-                // First frame seen: no motion of its own.
+                // No known predecessor: no motion of its own.
                 None => m.weights.extend_from_slice(weights),
             }
             m.weights.resize(offset + 2 * n, 0.0);
@@ -583,10 +584,6 @@ impl Renderer {
                 });
             }
         }
-        let entry = m.prev.entry(key).or_default();
-        entry.0 = frame;
-        entry.1.clear();
-        entry.1.extend_from_slice(weights);
     }
 
     /// The draw of a skinned cached model with the pose just popped: if that
@@ -691,9 +688,7 @@ impl Renderer {
             self.morph
                 .instances
                 .retain(|_, inst| frame.saturating_sub(inst.last_frame) <= IDLE_FRAMES);
-            self.morph
-                .prev
-                .retain(|_, (f, _)| frame.saturating_sub(*f) <= 2);
+            self.morph.prev.forget_older(frame, 2);
         }
         let used = self.morph.arena_cursor;
         self.morph.stats = MorphFrameStats {

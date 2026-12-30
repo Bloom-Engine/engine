@@ -158,6 +158,9 @@ mod shadow_pass;
 pub(crate) mod shared_textures;
 mod skin_boundary;
 mod skin_lod;
+mod skin_motion;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod skin_motion_tests;
 mod skin_profile;
 pub mod skin_scattering;
 mod sky_air;
@@ -1763,10 +1766,10 @@ pub struct Renderer {
     skin_unkeyed_previous_count: usize,
     skin_unkeyed_slot: usize,
     skin_motion_epoch: u64,
-    /// Last staged palette per animation key (FFI anim handle). A few
-    /// dozen entries at most — anim handles are per model slot, not
+    /// The last two frames' palettes per animation key (FFI anim handle). A
+    /// few dozen entries at most — anim handles are per model slot, not
     /// per spawn — so no eviction is needed.
-    skin_prev_palettes: std::collections::HashMap<u64, (u64, Vec<[[f32; 4]; 4]>)>,
+    skin_prev_palettes: skin_motion::KeyedHistory<[[f32; 4]; 4]>,
     pub model_skin_scale: f32,
 
     // Shadow mapping
@@ -8556,7 +8559,7 @@ impl Renderer {
             skin_unkeyed_previous_count: 0,
             skin_unkeyed_slot: 0,
             skin_motion_epoch: 0,
-            skin_prev_palettes: std::collections::HashMap::new(),
+            skin_prev_palettes: Default::default(),
             model_skin_scale: 1.0,
             clear_color: gpu::Color::BLACK,
             custom_pipelines: Vec::new(),
