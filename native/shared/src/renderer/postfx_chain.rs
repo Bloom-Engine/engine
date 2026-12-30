@@ -865,7 +865,7 @@ impl Renderer {
             self.taa_uniform_buffer.write(&self.queue, &tp);
 
             if self.temporal_reactive_active {
-                self.ensure_taa_reactive_resources();
+                self.ensure_taa_reactive_resources(profiler);
             }
             let bg = if self.temporal_reactive_active {
                 let (plan_id, reactive) = {

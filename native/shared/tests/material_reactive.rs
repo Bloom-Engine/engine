@@ -401,6 +401,139 @@ fn a_custom_material_turns_its_authored_coverage_off_and_on() {
     eng.renderer.destroy_instance_buffer(instances);
 }
 
+/// How a test's material comes to its first reactive draw.
+#[derive(Clone, Copy, PartialEq)]
+enum Sibling {
+    /// The game waits until `materials_ready`.
+    Ahead,
+    /// The game draws at once.
+    AtTheDraw,
+}
+
+/// The board under a glowing card of `shader`, with a still overlay that writes no coverage but
+/// makes every frame reactive: the last of 40 frames, from an engine of its own.
+fn glow(shader: &str, sibling: Sibling, muted: bool) -> Option<Vec<Vec<f32>>> {
+    let mut eng = engine()?;
+    cache_scene(&mut eng.renderer);
+    let quad = mesh(
+        "test_particle",
+        [[-0.4, -0.4], [0.4, -0.4], [0.4, 0.4], [-0.4, 0.4]],
+        0.04,
+        [0.2, 0.2, 0.2, 0.2],
+        0.0,
+        true,
+    );
+    let r = &mut eng.renderer;
+    assert!(r.cache_model_if_static(PARTICLE, &[quad]));
+    assert!(r.set_material_reactive_profile(OVERLAY_NAME, 0.0));
+    let instances = r.create_instance_buffer(&[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0], 1);
+    let frame = |eng: &mut EngineState, material: Option<u32>, overlay: bool| {
+        eng.begin_frame();
+        let r = &mut eng.renderer;
+        r.set_clear_color(0.0, 0.0, 0.0, 255.0);
+        r.begin_mode_3d(0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 30.0, 0.0);
+        r.set_ambient_light(255.0, 255.0, 255.0, 0.0);
+        r.draw_model_cached(BOARD, [0.0; 3], 1.0, [1.0; 4]);
+        if overlay {
+            r.draw_model_cached(OVERLAY, [0.0; 3], 1.0, [1.0; 4]);
+        }
+        if let Some(material) = material {
+            r.submit_material_draw_instanced(material, PARTICLE, 0, instances, 1);
+        }
+        eng.end_frame();
+    };
+    let made = |eng: &EngineState, count: u32| {
+        let paths = eng.renderer.quality_runtime_paths_json();
+        paths.contains(&format!("\"reactive_custom_pipeline_count\":{count},"))
+    };
+    let ready = |eng: &mut EngineState| {
+        let start = std::time::Instant::now();
+        while !eng.renderer.materials_ready() {
+            assert!(start.elapsed().as_secs() < 240, "never ready");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    // Frames without the material: what they need is there afterwards.
+    for _ in 0..3 {
+        frame(&mut eng, None, false);
+    }
+    assert!(eng.renderer.materials_ready(), "nothing to make");
+    let material = eng
+        .renderer
+        .compile_material_instanced_bucket(shader, 3, false)
+        .expect("the material compiles");
+    let own_coverage = shader.contains("fn fs_reactive");
+    if sibling == Sibling::Ahead && own_coverage {
+        ready(&mut eng);
+        assert!(made(&eng, 1), "ready, and nothing was drawn with it");
+    }
+    if muted {
+        assert!(eng.renderer.set_material_reactive(material, 0));
+        assert!(made(&eng, 0), "the sibling of the other setting is gone");
+    }
+    if sibling == Sibling::Ahead && own_coverage && !muted {
+        // A frame with this material alone, so that nothing else can be new in it.
+        frame(&mut eng, Some(material), false);
+        let paths = eng.renderer.quality_runtime_paths_json();
+        assert!(paths.contains("\"temporal_reactive\":{\"enabled\":true,\"active\":true"));
+        let paths: serde_json::Value = serde_json::from_str(&paths).expect("valid JSON");
+        assert_eq!(
+            paths["steady_state_resources"]["pipeline_creations"]["first_use"].as_u64(),
+            Some(0),
+            "the first reactive draw found its pipelines made"
+        );
+    } else {
+        frame(&mut eng, Some(material), false);
+    }
+    eng.renderer.reset_temporal_history();
+    for i in 0..40 {
+        eng.renderer.screenshot_requested = i == 39;
+        frame(&mut eng, Some(material), true);
+        assert!(
+            made(&eng, 1),
+            "a reactive frame has the sibling it draws with"
+        );
+    }
+    let (w, h, data) = eng.renderer.screenshot_data.take().expect("a screenshot");
+    let luminance = |x: usize, y: usize| {
+        let p = &data[(y * w as usize + x) * 4..][..3];
+        p.iter().map(|c| f32::from(*c)).sum::<f32>() / (3.0 * 255.0)
+    };
+    let row = |y: usize| (0..w as usize).map(|x| luminance(x, y)).collect();
+    Some((0..h as usize).map(row).collect())
+}
+
+/// The sibling is made while nothing is drawn with it, the first reactive draw then makes no
+/// pipeline, and the picture is the one of a game that draws at once. Muted, the material draws
+/// as one without `fs_reactive`.
+#[test]
+fn a_custom_material_finds_its_reactive_sibling_made() {
+    // Past libtest, which keeps the prints of a test that passes.
+    let say = |line: &str| {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "reactive sibling ahead: {line}");
+    };
+    let Some(ahead) = glow(PARTICLE_SHADER, Sibling::Ahead, false) else {
+        say("skipped, no GPU device");
+        return;
+    };
+    let run = |shader: &str, sibling, muted| glow(shader, sibling, muted).expect("a device");
+    let at_the_draw = run(PARTICLE_SHADER, Sibling::AtTheDraw, false);
+    assert!(
+        ahead == at_the_draw,
+        "made ahead or at the draw: one picture"
+    );
+
+    let (plain, _) = PARTICLE_SHADER
+        .split_once("@fragment\nfn fs_reactive")
+        .expect("the authored coverage");
+    let plain = run(plain, Sibling::Ahead, false);
+    let muted = run(PARTICLE_SHADER, Sibling::Ahead, true);
+    assert!(muted == plain, "muted, it draws as without `fs_reactive`");
+    assert!(muted != ahead, "its coverage shows in the picture");
+    say("ran");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Opaque and cut-out materials in the platform upscaler's reactive mask
 // (`set_material_reactive_value`, an authored `fs_reactive_mask`; material_reactive_mask.rs).

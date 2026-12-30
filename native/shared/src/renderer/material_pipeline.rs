@@ -16,6 +16,7 @@ use crate::gpu;
 
 pub(super) mod indirect;
 mod limits;
+mod reactive;
 pub(super) use indirect::ViewKind;
 use limits::{Counts, Shadows};
 
@@ -471,36 +472,11 @@ impl Bucket {
 // Material pipeline — the compiled artefact
 // =====================================================================
 
+#[derive(Clone)]
 struct OwnedVertexBufferLayout {
     array_stride: gpu::BufferAddress,
     step_mode: gpu::VertexStepMode,
     attributes: Vec<gpu::VertexAttribute>,
-}
-
-/// CPU-only recipe retained until a custom translucent material first shares
-/// a TAA-reactive sorted pass with imported BLEND geometry. The sibling keeps
-/// the material's exact shader/blend/depth contract while declaring the
-/// reactive attachment with an empty write mask. Keeping source instead of an
-/// eagerly compiled GPU pipeline avoids startup work for the ordinary and
-/// unmixed paths; the recipe is dropped immediately after specialization.
-struct TranslucentReactiveRecipe {
-    source: TranslucentReactiveSource,
-    pipeline_layout: super::cor_pipeline::Layout,
-    vertex_buffers: Vec<OwnedVertexBufferLayout>,
-    hdr_format: gpu::TextureFormat,
-    depth_format: gpu::TextureFormat,
-    bucket: Bucket,
-    label: String,
-}
-
-enum TranslucentReactiveSource {
-    /// General `compile_material` callers may supply an arbitrary include
-    /// overlay; retain its already validated expansion as the safe fallback.
-    Expanded(String),
-    /// The public custom-material API has one synthetic user source plus the
-    /// baked library. Retaining only the authored source avoids keeping a full
-    /// expanded shader per never-mixed translucent material.
-    User(String),
 }
 
 /// A pipeline ready to receive draws. Owns only the `RenderPipeline`;
@@ -512,8 +488,8 @@ pub struct MaterialPipeline {
     /// One per vertex format (vertex_formats.rs): packed static meshes and
     /// 96-byte skinned ones draw through the same material.
     pub pipeline: super::vertex_formats::MeshPipelinePair,
-    pub(crate) reactive_pipeline: Option<super::vertex_formats::MeshPipelinePair>,
-    reactive_recipe: Option<TranslucentReactiveRecipe>,
+    /// What a translucent material is drawn with in a temporal-reactive frame.
+    reactive: Option<reactive::ReactiveSibling>,
     pub profile: FragmentProfile,
     pub bucket: Bucket,
     pub reads_scene: bool,
@@ -563,151 +539,6 @@ impl MaterialPipeline {
             indirect: self.reads_indirect,
         }
     }
-
-    /// Lazily create the attachment-compatible sibling used only when this
-    /// custom material is globally interleaved with imported reactive BLEND.
-    ///
-    /// Ordinary custom shaders use `fs_main` with an empty location-1 write
-    /// mask. Opt-in responsive shaders use their authored `fs_reactive` entry
-    /// and union its coverage into the R8 attachment.
-    pub(crate) fn ensure_reactive_pipeline(&mut self, device: &gpu::Device) -> bool {
-        if self.reactive_pipeline.is_some() {
-            return false;
-        }
-        let Some(recipe) = self.reactive_recipe.take() else {
-            return false;
-        };
-        let writes_reactive = self.writes_coverage();
-        let source = match &recipe.source {
-            TranslucentReactiveSource::Expanded(source) => source.clone(),
-            TranslucentReactiveSource::User(source) => expand_material_source(
-                "__user_material.wgsl",
-                &[("__user_material.wgsl", source)],
-                false,
-                self.reads_scene,
-            )
-            .expect("custom material source was validated by its ordinary pipeline"),
-        };
-        let shader = super::cor_pipeline::shader(
-            device,
-            self.skin_module
-                .as_ref()
-                .map(|_| super::cor_pipeline::Vertex::Material),
-            gpu::ShaderModuleDescriptor {
-                label: Some(&recipe.label),
-                source: gpu::ShaderSource::Wgsl(source.into()),
-            },
-        );
-        let vertex_buffers = recipe
-            .vertex_buffers
-            .iter()
-            .map(|layout| gpu::VertexBufferLayout {
-                array_stride: layout.array_stride,
-                step_mode: layout.step_mode,
-                attributes: &layout.attributes,
-            })
-            .collect::<Vec<_>>();
-        let additive_blend = gpu::BlendState {
-            color: gpu::BlendComponent {
-                src_factor: gpu::BlendFactor::One,
-                dst_factor: gpu::BlendFactor::One,
-                operation: gpu::BlendOperation::Add,
-            },
-            alpha: gpu::BlendComponent::OVER,
-        };
-        let color_blend = if recipe.bucket == Bucket::Additive {
-            additive_blend
-        } else {
-            gpu::BlendState::ALPHA_BLENDING
-        };
-        let reactive_target = if writes_reactive {
-            gpu::ColorTargetState {
-                format: gpu::TextureFormat::R8Unorm,
-                blend: Some(super::temporal_reactive::reactive_union_blend()),
-                write_mask: gpu::ColorWrites::RED,
-            }
-        } else {
-            gpu::ColorTargetState {
-                format: gpu::TextureFormat::R8Unorm,
-                blend: None,
-                write_mask: gpu::ColorWrites::empty(),
-            }
-        };
-        let targets = [
-            Some(gpu::ColorTargetState {
-                format: recipe.hdr_format,
-                blend: Some(color_blend),
-                write_mask: gpu::ColorWrites::ALL,
-            }),
-            Some(reactive_target),
-        ];
-        self.reactive_pipeline = Some(super::vertex_formats::MeshPipelinePair::new(
-            device,
-            &shader,
-            &recipe.pipeline_layout,
-            &gpu::RenderPipelineDescriptor {
-                label: Some(&format!("{}_reactive_compatible", recipe.label)),
-                layout: Some(&recipe.pipeline_layout),
-                vertex: gpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &vertex_buffers,
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(gpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(if writes_reactive {
-                        "fs_reactive"
-                    } else {
-                        "fs_main"
-                    }),
-                    targets: &targets,
-                    compilation_options: Default::default(),
-                }),
-                primitive: gpu::PrimitiveState {
-                    topology: gpu::PrimitiveTopology::TriangleList,
-                    front_face: gpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(gpu::DepthStencilState {
-                    format: recipe.depth_format,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(gpu::CompareFunction::Less),
-                    stencil: gpu::StencilState::default(),
-                    bias: gpu::DepthBiasState::default(),
-                }),
-                multisample: gpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            },
-        ));
-        // A shader with its own coverage keeps the recipe: the game may turn the
-        // coverage off or on again, and the sibling is then made once more.
-        if self.writes_reactive {
-            self.reactive_recipe = Some(recipe);
-        }
-        true
-    }
-
-    /// The draws write the authored `fs_reactive` coverage: declared by the
-    /// shader and not turned off by the game.
-    pub(crate) fn writes_coverage(&self) -> bool {
-        self.writes_reactive && !self.reactive_muted
-    }
-
-    /// Turn the authored coverage off or back on (`Renderer::set_material_reactive`).
-    /// A sibling already made for the other setting is dropped and made again on
-    /// the next reactive frame.
-    pub(crate) fn set_reactive_muted(&mut self, muted: bool) {
-        if self.reactive_muted == muted {
-            return;
-        }
-        self.reactive_muted = muted;
-        if self.writes_reactive {
-            self.reactive_pipeline = None;
-        }
-    }
 }
 
 /// Options passed to compile a material. Matches the material-descriptor
@@ -719,8 +550,8 @@ pub struct MaterialCompileDesc<'a> {
     /// Additional (path, source) entries layered over the baked library.
     /// Game-supplied shaders live here.
     pub extra_sources: &'a [(&'a str, &'a str)],
-    /// Compact source that can be re-expanded if a TAA-reactive mixed sorted
-    /// frame later needs an attachment-compatible sibling. `None` retains the
+    /// Compact source that is expanded again for the attachment-compatible
+    /// sibling of TAA-reactive frames (material_pipeline/reactive.rs). `None` retains the
     /// validated expanded source for general custom include overlays.
     pub lazy_reactive_source: Option<&'a str>,
     pub profile: FragmentProfile,
@@ -1347,22 +1178,26 @@ fn compile_with_limits(
         && !desc.reads_impulse
         && !uses_joint_palette)
         .then(|| super::instance_cull::material::Recipe::new(desc.lazy_reactive_source, &expanded));
-    let (reactive_recipe, shadow_recipe) = match reactive_vertex_buffers {
+    let (reactive, shadow_recipe) = match reactive_vertex_buffers {
         Some(vertex_buffers) => {
             let source = match desc.lazy_reactive_source {
-                Some(source) => TranslucentReactiveSource::User(source.to_string()),
-                None => TranslucentReactiveSource::Expanded(expanded),
+                Some(source) => reactive::Source::User(source.into()),
+                None => reactive::Source::Expanded(expanded.into()),
             };
-            let recipe = TranslucentReactiveRecipe {
+            let recipe = reactive::Recipe {
+                device: device.clone(),
                 source,
-                pipeline_layout,
+                layout: pipeline_layout,
                 vertex_buffers,
                 hdr_format: desc.hdr_format,
                 depth_format: desc.depth_format,
                 bucket: desc.bucket,
+                reads_scene: desc.reads_scene,
+                centred: skin_module.is_some(),
                 label: desc.label.to_string(),
             };
-            (Some(recipe), None)
+            let sibling = reactive::ReactiveSibling::new(recipe, writes_reactive);
+            (Some(sibling), None)
         }
         // (a shader that reads the scene would need the group the shadow pass does not bind)
         None if (desc.wants_instancing || desc.reads_impulse) && !desc.reads_scene => (
@@ -1382,8 +1217,7 @@ fn compile_with_limits(
         uses_joint_palette,
         skin_module,
         pipeline,
-        reactive_pipeline: None,
-        reactive_recipe,
+        reactive,
         profile: desc.profile,
         bucket: desc.bucket,
         reads_scene: desc.reads_scene,

@@ -190,6 +190,13 @@ macro_rules! __bloom_ffi_quality {
             })
         }
 
+        #[no_mangle]
+        pub extern "C" fn bloom_materials_ready() -> f64 {
+            $crate::ffi::guard("bloom_materials_ready", move || {
+                engine().renderer.materials_ready() as u8 as f64
+            })
+        }
+
         // Micro-shadowing: a material's AO also occludes direct light (renderer/micro_shadow.rs).
         #[no_mangle]
         pub extern "C" fn bloom_set_material_micro_shadow(name: *const u8, strength: f64) -> f64 {

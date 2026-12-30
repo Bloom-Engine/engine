@@ -4,6 +4,7 @@
 declare function bloom_set_material_reactive(material: number, mode: number): number;
 declare function bloom_set_material_reactive_profile(suffix: string, scale: number): number;
 declare function bloom_set_material_reactive_value(suffix: string, value: number): number;
+declare function bloom_materials_ready(): number;
 
 /** `setMaterialReactive` mode: the material writes no temporal-reactive coverage. */
 export const MATERIAL_REACTIVE_OFF = 0;
@@ -50,4 +51,18 @@ export function setMaterialReactiveProfile(suffix: string, scale: number): boole
  */
 export function setMaterialReactiveValue(suffix: string, value: number): boolean {
   return bloom_set_material_reactive_value(suffix, value) !== 0;
+}
+
+/**
+ * Whether custom translucent materials (`compileTransparentMaterial` and the like) can be drawn
+ * under TAA, TSR or a platform upscaler without waiting for the second pipeline each needs there.
+ * With TAA on, these compile in the background once a material with an authored `fs_reactive` is
+ * compiled, or once blended or refractive glTF materials were drawn; a material drawn sooner holds
+ * its frame up until its own is done. A loading screen can compile its materials, apply the quality
+ * settings and `setMaterialReactive`, and ask each frame until this returns true: the first call
+ * starts the work. True while TAA is off and with no material that needs one. It says nothing about
+ * other shaders. On the web nothing compiles ahead of its first use, and it returns true there.
+ */
+export function materialsReady(): boolean {
+  return bloom_materials_ready() !== 0;
 }

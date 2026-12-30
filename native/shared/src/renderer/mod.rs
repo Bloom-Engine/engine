@@ -949,8 +949,8 @@ pub struct Renderer {
     #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     temporal_diagnostics: Option<temporal_diagnostics::TaaDiagnosticResources>,
     /// Lazy TAA variant that consumes imported-transparency coverage.
-    /// Opaque and TAA-disabled frames never compile or bind it.
-    taa_reactive_pipeline: Option<gpu::RenderPipeline>,
+    /// TAA-disabled frames never compile or bind it (`warm_reactive`).
+    taa_reactive_pipeline: Option<LazyRenderPipeline>,
     taa_reactive_layout: Option<gpu::BindGroupLayout>,
     taa_reactive_bind_group_cache: [Option<gpu::BindGroup>; 2],
     taa_reactive_bind_group_cache_keys: [Option<(u64, u64)>; 2],
@@ -12718,6 +12718,7 @@ impl Renderer {
             self.weighted_transparency_active,
             self.temporal_reactive_active,
         ) = self.select_transparency_routes(scene);
+        self.warm_reactive();
         self.select_transmitted_shadow_route(scene);
         self.select_transparent_gi_route(scene);
         self.keep_material_views_live();
