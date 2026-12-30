@@ -592,9 +592,10 @@ pub struct Prewarming {
 impl Prewarming {
     /// Whether a thread is still compiling something, for any caller of `prewarm`. Once none is,
     /// no pipeline gets built in the background any more: what is missing then because no
-    /// thread could be started builds on first use. A build that panicked is not made up for: its
-    /// pipeline panics again when it is drawn with. A "ready" call must not wait past that in
-    /// either case: it looks at its pipelines first, then here.
+    /// thread could be started builds on first use. After a build that
+    /// panicked, drawing with its pipeline panics again (`Builder::Once`: the recipe is used up) or
+    /// tries the build again (`Builder::Skin`). A "ready" call must not wait past that in any of
+    /// these cases: it looks at its pipelines first, then here.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn compiling(&self) -> bool {
         let mut threads = self.batches.iter().flat_map(|(_, threads)| threads);
@@ -1120,15 +1121,20 @@ mod tests {
         }
     }
 
-    /// A pipeline whose build panics (where a panic unwinds) ends its thread, and the wait. It
-    /// cannot be built again; what the thread had not come to can.
+    /// A pipeline whose build panics (where a panic unwinds) ends its thread, and the wait. Its
+    /// recipe (`Builder::Once`) is used up; what the thread had not come to builds.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_prewarm_thread_that_panics_leaves_nothing_to_wait_for() {
         let n = Arc::new(AtomicUsize::new(0));
+        let tries = Arc::new(AtomicUsize::new(0));
+        let count = tries.clone();
         let broken: Lazy<u32> = Lazy::from_init(
             "broken".to_owned(),
-            Box::new(|| -> u32 { panic!("a test's broken pipeline") }),
+            Box::new(move || -> u32 {
+                count.fetch_add(1, Ordering::SeqCst);
+                panic!("a test's broken pipeline")
+            }),
         );
         let after = counting("after", n.clone());
         let mut owner = Prewarming::default();
@@ -1140,6 +1146,7 @@ mod tests {
         assert_eq!(*after, 7, "what it left builds on first use");
         let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| *broken));
         assert!(again.is_err(), "a failed build is an error at the draw too");
+        assert_eq!(tries.load(Ordering::SeqCst), 1, "and is not tried again");
     }
 
     /// Dropping the owner: nothing more is started, and what is being built is waited for.

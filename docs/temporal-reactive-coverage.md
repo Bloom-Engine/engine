@@ -96,7 +96,8 @@ In each case the first draw compiles what it needs, and its frame waits.
 `fabricsReady()` and `strandLightReady()` are the same on the web and without
 a background thread. A pipeline that failed to compile is an error, which none
 of the three reports: the engine panics with the pipeline's name, and where
-the process survives that, drawing with the pipeline panics again.
+the process survives that, drawing with the pipeline panics again, or for a
+skinned mesh's pipeline tries the compile again.
 
 Set `BLOOM_TEMPORAL_REACTIVE=0` before renderer creation for an exact A/B
 diagnostic. This restores the previous graph topology and all established
