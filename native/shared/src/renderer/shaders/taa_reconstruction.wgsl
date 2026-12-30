@@ -48,10 +48,12 @@ fn sample_catmull_rom(
 // keeps the five-read filter and the policies made for half scale. The filter
 // is the same in input texels at every scale up to 0.75 (kernel_bias), so
 // nothing in the full path was fitted to 0.75 alone; what depends on the scale
-// takes the real one. In a game's pictures the half-scale policies left 2.6
-// times as many single-pixel dots in motion at 0.68 as the full path at 0.75;
-// with the full path 0.67 and 0.68 had fewer than 0.75. Between 0.5 and 0.67
-// nothing has been measured. quality_capture.rs has the same number.
+// takes the real one. In a game at 0.68 the half-scale policies made fine
+// detail in motion beat with the sixteen-frame jitter: the count of
+// single-pixel dots rose and fell by 38 to 57 % of its mean. With the full path
+// it is 6 to 27 %, the picture is 1 to 7 % sharper, and it has 4 to 12 % more
+// such dots. The full path has not been measured below 0.67.
+// quality_capture.rs has the same number.
 const TAA_FULL_FILTER_MIN_SCALE: f32 = 0.65;
 
 // Fractional-resolution reconstruction uses a Lanczos-2 footprint. From

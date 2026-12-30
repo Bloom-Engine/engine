@@ -1,5 +1,6 @@
 //! The full TAA between half scale and 0.75: which path a render scale takes, the numbers that path
-//! uses, and the single-pixel dots it leaves on thin detail before the sky under a moving camera.
+//! uses, and the single-pixel dots and the sharpness of thin detail before the sky under a moving
+//! camera.
 
 use std::io::Write as _;
 
@@ -169,12 +170,23 @@ fn frame(eng: &mut EngineState, scene: Scene, at: f32, shot: bool) -> Vec<f32> {
 /// The counted pictures of a drive through `scene` at `speed` a frame, with the same jitter in
 /// every one.
 fn drive(eng: &mut EngineState, scene: Scene, scale: f32, speed: f32) -> Vec<Vec<f32>> {
+    drive_for(eng, scene, scale, speed, COUNTED)
+}
+
+/// `drive` with `counted` pictures.
+fn drive_for(
+    eng: &mut EngineState,
+    scene: Scene,
+    scale: f32,
+    speed: f32,
+    counted: u32,
+) -> Vec<Vec<f32>> {
     eng.renderer.set_render_scale(scale);
     eng.renderer.reset_temporal_history();
     for i in 0..WARM {
         frame(eng, scene, i as f32 * speed, false);
     }
-    (WARM..WARM + COUNTED)
+    (WARM..WARM + counted)
         .map(|i| frame(eng, scene, i as f32 * speed, true))
         .collect()
 }
@@ -380,8 +392,7 @@ fn the_variants_with_a_part_put_back_are_valid() {
 /// scale the fewest. Hence the limits on both sides.
 ///
 /// The upper ones: a model of this resolve on the processor, over scenes like this one, had 0.88 to
-/// 1.02 times the dots of 0.75 at 0.67 and up to 1.2 times its change; a game had 0.65 times the
-/// dots. The lower one on the dots: on one GPU 0.67 had 0.90 times the dots of 0.75, the path as it
+/// 1.02 times the dots of 0.75 at 0.67 and up to 1.2 times its change. The lower one on the dots: on one GPU 0.67 had 0.90 times the dots of 0.75, the path as it
 /// was 0.78 and half scale 0.27, so 0.6 is between a resolve that keeps the poles and one that loses
 /// them. The lower one on the sharpness is reasoned, not measured: a line thinner than a render
 /// pixel is drawn wider and fainter by the ratio of the scales, 0.89, which without any help from
@@ -391,7 +402,7 @@ fn the_variants_with_a_part_put_back_are_valid() {
 /// show that it is the better one. Which path is taken is the first test's. The parts put back are
 /// printed only.
 #[test]
-fn thin_detail_in_motion_is_as_calm_at_two_thirds_as_at_three_quarters() {
+fn thin_detail_in_motion_at_two_thirds_is_near_three_quarters() {
     let Some(mut eng) = engine() else {
         return;
     };
@@ -628,8 +639,8 @@ mod distant_stand {
     }
 
     /// Prints the dots and the sharpness at 0.75, at 0.67, and at 0.67 with the path as it was, each
-    /// without and with the far match. Which has fewer dots is what this is to find out, so nothing
-    /// is asserted about it: only that there is something to count. (A supersampled drawing of the
+    /// without and with the far match. The path as it was has fewer dots because it is blurrier, so
+    /// nothing is asserted about them: only that there is something to count. (A supersampled drawing of the
     /// scene on the processor has some 100 dots, all of them real.)
     #[test]
     fn a_distant_stand_and_a_far_edge_before_the_sky() {
@@ -669,5 +680,99 @@ mod distant_stand {
             }
         }
         assert!(least >= 10.0, "nothing to count: {least} dots at 0.75");
+    }
+
+    /// Counted frames for the beat: four rounds of the jitter, of which the drift's window leaves
+    /// three.
+    const BEAT_COUNTED: u32 = 4 * COUNTED;
+
+    /// How much of `values`, one for each picture, comes back with every round of the jitter: the
+    /// correlation of the values with those a round later, and the distance from the highest to the
+    /// lowest of the round's sixteen means, in percent of the mean value. The slow drift, a mean over
+    /// one round around each value, is taken off first.
+    fn beat(values: &[f64]) -> (f64, f64) {
+        let round = COUNTED as usize;
+        let rest: Vec<f64> = values
+            .windows(round + 1)
+            .map(|near| {
+                let ends = (near[0] + near[round]) * 0.5;
+                let drift = (ends + near[1..round].iter().sum::<f64>()) / round as f64;
+                near[round / 2] - drift
+            })
+            .collect();
+        let product = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let (early, late) = (&rest[..rest.len() - round], &rest[round..]);
+        let power = (product(early, early) * product(late, late)).sqrt();
+        let (mut low, mut high) = (f64::MAX, f64::MIN);
+        for phase in 0..round {
+            let same = rest.iter().skip(phase).step_by(round);
+            let mean = same.clone().sum::<f64>() / same.count() as f64;
+            low = low.min(mean);
+            high = high.max(mean);
+        }
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        (
+            product(early, late) / power.max(1e-12),
+            100.0 * (high - low) / mean.max(1e-12),
+        )
+    }
+
+    #[test]
+    fn a_beat_is_told_from_a_drift() {
+        let series = |swing: f64| -> Vec<f64> {
+            (0..BEAT_COUNTED)
+                .map(|i| 100.0 + 0.5 * f64::from(i) + if i % COUNTED == 5 { swing } else { 0.0 })
+                .collect()
+        };
+        let (again, height) = beat(&series(0.0));
+        assert!(again.abs() < 0.01 && height < 0.01, "{again} {height}");
+        // One picture in sixteen higher by 40, on a mean of 118.25.
+        let (again, height) = beat(&series(40.0));
+        assert!(again > 0.99, "{again}");
+        assert!((height - 4000.0 / 118.25).abs() < 0.01, "{height}");
+    }
+
+    /// Prints the beat of the dots and of the sharpness with the jitter's sixteen frames at 0.67, for
+    /// the full path and the path as it was, in a slow approach and a slow turn. A game at 0.68 had a
+    /// strong one with the path as it was and next to none with the full path; this scene need not, so
+    /// nothing is asserted about the paths.
+    #[test]
+    fn the_beat_of_a_distant_stand_with_the_jitter() {
+        let Some(mut eng) = engine() else {
+            return;
+        };
+        let r = &mut eng.renderer;
+        r.set_camera_clip_planes(1.0, 100_000.0);
+        let texture =
+            r.register_texture_kind_with_alpha_coverage(TEXELS, TEXELS, &tree(), false, Some(0.5));
+        assert!(r.cache_model_if_static(STAND, &[trees(texture), island()]));
+        r.set_taa_far_match(false);
+        let motions: [(&str, Scene, f32); 2] = [
+            ("slow approach", approach, 0.5),
+            ("slow turn", turn, 0.0012),
+        ];
+        for path in ["full path", "old path"] {
+            if path == "old path" {
+                let (_, edits) = PUT_BACK[0];
+                eng.renderer.taa_pipeline = pipeline(&eng.renderer, put_back(edits));
+            }
+            for (motion, scene, speed) in motions {
+                let pictures = drive_for(&mut eng, scene, 0.67, speed, BEAT_COUNTED);
+                let counts: Vec<f64> = pictures.iter().map(|p| dots(p) as f64).collect();
+                let sharp: Vec<f64> = pictures
+                    .iter()
+                    .map(|p| sharpness(std::slice::from_ref(p)))
+                    .collect();
+                let ((dots_again, dots_height), (sharp_again, sharp_height)) =
+                    (beat(&counts), beat(&sharp));
+                report(&format!(
+                    "beat over {COUNTED} frames, {motion}, 0.67 {path}: dots {dots_again:.2}, high \
+                     to low {dots_height:.1} % of {:.1}; sharpness {sharp_again:.2}, {sharp_height:.2} \
+                     % of {:.3}",
+                    mean_dots(&pictures),
+                    sharpness(&pictures)
+                ));
+            }
+        }
     }
 }

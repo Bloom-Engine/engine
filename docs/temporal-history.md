@@ -141,10 +141,14 @@ The full TAA upscales in two ways, by the render scale it resolves
 | 0.5 to below 0.65 | five, plus four for the clamp | a cross of its own | at the output pixel |
 
 The detail lock of a moving camera exists in the first only. Both read the scene nine
-times. The first began at 0.75 before, which left more single-pixel dots in motion just
-below it. Dynamic resolution that crosses 0.65 changes between the two; every change of
-the render scale starts the history anew anyway. A platform upscaler and the mobile
-temporal upscale have filters of their own and are not affected.
+times. Just below 0.75 the second makes fine detail in motion beat with the sixteen frames
+of the jitter. In a game at 0.68, over three camera motions, the count of single-pixel dots
+rose and fell by 38 to 57 % of its mean with the second and by 6 to 27 % with the first. The
+first was 1 to 7 % sharper and had 4 to 12 % more such dots.
+
+Dynamic resolution that crosses 0.65 changes between the two; every change of the render
+scale starts the history anew anyway. A platform upscaler and the mobile temporal upscale
+have filters of their own and are not affected.
 
 ### A horizon beyond 10 km
 
