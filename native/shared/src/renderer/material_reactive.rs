@@ -206,22 +206,25 @@ impl Renderer {
         }
     }
 
-    /// Whether custom translucent materials can be drawn under TAA or an upscaler without waiting
-    /// for the shaders that takes, which compile in the background; asked early, it starts that.
-    /// True while TAA is off, with no material that needs them, and on the web, where nothing
-    /// compiles ahead of its first use.
+    /// Whether nothing is left to wait for before custom translucent materials are drawn under TAA
+    /// or an upscaler: the shaders that takes compile in the background; asked early, it starts
+    /// that. Also true when nothing has started: with TAA off, before a reactive frame is to be
+    /// expected (`reactive_expected`), and on the web, where nothing compiles ahead of its first
+    /// use; and when no background thread is left to compile them (`Prewarming::compiling`). The
+    /// draw then compiles what it needs.
     pub fn materials_ready(&mut self) -> bool {
         if cfg!(target_arch = "wasm32") || !self.taa_enabled {
             return true;
         }
         self.warm_reactive();
         let mut materials = self.material_system.pipelines.iter().flatten();
-        materials.all(|material| material.reactive_warmed())
+        let built = materials.all(|material| material.reactive_warmed())
             && (self.platform_upscale.is_active()
                 || self
                     .taa_reactive_pipeline
                     .as_ref()
-                    .is_none_or(|pipeline| pipeline.is_built()))
+                    .is_none_or(|pipeline| pipeline.is_built()));
+        built || !self.prewarming.compiling()
     }
 }
 

@@ -54,14 +54,20 @@ export function setMaterialReactiveValue(suffix: string, value: number): boolean
 }
 
 /**
- * Whether custom translucent materials (`compileTransparentMaterial` and the like) can be drawn
- * under TAA, TSR or a platform upscaler without waiting for the second pipeline each needs there.
+ * Whether nothing is left to wait for before custom translucent materials
+ * (`compileTransparentMaterial` and the like) are drawn under TAA, TSR or a platform upscaler: each
+ * needs a second pipeline there.
  * With TAA on, these compile in the background once a material with an authored `fs_reactive` is
  * compiled, or once blended or refractive glTF materials were drawn; a material drawn sooner holds
  * its frame up until its own is done. A loading screen can compile its materials, apply the quality
  * settings and `setMaterialReactive`, and ask each frame until this returns true: the first call
- * starts the work. True while TAA is off and with no material that needs one. It says nothing about
- * other shaders. On the web nothing compiles ahead of its first use, and it returns true there.
+ * starts the work. It says nothing about other shaders.
+ *
+ * True does not always mean compiled. It is also true while TAA is off, and before the work above has
+ * a reason to start: with materials of which none has an `fs_reactive` in use, until the first frame that
+ * draws blended or refractive glTF materials. On the web nothing compiles ahead of its first use, and
+ * it always returns true. If no background thread can be started, or one ends early, it returns true
+ * once none is compiling. In all these cases the first draw compiles what it needs, and its frame waits.
  */
 export function materialsReady(): boolean {
   return bloom_materials_ready() !== 0;

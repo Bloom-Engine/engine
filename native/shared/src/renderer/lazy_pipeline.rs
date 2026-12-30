@@ -589,6 +589,23 @@ pub struct Prewarming {
     )>,
 }
 
+impl Prewarming {
+    /// Whether a thread is still compiling something, for any caller of `prewarm`. Once none is,
+    /// no pipeline gets built in the background any more: what is missing then (no thread could be
+    /// started, or one panicked) builds on first use. So a "ready" call must not wait past that:
+    /// it looks at its pipelines first, then here.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn compiling(&self) -> bool {
+        let mut threads = self.batches.iter().flat_map(|(_, threads)| threads);
+        threads.any(|thread| !thread.is_finished())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn compiling(&self) -> bool {
+        false
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for Prewarming {
     fn drop(&mut self) {
@@ -689,9 +706,40 @@ pub(crate) fn expect_scene_loads() {
     LOADS_EXPECTED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    /// How many more prewarm threads this test's thread can start (`with_threads`).
+    static THREADS_LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+}
+
+/// Runs `test` as on a system that starts only `count` more prewarm threads.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn with_threads<R>(count: usize, test: impl FnOnce() -> R) -> R {
+    THREADS_LEFT.set(count);
+    let result = test();
+    THREADS_LEFT.set(usize::MAX);
+    result
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_thread(
+    work: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    #[cfg(test)]
+    match THREADS_LEFT.get() {
+        0 => return Err(std::io::Error::other("the test allows no more threads")),
+        left => THREADS_LEFT.set(left - 1),
+    }
+    std::thread::Builder::new()
+        .name("bloom-pipeline-warm".to_owned())
+        .spawn(work)
+}
+
 /// Compile these pipelines in parallel on background threads (a few at a
 /// time: the GPU driver compiles in its own processes). Returns at once.
 /// The threads belong to `owner` and end with it (`Prewarming`).
+/// If only some threads start, they do all of the work; if none does, the pipelines
+/// build on first use. It is not tried again (`Prewarming::compiling`).
 /// On the web this does nothing; pipelines build on first use there.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn prewarm(owner: &mut Prewarming, pipelines: Vec<WarmHandle>) {
@@ -733,22 +781,19 @@ pub fn prewarm(owner: &mut Prewarming, pipelines: Vec<WarmHandle>) {
         let queue = queue.clone();
         let stop = stop.clone();
         let working = working.clone();
-        let spawned = std::thread::Builder::new()
-            .name("bloom-pipeline-warm".to_owned())
-            .spawn(move || {
-                loop {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-                    match next {
-                        Some(p) => p.build(),
-                        None => break,
-                    }
+        let spawned = start_thread(move || {
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
                 }
-                ended(&working, 1, &stop);
-            });
-        // no thread: the pipelines build on first use instead
+                let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                match next {
+                    Some(p) => p.build(),
+                    None => break,
+                }
+            }
+            ended(&working, 1, &stop);
+        });
         match spawned {
             Ok(thread) => threads.push(thread),
             Err(_) => break,
@@ -1028,6 +1073,69 @@ mod tests {
             assert_eq!(**p, 7);
         }
         assert_eq!(n.load(Ordering::SeqCst), 7);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wait_for_the_threads(owner: &Prewarming) {
+        let start = std::time::Instant::now();
+        while owner.compiling() {
+            assert!(start.elapsed().as_secs() < 60, "the threads never ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// No thread starts: nothing is compiling, and first use builds. Only one starts: it builds
+    /// everything. All start: the same, and `compiling` says so while they work.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn prewarm_threads_that_do_not_start_leave_nothing_to_wait_for() {
+        for threads in [0, 1, usize::MAX] {
+            // (dropped after `go`: a failed check must not wait for the held build)
+            let mut owner = Prewarming::default();
+            let n = Arc::new(AtomicUsize::new(0));
+            let (go, gate) = std::sync::mpsc::channel::<()>();
+            let held: Lazy<u32> = Lazy::from_init(
+                "held".to_owned(),
+                Box::new(move || {
+                    let _ = gate.recv();
+                    7
+                }),
+            );
+            let others: Vec<Lazy<u32>> = (0..20)
+                .map(|i| counting(&format!("p{i}"), n.clone()))
+                .collect();
+            let mut handles = vec![held.warm_handle()];
+            handles.extend(others.iter().map(|p| p.warm_handle()));
+            with_threads(threads, || prewarm(&mut owner, handles));
+            assert_eq!(owner.compiling(), threads > 0, "{threads} threads");
+            drop(go);
+            wait_for_the_threads(&owner);
+            let built = if threads > 0 { 20 } else { 0 };
+            assert_eq!(n.load(Ordering::SeqCst), built, "{threads} threads");
+            assert_eq!(held.is_built(), threads > 0, "{threads} threads");
+            assert!(others.iter().all(|p| **p == 7));
+            assert_eq!(*held, 7);
+            assert_eq!(n.load(Ordering::SeqCst), 20, "each is built once");
+        }
+    }
+
+    /// A pipeline whose build panics (where a panic unwinds) ends its thread, not the wait.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_prewarm_thread_that_panics_leaves_nothing_to_wait_for() {
+        let n = Arc::new(AtomicUsize::new(0));
+        let broken: Lazy<u32> = Lazy::from_init(
+            "broken".to_owned(),
+            Box::new(|| -> u32 { panic!("a test's broken pipeline") }),
+        );
+        let after = counting("after", n.clone());
+        let mut owner = Prewarming::default();
+        with_threads(1, || {
+            prewarm(&mut owner, vec![broken.warm_handle(), after.warm_handle()])
+        });
+        wait_for_the_threads(&owner);
+        assert!(!broken.is_built() && !after.is_built());
+        assert_eq!(*after, 7, "what it left builds on first use");
     }
 
     /// Dropping the owner: nothing more is started, and what is being built is waited for.
