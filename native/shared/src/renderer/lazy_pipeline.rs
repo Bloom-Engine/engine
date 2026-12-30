@@ -212,7 +212,11 @@ const COMPILE_ATTEMPTS: u32 = 4;
 /// to wgpu's default handler, which panics without saying which pipeline it was (tvOS 1.0 (13) of
 /// a game aborted at launch on App Review's Apple TV HD in a prewarm thread this way).
 #[cfg(not(target_arch = "wasm32"))]
-fn create_checked<P>(device: &gpu::Device, label: Option<&str>, create: impl Fn() -> P) -> P {
+pub(super) fn create_checked<P>(
+    device: &gpu::Device,
+    label: Option<&str>,
+    create: impl Fn() -> P,
+) -> P {
     let name = label.unwrap_or("(unlabeled)");
     // Before, too: a driver that dies in its compiler never gets to "compiled in".
     if log_enabled() {
@@ -247,7 +251,11 @@ fn create_checked<P>(device: &gpu::Device, label: Option<&str>, create: impl Fn(
 
 /// The web: wgpu's error scopes resolve asynchronously there, so errors go to the device's handler.
 #[cfg(target_arch = "wasm32")]
-fn create_checked<P>(_device: &gpu::Device, _label: Option<&str>, create: impl Fn() -> P) -> P {
+pub(super) fn create_checked<P>(
+    _device: &gpu::Device,
+    _label: Option<&str>,
+    create: impl Fn() -> P,
+) -> P {
     create()
 }
 

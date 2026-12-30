@@ -330,8 +330,10 @@ A game can turn the authored coverage off and on per material with
 `setMaterialReactiveProfile` ([per-material opt-out](temporal-reactive-coverage.md#per-material-opt-out)).
 
 The engine detects the named fragment entry after include expansion. A
-submitted opt-in draw activates the reactive frame topology and lazily creates
-an attachment-compatible sibling pipeline. Ordinary custom translucency uses
+submitted opt-in draw activates the reactive frame topology and is drawn with
+an attachment-compatible sibling pipeline, which compiles in the background from
+the moment the material is compiled and TAA is on
+([when](temporal-reactive-coverage.md#lazy-path-guarantees)). Ordinary custom translucency uses
 the established single-attachment path when no opt-in draw is visible, so it
 adds no image, pass, draw, upload, or per-frame GPU allocation. When active,
 coverage costs one R8 render pixel and a second attachment on the existing

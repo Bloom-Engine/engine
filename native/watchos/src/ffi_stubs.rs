@@ -643,6 +643,7 @@
 #[no_mangle] pub extern "C" fn bloom_set_material_reactive(_p0: f64, _p1: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_material_reactive_profile(_name: *const u8, _scale: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_material_reactive_value(_name: *const u8, _value: f64) -> f64 { 0.0 }
+#[no_mangle] pub extern "C" fn bloom_materials_ready() -> f64 { 1.0 }
 #[no_mangle] pub extern "C" fn bloom_set_material_micro_shadow(_name: *const u8, _strength: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_micro_shadow_default(_strength: f64) -> f64 { 0.0 }
 #[no_mangle] pub extern "C" fn bloom_set_portrait_shadow_range(_value: f64) -> f64 { 0.0 }

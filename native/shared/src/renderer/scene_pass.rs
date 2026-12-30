@@ -1350,13 +1350,10 @@ impl Renderer {
             // sorted imported list, avoiding a second combined allocation.
             self.material_system.sort_translucent();
             self.record_strand_light(encoder, profiler);
-            if self.temporal_reactive_active
-                && !self.material_system.translucent_commands.is_empty()
-            {
-                self.material_system
-                    .ensure_translucent_reactive_pipelines(&self.device);
-            }
             profiler.begin("translucent_pass");
+            if self.temporal_reactive_active {
+                self.material_system.ensure_translucent_reactive_pipelines();
+            }
             let (swap_w, swap_h) = self.pipeline_size();
             self.transient_pool.begin_frame(swap_w, swap_h);
 

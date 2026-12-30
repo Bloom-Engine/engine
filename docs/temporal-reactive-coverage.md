@@ -69,8 +69,19 @@ shader. TAA-active imported frames pay one byte per render pixel. A mixed
 imported/custom sorted frame remains one globally ordered render pass. Bloom
 lazily creates an attachment-compatible custom pipeline sibling whose second
 target has an empty write mask, so custom material source/ABI and HDR output
-stay unchanged while only imported draws write coverage. The sibling is not
-compiled for opaque, custom-only, TAA-off, weighted, or unmixed sorted frames.
+stay unchanged while only imported draws write coverage.
+
+Every custom translucent material in a reactive frame needs its sibling, with
+or without coverage of its own. So that the first such frame does not wait for
+them, they compile on the background threads, with the TAA variant above (that
+one only while no platform upscaler takes its place). They start once TAA is on
+and a reactive frame is to be expected: a material with an authored
+`fs_reactive` is compiled and not turned off, or a frame was reactive. A game
+with N custom translucent materials then compiles N more pipelines, plus the
+TAA variant; one whose materials have no `fs_reactive`, and that draws no
+imported transparency, compiles none, as does one with TAA off. A draw that
+comes before its sibling is ready waits for that one. `materialsReady()` tells
+a loading screen when they are done. On the web they compile on first use.
 
 Set `BLOOM_TEMPORAL_REACTIVE=0` before renderer creation for an exact A/B
 diagnostic. This restores the previous graph topology and all established
@@ -142,7 +153,7 @@ setMaterialReactive(material, MATERIAL_REACTIVE_OFF); // 1 restores it
 - A custom material turned off draws its reactive-compatible sibling with
   `fs_main` and an empty mask write, like a material without `fs_reactive`, and
   on its own it no longer makes TAA allocate the mask. Turning it on again makes
-  the sibling once more; the authored source is kept for that.
+  the sibling once more, in the background; the authored source is kept for that.
 - An opted-out imported draw still counts as visible imported translucency, so
   the mask target stays allocated (one byte per render pixel) and is written
   as zero there.

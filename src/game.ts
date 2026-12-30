@@ -71,7 +71,7 @@ export {
 } from './textures/budget';
 export type { TextureMemory } from './textures/budget';
 export {
-  setMaterialReactive, setMaterialReactiveProfile, setMaterialReactiveValue,
+  setMaterialReactive, setMaterialReactiveProfile, setMaterialReactiveValue, materialsReady,
   MATERIAL_REACTIVE_OFF, MATERIAL_REACTIVE_DEFAULT,
 } from './models/material_reactive';
 export { setMaterialMicroShadow, setMicroShadowDefault } from './models/micro_shadow';

@@ -510,6 +510,21 @@ impl MeshPipelinePair {
         }
     }
 
+    /// Makes what skinned meshes are drawn with, on this thread: the 96-byte pipeline, and with
+    /// `shader` its twin for meshes skinned round their own centres.
+    pub(super) fn build_skinned(&self, shader: Option<&gpu::ShaderModule>) {
+        let _ = self.get(VertexLayout::Full96);
+        if shader.is_some() {
+            let _ = self.draw(VertexLayout::Full96, shader);
+        }
+    }
+
+    /// Whether `build_skinned` has nothing left to make.
+    pub(super) fn skinned_built(&self, centred: bool) -> bool {
+        let plain = self.eager_layout == VertexLayout::Full96 || self.lazy.is_built();
+        plain && (!centred || self.lazy.cor_built())
+    }
+
     #[cfg(test)]
     pub(super) fn has_skin_recipe(&self) -> bool {
         self.lazy.has_skin_recipe()

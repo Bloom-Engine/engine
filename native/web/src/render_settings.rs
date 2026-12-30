@@ -398,6 +398,11 @@ pub fn bloom_set_material_reactive_value(name: String, value: f64) -> f64 {
         .renderer
         .set_material_reactive_value(&name, value as f32) as u8 as f64
 }
+/// Always 1: on the web nothing compiles ahead of its first use.
+#[wasm_bindgen]
+pub fn bloom_materials_ready() -> f64 {
+    engine().renderer.materials_ready() as u8 as f64
+}
 /// Micro-shadowing strength of imported materials by name suffix (a negative strength removes the rule).
 #[wasm_bindgen]
 pub fn bloom_set_material_micro_shadow(name: String, strength: f64) -> f64 {
