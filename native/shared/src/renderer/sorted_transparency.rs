@@ -67,20 +67,45 @@ impl material_system::MaterialSystem {
         })
     }
 
-    /// Compile attachment-compatible siblings only for custom materials that
-    /// actually enter a mixed imported/custom TAA-reactive sorted frame.
-    pub(crate) fn ensure_translucent_reactive_pipelines(&mut self, device: &gpu::Device) {
-        for command_index in 0..self.translucent_commands.len() {
-            let material = self.translucent_commands[command_index].material;
-            let Some(index) = material.checked_sub(1).map(|value| value as usize) else {
+    /// The siblings of the submitted custom materials, for a TAA-reactive frame. They are made
+    /// ahead (`reactive_to_warm`); one that is not made yet is waited for here, and counted.
+    pub(crate) fn ensure_translucent_reactive_pipelines(&mut self) {
+        for command in &self.translucent_commands {
+            let Some(index) = command.material.checked_sub(1) else {
                 continue;
             };
-            if let Some(Some(pipeline)) = self.pipelines.get_mut(index) {
-                if pipeline.ensure_reactive_pipeline(device) {
+            if let Some(Some(pipeline)) = self.pipelines.get(index as usize) {
+                if pipeline.ensure_reactive_pipeline() {
                     self.pipeline_creation_count = self.pipeline_creation_count.saturating_add(1);
                 }
             }
         }
+    }
+
+    /// Whether a custom translucent material may meet a TAA-reactive frame: a compiled one writes
+    /// coverage, which makes every frame it is drawn in reactive, or there was such a frame.
+    pub(super) fn reactive_expected(&self) -> bool {
+        self.reactive_frame_seen
+            || self
+                .pipelines
+                .iter()
+                .flatten()
+                .any(|pipeline| pipeline.writes_coverage())
+    }
+
+    /// The siblings to make ahead of their first reactive draw, each handed out once: all, as soon
+    /// as one may be needed. A reactive frame needs the sibling of every custom material in it,
+    /// so the ones without coverage would hold up the same frame. A game that has no material
+    /// with coverage and no imported transparency makes none.
+    pub(super) fn reactive_to_warm(&mut self) -> Vec<super::lazy_pipeline::WarmHandle> {
+        if !self.reactive_expected() {
+            return Vec::new();
+        }
+        self.pipelines
+            .iter_mut()
+            .flatten()
+            .filter_map(|pipeline| pipeline.reactive_to_warm())
+            .collect()
     }
 
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -88,7 +113,7 @@ impl material_system::MaterialSystem {
         self.pipelines
             .iter()
             .flatten()
-            .filter(|pipeline| pipeline.reactive_pipeline.is_some())
+            .filter(|pipeline| pipeline.reactive_pipeline_built())
             .count()
     }
 
@@ -110,7 +135,7 @@ impl material_system::MaterialSystem {
             return false;
         };
         let pipeline = if reactive_compatible {
-            let Some(pipeline) = material.reactive_pipeline.as_ref() else {
+            let Some(pipeline) = material.reactive_pipeline() else {
                 return false;
             };
             pipeline.draw(mesh.layout, command.skin_module())

@@ -250,6 +250,8 @@ pub fn map_texture_array_format(code: u32) -> gpu::TextureFormat {
 pub struct MaterialSystem {
     pub layouts: MaterialAbiLayouts,
     pub(super) pipeline_creation_count: u64,
+    /// A frame drew with temporal-reactive coverage (`reactive_expected`).
+    pub(super) reactive_frame_seen: bool,
     /// Zero joints/weights for static meshes (vertex_formats.rs).
     pub(super) skin_zero: gpu::Buffer,
 
@@ -756,6 +758,7 @@ impl MaterialSystem {
             skin_zero: super::vertex_formats::create_skin_zero_buffer(device),
             layouts,
             pipeline_creation_count: 0,
+            reactive_frame_seen: false,
             pipelines: Vec::new(),
             centers_enabled: false,
             material_ids: Vec::new(),

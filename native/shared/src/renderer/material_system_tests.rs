@@ -677,10 +677,10 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
         assert!(sys.has_temporal_reactive_commands());
 
         let validation_scope = device.push_error_scope(gpu::ErrorFilter::Validation);
-        sys.ensure_translucent_reactive_pipelines(&device);
+        sys.ensure_translucent_reactive_pipelines();
         assert_eq!(sys.reactive_translucent_pipeline_count(), 2);
         assert_eq!(sys.pipeline_creation_count, 4);
-        sys.ensure_translucent_reactive_pipelines(&device);
+        sys.ensure_translucent_reactive_pipelines();
         assert_eq!(
             sys.pipeline_creation_count, 4,
             "cached reactive material pipeline must not count twice"
@@ -818,6 +818,115 @@ fn fs_reactive(_in: VsOut) -> ReactiveTranslucentOut {
             "ordinary coverage must stay untouched and opt-in 0.5 coverage must union over 0.25: \
              {coverage_byte}"
         );
+    }
+
+    /// What the prewarm threads get, and that a draw after them makes nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn reactive_custom_siblings_are_made_ahead_once() {
+        // Past libtest, which keeps the prints of a test that passes.
+        let say = |line: &str| {
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "siblings made ahead: {line}");
+        };
+        let Some((device, queue)) = try_create_device() else {
+            say("skipped, no GPU device");
+            return;
+        };
+        let joint_buf = make_joint_buffer(&device);
+        let mut sys = MaterialSystem::new(&device, &queue, &joint_buf);
+        let compile = |sys: &mut MaterialSystem, source: &str| {
+            sys.compile(
+                &device,
+                source,
+                FragmentProfile::Translucent,
+                Bucket::Transparent,
+                false,
+                false,
+                gpu::TextureFormat::Rgba16Float,
+                gpu::TextureFormat::Rg8Unorm,
+                gpu::TextureFormat::Rg16Float,
+                gpu::TextureFormat::Rgba8Unorm,
+                formats::DEPTH_FORMAT,
+            )
+        };
+        let submit = |sys: &mut MaterialSystem, handle: MaterialHandle| {
+            let m = crate::renderer::IDENTITY_MAT4;
+            sys.submit_draw(&device, &joint_buf, handle, 1, 0, m, m, m, [1.0; 4], [0; 4]);
+        };
+        let on_a_thread = |handles: Vec<crate::renderer::lazy_pipeline::WarmHandle>| {
+            std::thread::spawn(move || {
+                for handle in &handles {
+                    handle.build();
+                    assert!(handle.is_built());
+                }
+            })
+            .join()
+            .expect("the siblings compile");
+        };
+
+        let plain = compile(&mut sys, TRANSLUCENT_WGSL).expect("the plain material");
+        assert!(
+            sys.reactive_to_warm().is_empty(),
+            "no reactive frame is to be expected yet"
+        );
+        let glow = compile(&mut sys, REACTIVE_TRANSLUCENT_WGSL).expect("the reactive material");
+        let handles = sys.reactive_to_warm();
+        assert_eq!(handles.len(), 2, "the plain one shares its frames");
+        assert!(sys.reactive_to_warm().is_empty(), "each is handed out once");
+        on_a_thread(handles);
+        assert_eq!(sys.reactive_translucent_pipeline_count(), 2);
+
+        sys.reset_draw_slot(crate::renderer::IDENTITY_MAT4);
+        submit(&mut sys, plain);
+        submit(&mut sys, glow);
+        let before = sys.pipeline_creation_count;
+        sys.ensure_translucent_reactive_pipelines();
+        assert_eq!(sys.pipeline_creation_count, before, "the draws make none");
+
+        // Off and on again: a new sibling each time, for the threads as well.
+        for muted in [true, false] {
+            let index = glow as usize - 1;
+            let material = sys.pipelines[index].as_mut().expect("the reactive one");
+            material.set_reactive_muted(muted);
+            assert_eq!(material.writes_coverage(), !muted);
+            assert!(!material.reactive_pipeline_built());
+            // (as after a reactive frame: a muted one alone is no reason to expect any)
+            sys.reactive_frame_seen = true;
+            let handles = sys.reactive_to_warm();
+            assert_eq!(handles.len(), 1, "muted {muted}");
+            if muted {
+                // A draw that comes first makes it, and is counted.
+                sys.ensure_translucent_reactive_pipelines();
+                assert_eq!(sys.pipeline_creation_count, before + 1);
+            }
+            on_a_thread(handles);
+            sys.ensure_translucent_reactive_pipelines();
+            assert_eq!(sys.pipeline_creation_count, before + 1);
+        }
+
+        // A material that poses its mesh: also what skinned meshes are drawn with.
+        sys.centers_enabled = true;
+        let posed = REACTIVE_TRANSLUCENT_WGSL.replace(
+            "draw.mvp * vec4<f32>(in.position, 1.0)",
+            "view.view_proj * world_position_from_skinned(in.position, in, true)",
+        );
+        assert_ne!(posed, REACTIVE_TRANSLUCENT_WGSL);
+        match compile(&mut sys, &posed) {
+            Ok(posed) => {
+                let handles = sys.reactive_to_warm();
+                assert_eq!(handles.len(), 1);
+                on_a_thread(handles);
+                let material = sys.pipelines[posed as usize - 1].as_ref();
+                let pair = material.and_then(|m| m.reactive_pipeline());
+                assert!(pair.expect("made").skinned_built(true));
+                say("ran, with a material that poses its mesh");
+            }
+            Err(MaterialCompileError::ResourceLimit(why)) => {
+                say(&format!("ran, but not for a posed mesh: {why}"));
+            }
+            Err(other) => panic!("the posed material: {other:?}"),
+        }
     }
 
     /// IEEE-754 binary16 → binary32. We don't pull in the `half` crate

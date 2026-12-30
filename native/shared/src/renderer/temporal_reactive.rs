@@ -4,7 +4,9 @@
 //! The established TAA, sorted-alpha, refraction, and weighted-OIT pipelines
 //! remain untouched. These variants are compiled only after a TAA frame has a
 //! visible imported draw whose current color depends on transparency coverage
-//! or the current opaque scene behind it.
+//! or the current opaque scene behind it. Two are made ahead of that, in the
+//! background, once a custom material with coverage is compiled: the TAA pass
+//! and the custom materials' siblings (`Renderer::warm_reactive`).
 
 use super::*;
 use crate::gpu;
@@ -339,70 +341,94 @@ fn fs_weighted_transparency_resolve(
 }
 "#;
 
+fn create_taa_reactive_pipeline(
+    device: &gpu::Device,
+    layout: &gpu::PipelineLayout,
+) -> gpu::RenderPipeline {
+    let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
+        label: Some("taa_reactive_shader"),
+        source: gpu::ShaderSource::Wgsl(taa_reactive_shader_source().into()),
+    });
+    let label = Some("taa_reactive_pipeline");
+    lazy_pipeline::create_checked(device, label, || {
+        device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+            label,
+            layout: Some(layout),
+            vertex: gpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(gpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[
+                    Some(gpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: None,
+                        write_mask: gpu::ColorWrites::ALL,
+                    }),
+                    Some(gpu::ColorTargetState {
+                        format: TAA_DEPTH_HISTORY_FORMAT,
+                        blend: None,
+                        write_mask: gpu::ColorWrites::RED | gpu::ColorWrites::GREEN,
+                    }),
+                ],
+                compilation_options: Default::default(),
+            }),
+            primitive: gpu::PrimitiveState {
+                topology: gpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: gpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: gpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: gpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    })
+}
+
 impl Renderer {
-    pub(super) fn ensure_taa_reactive_resources(&mut self) {
-        if self.taa_reactive_pipeline.is_some() {
-            return;
-        }
-        let layout = create_taa_bind_group_layout(&self.device, "taa_reactive_layout", true);
-        let shader = self
-            .device
-            .create_shader_module(gpu::ShaderModuleDescriptor {
-                label: Some("taa_reactive_shader"),
-                source: gpu::ShaderSource::Wgsl(taa_reactive_shader_source().into()),
-            });
-        let pipeline_layout = self
-            .device
-            .create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
+    /// Records the TAA pipeline that reads the coverage. The shader's source, its module and the
+    /// pipeline are made by the thread that first asks for it: a prewarm thread
+    /// (`Renderer::warm_reactive`), or `ensure_taa_reactive_resources` in the frame.
+    pub(super) fn record_taa_reactive_resources(&mut self) -> &LazyRenderPipeline {
+        let device = &self.device;
+        let layout = &mut self.taa_reactive_layout;
+        self.taa_reactive_pipeline.get_or_insert_with(|| {
+            let group = create_taa_bind_group_layout(device, "taa_reactive_layout", true);
+            let pipeline_layout = device.create_pipeline_layout(&gpu::PipelineLayoutDescriptor {
                 label: Some("taa_reactive_pipeline_layout"),
-                bind_group_layouts: &[Some(&layout)],
+                bind_group_layouts: &[Some(&group)],
                 immediate_size: 0,
             });
-        let pipeline = self
-            .device
-            .create_render_pipeline(&gpu::RenderPipelineDescriptor {
-                label: Some("taa_reactive_pipeline"),
-                layout: Some(&pipeline_layout),
-                vertex: gpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(gpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    targets: &[
-                        Some(gpu::ColorTargetState {
-                            format: HDR_FORMAT,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::ALL,
-                        }),
-                        Some(gpu::ColorTargetState {
-                            format: TAA_DEPTH_HISTORY_FORMAT,
-                            blend: None,
-                            write_mask: gpu::ColorWrites::RED | gpu::ColorWrites::GREEN,
-                        }),
-                    ],
-                    compilation_options: Default::default(),
-                }),
-                primitive: gpu::PrimitiveState {
-                    topology: gpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face: gpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    polygon_mode: gpu::PolygonMode::Fill,
-                    unclipped_depth: false,
-                    conservative: false,
-                },
-                depth_stencil: None,
-                multisample: gpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
-        self.taa_reactive_layout = Some(layout);
-        self.taa_reactive_pipeline = Some(pipeline);
-        self.created_pipelines(1);
+            *layout = Some(group);
+            let device = device.clone();
+            LazyRenderPipeline::from_init(
+                "taa_reactive_pipeline".to_owned(),
+                Box::new(move || create_taa_reactive_pipeline(&device, &pipeline_layout)),
+            )
+        })
+    }
+
+    /// Before the TAA pass of a reactive frame: waits for the pipeline if it is not made yet.
+    pub(super) fn ensure_taa_reactive_resources(
+        &mut self,
+        profiler: &mut crate::profiler::Profiler,
+    ) {
+        let pipeline = self.record_taa_reactive_resources();
+        if !pipeline.is_built() {
+            profiler.begin("taa_reactive_pipeline");
+            let _ = pipeline.get();
+            profiler.end("taa_reactive_pipeline");
+            self.created_pipelines(1);
+        }
     }
 
     pub(super) fn ensure_scene_transparent_reactive_resources(&mut self) {

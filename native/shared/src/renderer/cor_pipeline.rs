@@ -89,6 +89,7 @@ pub(crate) struct Shader {
     pub(super) vertex: Option<Vertex>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Layout {
     plain: gpu::PipelineLayout,
     pub(super) count: u32,

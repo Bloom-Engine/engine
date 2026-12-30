@@ -3135,6 +3135,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_materials_ready",
+          "params": [],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_material_micro_shadow",
           "params": ["string","f64"],
           "returns": "f64"

@@ -179,6 +179,50 @@ impl Renderer {
         pipeline.set_reactive_muted(mode == 0);
         true
     }
+
+    /// Starts compiling, in the background, what the first temporal-reactive frame draws with
+    /// (material_pipeline/reactive.rs): the custom translucent materials' siblings, and without a
+    /// platform upscaler the TAA pass that reads the coverage. Only with TAA on, and once such a
+    /// frame is to be expected (`reactive_expected`). Called each frame; next to free when
+    /// nothing is new: a material compiled, reloaded, muted or unmuted since.
+    pub(super) fn warm_reactive(&mut self) {
+        // (on the web nothing compiles ahead)
+        if cfg!(target_arch = "wasm32")
+            || !self.taa_enabled
+            || !super::temporal_reactive::temporal_reactive_enabled()
+        {
+            return;
+        }
+        self.material_system.reactive_frame_seen |= self.temporal_reactive_active;
+        let mut wanted = self.material_system.reactive_to_warm();
+        if self.taa_reactive_pipeline.is_none()
+            && !self.platform_upscale.is_active()
+            && self.material_system.reactive_expected()
+        {
+            wanted.push(self.record_taa_reactive_resources().warm_handle());
+        }
+        if !wanted.is_empty() {
+            super::lazy_pipeline::prewarm(&mut self.prewarming, wanted);
+        }
+    }
+
+    /// Whether custom translucent materials can be drawn under TAA or an upscaler without waiting
+    /// for the shaders that takes, which compile in the background; asked early, it starts that.
+    /// True while TAA is off, with no material that needs them, and on the web, where nothing
+    /// compiles ahead of its first use.
+    pub fn materials_ready(&mut self) -> bool {
+        if cfg!(target_arch = "wasm32") || !self.taa_enabled {
+            return true;
+        }
+        self.warm_reactive();
+        let mut materials = self.material_system.pipelines.iter().flatten();
+        materials.all(|material| material.reactive_warmed())
+            && (self.platform_upscale.is_active()
+                || self
+                    .taa_reactive_pipeline
+                    .as_ref()
+                    .is_none_or(|pipeline| pipeline.is_built()))
+    }
 }
 
 #[cfg(test)]
