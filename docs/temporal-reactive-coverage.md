@@ -89,12 +89,14 @@ for. That is not always the same as compiled:
   comes from imported transparency starts nothing until its first reactive
   frame, and `materialsReady()` is true until then.
 - On the web pipelines compile on first use, and it is always true.
-- If no background thread can be started, or one ends early, it is true once
-  none is compiling. It is not tried again.
+- If no background thread can be started, it is true once none is compiling.
+  It is not tried again.
 
 In each case the first draw compiles what it needs, and its frame waits.
 `fabricsReady()` and `strandLightReady()` are the same on the web and without
-a background thread.
+a background thread. A pipeline that failed to compile is an error, which none
+of the three reports: the engine panics with the pipeline's name, and where
+the process survives that, drawing with the pipeline panics again.
 
 Set `BLOOM_TEMPORAL_REACTIVE=0` before renderer creation for an exact A/B
 diagnostic. This restores the previous graph topology and all established

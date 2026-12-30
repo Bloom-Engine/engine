@@ -66,8 +66,9 @@ export function setMaterialReactiveValue(suffix: string, value: number): boolean
  * True does not always mean compiled. It is also true while TAA is off, and before the work above has
  * a reason to start: with materials of which none has an `fs_reactive` in use, until the first frame that
  * draws blended or refractive glTF materials. On the web nothing compiles ahead of its first use, and
- * it always returns true. If no background thread can be started, or one ends early, it returns true
- * once none is compiling. In all these cases the first draw compiles what it needs, and its frame waits.
+ * it always returns true. If no background thread can be started, it returns true once none is compiling.
+ * In all these cases the first draw compiles what it needs, and its frame waits. A pipeline that failed to
+ * compile is an error, which this call does not report.
  */
 export function materialsReady(): boolean {
   return bloom_materials_ready() !== 0;

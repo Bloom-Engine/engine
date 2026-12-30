@@ -53,8 +53,8 @@ declare function bloom_strand_light_ready(): number;
  * holds its frame up until they are done. A loading screen can load its heads, apply its settings and ask each frame
  * until this returns true: the first call starts the work. True while setStrandLight is off or no loaded model has hair
  * for it, so ask after loading. On the web nothing compiles ahead of its first use, and it always returns true. If no
- * background thread can be started, or one ends early, it returns true once none is compiling. In these two cases the
- * first draw compiles the shaders, and its frame waits. */
+ * background thread can be started, it returns true once none is compiling. In these two cases the first draw compiles
+ * the shaders, and its frame waits. A shader that failed to compile is an error, which this call does not report. */
 export function strandLightReady(): boolean {
   return bloom_strand_light_ready() !== 0;
 }
@@ -157,8 +157,8 @@ export function setFabricDetail(level: number): void {
  * screen can register its fabrics, apply the quality preset (a change of setFabricDetail's level or of the facet shading
  * compiles again) and ask each frame until this returns true: the first call starts the work. True when no fabric is
  * registered. On the web nothing compiles ahead of its first use, and it always returns true. If no background thread
- * can be started, or one ends early, it returns true once none is compiling. In these two cases the first draw compiles
- * the shaders, and its frame waits. */
+ * can be started, it returns true once none is compiling. In these two cases the first draw compiles the shaders, and
+ * its frame waits. A shader that failed to compile is an error, which this call does not report. */
 export function fabricsReady(): boolean {
   return bloom_fabrics_ready() !== 0;
 }

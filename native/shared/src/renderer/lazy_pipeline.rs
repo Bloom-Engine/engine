@@ -591,9 +591,10 @@ pub struct Prewarming {
 
 impl Prewarming {
     /// Whether a thread is still compiling something, for any caller of `prewarm`. Once none is,
-    /// no pipeline gets built in the background any more: what is missing then (no thread could be
-    /// started, or one panicked) builds on first use. So a "ready" call must not wait past that:
-    /// it looks at its pipelines first, then here.
+    /// no pipeline gets built in the background any more: what is missing then because no
+    /// thread could be started builds on first use. A build that panicked is not made up for: its
+    /// pipeline panics again when it is drawn with. A "ready" call must not wait past that in
+    /// either case: it looks at its pipelines first, then here.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn compiling(&self) -> bool {
         let mut threads = self.batches.iter().flat_map(|(_, threads)| threads);
@@ -1119,7 +1120,8 @@ mod tests {
         }
     }
 
-    /// A pipeline whose build panics (where a panic unwinds) ends its thread, not the wait.
+    /// A pipeline whose build panics (where a panic unwinds) ends its thread, and the wait. It
+    /// cannot be built again; what the thread had not come to can.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_prewarm_thread_that_panics_leaves_nothing_to_wait_for() {
@@ -1136,6 +1138,8 @@ mod tests {
         wait_for_the_threads(&owner);
         assert!(!broken.is_built() && !after.is_built());
         assert_eq!(*after, 7, "what it left builds on first use");
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| *broken));
+        assert!(again.is_err(), "a failed build is an error at the draw too");
     }
 
     /// Dropping the owner: nothing more is started, and what is being built is waited for.
