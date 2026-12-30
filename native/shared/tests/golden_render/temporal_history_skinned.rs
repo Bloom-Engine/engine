@@ -408,6 +408,118 @@ fn cached_skinned_motion_sequence_bounds_animation_trails() {
     evaluate_motion_recovery("cached-skinned", &old_pose, &frames);
 }
 
+/// A body and its hair are two models drawn with one figure's pose, staged once for each under the
+/// same key. Both must reach the velocity target. Two figures that share a key must not lend each
+/// other their pose: standing still, neither moves.
+#[test]
+fn second_model_on_one_pose_writes_velocity_and_shared_keys_do_not() {
+    const BODY: u64 = 0x7AA5_3001;
+    const HAIR: u64 = 0x7AA5_3002;
+    const PALETTE_KEY: u64 = 0x7AA5_3003;
+    const IDENTITY: [[f32; 4]; 4] = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    // Shows in the log of a passing test too.
+    fn report(line: &str) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "second skinned draw motion: {line}");
+    }
+
+    let Some(mut eng) = try_engine() else {
+        report("skipped, no GPU adapter");
+        return;
+    };
+    configure_taa_motion_corpus(&mut eng.renderer);
+
+    // The body stands left of the figure's origin and the hair right of it, so that each has its
+    // own half of the picture.
+    for (handle, side) in [(BODY, -1.2), (HAIR, 1.2)] {
+        let (mut vertices, indices) = cube_verts(0.5, [0.95, 0.12, 0.035, 1.0]);
+        for vertex in &mut vertices {
+            vertex.position[0] += side;
+            vertex.weights = [1.0, 0.0, 0.0, 0.0];
+        }
+        assert!(eng.renderer.cache_model_if_static(
+            handle,
+            &[MeshData {
+                material_name: None,
+                vertices: vertices.into(),
+                secondary_tex_coords: None,
+                fabric: None,
+                indices,
+                texture_idx: None,
+                normal_texture_idx: None,
+                metallic_roughness_texture_idx: None,
+                specular_glossiness_factor: None,
+                emissive_texture_idx: None,
+                occlusion_texture_idx: None,
+                metallic_factor: 0.0,
+                roughness_factor: 0.8,
+                emissive_factor: [0.0; 3],
+                alpha_mode: MaterialAlphaMode::Opaque,
+                alpha_cutoff: 0.0,
+                alpha_coverage_mips: false,
+                double_sided: false,
+                transmission: Default::default(),
+                layered_pbr: Default::default(),
+                texture_params: Default::default(),
+                morph: None,
+            }]
+        ));
+        assert!(eng.renderer.is_model_skinned(handle));
+    }
+
+    // Each model at its own place, staged and drawn in turn as a game does.
+    let draw = |eng: &mut EngineState, places: [(u64, f32); 2]| {
+        let r = &mut eng.renderer;
+        r.set_clear_color(7.0, 10.0, 20.0, 255.0);
+        r.begin_mode_3d(0.0, 1.0, 6.5, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 48.0, 0.0);
+        r.add_directional_light(-0.4, -1.0, -0.25, 1.0, 0.95, 0.88, 2.2);
+        r.draw_cube(0.0, 1.0, -1.8, 9.0, 6.0, 0.35, 30.0, 170.0, 235.0, 255.0);
+        for (handle, x) in places {
+            r.set_joint_matrices_scaled(PALETTE_KEY, &[IDENTITY], 1.0, [x, 1.0, 0.0], 0.0, 1.0);
+            r.draw_model_cached_skinned(handle, [0.0; 3], 1.0, [1.0; 4]);
+        }
+    };
+    // Moving pixels in the left and the right half of the picture in the frame after `before`.
+    let moving = |eng: &mut EngineState, label: &str, before, now| -> [usize; 2] {
+        eng.renderer.reset_temporal_history();
+        render(eng, 4, |eng| draw(eng, before));
+        let directory =
+            files::temp_dir().join(format!("bloom-second-draw-{label}-{}", files::process_id()));
+        let _ = files::remove_dir_all(&directory);
+        eng.renderer.pending_quality_capture_dir = Some(directory.to_string_lossy().into_owned());
+        render(eng, 1, |eng| draw(eng, now));
+        let motion = files::open_image(directory.join("taa-motion.png"))
+            .expect("the capture did not emit the TAA velocity map")
+            .to_rgb8();
+        let _ = files::remove_dir_all(directory);
+        let mut halves = [0; 2];
+        for (x, _, pixel) in motion.enumerate_pixels() {
+            halves[usize::from(x >= motion.width() / 2)] += usize::from(pixel[2] > 8);
+        }
+        halves
+    };
+
+    let figure = |x: f32| [(BODY, x), (HAIR, x)];
+    let [body, hair] = moving(&mut eng, "figure", figure(-0.15), figure(0.15));
+    let two = [(BODY, -0.3), (HAIR, 0.3)];
+    let [left, right] = moving(&mut eng, "shared-key", two, two);
+    report(&format!(
+        "ran, moving pixels: body {body}, hair {hair}; two still figures on one key {left} and {right}"
+    ));
+    assert!(body >= 250, "the first draw wrote no velocity: {body}");
+    assert!(hair >= 250, "the second draw wrote no velocity: {hair}");
+    assert_eq!(
+        [left, right],
+        [0, 0],
+        "a figure standing still moved with another figure's pose"
+    );
+}
+
 #[test]
 fn cached_alpha_tested_card_motion_writes_velocity_and_bounds_trails() {
     const HANDLE: u64 = 0x7AA5_F011;
