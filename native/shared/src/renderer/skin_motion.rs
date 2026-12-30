@@ -102,13 +102,15 @@ impl<T: bytemuck::Pod> KeyedHistory<T> {
 /// Whether two stagings are one figure's: equal but for rounding, since one draw may place it by
 /// position and turn and the next by a whole matrix.
 fn same<T: bytemuck::Pod>(a: &[T], b: &[T]) -> bool {
-    // A few steps of an f32, so that figures close together far from the origin stay two.
-    const ROUNDING: f32 = 8.0 * f32::EPSILON;
+    // A few steps of an f32, so that figures close together far from the origin stay two; near
+    // zero, what is left where larger numbers cancelled.
+    const STEPS: f32 = 8.0 * f32::EPSILON;
+    const NEAR_ZERO: f32 = 1e-5;
     let (a, b): (&[f32], &[f32]) = (bytemuck::cast_slice(a), bytemuck::cast_slice(b));
     a.len() == b.len()
         && a.iter()
             .zip(b)
-            .all(|(a, b)| (a - b).abs() <= ROUNDING * a.abs().max(1.0))
+            .all(|(a, b)| (a - b).abs() <= (STEPS * a.abs()).max(NEAR_ZERO))
 }
 
 /// A pose scaled, turned about Y and moved to its place in the world.

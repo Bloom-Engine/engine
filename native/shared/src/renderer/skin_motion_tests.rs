@@ -104,6 +104,16 @@ fn neighbours_far_from_the_origin_are_two_figures() {
 }
 
 #[test]
+fn rounding_near_zero_does_not_make_two_figures() {
+    let mut history = KeyedHistory::default();
+    frame(&mut history, 1, &[at(0.0), at(2e-6)]);
+    assert_eq!(
+        frame(&mut history, 2, &[at(1.0), at(1.0)]),
+        [Some(at(0.0)), Some(at(0.0))]
+    );
+}
+
+#[test]
 fn another_joint_count_is_another_figure_or_a_length_the_caller_sees() {
     let mut history = KeyedHistory::default();
     let short = vec![IDENTITY_MAT4];
