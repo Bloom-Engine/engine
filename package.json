@@ -3110,6 +3110,11 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_strand_light_ready",
+          "params": [],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_cutout_reconstruction",
           "params": ["f64"],
           "returns": "f64"
