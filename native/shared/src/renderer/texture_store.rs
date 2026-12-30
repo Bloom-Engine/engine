@@ -579,6 +579,9 @@ impl Renderer {
         self.skin_lod.forget_model(handle_bits);
         self.model_joints.remove(&handle_bits);
         if let Some(Some(meshes)) = self.model_gpu_cache.remove(&handle_bits) {
+            if meshes.iter().any(|mesh| mesh.strands.is_some()) {
+                self.models_seen.cached();
+            }
             let mut seen_slices = std::collections::HashSet::new();
             let shared_slices: Vec<_> = meshes
                 .iter()

@@ -4,6 +4,7 @@
 declare function bloom_set_material_reactive(material: number, mode: number): number;
 declare function bloom_set_material_reactive_profile(suffix: string, scale: number): number;
 declare function bloom_set_material_reactive_value(suffix: string, value: number): number;
+declare function bloom_materials_ready(): number;
 
 /** `setMaterialReactive` mode: the material writes no temporal-reactive coverage. */
 export const MATERIAL_REACTIVE_OFF = 0;
@@ -50,4 +51,25 @@ export function setMaterialReactiveProfile(suffix: string, scale: number): boole
  */
 export function setMaterialReactiveValue(suffix: string, value: number): boolean {
   return bloom_set_material_reactive_value(suffix, value) !== 0;
+}
+
+/**
+ * Whether nothing is left to wait for before custom translucent materials
+ * (`compileTransparentMaterial` and the like) are drawn under TAA, TSR or a platform upscaler: each
+ * needs a second pipeline there.
+ * With TAA on, these compile in the background once a material with an authored `fs_reactive` is
+ * compiled, or once blended or refractive glTF materials were drawn; a material drawn sooner holds
+ * its frame up until its own is done. A loading screen can compile its materials, apply the quality
+ * settings and `setMaterialReactive`, and ask each frame until this returns true: the first call
+ * starts the work. It says nothing about other shaders.
+ *
+ * True does not always mean compiled. It is also true while TAA is off, and before the work above has
+ * a reason to start: with materials of which none has an `fs_reactive` in use, until the first frame that
+ * draws blended or refractive glTF materials. On the web nothing compiles ahead of its first use, and
+ * it always returns true. If no background thread can be started, it returns true once none is compiling.
+ * In all these cases the first draw compiles what it needs, and its frame waits. A pipeline that failed to
+ * compile is an error, which this call does not report.
+ */
+export function materialsReady(): boolean {
+  return bloom_materials_ready() !== 0;
 }

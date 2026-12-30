@@ -140,8 +140,9 @@ impl Renderer {
     /// TAA-sensitive additive/transparent materials such as particles can
     /// additionally author `@fragment fn fs_reactive(...) ->
     /// ReactiveTranslucentOut`. It must produce the same HDR result as
-    /// `fs_main` plus 0..1 reactive coverage. The extra R8 target and sibling
-    /// pipeline stay lazy unless a submitted material declares that entry.
+    /// `fs_main` plus 0..1 reactive coverage. The extra R8 target stays lazy
+    /// until such a material is drawn; with TAA on, the sibling pipelines
+    /// compile in the background once one is compiled (`materials_ready`).
     pub fn compile_material_instanced_bucket(
         &mut self,
         wgsl_source: &str,

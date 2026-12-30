@@ -360,6 +360,10 @@ pub fn bloom_set_strand_light_steps(steps: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_strand_light_ready() -> f64 {
+    engine().renderer.strand_light_ready() as u8 as f64
+}
+#[wasm_bindgen]
 pub fn bloom_set_cutout_reconstruction(value: f64) -> f64 {
     engine().renderer.set_cutout_reconstruction(value != 0.);
     1.0
@@ -393,6 +397,11 @@ pub fn bloom_set_material_reactive_value(name: String, value: f64) -> f64 {
     engine()
         .renderer
         .set_material_reactive_value(&name, value as f32) as u8 as f64
+}
+/// Always 1: on the web nothing compiles ahead of its first use.
+#[wasm_bindgen]
+pub fn bloom_materials_ready() -> f64 {
+    engine().renderer.materials_ready() as u8 as f64
 }
 /// Micro-shadowing strength of imported materials by name suffix (a negative strength removes the rule).
 #[wasm_bindgen]

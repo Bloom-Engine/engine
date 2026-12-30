@@ -69,6 +69,11 @@ fn cache_hair(eng: &mut EngineState, unseen: u32) {
 
 /// The same, each ribbon `long(ribbon)` times as long.
 fn cache_hair_of(eng: &mut EngineState, unseen: u32, long: impl Fn(u32) -> f32) {
+    let mesh = hair_mesh(unseen, long);
+    assert!(eng.renderer.cache_model_if_static(HAIR, &[mesh]));
+}
+
+fn hair_mesh(unseen: u32, long: impl Fn(u32) -> f32) -> MeshData {
     let (mut vertices, mut indices) = (Vec::<Vertex3D>::new(), Vec::<u32>::new());
     for index in 0..unseen + RIBBONS {
         let (ribbon, above) = match index.checked_sub(unseen) {
@@ -115,7 +120,7 @@ fn cache_hair_of(eng: &mut EngineState, unseen: u32, long: impl Fn(u32) -> f32) 
             indices.extend(quad);
         }
     }
-    let mesh = MeshData {
+    MeshData {
         material_name: Some("test_groom_fringe".into()),
         vertices: vertices.into(),
         secondary_tex_coords: None,
@@ -138,8 +143,7 @@ fn cache_hair_of(eng: &mut EngineState, unseen: u32, long: impl Fn(u32) -> f32) 
         layered_pbr: Default::default(),
         texture_params: Default::default(),
         morph: None,
-    };
-    assert!(eng.renderer.cache_model_if_static(HAIR, &[mesh]));
+    }
 }
 
 /// The HDR picture, rgb, and how many draws were lit along their strands. `turned`: the hair
@@ -615,4 +619,121 @@ fn a_hard_shadow_edge_on_hair() {
             assert!(widest <= today + room + 0.5, "{widest} px against {today}");
         }
     }
+}
+
+/// Past libtest, which keeps the prints of a test that passes.
+fn say(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "strand light ahead: {line}");
+}
+
+/// None, and why, where hair is never lit along its strands.
+fn strand_engine() -> Option<EngineState> {
+    let Some(eng) = engine(SIZE) else {
+        say("skipped, no GPU adapter (a software one is not used)");
+        return None;
+    };
+    if bloom_shared::renderer::scene_shading_reduced() {
+        say("skipped, the reduced scene shading has no strand light");
+        return None;
+    }
+    Some(eng)
+}
+
+/// A frame of a loading screen: nothing of the 3D scene is drawn.
+fn empty_frame(eng: &mut EngineState) {
+    eng.begin_frame();
+    eng.end_frame();
+}
+
+/// Waits until `count` of the pipelines hair is drawn with are compiled, and draws nothing.
+fn wait_for(eng: &EngineState, count: usize) {
+    let start = std::time::Instant::now();
+    while eng.renderer.strand_light_compiled() < count {
+        assert!(start.elapsed().as_secs() < 240, "never compiled");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Hair that is cached and never drawn has its shaders compiled in the background, from the frame
+/// on in which the strand light is on; with it off, or without such hair, nothing is compiled.
+#[test]
+fn the_shaders_are_compiled_before_the_hair_is_drawn() {
+    let Some(mut eng) = strand_engine() else {
+        return;
+    };
+    // On, and no hair.
+    eng.renderer.set_strand_light(4.0);
+    assert!(eng.renderer.set_fiber_material_profile("groom_fringe", 2.0));
+    empty_frame(&mut eng);
+    assert!(eng.strand_light_ready(), "there is no hair");
+    assert_eq!(eng.renderer.strand_light_compiled(), 0);
+    // Hair, and off.
+    eng.renderer.set_strand_light(0.0);
+    cache_hair(&mut eng, 0);
+    empty_frame(&mut eng);
+    assert!(eng.strand_light_ready(), "the strand light is off");
+    assert_eq!(eng.renderer.strand_light_compiled(), 0);
+
+    // Both: the frame alone starts it. The light's pipeline and the one on screen.
+    eng.renderer.set_strand_light(4.0);
+    empty_frame(&mut eng);
+    wait_for(&eng, 2);
+    assert!(eng.strand_light_ready());
+    assert_eq!(eng.renderer.strand_light_draws(), 0, "nothing was drawn");
+
+    // With temporal antialiasing the hair is drawn with another one.
+    eng.renderer.set_taa_enabled(true);
+    let _ = eng.strand_light_ready();
+    wait_for(&eng, 2);
+    assert!(eng.strand_light_ready());
+    eng.renderer.set_taa_enabled(false);
+
+    assert_eq!(
+        render(&mut eng, false).1,
+        1,
+        "the hair takes the strand path"
+    );
+    say("cached hair: ran");
+}
+
+/// A model is cached when it is first drawn. One that is only loaded counts too, until it is
+/// unloaded. Its mesh levels make it a figure, as for the cache: no vertex here has a weight.
+#[cfg(feature = "models3d")]
+#[test]
+fn hair_that_is_only_loaded_has_its_shaders_compiled() {
+    let Some(mut eng) = strand_engine() else {
+        return;
+    };
+    eng.renderer.set_strand_light(4.0);
+    assert!(eng.renderer.set_fiber_material_profile("groom_fringe", 2.0));
+    empty_frame(&mut eng);
+    let mut hair = hair_mesh(0, |_| 1.0);
+    let mut vertices = hair.vertices.to_vertices();
+    for vertex in &mut vertices {
+        vertex.weights = [0.0; 4];
+    }
+    hair.vertices = vertices.into();
+    let model = eng.models.models.alloc(bloom_shared::models::ModelData {
+        meshes: vec![std::sync::Arc::new(hair)],
+        mesh_transforms: vec![IDENTITY],
+        mesh_cast_shadows: vec![true],
+        mesh_sources: vec![None],
+        mesh_joints: Vec::new(),
+        skin_lod: bloom_shared::models::SkinLod {
+            placements: vec![bloom_shared::models::SkinLodPlacement::Always],
+            thresholds: vec![100.0],
+        },
+        source_geometry_sha256: None,
+        bbox_min: [-0.05; 3],
+        bbox_max: [0.05; 3],
+    });
+    empty_frame(&mut eng);
+    wait_for(&eng, 2);
+    assert!(eng.strand_light_ready());
+    // Unloaded: temporal antialiasing would need another pipeline, and nobody needs it.
+    assert!(eng.models.models.free(model).is_some());
+    eng.renderer.set_taa_enabled(true);
+    assert!(eng.strand_light_ready(), "there is no hair any more");
+    say("loaded hair: ran");
 }

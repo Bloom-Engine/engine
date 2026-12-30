@@ -838,7 +838,7 @@ macro_rules! __bloom_ffi_visual {
         #[no_mangle]
         pub extern "C" fn bloom_fabrics_ready() -> f64 {
             $crate::ffi::guard("bloom_fabrics_ready", move || {
-                engine().renderer.fabrics_ready() as u8 as f64
+                engine().fabrics_ready() as u8 as f64
             })
         }
 

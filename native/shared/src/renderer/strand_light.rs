@@ -12,9 +12,14 @@
 //! A pixel reads one face only, so a face that no pixel can see stays unlit (`strand_turn.rs`,
 //! `strand_margin`); BLOOM_STRAND_LIGHT_BOTH_FACES=1 lights it all, for comparison.
 //!
+//! Its shaders compile on the prewarm threads as soon as the switch is on and such a mesh is
+//! loaded (`strands_to_warm`), not when a head first comes into the picture.
+//!
 //! Only blended, skinned ribbon meshes with the groom profile (2.0) take this path; everything
 //! else, and all of it while the switch is off, draws as before.
 
+use super::lazy_pipeline::WarmHandle;
+use super::pipelines_ahead::Made;
 use super::strand_rows::StrandRows;
 use super::strand_steps::{sane_floor, Figure, Levels};
 use super::*;
@@ -127,11 +132,28 @@ pub(super) struct Placed {
 }
 
 struct Pipelines {
-    light: LazyRenderPipeline,
-    /// Plain, and with the reactive target.
-    hair: [LazyRenderPipeline; 2],
+    /// The light's (`LIGHT`), then the hair's on screen (`hair_at`).
+    shaded: Made<[LazyRenderPipeline; 3]>,
     layout: gpu::BindGroupLayout,
     places: gpu::Buffer,
+}
+
+const LIGHT: usize = 0;
+
+/// The hair's pipeline on screen: plain, or with the reactive target.
+fn hair_at(reactive: bool) -> usize {
+    1 + usize::from(reactive)
+}
+
+/// Which of the pipelines frames draw with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Forms {
+    /// Temporal antialiasing is on: the hair writes the reactive target.
+    reactive: bool,
+    /// Some hair is skinned round its own centres (`cor_skin.rs`).
+    centred: bool,
+    /// A model is bent (`lazy_pipeline::bend_in_use`).
+    bent: bool,
 }
 
 struct Map {
@@ -150,6 +172,8 @@ pub(super) struct StrandLight {
     /// Light the faces no pixel reads as well.
     both_faces: bool,
     pipelines: Option<Pipelines>,
+    /// What was last given to the prewarm threads.
+    warmed: Option<Forms>,
     map: Option<Map>,
     /// This frame's draws, by their place in `model_draw_commands`.
     placed: HashMap<usize, Placed>,
@@ -166,6 +190,7 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl StrandLight {
     pub(super) fn reset_pipelines(&mut self) {
         self.pipelines = None;
+        self.warmed = None;
         self.map = None;
     }
     pub(super) fn new() -> Self {
@@ -417,7 +442,123 @@ impl Renderer {
     /// Light groomed hair along its strands, one sample every `pixels` on screen, instead of at
     /// every pixel of every layer. 0, the default, is off.
     pub fn set_strand_light(&mut self, pixels: f32) {
-        self.strand_light.spacing = sane_spacing(pixels);
+        let spacing = sane_spacing(pixels);
+        if spacing > 0.0 && self.strand_light.spacing <= 0.0 {
+            self.models_seen.changed();
+        }
+        self.strand_light.spacing = spacing;
+    }
+
+    pub(super) fn strand_light_on(&self) -> bool {
+        self.strand_light.spacing > 0.0 && !scene_shading_reduced()
+    }
+
+    /// Whether nothing is left to wait for before hair is drawn: the shaders that light it along
+    /// its strands compile in the background; asked early, it starts that. Also true while
+    /// `set_strand_light` is off or no hair for it is there, on the web, where nothing compiles
+    /// ahead of its first use, and when no background thread is left to compile them
+    /// (`Prewarming::compiling`): the draw then compiles what it needs. A game asks
+    /// `EngineState::strand_light_ready`, which looks at the loaded models first.
+    pub fn strand_light_ready(&mut self) -> bool {
+        if cfg!(target_arch = "wasm32") || !self.strand_light_on() {
+            return true;
+        }
+        let cold = self.strands_to_warm();
+        if !cold.is_empty() {
+            super::lazy_pipeline::prewarm(&mut self.prewarming, cold);
+        }
+        self.strands_drawn_with().iter().all(|p| p.is_built()) || !self.prewarming.compiling()
+    }
+
+    /// How many of the pipelines hair is drawn with now are compiled. For tests.
+    #[doc(hidden)]
+    pub fn strand_light_compiled(&self) -> usize {
+        let drawn_with = self.strands_drawn_with();
+        drawn_with.iter().filter(|p| p.is_built()).count()
+    }
+
+    /// What to compile in the background, once after it changed: nothing while the switch is off
+    /// or no model has hair for it.
+    pub(super) fn strands_to_warm(&mut self) -> Vec<WarmHandle> {
+        // (weighted transparency lights every layer: record_strand_light)
+        let weighted = matches!(
+            self.transparency_composition_preference,
+            TransparencyCompositionPreference::Weighted
+        );
+        if weighted || !self.strand_light_on() {
+            return Vec::new();
+        }
+        let Some(centred) = self.hair_in_use() else {
+            return Vec::new();
+        };
+        let forms = Forms {
+            reactive: temporal_reactive::temporal_reactive_selected(
+                self.taa_enabled,
+                1,
+                || false,
+                || 0,
+            ),
+            centred,
+            bent: super::lazy_pipeline::bend_in_use(),
+        };
+        if self.strand_light.warmed == Some(forms) {
+            return Vec::new();
+        }
+        self.ensure_strand_pipelines();
+        self.strand_light.warmed = Some(forms);
+        self.strands_drawn_with()
+    }
+
+    /// What a frame draws hair with, as last given to the prewarm threads.
+    pub(super) fn strands_drawn_with(&self) -> Vec<WarmHandle> {
+        let state = &self.strand_light;
+        let (Some(pipelines), Some(forms)) = (&state.pipelines, state.warmed) else {
+            return Vec::new();
+        };
+        let skins: &[bool] = if forms.centred {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        let mut handles = Vec::new();
+        for at in [LIGHT, hair_at(forms.reactive)] {
+            for &centred in skins {
+                handles.push(pipelines.shaded.warm(centred, move |made| &made[at]));
+            }
+        }
+        handles
+    }
+
+    /// Whether a mesh of a skinned model is hair the strand light takes, if it is made of ribbons.
+    fn is_groom(&self, name: Option<&str>, blended: bool, double_sided: bool) -> bool {
+        blended
+            && double_sided // the hair pass draws both faces
+            && name.is_some_and(|name| {
+                self.surface_profiles[0].matching(name) == Some(GROOM_PROFILE)
+            })
+    }
+
+    /// `is_groom` of a cached mesh.
+    pub(super) fn groomed(&self, mesh: &GpuMesh) -> bool {
+        mesh.layered_material_bg.is_none()
+            && !mesh.transmission.is_active()
+            && self.is_groom(
+                mesh.profile_name.as_deref(),
+                mesh.alpha_mode == MaterialAlphaMode::Blend,
+                mesh.double_sided,
+            )
+    }
+
+    /// `is_groom` of a loaded mesh.
+    #[cfg(feature = "models3d")]
+    pub(super) fn groomed_mesh(&self, mesh: &crate::models::MeshData) -> bool {
+        !mesh.layered_pbr.is_active()
+            && !mesh.transmission.is_active()
+            && self.is_groom(
+                mesh.material_name.as_deref(),
+                mesh.alpha_mode == MaterialAlphaMode::Blend,
+                mesh.double_sided,
+            )
     }
 
     /// Draws lit along their strands in the last frame. For tests and stats.
@@ -477,17 +618,7 @@ impl Renderer {
             let Some(mesh) = meshes.get(command.mesh_idx) else {
                 continue;
             };
-            let groom = mesh
-                .profile_name
-                .as_deref()
-                .is_some_and(|name| self.surface_profiles[0].matching(name) == Some(GROOM_PROFILE));
-            if !groom
-                || !command.skinned
-                || !mesh.double_sided // the hair pass draws both faces
-                || mesh.alpha_mode != MaterialAlphaMode::Blend
-                || mesh.layered_material_bg.is_some()
-                || mesh.transmission.is_active()
-            {
+            if !command.skinned || !self.groomed(mesh) {
                 continue;
             }
             let Some(strands) = mesh.strands.as_ref() else {
@@ -573,10 +704,9 @@ impl Renderer {
         profiler: &mut crate::profiler::Profiler,
     ) {
         self.strand_light.placed.clear();
-        if self.strand_light.spacing <= 0.0
+        if !self.strand_light_on()
             || !self.has_blend_model_draws
             || self.weighted_transparency_active
-            || scene_shading_reduced()
         {
             return;
         }
@@ -595,6 +725,7 @@ impl Renderer {
         let state = &self.strand_light;
         let pipelines = state.pipelines.as_ref().expect("made above");
         let map = state.map.as_ref().expect("made above");
+        let light = &pipelines.shaded.get()[LIGHT];
         for place in placed.values() {
             let [column, steps, top] = [place.column, place.steps, place.top].map(|v| v as f32);
             // One for each face the light pass draws; the hair on screen reads the first.
@@ -632,7 +763,7 @@ impl Renderer {
                 );
                 let cor = self.draw_cor(id);
                 if active != Some(cor.is_some()) {
-                    pass.set_pipeline(pipelines.light.for_skin(cor.is_some()));
+                    pass.set_pipeline(light.for_skin(cor.is_some()));
                     active = Some(cor.is_some());
                 }
                 self.bind_skin(
@@ -697,7 +828,8 @@ impl Renderer {
             return false;
         };
         let cor = self.draw_cor(id);
-        pass.set_pipeline(pipelines.hair[usize::from(reactive)].for_skin(cor.is_some()));
+        let hair = &pipelines.shaded.get()[hair_at(reactive)];
+        pass.set_pipeline(hair.for_skin(cor.is_some()));
         pass.set_bind_group(1, &map.group, &[place.slot * PLACE_STRIDE as u32]);
         let page = joint_pages::joint_page_of(self.model_draw_commands[id].joint_offset);
         pass.set_bind_group(
@@ -709,11 +841,15 @@ impl Renderer {
         true
     }
 
-    fn ensure_strand_light(&mut self, size: (u32, u32)) {
+    fn ensure_strand_pipelines(&mut self) {
         if self.strand_light.pipelines.is_none() {
             self.strand_light.pipelines = Some(self.create_strand_pipelines());
             self.created_pipelines(3);
         }
+    }
+
+    fn ensure_strand_light(&mut self, size: (u32, u32)) {
+        self.ensure_strand_pipelines();
         let old = self
             .strand_light
             .map
@@ -810,30 +946,6 @@ impl Renderer {
                 ),
             ],
         });
-        let scene = specialized_scene_shader_source(
-            self.froxel.is_some(),
-            self.shadow_map.virtual_map.requested(),
-        );
-        let module = |label, source: String, vertex| {
-            cor_pipeline::shader(
-                device,
-                self.material_system.centers_enabled.then_some(vertex),
-                gpu::ShaderModuleDescriptor {
-                    label: Some(label),
-                    source: gpu::ShaderSource::Wgsl(source.into()),
-                },
-            )
-        };
-        let light = module(
-            "strand_light_shader",
-            light_shader(&scene),
-            cor_pipeline::Vertex::Light,
-        );
-        let hair = module(
-            "strand_hair_shader",
-            hair_shader(SCENE_SHADER),
-            cor_pipeline::Vertex::Hair,
-        );
         let pipeline_layout = |group_1| {
             cor_pipeline::layout(
                 device,
@@ -853,6 +965,64 @@ impl Renderer {
             pipeline_layout(&self.lighting_layout),
             pipeline_layout(&layout),
         );
+        let making = StrandMaking {
+            device: device.clone(),
+            light_layout,
+            hair_layout,
+            clustered: self.froxel.is_some(),
+            virtual_map: self.shadow_map.virtual_map.requested(),
+            centers: self.material_system.centers_enabled,
+        };
+        Pipelines {
+            shaded: Made::new(Box::new(move || making.pipelines())),
+            layout,
+            places: device.create_buffer(&gpu::BufferDescriptor {
+                label: Some("strand_light_places"),
+                size: PLACE_STRIDE * MAX_PLACED as u64,
+                usage: gpu::BufferUsages::UNIFORM
+                    | gpu::BufferUsages::VERTEX
+                    | gpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        }
+    }
+}
+
+/// All that the strand light's pipelines are made of, for whichever thread makes them.
+struct StrandMaking {
+    device: gpu::Device,
+    light_layout: cor_pipeline::Layout,
+    hair_layout: cor_pipeline::Layout,
+    clustered: bool,
+    virtual_map: bool,
+    centers: bool,
+}
+
+impl StrandMaking {
+    /// In the order of `LIGHT` and `hair_at`.
+    fn pipelines(&self) -> [LazyRenderPipeline; 3] {
+        let device = &self.device;
+        let scene = specialized_scene_shader_source(self.clustered, self.virtual_map);
+        let module = |label, source: String, vertex| {
+            cor_pipeline::shader(
+                device,
+                self.centers.then_some(vertex),
+                gpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: gpu::ShaderSource::Wgsl(source.into()),
+                },
+            )
+        };
+        let light = module(
+            "strand_light_shader",
+            light_shader(&scene),
+            cor_pipeline::Vertex::Light,
+        );
+        let hair = module(
+            "strand_hair_shader",
+            hair_shader(SCENE_SHADER),
+            cor_pipeline::Vertex::Hair,
+        );
         let pipeline = |label,
                         layout: &cor_pipeline::Layout,
                         module: &cor_pipeline::Shader,
@@ -860,7 +1030,7 @@ impl Renderer {
                         buffers: &[gpu::VertexBufferLayout<'_>],
                         targets: &[Option<gpu::ColorTargetState>],
                         depth| {
-            let pipeline = LazyRenderPipeline::skinnable(
+            LazyRenderPipeline::skinnable(
                 device,
                 module,
                 layout,
@@ -885,9 +1055,7 @@ impl Renderer {
                     multiview_mask: None,
                     cache: None,
                 },
-            );
-            pipeline.get();
-            pipeline
+            )
         };
         let color = |blend| {
             Some(gpu::ColorTargetState {
@@ -910,46 +1078,35 @@ impl Renderer {
             stencil: gpu::StencilState::default(),
             bias: gpu::DepthBiasState::default(),
         };
-        Pipelines {
-            light: pipeline(
+        [
+            pipeline(
                 "strand_light",
-                &light_layout,
+                &self.light_layout,
                 &light,
                 "fs_strand_light",
                 &[Vertex3D::desc(), stream_desc(), place_desc()],
                 &[color(None)],
                 None,
             ),
-            hair: [
-                pipeline(
-                    "strand_hair",
-                    &hair_layout,
-                    &hair,
-                    "fs_strand",
-                    &[Vertex3D::desc(), stream_desc()],
-                    &[blended.clone()],
-                    Some(depth.clone()),
-                ),
-                pipeline(
-                    "strand_hair_reactive",
-                    &hair_layout,
-                    &hair,
-                    "fs_strand_reactive",
-                    &[Vertex3D::desc(), stream_desc()],
-                    &[blended, reactive],
-                    Some(depth),
-                ),
-            ],
-            layout,
-            places: device.create_buffer(&gpu::BufferDescriptor {
-                label: Some("strand_light_places"),
-                size: PLACE_STRIDE * MAX_PLACED as u64,
-                usage: gpu::BufferUsages::UNIFORM
-                    | gpu::BufferUsages::VERTEX
-                    | gpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
-        }
+            pipeline(
+                "strand_hair",
+                &self.hair_layout,
+                &hair,
+                "fs_strand",
+                &[Vertex3D::desc(), stream_desc()],
+                &[blended.clone()],
+                Some(depth.clone()),
+            ),
+            pipeline(
+                "strand_hair_reactive",
+                &self.hair_layout,
+                &hair,
+                "fs_strand_reactive",
+                &[Vertex3D::desc(), stream_desc()],
+                &[blended, reactive],
+                Some(depth),
+            ),
+        ]
     }
 }
 

@@ -56,6 +56,7 @@ impl Renderer {
         } else if profiles.0.insert(suffix.to_owned(), strength) == Some(strength) {
             return true;
         }
+        self.models_seen.changed();
         for mesh in self.model_gpu_cache.values().flatten().flatten() {
             if let Some(name) = mesh.profile_name.as_deref().filter(|s| s.ends_with(suffix)) {
                 profiles.write(&self.queue, &mesh._material_uniform, name, row, true);

@@ -96,6 +96,8 @@ mod layered_pbr_refraction;
 pub(crate) mod layered_pbr_scene;
 pub(crate) mod layered_pbr_ssr;
 mod layered_pbr_tiles;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod layered_static_draw_tests;
 pub(crate) mod lazy_pipeline;
 mod light_api;
 mod lighting;
@@ -115,6 +117,7 @@ mod model_rigid;
 mod occlusion;
 mod opaque_material_pass;
 mod perf_ab;
+mod pipelines_ahead;
 mod planar_pass;
 mod platform_upscale;
 mod postfx_chain;
@@ -155,6 +158,9 @@ mod shadow_pass;
 pub(crate) mod shared_textures;
 mod skin_boundary;
 mod skin_lod;
+mod skin_motion;
+#[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
+mod skin_motion_tests;
 mod skin_profile;
 pub mod skin_scattering;
 mod sky_air;
@@ -947,8 +953,8 @@ pub struct Renderer {
     #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
     temporal_diagnostics: Option<temporal_diagnostics::TaaDiagnosticResources>,
     /// Lazy TAA variant that consumes imported-transparency coverage.
-    /// Opaque and TAA-disabled frames never compile or bind it.
-    taa_reactive_pipeline: Option<gpu::RenderPipeline>,
+    /// TAA-disabled frames never compile or bind it (`warm_reactive`).
+    taa_reactive_pipeline: Option<LazyRenderPipeline>,
     taa_reactive_layout: Option<gpu::BindGroupLayout>,
     taa_reactive_bind_group_cache: [Option<gpu::BindGroup>; 2],
     taa_reactive_bind_group_cache_keys: [Option<(u64, u64)>; 2],
@@ -1670,6 +1676,7 @@ pub struct Renderer {
     /// Per-frame O(1) translucent-pass gate for cached-model draws.
     has_blend_model_draws: bool,
     strand_light: strand_light::StrandLight,
+    models_seen: pipelines_ahead::ModelsSeen,
     has_layered_blend_model_draws: bool,
     has_refractive_model_draws: bool,
     has_refractive_scene_nodes: bool,
@@ -1759,10 +1766,10 @@ pub struct Renderer {
     skin_unkeyed_previous_count: usize,
     skin_unkeyed_slot: usize,
     skin_motion_epoch: u64,
-    /// Last staged palette per animation key (FFI anim handle). A few
-    /// dozen entries at most — anim handles are per model slot, not
+    /// The last two frames' palettes per animation key (FFI anim handle). A
+    /// few dozen entries at most — anim handles are per model slot, not
     /// per spawn — so no eviction is needed.
-    skin_prev_palettes: std::collections::HashMap<u64, (u64, Vec<[[f32; 4]; 4]>)>,
+    skin_prev_palettes: skin_motion::KeyedHistory<[[f32; 4]; 4]>,
     pub model_skin_scale: f32,
 
     // Shadow mapping
@@ -8513,6 +8520,7 @@ impl Renderer {
             cached_model_motion: Default::default(),
             has_blend_model_draws: false,
             strand_light: strand_light::StrandLight::new(),
+            models_seen: Default::default(),
             has_layered_blend_model_draws: false,
             has_refractive_model_draws: false,
             has_refractive_scene_nodes: false,
@@ -8551,7 +8559,7 @@ impl Renderer {
             skin_unkeyed_previous_count: 0,
             skin_unkeyed_slot: 0,
             skin_motion_epoch: 0,
-            skin_prev_palettes: std::collections::HashMap::new(),
+            skin_prev_palettes: Default::default(),
             model_skin_scale: 1.0,
             clear_color: gpu::Color::BLACK,
             custom_pipelines: Vec::new(),
@@ -12716,6 +12724,7 @@ impl Renderer {
             self.weighted_transparency_active,
             self.temporal_reactive_active,
         ) = self.select_transparency_routes(scene);
+        self.warm_reactive();
         self.select_transmitted_shadow_route(scene);
         self.select_transparent_gi_route(scene);
         self.keep_material_views_live();
@@ -14172,6 +14181,12 @@ impl Renderer {
                     }
                     Some(stream)
                 });
+                if strands.is_some() {
+                    self.models_seen.cached();
+                }
+                if cor.is_some() && fabric_layer::candidate(mesh, is_skinned).is_some() {
+                    self.fabric_layer.note_centred();
+                }
                 GpuMesh {
                     cor,
                     cor_bounds,
