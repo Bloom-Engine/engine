@@ -141,9 +141,9 @@ fn off_and_outside_the_full_path_nothing_changes() {
 /// the dots and 0.60 (at 0.67) to 0.69 (at 0.75) of the sharpness; 15 % of clamped history comes on top
 /// here. The limits, 60 % and 0.45, leave room for the light, the tone curve and that history.
 ///
-/// Thin poles and wires are printed only. In the model a speck smaller than a render pixel is one
-/// bright or dark pixel with either filter, and the soft one had up to 1.7 times as many of those dots:
-/// such a scene can't show the gain, and shows the price.
+/// Thin poles and wires are printed only. The model, without a history, had specks smaller than a render
+/// pixel counted up to 1.7 times as often with the soft filter, so no limit was set for them; the
+/// engine's own pictures of the poles have about a third of the dots and half the sharpness.
 #[test]
 fn a_textured_wall_in_fast_motion_has_fewer_dots() {
     let Some(mut eng) = engine_with_wall() else {

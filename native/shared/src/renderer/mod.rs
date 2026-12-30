@@ -164,7 +164,6 @@ mod skin_motion_tests;
 mod skin_profile;
 pub mod skin_scattering;
 mod sky_air;
-mod taa_soft;
 mod sorted_transparency;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 mod specular_occlusion_tests;
@@ -181,6 +180,7 @@ mod strand_steps;
 mod strand_turn;
 mod sun_rebake;
 mod surface_profile;
+mod taa_soft;
 // Post-effect targets made only while their effect is on.
 mod target_demand;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
