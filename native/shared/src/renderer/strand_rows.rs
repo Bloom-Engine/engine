@@ -88,6 +88,36 @@ pub(super) fn of_mesh(mesh: &crate::models::MeshData, vertices: &[Vertex3D]) -> 
     analyze(vertices, &mesh.indices)
 }
 
+/// Whether `of_mesh` can find ribbons in a loaded mesh, without the time it takes: false only where
+/// it would find none. A mesh that is on the GPU alone was looked at before it went there.
+#[cfg(feature = "models3d")]
+pub(super) fn may_have(mesh: &crate::models::MeshData) -> bool {
+    if let Some(geometry) = mesh.gpu_only() {
+        let figure = geometry.figure.as_ref();
+        return figure.is_some_and(|figure| figure.strands.is_some());
+    }
+    starts_with_ribbons(mesh.vertices.len(), |i| mesh.vertices.uv(i), &mesh.indices)
+}
+
+/// Whether the first triangles can be a ribbon's: each has both sides of one step.
+#[cfg(any(feature = "models3d", test))]
+fn starts_with_ribbons(vertices: usize, uv: impl Fn(usize) -> [f32; 2], indices: &[u32]) -> bool {
+    const LOOKED_AT: usize = 64;
+    if vertices < 4 || vertices % 2 != 0 || indices.is_empty() || indices.len() % 3 != 0 {
+        return false;
+    }
+    let one_step = |a: u32, b: u32| {
+        let (a, b) = (uv(a as usize), uv(b as usize));
+        (a[1] - b[1]).abs() <= SAME_STEP && (a[0] > 0.5) != (b[0] > 0.5)
+    };
+    indices.chunks_exact(3).take(LOOKED_AT).all(|t| {
+        let (a, b, c) = (t[0], t[1], t[2]);
+        t.iter().all(|&i| (i as usize) < vertices)
+            // (`analyze` takes a triangle without an area)
+            && (a == b || b == c || c == a || one_step(a, b) || one_step(b, c) || one_step(c, a))
+    })
+}
+
 /// `None` where any part of the mesh is not such a ribbon.
 pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRows> {
     if vertices.is_empty() || indices.is_empty() || indices.len() % 3 != 0 {
@@ -353,5 +383,26 @@ mod tests {
         // An index past the end, and nothing at all.
         assert_eq!(analyze(&vertices, &[0, 1, 99]), None);
         assert_eq!(analyze(&[], &[]), None);
+    }
+
+    #[test]
+    fn the_quick_look_refuses_no_ribbons() {
+        let look = |vertices: &[Vertex3D], indices: &[u32]| {
+            starts_with_ribbons(vertices.len(), |i| vertices[i].uv, indices)
+        };
+        let (vertices, mut indices) = two_ribbons();
+        assert!(look(&vertices, &indices));
+        // A triangle without an area, which `analyze` takes.
+        indices.splice(0..0, [0, 0, 2]);
+        assert!(analyze(&vertices, &indices).is_some());
+        assert!(look(&vertices, &indices));
+        // A card three vertices wide.
+        let mut card = vertices.clone();
+        for (i, vertex) in card.iter_mut().enumerate() {
+            vertex.uv = [(i % 3) as f32 * 0.5, (i / 3) as f32 * 0.25];
+        }
+        assert!(!look(&card, &[0, 1, 3, 1, 4, 3]));
+        assert!(!look(&vertices, &[0, 1, 99]));
+        assert!(!look(&[], &[]));
     }
 }

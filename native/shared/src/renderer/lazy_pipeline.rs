@@ -23,10 +23,10 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[cfg(not(target_arch = "wasm32"))]
-type Init<P> = Box<dyn FnOnce() -> P + Send>;
+pub(super) type Init<P> = Box<dyn FnOnce() -> P + Send>;
 // wgpu objects are not Send on the web; nothing is built off-thread there.
 #[cfg(target_arch = "wasm32")]
-type Init<P> = Box<dyn FnOnce() -> P>;
+pub(super) type Init<P> = Box<dyn FnOnce() -> P>;
 
 type Override<'a> = (&'a gpu::RenderPipeline, Option<&'a gpu::ShaderModule>);
 #[cfg(not(target_arch = "wasm32"))]
@@ -779,6 +779,10 @@ impl super::Renderer {
         let cloth = self.fabrics_to_warm();
         if !cloth.is_empty() {
             prewarm(&mut self.prewarming, cloth);
+        }
+        let hair = self.strands_to_warm();
+        if !hair.is_empty() {
+            prewarm(&mut self.prewarming, hair);
         }
         // the previous frame queued GPU-driven draws (meshes that qualify: not
         // skinned-compat, blended, refractive or layered); the first such frame

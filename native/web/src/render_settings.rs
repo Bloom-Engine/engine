@@ -360,6 +360,10 @@ pub fn bloom_set_strand_light_steps(steps: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_strand_light_ready() -> f64 {
+    engine().renderer.strand_light_ready() as u8 as f64
+}
+#[wasm_bindgen]
 pub fn bloom_set_cutout_reconstruction(value: f64) -> f64 {
     engine().renderer.set_cutout_reconstruction(value != 0.);
     1.0

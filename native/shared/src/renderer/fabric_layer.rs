@@ -27,6 +27,7 @@
 //! packed, not the normal; so does the low-tier shader, which takes the colour and the fuzz
 //! from them and leaves roughness, occlusion and wear, whose maps it does not read.
 
+use super::pipelines_ahead::Made;
 use super::*;
 use crate::gpu;
 
@@ -134,7 +135,7 @@ pub(super) struct FabricLayer {
     layout: Option<gpu::BindGroupLayout>,
     thread_shade: Option<gpu::TextureView>,
     /// Every form a frame can ask for, made when it is first asked for (`Renderer::fabric_pipeline`).
-    pipelines: Option<[std::sync::OnceLock<MeshPipelines>; FORMS]>,
+    pipelines: Option<[std::sync::OnceLock<Made<MeshPipelines>>; FORMS]>,
     /// `set_fabric_level_by_size(false)`.
     one_level: bool,
     /// `fine` of the frame's cloth draws, by uniform slot (`Renderer::fabric_draw_fine`).
@@ -144,6 +145,9 @@ pub(super) struct FabricLayer {
     /// Whether the scene pipelines were their bent twins when the fabrics were last warmed
     /// (lazy_pipeline.rs, `bend_in_use`): the first bend makes them cold again.
     warmed_bent: bool,
+    /// Cloth is among the meshes skinned round their own centres (cor_skin.rs), whose draws take
+    /// twins of the pipelines.
+    centred: bool,
     /// `set_fabric_facet_shading(false)`.
     facets_unshaded: bool,
     /// How far below the whole the light on the yarns is worked out (`set_fabric_detail`).
@@ -178,6 +182,21 @@ impl FabricLayer {
         let flipped = self.pipelines.is_some() && bent != self.warmed_bent;
         self.warmed_bent = bent;
         std::mem::take(&mut self.cold) || flipped
+    }
+
+    /// Whether a fabric is registered.
+    #[cfg_attr(not(feature = "models3d"), allow(dead_code))]
+    pub(super) fn in_use(&self) -> bool {
+        self.pipelines.is_some()
+    }
+
+    /// A garment is skinned round its own centres: from now on the twins are compiled too.
+    #[cfg_attr(not(feature = "models3d"), allow(dead_code))]
+    pub(super) fn note_centred(&mut self) {
+        if !self.centred {
+            self.centred = true;
+            self.cold = self.pipelines.is_some();
+        }
     }
 }
 
@@ -489,7 +508,7 @@ pub fn normal_moment_mips(size: u32, normal: &[u8]) -> Vec<Vec<u8>> {
 
 /// Whether a cached mesh takes the layer: a skinned, opaque, metal-rough primitive whose
 /// material names a fabric and whose second coordinates came with it.
-fn candidate(
+pub(super) fn candidate(
     mesh: &crate::models::MeshData,
     skinned: bool,
 ) -> Option<&crate::models::MaterialFabric> {
@@ -665,14 +684,18 @@ impl Renderer {
             self.fabric_layer.thread_shade = Some(thread_shade::table(&self.device, &self.queue));
             self.fabric_layer.pipelines = Some(Default::default());
             self.fabric_layer.cold = true;
+            self.models_seen.changed();
         }
         self.rebind_fabrics(None);
         Ok(())
     }
 
     /// Whether cloth can be drawn without waiting for its shaders, which compile in the
-    /// background; asked early, it starts that. True with no fabric registered, and on the web,
-    /// where nothing compiles ahead of its first use.
+    /// background; asked early, it starts that. It waits for every form cloth can be drawn in,
+    /// those of a figure that fades between its mesh levels among them, so that no change in the
+    /// picture has to. True with no fabric registered, and on the web, where nothing compiles
+    /// ahead of its first use. A game asks `EngineState::fabrics_ready`, which looks at the loaded
+    /// models first.
     pub fn fabrics_ready(&mut self) -> bool {
         if cfg!(target_arch = "wasm32") || self.fabric_layer.pipelines.is_none() {
             return true;
@@ -934,6 +957,11 @@ impl Renderer {
         fine: f32,
         prepassed: bool,
     ) -> &MeshPipelines {
+        self.fabric_form(lamps, fine, prepassed).get()
+    }
+
+    /// `fabric_pipeline` that need not be made yet.
+    fn fabric_form(&self, lamps: bool, fine: f32, prepassed: bool) -> &Made<MeshPipelines> {
         let way = match fine {
             f if f >= 1.0 => Level2::Whole,
             f if f > 0.0 => Level2::Between,
@@ -993,9 +1021,20 @@ impl Renderer {
         self.fabric_layer.fine.get(slot).copied().unwrap_or(1.0)
     }
 
-    /// What a frame can draw cloth with, for the background compile.
+    /// What a frame can draw cloth with, for the background compile: after the depth prepass, and
+    /// as a fading figure, which the prepass leaves out (scene_pass.rs). Where no draw is
+    /// prepassed the two are one.
     fn fabrics_drawn_with(&self) -> Vec<super::lazy_pipeline::WarmHandle> {
-        let prepassed = super::scene_pass::depth_prepass_draws_default();
+        let passes: &[bool] = if super::scene_pass::depth_prepass_draws_default() {
+            &[true, false]
+        } else {
+            &[false]
+        };
+        let skins: &[bool] = if self.fabric_layer.centred && self.material_system.centers_enabled {
+            &[false, true]
+        } else {
+            &[false]
+        };
         // (cloth is skinned: the full vertex layout alone)
         let full = super::vertex_formats::VertexLayout::Full96;
         let ways: &[f32] = if self.fabric_level_by_size() {
@@ -1003,14 +1042,18 @@ impl Renderer {
         } else {
             &[1.0]
         };
-        ways.iter()
-            .flat_map(|fine| [false, true].map(|lamps| (lamps, *fine)))
-            .map(|(lamps, fine)| {
-                self.fabric_pipeline(lamps, fine, prepassed)
-                    .get(full)
-                    .warm_handle()
-            })
-            .collect()
+        let mut handles = Vec::new();
+        for &prepassed in passes {
+            for &fine in ways {
+                for lamps in [false, true] {
+                    let form = self.fabric_form(lamps, fine, prepassed);
+                    for &centred in skins {
+                        handles.push(form.warm(centred, move |made| made.get(full)));
+                    }
+                }
+            }
+        }
+        handles
     }
 
     /// Once after the fabrics' shaders changed: what to compile in the background.
@@ -1022,33 +1065,12 @@ impl Renderer {
         }
     }
 
-    fn create_fabric_pipelines(&self, lamps: bool, way: Level2, prepassed: bool) -> MeshPipelines {
-        let base = specialized_scene_shader_source_from(
-            mobile_shading::scene_shader(SCENE_SHADER),
-            self.froxel.is_some(),
-            self.shadow_map.virtual_map.requested(),
-        );
-        // (cloth is a character's: with tiles reserved, its shader has their lookup)
-        let base: std::borrow::Cow<'static, str> = if crate::character_shadows::decided() > 0 {
-            crate::character_shadows::scene_shader(&base).into()
-        } else {
-            base
-        };
-        let level = 2 - self.fabric_layer.detail_below - (way == Level2::Given) as u8;
-        let source = fabric_shader_source(&base, lamps, level);
-        let source = if self.fabric_layer.facets_unshaded {
-            replace_once(
-                &source,
-                "const FABRIC_FACET_SHADE: bool = true;",
-                "const FABRIC_FACET_SHADE: bool = false;",
-            )
-        } else {
-            source
-        };
-        let source = match way {
-            Level2::Between => blended(&source),
-            _ => source,
-        };
+    fn create_fabric_pipelines(
+        &self,
+        lamps: bool,
+        way: Level2,
+        prepassed: bool,
+    ) -> Made<MeshPipelines> {
         let layout = cor_pipeline::layout(
             &self.device,
             &gpu::PipelineLayoutDescriptor {
@@ -1062,16 +1084,72 @@ impl Renderer {
                 immediate_size: 0,
             },
         );
-        let code = if prepassed {
+        let making = FabricMaking {
+            device: self.device.clone(),
+            layout,
+            clustered: self.froxel.is_some(),
+            virtual_map: self.shadow_map.virtual_map.requested(),
+            level: 2 - self.fabric_layer.detail_below - (way == Level2::Given) as u8,
+            facets_unshaded: self.fabric_layer.facets_unshaded,
+            centers: self.material_system.centers_enabled,
+            lamps,
+            way,
+            prepassed,
+        };
+        Made::new(Box::new(move || making.pipelines()))
+    }
+}
+
+/// All that one form of the cloth's pipelines is made of, for whichever thread makes it.
+struct FabricMaking {
+    device: gpu::Device,
+    layout: cor_pipeline::Layout,
+    clustered: bool,
+    virtual_map: bool,
+    level: u8,
+    facets_unshaded: bool,
+    centers: bool,
+    lamps: bool,
+    way: Level2,
+    prepassed: bool,
+}
+
+impl FabricMaking {
+    fn pipelines(&self) -> MeshPipelines {
+        let base = specialized_scene_shader_source_from(
+            mobile_shading::scene_shader(SCENE_SHADER),
+            self.clustered,
+            self.virtual_map,
+        );
+        // (cloth is a character's: with tiles reserved, its shader has their lookup)
+        let base: std::borrow::Cow<'static, str> = if crate::character_shadows::decided() > 0 {
+            crate::character_shadows::scene_shader(&base).into()
+        } else {
+            base
+        };
+        let source = fabric_shader_source(&base, self.lamps, self.level);
+        let source = if self.facets_unshaded {
+            replace_once(
+                &source,
+                "const FABRIC_FACET_SHADE: bool = true;",
+                "const FABRIC_FACET_SHADE: bool = false;",
+            )
+        } else {
+            source
+        };
+        let source = match self.way {
+            Level2::Between => blended(&source),
+            _ => source,
+        };
+        let code = if self.prepassed {
             layered_pbr_scene::strip_prepassed_discard(&source)
         } else {
             source.clone()
         };
         let shader = cor_pipeline::shader(
             &self.device,
-            self.material_system
-                .centers_enabled
-                .then_some(cor_pipeline::Vertex::Fabric(way == Level2::Between)),
+            self.centers
+                .then_some(cor_pipeline::Vertex::Fabric(self.way == Level2::Between)),
             gpu::ShaderModuleDescriptor {
                 label: Some("fabric_material_shader"),
                 source: gpu::ShaderSource::Wgsl(code.into()),
@@ -1079,7 +1157,7 @@ impl Renderer {
         );
         layered_pbr_scene::opaque_material_pipeline(
             &self.device,
-            &layout,
+            &self.layout,
             &shader,
             &shader,
             Some(gpu::VertexBufferLayout {
@@ -1087,7 +1165,7 @@ impl Renderer {
                 step_mode: gpu::VertexStepMode::Vertex,
                 attributes: &gpu::vertex_attr_array![7 => Float32x2],
             }),
-            prepassed,
+            self.prepassed,
             // (cloth is seen from both sides: a sleeve's inside, a hem turned up)
             None,
             false,
@@ -1889,6 +1967,7 @@ impl FabricLayer {
             for form in forms {
                 form.take();
             }
+            self.cold = true;
         }
     }
 }
