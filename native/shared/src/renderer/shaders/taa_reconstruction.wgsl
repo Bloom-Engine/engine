@@ -42,10 +42,24 @@ fn sample_catmull_rom(
     return clamp(result, max(footprint_min, vec4<f32>(0.0)), footprint_max);
 }
 
-// Fractional-resolution reconstruction uses a Lanczos-2 footprint. At 0.75
-// and above its four one-dimensional weights form the exact nine-read
-// separable filter. Half scale uses the same weights as a five-read radial
-// footprint, reserving the remaining reads for phase-stable history
+// The lowest render scale that takes the full reconstruction: the nine-read
+// filter, its own statistics and detail lock, per-phase coverage, and depth and
+// velocity read where the colour is. Below it, down to half scale, the resolve
+// keeps the five-read filter and the policies made for half scale. The filter
+// is the same in input texels at every scale up to 0.75 (kernel_bias), so
+// nothing in the full path was fitted to 0.75 alone; what depends on the scale
+// takes the real one. In a game at 0.68 the half-scale policies made fine
+// detail in motion beat with the sixteen-frame jitter: the count of
+// single-pixel dots rose and fell by 38 to 57 % of its mean. With the full path
+// it is 6 to 27 %, the picture is 1 to 7 % sharper, and it has 4 to 12 % more
+// such dots. The full path has not been measured below 0.67.
+// quality_capture.rs has the same number.
+const TAA_FULL_FILTER_MIN_SCALE: f32 = 0.65;
+
+// Fractional-resolution reconstruction uses a Lanczos-2 footprint. From
+// TAA_FULL_FILTER_MIN_SCALE its four one-dimensional weights form the exact
+// nine-read separable filter. Half scale uses the same weights as a five-read
+// radial footprint, reserving the remaining reads for phase-stable history
 // statistics. The compact polynomial is FidelityFX's sin/sqrt-free Lanczos
 // approximation.
 fn lanczos2_approx_sq4(distance_sq: vec4<f32>) -> vec4<f32> {
@@ -150,8 +164,8 @@ fn sample_fractional_lanczos2(
     var footprint_max = max(max(tap0, tap1), max(tap2, max(tap3, tap4)));
     var mean = vec3<f32>(0.0);
     var stddev = vec3<f32>(0.0);
-    if (reconstruction_scale >= 0.75) {
-        // The 0.75 path retains the exact separable footprint.
+    if (reconstruction_scale >= TAA_FULL_FILTER_MIN_SCALE) {
+        // The full path retains the exact separable footprint.
         // At half scale the four diagonal outer-lobe products add little
         // useful coverage but cost four full-resolution texture reads; its
         // stable five-tap radial footprint pays for the wider reconstruction

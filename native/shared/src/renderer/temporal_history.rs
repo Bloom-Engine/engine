@@ -30,6 +30,10 @@ pub(super) fn velocity_reference_projection(
     previous_projection_unjittered
 }
 
+#[cfg(test)]
+#[path = "taa_scale_tests.rs"]
+mod taa_scale_tests;
+
 impl Renderer {
     /// Invalidate every temporal consumer before a deliberate camera cut,
     /// teleport, FOV discontinuity, or world load. Call before the next
