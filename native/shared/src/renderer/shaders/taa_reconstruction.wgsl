@@ -43,9 +43,10 @@ fn sample_catmull_rom(
 }
 
 // The lowest render scale that takes the full reconstruction: the nine-read
-// filter, its own statistics and detail lock, per-phase coverage, and depth and
-// velocity read where the colour is. Below it, down to half scale, the resolve
-// keeps the five-read filter and the policies made for half scale. The filter
+// filter, its own statistics and detail lock, per-phase coverage, and, while
+// the camera moves, depth and velocity read where the colour is. Below it,
+// down to half scale, the resolve keeps the five-read filter and the policies
+// made for half scale. The filter
 // is the same in input texels at every scale up to 0.75 (kernel_bias), so
 // nothing in the full path was fitted to 0.75 alone; what depends on the scale
 // takes the real one. In a game at 0.68 the half-scale policies made fine

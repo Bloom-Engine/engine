@@ -456,6 +456,11 @@ fn thin_detail_in_motion_at_two_thirds_is_near_three_quarters() {
     );
 }
 
+/// `set_taa_soft_current`.
+#[cfg(all(feature = "models3d", not(target_arch = "wasm32")))]
+#[path = "taa_soft_tests.rs"]
+mod soft_current;
+
 /// The kind of picture a game counted its dots in: a distant stand of small cut-out trees, dark
 /// before a bright sky and before each other, and a far island's edge before the same sky.
 #[cfg(all(feature = "models3d", not(target_arch = "wasm32")))]
@@ -474,7 +479,7 @@ mod distant_stand {
     const ISLAND: f32 = 14_000.0;
 
     /// 0 to 1, always the same for the same `i`.
-    fn noise(i: u32) -> f32 {
+    pub(super) fn noise(i: u32) -> f32 {
         let mut h = i.wrapping_mul(0x9E37_79B9);
         h ^= h >> 15;
         h = h.wrapping_mul(0x85EB_CA6B);
@@ -511,7 +516,7 @@ mod distant_stand {
         (away, EYE + away * (-0.1 + 0.0125 * row as f32))
     }
 
-    fn vertex(position: [f32; 3], shade: f32, uv: [f32; 2]) -> Vertex3D {
+    pub(super) fn vertex(position: [f32; 3], shade: f32, uv: [f32; 2]) -> Vertex3D {
         Vertex3D {
             position,
             normal: [0.0, 0.0, 1.0],
@@ -521,7 +526,11 @@ mod distant_stand {
         }
     }
 
-    fn mesh(vertices: Vec<Vertex3D>, indices: Vec<u32>, cutout: Option<u32>) -> MeshData {
+    pub(super) fn mesh(
+        vertices: Vec<Vertex3D>,
+        indices: Vec<u32>,
+        cutout: Option<u32>,
+    ) -> MeshData {
         MeshData {
             material_name: None,
             vertices: vertices.into(),
@@ -734,8 +743,8 @@ mod distant_stand {
 
     /// Prints the beat of the dots and of the sharpness with the jitter's sixteen frames at 0.67, for
     /// the full path and the path as it was, in a slow approach and a slow turn. A game at 0.68 had a
-    /// strong one with the path as it was and next to none with the full path; this scene need not, so
-    /// nothing is asserted about the paths.
+    /// strong one with the path as it was (38 to 57 % of the mean) and a weaker one with the full path
+    /// (6, 9 and 27 % in three motions); this scene need not, so nothing is asserted about the paths.
     #[test]
     fn the_beat_of_a_distant_stand_with_the_jitter() {
         let Some(mut eng) = engine() else {

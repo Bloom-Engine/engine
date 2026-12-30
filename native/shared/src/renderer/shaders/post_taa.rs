@@ -25,6 +25,7 @@ struct TaaParams {
     /// y = every surface's depth key ends here where two are compared: 10000, the sky's own key, with
     /// setTaaFarMatch (a sea that reaches further failed the depth test against the sky along the
     /// horizon); 1e30 = off. z = the key stored ends here: the texture's largest number; 1e30 = off.
+    /// w = radius, in input texels, of the soft read of the newest frame (setTaaSoftCurrent); 0 = off.
     options: vec4<f32>,
 };
 
@@ -808,7 +809,32 @@ fn fs_main(in: VsOut) -> TaaOut {
     let rectification_lock = max(settled_static_phase_lock, protected_feature_lock);
     let stable_history = mix(clamped_history, history, rectification_lock);
     let outline_history = ycocg_to_rgb(clamp(history_ycocg, outline_lo, outline_hi));
-    var blended = mix(select(stable_history, outline_history, outline_phase), current, alpha);
+    // Where the newest frame carries the pixel (fast motion, freshly uncovered places, reactive
+    // surfaces), one phase of the sharp fractional filter stands alone, and its lobes show as
+    // single-pixel dots and hard rims. With setTaaSoftCurrent, read it there with a soft filter:
+    // the mean of four bilinear reads. It is a mean, so a bright pixel can't make it brighter
+    // than its surroundings, and all texels it reads were read by the sharp filter already. Its
+    // alpha, the indirect weight, is softened with the colour it belongs to.
+    var newest = current_sample;
+    var newest_detail = current - center_rgb;
+    if (u.options.w > 0.0 && use_fractional_statistics) {
+        let alone = smoothstep(0.35, 0.80, alpha);
+        if (alone > 0.0) {
+            let r = input_texel * u.options.w;
+            let soft = 0.25 * (
+                textureSampleLevel(composed_tex, composed_samp, src_uv + vec2<f32>(-r.x, -r.y), 0.0) +
+                textureSampleLevel(composed_tex, composed_samp, src_uv + vec2<f32>(r.x, -r.y), 0.0) +
+                textureSampleLevel(composed_tex, composed_samp, src_uv + vec2<f32>(-r.x, r.y), 0.0) +
+                textureSampleLevel(composed_tex, composed_samp, src_uv + r, 0.0)
+            );
+            newest = mix(current_sample, soft, alone);
+            // The residual below is the sharp filter's, fed back for the history to gather. Here
+            // nothing gathers it. (Taken from the soft read instead, it would be negative on a
+            // bright pixel and, at three times alpha, darken it below its neighbours.)
+            newest_detail = newest_detail * (1.0 - alone);
+        }
+    }
+    var blended = mix(select(stable_history, outline_history, outline_phase), newest.rgb, alpha);
     // The temporal average suppresses some of the reconstruction's
     // source-phase residual. On a settled stationary surface, feed a bounded
     // part of that already-computed current-vs-linear residual through the
@@ -825,7 +851,7 @@ fn fs_main(in: VsOut) -> TaaOut {
         * select(1.0, 0.0, camera_moving);
     let fractional_reconstruction = 1.0 - smoothstep(0.95, 1.0, reconstruction_scale);
     let reconstruction_detail = clamp(
-        current - center_rgb,
+        newest_detail,
         vec3<f32>(-0.08),
         vec3<f32>(0.08),
     );
@@ -850,7 +876,7 @@ fn fs_main(in: VsOut) -> TaaOut {
               moving_reconstruction_detail_weight) * fractional_reconstruction),
         vec3<f32>(0.0),
     );
-    let blended_w = mix(history_w, current_w, alpha);
+    let blended_w = mix(history_w, newest.a, alpha);
     return TaaOut(
         vec4<f32>(blended, blended_w),
         vec2<f32>(

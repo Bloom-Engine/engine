@@ -150,6 +150,25 @@ Dynamic resolution that crosses 0.65 changes between the two; every change of th
 scale starts the history anew anyway. A platform upscaler and the mobile temporal upscale
 have filters of their own and are not affected.
 
+### A soft read where the newest frame stands alone
+
+The first path's filter is sharp, and one phase of it alone has lobes that show as single-pixel dots
+and hard rims. The history averages them away, but not where the newest frame carries the pixel: fast
+motion, freshly uncovered places, reactive surfaces. `setTaaSoftCurrent(radius)` (0 = off, the default)
+blends in the mean of four bilinear reads, `radius` input texels off the centre on each axis, as the
+newest frame's share goes from 0.35 to 0.80. The filter's residual fades out with it.
+
+Measured in a game at 0.68 with a radius of 0.25, over three camera motions: 90.5, 140.5 and 66.7
+dots a picture instead of 455.2, 521.4 and 101.2, and 9 to 11 % less sharpness (the mean absolute
+Laplacian, part of which is the dots). Close ground that rushes past gets softer as well. It helps textured
+surfaces; a speck smaller than a render pixel is a dot with either filter and may be counted more often.
+
+- After a reset the first frame with a history still counts fully, so a new picture starts softer
+  and gains its sharpness over the next frames. A settled one hardly changes.
+- A pixel whose history lies outside the picture but whose motion is slow has a low share, and keeps the
+  sharp filter.
+- Below 0.65, from 0.95 on, and with the mobile temporal upscale or a platform upscaler it does nothing.
+
 ### A horizon beyond 10 km
 
 The depth key TAA stores is the distance along the view, and the sky's is 10,000 (metres, at one

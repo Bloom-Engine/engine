@@ -164,6 +164,7 @@ mod skin_motion_tests;
 mod skin_profile;
 pub mod skin_scattering;
 mod sky_air;
+mod taa_soft;
 mod sorted_transparency;
 #[cfg(all(test, feature = "models3d", not(target_arch = "wasm32")))]
 mod specular_occlusion_tests;
@@ -1068,6 +1069,8 @@ pub struct Renderer {
     taa_outline_history: bool,
     /// `set_taa_far_match`.
     taa_far_match: bool,
+    /// `set_taa_soft_current`: a radius in input texels, 0 = off.
+    taa_soft_current: f32,
     /// Sun shaft tint (rgb 0..1).
     pub sun_shaft_color: [f32; 3],
     /// EN-005 Phase 3 — `true` once the user has called
@@ -8214,6 +8217,7 @@ impl Renderer {
             sun_shaft_reach: 0.0,
             taa_outline_history: false,
             taa_far_match: false,
+            taa_soft_current: 0.0,
             sun_shaft_color: [1.0, 0.92, 0.78],
             ssr_rt_texture,
             ssr_rt_view,

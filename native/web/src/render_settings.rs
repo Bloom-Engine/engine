@@ -689,6 +689,11 @@ pub fn bloom_set_taa_far_match(on: f64) -> f64 {
     1.0
 }
 #[wasm_bindgen]
+pub fn bloom_set_taa_soft_current(radius: f64) -> f64 {
+    engine().renderer.set_taa_soft_current(radius);
+    1.0
+}
+#[wasm_bindgen]
 pub fn bloom_set_material_env_procedural(on: f64) -> f64 {
     engine().renderer.set_material_env_procedural(on != 0.0);
     1.0
