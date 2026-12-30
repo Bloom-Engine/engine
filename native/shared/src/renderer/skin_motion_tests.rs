@@ -94,6 +94,16 @@ fn two_figures_under_one_key_never_get_each_others_pose() {
 }
 
 #[test]
+fn neighbours_far_from_the_origin_are_two_figures() {
+    for (x, apart) in [(1_000.0, 0.005), (100_000.0, 0.5)] {
+        let mut history = KeyedHistory::default();
+        let two = [at(x), at(x + apart)];
+        assert_eq!(frame(&mut history, 1, &two), [None, None]);
+        assert_eq!(frame(&mut history, 2, &two), [None, None], "at {x}");
+    }
+}
+
+#[test]
 fn another_joint_count_is_another_figure_or_a_length_the_caller_sees() {
     let mut history = KeyedHistory::default();
     let short = vec![IDENTITY_MAT4];

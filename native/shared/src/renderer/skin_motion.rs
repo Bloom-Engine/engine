@@ -102,7 +102,8 @@ impl<T: bytemuck::Pod> KeyedHistory<T> {
 /// Whether two stagings are one figure's: equal but for rounding, since one draw may place it by
 /// position and turn and the next by a whole matrix.
 fn same<T: bytemuck::Pod>(a: &[T], b: &[T]) -> bool {
-    const ROUNDING: f32 = 1e-5;
+    // A few steps of an f32, so that figures close together far from the origin stay two.
+    const ROUNDING: f32 = 8.0 * f32::EPSILON;
     let (a, b): (&[f32], &[f32]) = (bytemuck::cast_slice(a), bytemuck::cast_slice(b));
     a.len() == b.len()
         && a.iter()
