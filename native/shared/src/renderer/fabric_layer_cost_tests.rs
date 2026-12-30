@@ -344,7 +344,9 @@ fn a_fading_garment_finds_its_shaders_compiled() {
 
     r.enable_center_pipelines();
     r.fabric_layer.note_centred();
-    assert!(!r.fabrics_ready(), "all of them are new");
+    // Before `fabrics_ready` starts them: after it some could be compiled already.
+    let built = r.fabrics_drawn_with().iter().any(|p| p.is_built());
+    assert!(!built, "all of them are new");
     wait_until_ready(&mut eng);
     let r = &eng.renderer;
     assert_eq!(r.fabrics_drawn_with().len(), 2 * forms);

@@ -104,13 +104,15 @@ pub(super) struct ModelsSeen {
     loaded: u64,
     loaded_changed: bool,
     cached_changed: bool,
-    hair: bool,
-    /// Some of it is skinned round its own centres.
-    centred_hair: bool,
+    /// Whether there is hair among the loaded models, and whether any of it is skinned round its
+    /// own centres.
+    loaded_hair: Option<bool>,
+    /// The same of the cached ones.
+    cached_hair: Option<bool>,
 }
 
 impl ModelsSeen {
-    /// A hair mesh was cached.
+    /// A hair mesh was cached, or left the cache.
     #[cfg_attr(not(feature = "models3d"), allow(dead_code))]
     pub(super) fn cached(&mut self) {
         self.cached_changed = true;
@@ -147,14 +149,18 @@ impl super::Renderer {
             return;
         }
         seen.loaded = loaded;
-        let (mut centred_cloth, mut hair, mut centred_hair) = (false, false, false);
+        let (mut centred_cloth, mut hair) = (false, None::<bool>);
         for (_, model) in models.iter() {
-            let skinned = || model.meshes.iter().any(|mesh| mesh.vertices.any_skin());
+            // (as the cache has it: a model with mesh levels is a figure without any weights too)
+            let skinned = || model.is_figure();
             for mesh in &model.meshes {
                 let centred = mesh.vertices.cor.is_some();
-                if hair_on && self.groomed_mesh(mesh) && skinned() {
-                    hair = true;
-                    centred_hair |= centred;
+                if hair_on
+                    && self.groomed_mesh(mesh)
+                    && super::strand_rows::may_have(mesh)
+                    && skinned()
+                {
+                    hair = Some(centred || hair == Some(true));
                 }
                 centred_cloth |= cloth_on
                     && centred
@@ -162,10 +168,9 @@ impl super::Renderer {
                     && super::fabric_layer::candidate(mesh, skinned()).is_some();
             }
         }
-        self.models_seen.hair |= hair;
-        self.models_seen.centred_hair |= centred_hair;
+        self.models_seen.loaded_hair = hair;
         // The first draw of such a model would do this, and throw away what was compiled for it.
-        if (centred_cloth || centred_hair) && !self.material_system.centers_enabled {
+        if (centred_cloth || hair == Some(true)) && !self.material_system.centers_enabled {
             self.enable_center_pipelines();
         }
         if centred_cloth {
@@ -177,18 +182,16 @@ impl super::Renderer {
     /// skinned round its own centres.
     pub(super) fn hair_in_use(&mut self) -> Option<bool> {
         if std::mem::take(&mut self.models_seen.cached_changed) {
-            let (mut any, mut centred) = (false, false);
+            let mut hair = None::<bool>;
             for mesh in self.model_gpu_cache.values().flatten().flatten() {
                 if mesh.strands.is_some() && self.groomed(mesh) {
-                    any = true;
-                    centred |= mesh.cor.is_some();
+                    hair = Some(mesh.cor.is_some() || hair == Some(true));
                 }
             }
-            self.models_seen.hair |= any;
-            self.models_seen.centred_hair |= centred;
+            self.models_seen.cached_hair = hair;
         }
-        self.models_seen
-            .hair
-            .then_some(self.models_seen.centred_hair && self.material_system.centers_enabled)
+        let seen = [self.models_seen.loaded_hair, self.models_seen.cached_hair];
+        let centred = seen.into_iter().flatten().reduce(|a, b| a || b)?;
+        Some(centred && self.material_system.centers_enabled)
     }
 }

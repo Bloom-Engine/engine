@@ -627,6 +627,19 @@ fn say(line: &str) {
     let _ = writeln!(std::io::stderr(), "strand light ahead: {line}");
 }
 
+/// None, and why, where hair is never lit along its strands.
+fn strand_engine() -> Option<EngineState> {
+    let Some(eng) = engine(SIZE) else {
+        say("skipped, no GPU adapter (a software one is not used)");
+        return None;
+    };
+    if bloom_shared::renderer::scene_shading_reduced() {
+        say("skipped, the reduced scene shading has no strand light");
+        return None;
+    }
+    Some(eng)
+}
+
 /// A frame of a loading screen: nothing of the 3D scene is drawn.
 fn empty_frame(eng: &mut EngineState) {
     eng.begin_frame();
@@ -646,8 +659,7 @@ fn wait_for(eng: &EngineState, count: usize) {
 /// on in which the strand light is on; with it off, or without such hair, nothing is compiled.
 #[test]
 fn the_shaders_are_compiled_before_the_hair_is_drawn() {
-    let Some(mut eng) = engine(SIZE) else {
-        say("skipped, no GPU adapter");
+    let Some(mut eng) = strand_engine() else {
         return;
     };
     // On, and no hair.
@@ -685,24 +697,33 @@ fn the_shaders_are_compiled_before_the_hair_is_drawn() {
     say("cached hair: ran");
 }
 
-/// A model is cached when it is first drawn. One that is only loaded counts too.
+/// A model is cached when it is first drawn. One that is only loaded counts too, until it is
+/// unloaded. Its mesh levels make it a figure, as for the cache: no vertex here has a weight.
 #[cfg(feature = "models3d")]
 #[test]
 fn hair_that_is_only_loaded_has_its_shaders_compiled() {
-    let Some(mut eng) = engine(SIZE) else {
-        say("skipped, no GPU adapter");
+    let Some(mut eng) = strand_engine() else {
         return;
     };
     eng.renderer.set_strand_light(4.0);
     assert!(eng.renderer.set_fiber_material_profile("groom_fringe", 2.0));
     empty_frame(&mut eng);
-    eng.models.models.alloc(bloom_shared::models::ModelData {
-        meshes: vec![std::sync::Arc::new(hair_mesh(0, |_| 1.0))],
+    let mut hair = hair_mesh(0, |_| 1.0);
+    let mut vertices = hair.vertices.to_vertices();
+    for vertex in &mut vertices {
+        vertex.weights = [0.0; 4];
+    }
+    hair.vertices = vertices.into();
+    let model = eng.models.models.alloc(bloom_shared::models::ModelData {
+        meshes: vec![std::sync::Arc::new(hair)],
         mesh_transforms: vec![IDENTITY],
         mesh_cast_shadows: vec![true],
         mesh_sources: vec![None],
         mesh_joints: Vec::new(),
-        skin_lod: Default::default(),
+        skin_lod: bloom_shared::models::SkinLod {
+            placements: vec![bloom_shared::models::SkinLodPlacement::Always],
+            thresholds: vec![100.0],
+        },
         source_geometry_sha256: None,
         bbox_min: [-0.05; 3],
         bbox_max: [0.05; 3],
@@ -710,5 +731,9 @@ fn hair_that_is_only_loaded_has_its_shaders_compiled() {
     empty_frame(&mut eng);
     wait_for(&eng, 2);
     assert!(eng.strand_light_ready());
+    // Unloaded: temporal antialiasing would need another pipeline, and nobody needs it.
+    assert!(eng.models.models.free(model).is_some());
+    eng.renderer.set_taa_enabled(true);
+    assert!(eng.strand_light_ready(), "there is no hair any more");
     say("loaded hair: ran");
 }
