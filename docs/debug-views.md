@@ -8,6 +8,7 @@ Where to look when a picture is wrong and the lit result does not say why.
 | Virtual shadow pages | `BLOOM_QUALITY_INTERMEDIATES` with `BLOOM_VSM=1` | page maps, physical pool, legend and cost report: [evidence/issue-132-debug-views-v1.md](evidence/issue-132-debug-views-v1.md), checked by `tools/quality/vsm_debug_views.py` |
 | Path tracer | `BLOOM_PT_DEBUG=<n>` (`Renderer::set_path_tracing_debug_view`) | the path tracer's own channels: [pt/PT-1-progressive-megakernel.md](pt/PT-1-progressive-megakernel.md) |
 | Cost of a custom material | `BLOOM_MATERIAL_COST=1` with `BLOOM_GPU_TIME=1` ([below](#what-a-custom-material-costs)) | a table on stderr: GPU time saved by leaving out each custom material |
+| Cost of a pass or an optimisation | `BLOOM_PERF_AB=<tags>` with `BLOOM_GPU_TIME=1` ([below](#the-time-of-one-pass)) | a line on stderr for every 320 frames: GPU time of the frame and of one pass, on and off in turn |
 | Content hashes of textures | `BLOOM_CHECK_TEXTURE_HASHES=1` ([below](#a-texture-that-stays-the-old-one)) | a line in the log: an image that changed while its `bloomContentHash` did not |
 | Intermediates | `captureDebugIntermediates(dir)` | HDR, depth, shadow and TAA buffers of one frame as files |
 
@@ -92,11 +93,12 @@ the frames.
 
 ## What a custom material costs
 
-Per-pass timers cannot tell the materials of one pass apart. These switches leave a material's
+A pass's timer cannot tell the materials of the pass apart. These switches leave a material's
 draws out instead, and compare the GPU time of the frames with and without them.
 
 ```sh
 BLOOM_GPU_TIME=1 BLOOM_MATERIAL_COST=1 ./game                  # all materials, a table a round
+BLOOM_GPU_TIME=1 BLOOM_MATERIAL_COST=grass,3 ./game            # these two only: a short round
 BLOOM_GPU_TIME=1 BLOOM_PERF_AB=skip:material:grass ./game      # one material, on and off in turn
 BLOOM_SKIP=material:3,material:#1f3a9c02 ./game                # left out for the whole run
 ```
@@ -118,16 +120,59 @@ material. The first entry of a round is a control that leaves nothing out; what 
 noise. At the end of the round one table is printed, the dearest material first, and the next
 round begins with the materials that drew something during this one. Keep the scene still.
 
+**`BLOOM_MATERIAL_COST=<name>,<name>`.** The same with only the materials named: the control and
+two materials take 960 frames. The names are those above, with or without `material:`. A name that
+stands for several materials gives each of them a line. `1` means all materials; the material with
+the handle 1 alone is `material:1`. A name that no material has which drew something in the warm-up
+gets a line in the log; if one draws later, it joins the next round.
+
 | Column | Meaning |
 | --- | --- |
 | `draws`, `instances`, `triangles` | asked for by the game, the most in one frame, before culling |
 | `mean` | GPU ms saved by leaving the material out |
 | `least`, `greatest` | the same for single pairs of neighbouring windows |
+| `pass`, and `least`, `greatest` after it | the same three in the time of one pass ([below](#the-time-of-one-pass)); the first line names the pass |
 
 A saving no larger than the control's, or whose least and greatest differ in sign, is noise. The
 switch does nothing without `BLOOM_GPU_TIME=1`, or beside `BLOOM_PERF_AB`, and says so. In the line
 that `BLOOM_PERF_AB` prints, "saving" is off minus on: there a material that costs time shows a
 negative one.
+
+### The time of one pass
+
+The time of a whole frame can stray by 1 to 3 ms from window to window. A difference of some tenths
+of a millisecond in one pass is lost in that. So both tools give the GPU time of one pass beside the
+frame's:
+
+```sh
+BLOOM_GPU_TIME=1 BLOOM_PERF_AB=skip:material:grass ./game                             # main_hdr_pass
+BLOOM_GPU_TIME=1 BLOOM_PERF_AB=skip:ssr_march BLOOM_PERF_AB_PASS=ssr_pass ./game      # another pass
+BLOOM_GPU_TIME=1 BLOOM_PERF_AB=skip:material:grass BLOOM_PERF_AB_PASS=none ./game     # the frame alone
+```
+
+The line of `BLOOM_PERF_AB` then ends with
+
+```
+; pass main_hdr_pass on 4.000 ms, off 3.700 ms, saving -0.300 ms (128 + 128 frames), by pair -0.310 to -0.290 ms
+```
+
+(the numbers are an example) and the table of `BLOOM_MATERIAL_COST` has three more columns. The rows
+stay in the order of the frame's saving.
+
+- **Which pass.** `BLOOM_PERF_AB_PASS` takes a name of the profiler's rows. Without it, it is
+  `main_hdr_pass`, the main colour pass. A material that draws in another pass saves nothing there:
+  for a translucent one take `translucent_pass`, for one in a pass of its own `material_pass`. In
+  windows that leave the whole pass out its time is 0.
+- **What is timed.** The number is the one in the profiler's row: the time from the end of the pass
+  before to the end of this one. On a GPU that draws in tiles, passes overlap, so all passes write
+  their two timestamps, not only this one. This does not switch the profiler on, so passes that
+  it would split stay together. A pass without a timer (the merged Hi-Z chain) can count as part of the next
+  one, on and off alike.
+- **Which frame.** The time comes back after the frame. It is counted in the window in which its
+  frame was drawn. The engine waits for it after the frame's own time was taken.
+- **When there is none.** If the device or backend cannot time passes, or no pass has the name, or a
+  frame has more than 96 timed passes, the log says so once and the output is the frame's alone. In
+  split screen, where several views are drawn in a frame, there is none either.
 
 **What the numbers are not.** They are lower bounds: what lies behind a material left out is
 uncovered and shaded instead. They do not add up to the frame. And the CPU waits for the GPU in
@@ -145,8 +190,8 @@ The depth prepass and the ray scene never hold custom materials, so nothing chan
 effects that read depth afterwards see the hole.
 
 **Cost.** With none of the variables set: one cached check a frame, and one test of an empty list
-for each dispatch. Code: `native/shared/src/renderer/material_cost.rs`, over the windows of
-`perf_ab.rs`.
+for each dispatch. No pass is timed. Code: `native/shared/src/renderer/material_cost.rs`, over the
+windows of `perf_ab.rs`; the pass times come from `native/shared/src/profiler.rs`.
 
 ## A texture that stays the old one
 

@@ -116,7 +116,7 @@ mod model_material;
 mod model_rigid;
 mod occlusion;
 mod opaque_material_pass;
-mod perf_ab;
+pub(crate) mod perf_ab;
 mod pipelines_ahead;
 mod planar_pass;
 mod platform_upscale;

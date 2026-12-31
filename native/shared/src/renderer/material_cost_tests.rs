@@ -40,7 +40,7 @@ fn run(
         left_out.push(step.left_out);
         if let Some(place) = place {
             let saved = step.left_out.map_or(0.0, |material| cost(frame, material));
-            sweep.record(place, 10.0 - saved, 1.0);
+            sweep.record(place, 10.0 - saved, 1.0, None);
         }
     }
     (rounds, left_out)
@@ -51,7 +51,10 @@ fn materials(round: &Round) -> Vec<Option<MaterialHandle>> {
 }
 
 fn plain(round: &Round) -> String {
-    round.table(|material| ("opaque".to_string(), format!("source {material}")))
+    round.table(
+        |material| ("opaque".to_string(), format!("source {material}")),
+        Some("main_hdr_pass"),
+    )
 }
 
 #[test]
@@ -84,7 +87,7 @@ fn a_drift_cancels_and_the_control_shows_it() {
         finished = finished.or(step.finished);
         if let Some(place) = place {
             let saved = if step.left_out.is_some() { 2.0 } else { 0.0 };
-            sweep.record(place, 50.0 + 0.01 * f64::from(frame) - saved, 1.0);
+            sweep.record(place, 50.0 + 0.01 * f64::from(frame) - saved, 1.0, None);
         }
     }
     let round = finished.expect("a round");
@@ -133,7 +136,7 @@ fn an_entry_without_a_time_comes_last() {
         finished = finished.or(sweep.frame(place, &drawing(&[1])).finished);
         // the control alone is timed
         if let Some(place) = place.filter(|place| place.block == 0) {
-            sweep.record(place, 10.0, 1.0);
+            sweep.record(place, 10.0, 1.0, None);
         }
     }
     let table = plain(&finished.expect("a round"));
@@ -223,4 +226,80 @@ fn the_tags_are_picked_out_of_the_lists() {
     assert_eq!(names(tags.split(','), TAG), ["3", "grass"]);
     let tags = ["skip:material:3", "material:4", "skip:ssgi"];
     assert_eq!(names(tags.into_iter(), "skip:material:"), ["3"]);
+}
+
+#[test]
+fn the_round_is_of_all_materials_or_of_those_named() {
+    for off in ["", " ", "0", ",", "material:"] {
+        assert_eq!(round_of(off), None, "{off:?}");
+    }
+    assert_eq!(round_of("1"), Some(vec![]));
+    let names = |value| round_of(value).unwrap();
+    assert_eq!(names("grass"), ["grass"]);
+    assert_eq!(
+        names(" 3, grass.wgsl ,,#1f3a9c02,material:1"),
+        ["3", "grass.wgsl", "#1f3a9c02", "1"]
+    );
+    // the material with handle 1 alone
+    assert_eq!(names("material:1"), ["1"]);
+}
+
+#[test]
+fn a_name_that_means_no_material_is_found() {
+    let mut grass = Source::new("// Wind");
+    grass.file = Some("grass.wgsl".to_string());
+    let sources = HashMap::from([(3, grass), (4, Source::new("// Never drawn"))]);
+    let drew = HashSet::from([3]);
+    let names = ["grass", "3", "4", "gras"].map(String::from);
+    assert_eq!(unknown(&names, &drew, &sources), ["4", "gras"]);
+    assert!(unknown(&[], &drew, &sources).is_empty());
+}
+
+#[test]
+fn the_table_gives_the_pass_beside_the_frame() {
+    let mut sweep = Sweep::new();
+    let mut finished = None;
+    for frame in 0..=FROM + 2 * BLOCK {
+        let place = place(frame, FROM);
+        let step = sweep.frame(place, &drawing(&[1]));
+        finished = finished.or(step.finished);
+        if let Some(place) = place {
+            let saved = if step.left_out.is_some() { 0.3 } else { 0.0 };
+            sweep.record(place, 10.0, 1.0, Some(4.0 - saved));
+        }
+    }
+    let round = finished.expect("a round");
+    let table = plain(&round);
+    let lines: Vec<&str> = table.lines().collect();
+    assert!(
+        lines[0].ends_with(" of a frame of 10.000, and of its pass main_hdr_pass of 4.000"),
+        "{table}"
+    );
+    assert!(lines[1].ends_with("greatest     pass    least greatest  source"));
+    let row = |name: &str| {
+        let is_row = |line: &&&str| line.split_whitespace().next() == Some(name);
+        let line = lines.iter().find(is_row).expect("a row");
+        line.split_whitespace().skip(5).take(6).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        row("1"),
+        ["0.000", "0.000", "0.000", "0.300", "0.300", "0.300"]
+    );
+    assert_eq!(row("control"), ["0.000"; 6]);
+}
+
+#[test]
+fn a_frame_counts_for_the_entry_it_was_drawn_in() {
+    let mut sweep = Sweep::new();
+    let frame = |sweep: &mut Sweep, at: u32| {
+        let place = place(FROM + at, FROM).unwrap();
+        sweep.frame(Some(place), &drawing(&[1]));
+        place
+    };
+    let first = frame(&mut sweep, BLOCK - 1);
+    frame(&mut sweep, BLOCK);
+    // the first entry's last frame comes back when the second one's turn has begun
+    sweep.record(first, 10.0, 1.0, Some(4.0));
+    let mean = |entry: &Entry| perf_ab::mean_on_pass_ms(entry.block.iter());
+    assert_eq!(mean(&sweep.entries[0]), Some(4.0));
 }
