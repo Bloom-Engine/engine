@@ -150,6 +150,38 @@ Dynamic resolution that crosses 0.65 changes between the two; every change of th
 scale starts the history anew anyway. A platform upscaler and the mobile temporal upscale
 have filters of their own and are not affected.
 
+### A soft read where the newest frame stands alone
+
+The first path's filter is sharp, and one phase of it alone has lobes that show as single-pixel dots
+and hard rims. The history averages them away, but not where the newest frame carries the pixel: fast
+motion, freshly uncovered places, reactive surfaces. `setTaaSoftCurrent(radius)` (0 = off, the default)
+blends in the mean of four bilinear reads, `radius` input texels off the centre on each axis, as the
+newest frame's share goes from 0.35 to 0.80. The filter's residual fades out with it.
+
+Measured with a radius of 0.25, dots a picture and sharpness (the mean absolute Laplacian, part of which
+is the dots), off and on, in this repository's test scenes in fast motion (`taa_soft_tests.rs`, macOS):
+
+| Scene | Scale | Dots | Sharpness |
+|---|---|---|---|
+| a wall with a random grey texture | 0.67 | 215.9, 63.8 | 30.4, 19.5 |
+| the same | 0.75 | 238.7, 96.4 | 29.7, 21.2 |
+| thin poles and wires | 0.67 | 124.8, 33.6 | 6.6, 3.3 |
+| the same | 0.75 | 161.0, 55.4 | 7.4, 3.8 |
+
+They hold nothing but fine detail in fast motion, so they show the loss of sharpness at its worst. A game
+at 0.68, measured with an earlier form that kept the residual (taken from the soft read) and the sharp
+indirect weight, had 90.5, 140.5 and 66.7 dots instead of 455.2, 521.4 and 101.2 in three camera motions,
+and 9 to 11 % less sharpness. Close ground that rushes past gets softer as well.
+
+- At rest the share is low and a settled surface hardly changes. Where the jitter hits a thin pole in one
+  frame and misses it in the next, a pixel may take the newest frame even then: 2 % of the pixels
+  of the poles changed, the picture by 0.06 of 255 in the mean.
+- After a reset the first frame with a history still counts fully, so a new picture starts softer
+  and gains its sharpness over the next frames.
+- A pixel whose history lies outside the picture is read softly only if its share is high: in fast motion,
+  or with no velocity of its own (the sky, a still surface). In slow motion it keeps the sharp filter.
+- Below 0.65, from 0.95 on, and with the mobile temporal upscale or a platform upscaler it does nothing.
+
 ### A horizon beyond 10 km
 
 The depth key TAA stores is the distance along the view, and the sky's is 10,000 (metres, at one

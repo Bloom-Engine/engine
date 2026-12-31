@@ -29,6 +29,14 @@ macro_rules! __bloom_ffi_quality {
             })
         }
 
+        // bloom_set_taa_soft_current  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_taa_soft_current(radius: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_taa_soft_current", move || {
+                engine().renderer.set_taa_soft_current(radius);
+            })
+        }
+
         // bloom_set_temporal_mip_bias  [source: shared]
         #[no_mangle]
         pub extern "C" fn bloom_set_temporal_mip_bias(offset: f64) -> f64 {

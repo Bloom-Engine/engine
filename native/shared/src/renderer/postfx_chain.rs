@@ -859,7 +859,7 @@ impl Renderer {
                     f32::from(u8::from(self.taa_outline_history)),
                     super::sky_air::taa_far_key(self.taa_far_match),
                     super::sky_air::taa_far_stored(self.taa_far_match),
-                    0.0,
+                    self.taa_soft_current,
                 ],
             };
             self.taa_uniform_buffer.write(&self.queue, &tp);
