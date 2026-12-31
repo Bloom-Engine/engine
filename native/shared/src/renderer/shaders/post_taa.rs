@@ -27,6 +27,9 @@ struct TaaParams {
     /// horizon); 1e30 = off. z = the key stored ends here: the texture's largest number; 1e30 = off.
     /// w = radius, in input texels, of the soft read of the newest frame (setTaaSoftCurrent); 0 = off.
     options: vec4<f32>,
+    /// x = up to this view distance a surface may travel with the camera (setTaaNearMatch); 0 = off.
+    /// yzw are free.
+    travel: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: TaaParams;
@@ -596,7 +599,15 @@ fn fs_main(in: VsOut) -> TaaOut {
         depth_base_tolerance,
         min(temporal_gradients.x * 2.0, depth_base_tolerance * 4.0),
     ) + depth_key_quantum * 2.0;
-    let depth_error = abs(history_depth - expected_prev_depth);
+    // The expected depth supposes a surface that stands still in the world. One that travels with the
+    // camera (a vehicle seen from behind) keeps its distance instead and failed this test on every
+    // frame. With setTaaNearMatch, history at the present distance belongs to a near surface too.
+    // Only with the camera on the move: otherwise nothing travels with it.
+    let near_match = u.travel.x > 0.0 && camera_moving && perspective
+        && depth < TAA_SKY_DEPTH && current_depth_key < u.travel.x;
+    let standing_error = abs(history_depth - expected_prev_depth);
+    let present_error = abs(history_depth - current_depth_key);
+    let depth_error = select(standing_error, min(standing_error, present_error), near_match);
     let raw_depth_disocclusion = select(
         0.0,
         smoothstep(depth_tolerance, depth_tolerance * 2.0, depth_error),
@@ -684,7 +695,11 @@ fn fs_main(in: VsOut) -> TaaOut {
     // Divergent neighbor motion marks a silhouette/disocclusion footprint.
     // Prefer the current frame there even when both individual vectors are
     // small, rather than allowing a long-lived cross-surface history average.
-    let divergence_alpha = smoothstep(0.00025, 0.003, velocity_divergence);
+    // Less so where the near surface that owns the footprint hardly moves on the screen
+    // (setTaaNearMatch): the difference is the background rushing past, and the outline of a surface
+    // that travels with the camera would never be smoothed.
+    let divergence_alpha = smoothstep(0.00025, 0.003, velocity_divergence)
+        * select(1.0, motion_alpha, near_match);
     // Moving high-frequency reconstruction must not accumulate a long-lived
     // phase lag. Its existing detail classifier is already paid for by the
     // fractional rectification footprint; give those pixels a modest current
@@ -796,12 +811,20 @@ fn fs_main(in: VsOut) -> TaaOut {
     // renews it. The lock only protects rectification, leaving the qualified
     // accumulation alpha intact.
     let feature_shading_stable = gross_color_dist <= reject_hi * 4.0;
+    // The lock keeps history without the colour limits. History that only the near match accepted is
+    // of a surface that travels, on which the light turns, or of another one at the same distance:
+    // the lock fades out as the history leaves the depth a standing surface would have had.
+    let travels = select(
+        0.0,
+        smoothstep(depth_tolerance * 0.25, depth_tolerance, standing_error),
+        near_match && present_error < standing_error,
+    );
     let protected_feature_lock = select(
         0.0,
         history_feature_lock,
         camera_moving && depth < TAA_SKY_DEPTH &&
             accepted_history >= 0.99 && feature_shading_stable,
-    );
+    ) * (1.0 - travels);
     let next_feature_lock = max(
         select(current_feature_lock, 0.0, current_reactive > 0.01),
         protected_feature_lock,
@@ -997,7 +1020,11 @@ fn fs_main_fast(in: VsOut) -> TaaOut {
                 let hc = clamp(vec2<i32>(floor(prev_uv * vec2<f32>(hd))), vec2<i32>(0), hd - vec2<i32>(1));
                 let history_key = min(textureLoad(history_depth_tex, hc, 0).r, u.options.y);
                 let tolerance = 0.02 + abs(expected) * 0.005;
-                if (abs(history_key - expected) > 2.0 * tolerance) {
+                // (a near surface may have kept its distance: setTaaNearMatch, as in the full TAA)
+                let kept_distance = u.travel.x > 0.0 && u.params.x < 0.0 && perspective
+                    && current_depth_key < u.travel.x
+                    && abs(history_key - current_depth_key) <= 2.0 * tolerance;
+                if (abs(history_key - expected) > 2.0 * tolerance && !kept_distance) {
                     alpha = 1.0;
                 }
             }

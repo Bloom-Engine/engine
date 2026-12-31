@@ -182,6 +182,61 @@ and 9 to 11 % less sharpness. Close ground that rushes past gets softer as well.
   or with no velocity of its own (the sky, a still surface). In slow motion it keeps the sharp filter.
 - Below 0.65, from 0.95 on, and with the mobile temporal upscale or a platform upscaler it does nothing.
 
+### A surface that travels with the camera
+
+The depth test expects a surface that stands still in the world: it compares the history's depth with
+the depth this point had in the previous camera. A vehicle or a figure seen from behind keeps its
+distance to a moving camera instead. It fails the test on every frame, loses its history, and its edges
+are never smoothed. `setTaaNearMatch(distance)` (0 = off, the default) changes this for surfaces up to
+`distance` from the camera, along the view and in world units, while the camera moves:
+
+- History at the present distance passes the depth test as well.
+- Where a pixel's nearest surface moves differently from the one beside it, TAA prefers the newest frame.
+  On a near surface that hardly moves on the screen this is weakened, or the background rushing past would
+  still keep the outline from being smoothed.
+- The detail lock keeps history without the limits on its colour. It fades out where the history has left
+  the depth of a standing surface; otherwise more of the old light stays when the light on the surface turns.
+
+| Path | What it has |
+|---|---|
+| full TAA, 0.5 to 1.0, and its variant for reactive surfaces | all three (there is no detail lock from 0.95 on) |
+| mobile temporal upscale | the depth test; it has neither of the other two |
+| mobile TAA at native scale | nothing to change: it has no depth test |
+| platform upscaler (`setPlatformUpscaler`) | not affected |
+| orthographic cameras, the sky | not affected |
+
+Measured in this repository's test scenes (`taa_near_tests.rs`, macOS, 320 x 180; the full TAA unless noted): a small
+vehicle with thin parts, six metres before a camera that drives 0.4 metres a frame. The error is the mean
+distance, of 255, from the settled picture of the same view at native scale; the flicker is the mean change
+of a pixel of the vehicle from one frame to the next:
+
+| Render scale | Error off, on | Flicker off, on |
+|---|---|---|
+| 1.0 | 8.13, 2.81 | 11.79, 2.12 |
+| 0.67 | 13.62, 11.16 | 19.75, 5.38 |
+| 0.5 | 16.57, 16.56 | 21.83, 7.07 |
+| 0.67, mobile temporal upscale | 14.34, 13.08 | 15.27, 3.47 |
+
+At half scale it flickers less but comes no nearer to the picture at native scale.
+
+The soft read (`setTaaSoftCurrent`) follows by itself: it acts where the newest frame has a high share,
+and on such a surface that share is now lower.
+
+Limits:
+
+- The distance has to stay nearly the same from one frame to the next: the test allows 0.02 units plus
+  0.5 % of the distance before it starts to drop history, and twice that before all of it is gone.
+- A surface with a history lags behind a light that turns, which one without a history does not. A panel
+  whose light turned by two degrees a frame was too bright by 3.8 of 255 in the mean at native scale and 4.5 at 0.67
+  (6.7 there without the change to the detail lock; 0.3 with the setting off).
+- A surface that is uncovered right behind another one at the same distance can take that one's history,
+  since the depth can't tell them apart. The limits on the history's colour protect it, and in the full TAA
+  a higher share of the newest frame in fast motion (the mobile upscale narrows its colour limits instead).
+  In the test the newly uncovered strip was too bright by 3.8 of 255 at 0.67, 0.2 with the setting off; this
+  is the mean over the strip and four frames, single pixels can be further off.
+- Standing things within the distance get the weaker second rule too. In three test scenes their error
+  changed by less than 1.5 %.
+
 ### A horizon beyond 10 km
 
 The depth key TAA stores is the distance along the view, and the sky's is 10,000 (metres, at one

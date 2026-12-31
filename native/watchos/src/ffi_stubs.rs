@@ -330,6 +330,9 @@
 #[no_mangle] pub extern "C" fn bloom_set_taa_far_match(_p0: f64) -> f64 {
     0.0
 }
+#[no_mangle] pub extern "C" fn bloom_set_taa_near_match(_p0: f64) -> f64 {
+    0.0
+}
 #[no_mangle] pub extern "C" fn bloom_set_taa_soft_current(_p0: f64) -> f64 {
     0.0
 }

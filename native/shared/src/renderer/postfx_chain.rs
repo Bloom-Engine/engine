@@ -861,6 +861,7 @@ impl Renderer {
                     super::sky_air::taa_far_stored(self.taa_far_match),
                     self.taa_soft_current,
                 ],
+                travel: [self.taa_near_match, 0.0, 0.0, 0.0],
             };
             self.taa_uniform_buffer.write(&self.queue, &tp);
 

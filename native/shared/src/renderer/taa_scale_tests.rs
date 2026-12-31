@@ -250,6 +250,11 @@ fn report(line: &str) {
 
 /// The TAA pipeline with `source` for its shader.
 fn pipeline(r: &Renderer, source: String) -> LazyRenderPipeline {
+    pipeline_at(r, source, "fs_main")
+}
+
+/// The one of the full or of the fast resolve, by its entry point.
+fn pipeline_at(r: &Renderer, source: String, entry: &'static str) -> LazyRenderPipeline {
     let module = r.device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("taa_scale_test"),
         source: gpu::ShaderSource::Wgsl(source.into()),
@@ -281,7 +286,7 @@ fn pipeline(r: &Renderer, source: String) -> LazyRenderPipeline {
             },
             fragment: Some(gpu::FragmentState {
                 module: &module,
-                entry_point: Some("fs_main"),
+                entry_point: Some(entry),
                 targets: &[
                     target(formats::HDR_FORMAT, gpu::ColorWrites::ALL),
                     target(
@@ -460,6 +465,11 @@ fn thin_detail_in_motion_at_two_thirds_is_near_three_quarters() {
 #[cfg(all(feature = "models3d", not(target_arch = "wasm32")))]
 #[path = "taa_soft_tests.rs"]
 mod soft_current;
+
+/// `set_taa_near_match`.
+#[cfg(all(feature = "models3d", not(target_arch = "wasm32")))]
+#[path = "taa_near_tests.rs"]
+mod near_match;
 
 /// The kind of picture a game counted its dots in: a distant stand of small cut-out trees, dark
 /// before a bright sky and before each other, and a far island's edge before the same sky.
