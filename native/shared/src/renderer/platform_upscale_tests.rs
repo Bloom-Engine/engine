@@ -517,6 +517,12 @@ fn a_sign_of_trouble_hands_the_run_to_taa() {
         assert!(left.renderer.set_platform_upscaler(true), "{name}");
         frame(&mut left);
         assert!(left.renderer.platform_upscaler_active(), "{name}");
-        eprintln!("{name}: left for TAA after {BEFORE} frames, bit for bit from there on");
+        // Past the test harness's capture: a CI log says that it ran, and did not return for want of a device.
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "platform upscaler hand-over, stand-in: {name}: left for TAA after {BEFORE} frames, bit for bit \
+             from there on"
+        );
     }
 }

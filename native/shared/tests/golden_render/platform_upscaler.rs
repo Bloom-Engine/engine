@@ -423,14 +423,19 @@ fn platform_upscaler_follows_the_render_scale() {
 /// stand-in).
 #[test]
 fn platform_upscaler_hands_over_to_taa() {
+    // Past the test harness's capture: a CI log says whether the real one ran.
+    let say = |line: &str| {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "platform upscaler hand-over: {line}");
+    };
     let Some(mut eng) = try_engine() else {
-        eprintln!("skip: no adapter");
+        say("skip: no adapter");
         return;
     };
     eng.renderer.set_taa_enabled(true);
     eng.renderer.set_render_scale(SCALE);
     if !eng.renderer.set_platform_upscaler(true) {
-        eprintln!("skip: no platform upscaler here");
+        say("skip: no platform upscaler on this device");
         return;
     }
     eng.renderer.reset_temporal_history();
@@ -455,10 +460,10 @@ fn platform_upscaler_hands_over_to_taa() {
         ..Setup::default()
     });
     let (at_once, later) = (psnr(&before, &first), psnr(&taa.still, &settled));
-    eprintln!(
-        "platform upscaler left for TAA: the first frame {at_once:.2} dB from the one before, \
+    say(&format!(
+        "the real upscaler left for TAA: the first frame {at_once:.2} dB from the one before, \
          {later:.2} dB from TAA's own after {STILL_FRAMES} frames"
-    );
+    ));
     assert!(at_once > 25.0, "the first frame: {at_once:.2} dB");
     assert!(later > 45.0, "after {STILL_FRAMES} frames: {later:.2} dB");
     eng.renderer.set_platform_upscaler(false);
