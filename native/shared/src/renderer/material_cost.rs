@@ -5,6 +5,7 @@
 //! - `BLOOM_PERF_AB=skip:material:<name>`: left out in the off windows (perf_ab.rs).
 //! - `BLOOM_MATERIAL_COST=1` with `BLOOM_GPU_TIME=1`: every material in its turn, each for one
 //!   block of `perf_ab`'s windows, and a table at the end of each round.
+//!   `BLOOM_MATERIAL_COST=<name>,<name>`: only these.
 //!
 //! `<name>` is the material's handle, the name of the file it was compiled from (with or without
 //! its extension), or `#` and the hash of its source. A legend line names each material the
@@ -36,14 +37,33 @@ struct Config {
     skip: Vec<String>,
     /// Left out in the off windows.
     alternate: Vec<String>,
-    /// `BLOOM_MATERIAL_COST=1`, and nothing speaks against it.
+    /// `BLOOM_MATERIAL_COST` asks for a round, and nothing speaks against it.
     sweep: bool,
+    /// The materials of the round; empty: all.
+    only: Vec<String>,
+}
+
+/// The materials `BLOOM_MATERIAL_COST` asks for, none for all of them (`1`). `None`: no round.
+fn round_of(value: &str) -> Option<Vec<String>> {
+    match value.trim() {
+        "" | "0" => None,
+        "1" => Some(Vec::new()),
+        list => {
+            let names: Vec<String> = list
+                .split(',')
+                .map(|name| name.trim().trim_start_matches(TAG).trim().to_string())
+                .filter(|name| !name.is_empty())
+                .collect();
+            (!names.is_empty()).then_some(names)
+        }
+    }
 }
 
 fn config() -> &'static Config {
     static CONFIG: OnceLock<Config> = OnceLock::new();
     CONFIG.get_or_init(|| {
-        let mut sweep = std::env::var("BLOOM_MATERIAL_COST").is_ok_and(|value| value == "1");
+        let only = round_of(&std::env::var("BLOOM_MATERIAL_COST").unwrap_or_default());
+        let mut sweep = only.is_some();
         if sweep && !perf_ab::gpu_time_enabled() {
             eprintln!("bloom material-cost: off, it needs BLOOM_GPU_TIME=1");
             sweep = false;
@@ -60,6 +80,7 @@ fn config() -> &'static Config {
                 &format!("skip:{TAG}"),
             ),
             sweep,
+            only: only.unwrap_or_default(),
         }
     })
 }
@@ -142,6 +163,23 @@ fn is_named(name: &str, material: MaterialHandle, source: Option<&Source>) -> bo
     }
 }
 
+/// The names that mean none of the materials that `drew`.
+fn unknown<'a>(
+    names: &'a [String],
+    drew: &HashSet<MaterialHandle>,
+    sources: &HashMap<MaterialHandle, Source>,
+) -> Vec<&'a str> {
+    let means_one = |name: &str| {
+        drew.iter()
+            .any(|material| is_named(name, *material, sources.get(material)))
+    };
+    names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !means_one(name))
+        .collect()
+}
+
 /// A material system's part of the diagnostic.
 #[derive(Default)]
 pub struct MaterialCost {
@@ -151,6 +189,8 @@ pub struct MaterialCost {
     sources: HashMap<MaterialHandle, Source>,
     /// Named in the legend.
     listed: HashSet<MaterialHandle>,
+    /// The names of `BLOOM_MATERIAL_COST` were held against the materials that drew.
+    names_checked: bool,
 }
 
 impl MaterialCost {
@@ -234,7 +274,7 @@ struct Entry {
     material: Option<MaterialHandle>,
     /// The most in one frame of its block.
     drawn: Drawn,
-    /// Its block of windows, once it is over.
+    /// Its block of windows, once a frame of it counted.
     block: Option<Block>,
 }
 
@@ -253,8 +293,6 @@ struct Sweep {
     entries: Vec<Entry>,
     /// Drew something since the round began: the next round's materials.
     seen: BTreeSet<MaterialHandle>,
-    /// The sums of the entry whose turn it is.
-    block: Block,
 }
 
 /// What [`Sweep::frame`] decides.
@@ -271,7 +309,6 @@ impl Sweep {
             first_block: 0,
             entries: Vec::new(),
             seen: BTreeSet::new(),
-            block: Block::new(0),
         }
     }
 
@@ -287,7 +324,6 @@ impl Sweep {
             .collect();
         self.number += 1;
         self.first_block = block;
-        self.block = Block::new(block);
     }
 
     /// A frame at `place` (`None`: warm-up) is about to be recorded, with what was asked to be
@@ -300,17 +336,12 @@ impl Sweep {
         let mut finished = None;
         if self.entries.is_empty() {
             self.start(place.block);
-        } else if place.block != self.block.index {
-            let over = (self.block.index - self.first_block) as usize;
-            self.entries[over].block = Some(self.block);
-            self.block = Block::new(place.block);
-            if (place.block - self.first_block) as usize >= self.entries.len() {
-                finished = Some(Round {
-                    number: self.number,
-                    entries: std::mem::take(&mut self.entries),
-                });
-                self.start(place.block);
-            }
+        } else if (place.block - self.first_block) as usize >= self.entries.len() {
+            finished = Some(Round {
+                number: self.number,
+                entries: std::mem::take(&mut self.entries),
+            });
+            self.start(place.block);
         }
         let entry = &mut self.entries[(place.block - self.first_block) as usize];
         if let Some(now) = entry.material.and_then(|material| drawn.get(&material)) {
@@ -322,17 +353,32 @@ impl Sweep {
         }
     }
 
-    /// The time of the frame last given to [`Self::frame`].
-    fn record(&mut self, place: Place, gpu_ms: f64, cpu_ms: f64) {
-        if place.block == self.block.index {
-            self.block.record(place, gpu_ms, cpu_ms);
+    /// The times of a frame given to [`Self::frame`], for the entry whose turn it was then. A
+    /// frame of a round already printed no longer counts.
+    fn record(&mut self, place: Place, gpu_ms: f64, cpu_ms: f64, pass_ms: Option<f64>) {
+        let at = place.block.checked_sub(self.first_block);
+        if let Some(entry) = at.and_then(|at| self.entries.get_mut(at as usize)) {
+            let block = entry.block.get_or_insert(Block::new(place.block));
+            block.record(place, gpu_ms, cpu_ms, pass_ms);
         }
     }
 }
 
 impl Round {
-    /// The printed table, the dearest material first. An entry without a time comes last.
-    fn table(&self, describe: impl Fn(MaterialHandle) -> (String, String)) -> String {
+    /// Whether a pass took any time in the round.
+    fn has_pass_time(&self) -> bool {
+        let mut blocks = self.entries.iter().filter_map(|entry| entry.block.as_ref());
+        blocks.any(Block::has_pass_time)
+    }
+
+    /// The printed table, the dearest material first, by the frame. An entry without a time comes
+    /// last. With a time of `pass`, three more columns give the same in that pass.
+    fn table(
+        &self,
+        describe: impl Fn(MaterialHandle) -> (String, String),
+        pass: Option<&str>,
+    ) -> String {
+        let pass = pass.filter(|_| self.has_pass_time());
         let mut rows: Vec<_> = self
             .entries
             .iter()
@@ -348,14 +394,21 @@ impl Round {
             self.number
         );
         let blocks = self.entries.iter().filter_map(|entry| entry.block.as_ref());
-        if let Some(ms) = perf_ab::mean_on_ms(blocks) {
+        if let Some(ms) = perf_ab::mean_on_ms(blocks.clone()) {
             let _ = write!(table, " of a frame of {ms:.3}");
+        }
+        if let (Some(pass), Some(ms)) = (pass, perf_ab::mean_on_pass_ms(blocks)) {
+            let _ = write!(table, ", and of its pass {pass} of {ms:.3}");
         }
         let _ = write!(
             table,
-            "\n{:>8} {:<11} {:>6} {:>10} {:>11} {:>8} {:>8} {:>8}  source",
+            "\n{:>8} {:<11} {:>6} {:>10} {:>11} {:>8} {:>8} {:>8}",
             "material", "bucket", "draws", "instances", "triangles", "mean", "least", "greatest"
         );
+        if pass.is_some() {
+            let _ = write!(table, " {:>8} {:>8} {:>8}", "pass", "least", "greatest");
+        }
+        table.push_str("  source");
         for (entry, cost) in rows {
             table.push('\n');
             let source = if let Some(material) = entry.material {
@@ -378,14 +431,20 @@ impl Round {
                 );
                 "nothing left out: the noise".to_string()
             };
-            let _ = match cost {
-                Some(cost) => write!(
-                    table,
-                    " {:>8.3} {:>8.3} {:>8.3}",
-                    cost.mean, cost.least, cost.most
-                ),
-                None => write!(table, " {:>8} {:>8} {:>8}", "-", "-", "-"),
+            let mut columns = |cost: Option<perf_ab::Cost>| {
+                let _ = match cost {
+                    Some(cost) => write!(
+                        table,
+                        " {:>8.3} {:>8.3} {:>8.3}",
+                        cost.mean, cost.least, cost.most
+                    ),
+                    None => write!(table, " {:>8} {:>8} {:>8}", "-", "-", "-"),
+                };
             };
+            columns(cost);
+            if pass.is_some() {
+                columns(entry.block.as_ref().and_then(Block::pass_cost_of_on));
+            }
             let _ = write!(table, "  {source}");
         }
         table.push_str(
@@ -399,9 +458,10 @@ impl Round {
 
 static SWEEP: Mutex<Sweep> = Mutex::new(Sweep::new());
 
-/// The time of a frame of the round (`perf_ab::record_gpu_frame_ms`).
-pub(super) fn record_gpu_frame_ms(place: Place, gpu_ms: f64, cpu_ms: f64) {
-    SWEEP.lock().unwrap().record(place, gpu_ms, cpu_ms);
+/// The times of a frame of the round (`perf_ab::count`).
+pub(super) fn record_frame(place: Place, gpu_ms: f64, cpu_ms: f64, pass_ms: Option<f64>) {
+    let mut sweep = SWEEP.lock().unwrap();
+    sweep.record(place, gpu_ms, cpu_ms, pass_ms);
 }
 
 impl Renderer {
@@ -440,11 +500,29 @@ impl Renderer {
             }
         }
         if config.sweep {
-            let step = SWEEP.lock().unwrap().frame(perf_ab::place_now(), &drawn);
+            let place = perf_ab::place_now();
+            if place.is_some() && !std::mem::replace(&mut system.cost.names_checked, true) {
+                let unknown = unknown(&config.only, &system.cost.listed, &system.cost.sources);
+                if !unknown.is_empty() {
+                    eprintln!(
+                        "bloom material-cost: no material that has drawn so far is named {}; a name is a handle, a file or a #hash of the \"bloom material\" lines above",
+                        unknown.join(", ")
+                    );
+                }
+            }
+            let mut drawn = drawn;
+            if !config.only.is_empty() {
+                drawn.retain(|material, _| is_out(*material, &system.cost, &config.only));
+            }
+            let step = SWEEP.lock().unwrap().frame(place, &drawn);
             left_out.extend(step.left_out);
             if let Some(round) = step.finished {
                 let describe = |material| system.cost.describe(&system.pipelines, material);
-                eprintln!("{}", round.table(describe));
+                let pass = perf_ab::timed_pass();
+                eprintln!("{}", round.table(describe, pass));
+                if let Some(pass) = pass.filter(|_| !round.has_pass_time()) {
+                    perf_ab::say_pass_missing(pass);
+                }
             }
         }
         system.cost.left_out = left_out;

@@ -22,6 +22,9 @@
 //! a pass, are left out of the GPU averages. Only a window without one whole
 //! frame shows the totals of the passes that were timed, which are too low.
 //!
+//! With `BLOOM_PERF_AB` or `BLOOM_MATERIAL_COST` the passes are timed with the
+//! profiler off as well, for the time of one of them (`watch`).
+//!
 //! This module intentionally keeps the data model flat (Vec of named
 //! samples, not a tree) — post-FX passes are already flat and a tree
 //! would be overkill for a first pass.
@@ -87,6 +90,10 @@ pub struct Profiler {
     frame_clock: bool,
     /// The newest frame's GPU busy time from the clock, in nanoseconds, and that frame's number.
     clock: Option<(u64, u64)>,
+    /// The pass whose time `renderer/perf_ab.rs` prints. All passes are timed for it, as its
+    /// share needs the others' ends, and the wait for the frame's report comes after the wait
+    /// `BLOOM_GPU_TIME` makes anyway.
+    watch: Option<&'static str>,
     /// Frames ended through the pass timings (their own frame count, kept in step).
     timed_frames: u64,
     /// One-shot warning guard for GPU timestamp-pair exhaustion.
@@ -204,6 +211,54 @@ fn use_completion_shares() -> bool {
             *ENV.get_or_init(|| std::env::var("BLOOM_PROFILE_GPU").map_or(true, |v| v != "fair"))
         }
     }
+}
+
+/// A report's passes by label: microseconds and how many of its passes came. And the passes' spans.
+///
+/// A label can cover several passes (the bloom mip chain), and on tile-based GPUs consecutive
+/// passes overlap. Each label reports its SHARE of the GPU's busy time (see
+/// `use_completion_shares`), so the rows add up to the frame total.
+#[allow(clippy::type_complexity)]
+fn label_shares(
+    report: &gpu::FrameReport,
+) -> (HashMap<&'static str, (f64, usize)>, Vec<(u64, u64)>) {
+    let mut labels = Vec::with_capacity(report.passes.len());
+    let mut all = Vec::with_capacity(report.passes.len());
+    for pass in &report.passes {
+        // (every label given out here is a `&'static str`)
+        let std::borrow::Cow::Borrowed(label) = pass.label else {
+            continue;
+        };
+        labels.push(label);
+        all.push((pass.begin_ns, pass.end_ns));
+    }
+    let shares = if use_completion_shares() {
+        completion_shares(&all)
+    } else {
+        fair_shares(&all)
+    };
+    let mut by_label: HashMap<&'static str, (f64, usize)> = HashMap::new();
+    for (label, share) in labels.into_iter().zip(shares) {
+        let (us, came) = by_label.entry(label).or_default();
+        *us += share / 1000.0;
+        *came += 1;
+    }
+    (by_label, all)
+}
+
+/// The milliseconds of the passes labelled `label` in a frame, as its row has them: 0 if none ran.
+/// `None` where passes past the timing budget are missing, as one of them could be of the label.
+fn pass_ms(report: &gpu::FrameReport, label: &str) -> Option<f64> {
+    let (by_label, _) = label_shares(report);
+    let (us, _) = by_label.get(label).copied().unwrap_or_default();
+    (report.dropped == 0).then_some(us / 1000.0)
+}
+
+/// The number of the report that has frame `frame`'s times: it is among `reports` or still to come.
+/// `None` if it never will, as it is not there although it was `waited` for: the frame then counts
+/// at once, before its round of materials is over.
+fn report_to_come(frame: Option<u64>, reports: &[gpu::FrameReport], waited: bool) -> Option<u64> {
+    frame.filter(|frame| !waited || reports.iter().any(|report| report.frame == *frame))
 }
 
 /// `BLOOM_PROFILE_GPU=serial`: the frame's graph submits and waits for the GPU before each node
@@ -353,6 +408,7 @@ impl Profiler {
             timing_device: None,
             frame_clock: false,
             clock: None,
+            watch: None,
             timed_frames: 0,
             budget_warned: false,
             frame_total_cpu_us: [0.0; ROLLING_FRAMES],
@@ -374,6 +430,7 @@ impl Profiler {
         self.forget_timings();
         self.gpu_enabled = device.features().contains(gpu::Features::TIMESTAMP_QUERY);
         self.timing_device = self.gpu_enabled.then(|| (device.clone(), queue.clone()));
+        self.watch = crate::renderer::perf_ab::time_pass(self.gpu_enabled);
     }
 
     /// Lets the pass timings go. The next ones count their frames from 0 again, so everything that
@@ -461,7 +518,7 @@ impl Profiler {
 
     /// Whether a pass may still be timed this frame; warns once when the budget is used up.
     fn may_time(&mut self) -> bool {
-        (self.enabled || self.frame_clock) && self.gpu_enabled
+        (self.enabled || self.frame_clock || self.watch.is_some()) && self.gpu_enabled
     }
 
     /// Switches the GPU frame clock: how long the GPU worked on a frame, read a few frames late
@@ -566,17 +623,29 @@ impl Profiler {
             self.asked.clear();
             self.open_cpu.clear();
             self.cpu_spans.clear();
-            if self.frame_clock && self.gpu_enabled {
+            if (self.frame_clock || self.watch.is_some()) && self.gpu_enabled {
                 // The clock alone: this frame goes on its way back, and whatever frames have
-                // come back since are read, never waited for.
+                // come back since are read, never waited for. A watched pass is waited for.
+                #[cfg(not(target_arch = "wasm32"))]
+                let wait = self.watch.is_some();
                 let reports = self.timings.as_mut().map_or_else(Vec::new, |timings| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if wait {
+                        return timings.wait_report(device).into_iter().collect();
+                    }
                     timings.end_frame(device);
                     timings.take_reports()
                 });
-                self.count_timed_frame();
-                self.clock_from(&reports);
-            } else if let Some(timings) = self.timings.as_mut() {
-                timings.discard_frame();
+                let frame = self.count_timed_frame();
+                if self.frame_clock {
+                    self.clock_from(&reports);
+                }
+                self.credit_watched(frame, &reports);
+            } else {
+                if let Some(timings) = self.timings.as_mut() {
+                    timings.discard_frame();
+                }
+                self.credit_watched(None, &[]);
             }
             return;
         }
@@ -647,10 +716,11 @@ impl Profiler {
 
         // The frame takes its place in the window first, then the times go to their frames.
         self.frame_end_cpu();
-        self.count_timed_frame();
+        let frame = self.count_timed_frame();
         if self.frame_clock {
             self.clock_from(&reports);
         }
+        self.credit_watched(frame, &reports);
         for report in &reports {
             self.note_dropped(report.dropped);
             self.apply_timestamps(report);
@@ -658,10 +728,24 @@ impl Profiler {
     }
 
     /// Counts a frame ended through the pass timings, which count from the first timed one. Only
-    /// where `frame_end` ended it there: not with `gpu_enabled` switched off.
-    fn count_timed_frame(&mut self) {
-        if self.gpu_enabled && self.timings.is_some() {
-            self.timed_frames += 1;
+    /// where `frame_end` ended it there: not with `gpu_enabled` switched off. The frame's number.
+    fn count_timed_frame(&mut self) -> Option<u64> {
+        let frame = self.timed_frames;
+        let timed = self.gpu_enabled && self.timings.is_some();
+        self.timed_frames += u64::from(timed);
+        timed.then_some(frame)
+    }
+
+    /// Tells `perf_ab` that the frame of number `frame` has ended, and the watched pass's time in
+    /// the frames whose reports came.
+    fn credit_watched(&self, frame: Option<u64>, reports: &[gpu::FrameReport]) {
+        let Some(label) = self.watch else {
+            return;
+        };
+        let waited = cfg!(not(target_arch = "wasm32"));
+        crate::renderer::perf_ab::frame_ended(report_to_come(frame, reports, waited));
+        for report in reports {
+            crate::renderer::perf_ab::pass_time_came(report.frame, pass_ms(report, label));
         }
     }
 
@@ -672,33 +756,7 @@ impl Profiler {
         let Some(waited) = at.and_then(|at| self.waiting.remove(at)) else {
             return;
         };
-        // A label can cover several passes (the bloom mip chain), and
-        // on tile-based GPUs consecutive passes overlap.
-        let mut labels = Vec::with_capacity(report.passes.len());
-        let mut all = Vec::with_capacity(report.passes.len());
-        for pass in &report.passes {
-            // (every label given out here is a `&'static str`)
-            let std::borrow::Cow::Borrowed(label) = pass.label else {
-                continue;
-            };
-            labels.push(label);
-            all.push((pass.begin_ns, pass.end_ns));
-        }
-        let ticks_to_us = |ns: f64| ns / 1000.0;
-        // Each label reports its SHARE of the GPU's busy time (see
-        // `use_completion_shares`), so the rows add up to the frame total.
-        // (with how many of its passes came)
-        let mut by_label: HashMap<&'static str, (f64, usize)> = HashMap::new();
-        let shares = if use_completion_shares() {
-            completion_shares(&all)
-        } else {
-            fair_shares(&all)
-        };
-        for (label, share) in labels.iter().zip(shares) {
-            let (us, came) = by_label.entry(*label).or_default();
-            *us += ticks_to_us(share);
-            *came += 1;
-        }
+        let (by_label, all) = label_shares(report);
         // Passes past the budget are missing work. Skipped ones are not: they did nothing the GPU
         // took a time of. With both in a report nothing tells which label lost which, so it
         // counts as one with missing work.
@@ -717,7 +775,7 @@ impl Profiler {
             stats.last_frame = stats.last_frame.max(waited.count);
         }
         if !all.is_empty() {
-            let busy = ticks_to_us(gpu::union_ns(&all) as f64);
+            let busy = gpu::union_ns(&all) as f64 / 1000.0;
             if whole {
                 self.frame_total_gpu_us[waited.slot] = Some(busy);
             } else {
@@ -1256,6 +1314,37 @@ mod tests {
     }
 
     /// As in a browser: reports come frames later, several at once.
+    #[test]
+    fn the_time_of_one_pass_is_its_row_in_milliseconds() {
+        let mut report = report_of(3, &[("prepass", 500), ("main", 4_000), ("main", 250)]);
+        // the main pass's vertex work begins during the pass before it: not its time
+        report.passes[1].begin_ns -= 400_000;
+        assert_eq!(pass_ms(&report, "main"), Some(4.25));
+        assert_eq!(pass_ms(&report, "absent"), Some(0.0));
+        report.dropped = 1;
+        assert_eq!(pass_ms(&report, "main"), None);
+    }
+
+    #[test]
+    fn a_report_waited_for_in_vain_is_not_expected_later() {
+        let reports = [report_of(4, &[("main", 1)])];
+        assert_eq!(report_to_come(Some(4), &reports, true), Some(4));
+        assert_eq!(report_to_come(Some(5), &reports, true), None);
+        assert_eq!(report_to_come(Some(5), &reports, false), Some(5));
+        assert_eq!(report_to_come(None, &reports, false), None);
+    }
+
+    #[test]
+    fn no_pass_is_timed_without_a_reason() {
+        let mut p = Profiler::new();
+        p.gpu_enabled = true;
+        assert!(!p.may_time());
+        p.watch = Some("main");
+        assert!(p.may_time());
+        p.gpu_enabled = false;
+        assert!(!p.may_time());
+    }
+
     #[test]
     fn late_reports_count_for_their_own_frames() {
         let mut p = Profiler::new();
