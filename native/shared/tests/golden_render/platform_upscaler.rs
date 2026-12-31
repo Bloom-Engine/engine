@@ -417,3 +417,63 @@ fn platform_upscaler_follows_the_render_scale() {
         "a change of the render scale made another upscaler"
     );
 }
+
+/// Left for TAA in the middle of a run, with its last frames still on the GPU: the real upscaler
+/// (platform_upscale_fallback.rs; the picture bit for bit is a unit test of the renderer with a
+/// stand-in).
+#[test]
+fn platform_upscaler_hands_over_to_taa() {
+    // Past the test harness's capture: a CI log says whether the real one ran.
+    let say = |line: &str| {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "platform upscaler hand-over: {line}");
+    };
+    let Some(mut eng) = try_engine() else {
+        say("skip: no adapter");
+        return;
+    };
+    eng.renderer.set_taa_enabled(true);
+    eng.renderer.set_render_scale(SCALE);
+    if !eng.renderer.set_platform_upscaler(true) {
+        say("skip: no platform upscaler on this device");
+        return;
+    }
+    eng.renderer.reset_temporal_history();
+    let (_, _, before) = render(&mut eng, 8, |eng| draw_scene(eng, 0, false));
+    assert_eq!(
+        eng.renderer.platform_upscaled_frames(),
+        8,
+        "KIT PROVED NOTHING: the frames did not go through the upscaler"
+    );
+    // The screenshot waited for the GPU: these two do not, and may still be on it at the hand-over.
+    for _ in 0..2 {
+        eng.begin_frame();
+        draw_scene(&mut eng, 0, false);
+        eng.end_frame();
+    }
+    eng.renderer.probe_platform_upscaler_timeout();
+    let (_, _, first) = render(&mut eng, 1, |eng| draw_scene(eng, 0, false));
+    assert!(!eng.renderer.platform_upscaler_active());
+    assert!(!eng.renderer.set_platform_upscaler(true), "still left");
+    let (_, _, settled) = render(&mut eng, STILL_FRAMES - 1, |eng| draw_scene(eng, 0, false));
+    assert_eq!(
+        eng.renderer.platform_upscaled_frames(),
+        10,
+        "a frame after the sign went through the upscaler"
+    );
+    let taa = run(Setup {
+        scale: SCALE,
+        ..Setup::default()
+    });
+    let (at_once, later) = (psnr(&before, &first), psnr(&taa.still, &settled));
+    say(&format!(
+        "the real upscaler left for TAA: the first frame {at_once:.2} dB from the one before, \
+         {later:.2} dB from TAA's own after {STILL_FRAMES} frames"
+    ));
+    assert!(at_once > 25.0, "the first frame: {at_once:.2} dB");
+    assert!(later > 45.0, "after {STILL_FRAMES} frames: {later:.2} dB");
+    eng.renderer.set_platform_upscaler(false);
+    assert!(eng.renderer.set_platform_upscaler(true), "a new try");
+    render(&mut eng, 2, |eng| draw_scene(eng, 0, false));
+    assert_eq!(eng.renderer.platform_upscaled_frames(), 12);
+}

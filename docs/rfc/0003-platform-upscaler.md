@@ -202,6 +202,33 @@ paths is a separate decision, made with its own golden update and a picture of t
   (`requiresSynchronousInitialization` off, the default). The first frames run slower but look the same. We keep that
   default and create the scaler at setup, not on first use.
 
+### When it falls back to TAA by itself
+
+MetalFX has no way to say that it failed: Apple documents no error for
+[`encodeToCommandBuffer:`](https://developer.apple.com/documentation/metalfx/mtlfxtemporalscaler/encode(commandbuffer:)),
+and none of its properties tells one. Seen on macOS 27.2.1: an assertion inside Apple's code, on a thread of its own,
+ended the process. The engine cannot catch that.
+
+So the renderer watches for two signs and goes back to Bloom's TAA from the next frame on
+(`renderer/platform_upscale_fallback.rs`):
+
+- The system stopped a command because the GPU took too long
+  ([`MTLCommandBufferError.timeout`](https://developer.apple.com/documentation/metal/mtlcommandbuffererror-swift.struct/timeout),
+  counted by `gpu::commands_timed_out`). One is enough. A command that iOS refuses in the background does not count.
+- The system's memory pressure is critical. The engine asks once a second. A warning does not count, because a busy
+  desktop is there for hours.
+
+What happens then:
+
+- The render scale stays. The upscaler is let go, and the frames still on the GPU hold it until they are done. Only
+  TAA's own targets are made, and its history starts clean.
+- One line in the log gives the reason. `platform_upscaler_active` says false.
+- It stays off until the game turns the switch off and on again. A later resize does not bring it back.
+
+**This lowers the risk; it does not remove it.** A failure that comes without one of these signs still ends the game.
+It is also not proven that a shortage of memory causes the failure. A game that must not take the risk leaves the switch
+off.
+
 ## 3. Apple's availability (from the headers, not from memory)
 
 **Source:** the SDK headers of Xcode's 27.2 SDKs (macOS, iOS, tvOS, visionOS), `MetalFX.framework/Headers`. Apple's

@@ -11,6 +11,8 @@ pub(super) struct Probe {
     pub(super) stand_in: Option<gpu::RenderPipeline>,
     /// In place of what `AoWeight::choose` says.
     pub(super) ao_weight: Option<AoWeight>,
+    /// The system's memory pressure, as `watch_platform_upscaler` finds it.
+    pub(super) pressure: crate::app_services::memory_warning::MemoryPressure,
 }
 
 impl Renderer {
@@ -156,9 +158,14 @@ fn engine(width: u32, height: u32, scale: f32) -> Option<EngineState> {
 
 /// Blocks on the ground in the sun: AO at their feet, on lit and on shaded ground.
 fn frame(eng: &mut EngineState) -> Vec<u8> {
+    frame_from(eng, 3.0)
+}
+
+/// The same with the eye at `x`.
+fn frame_from(eng: &mut EngineState, x: f32) -> Vec<u8> {
     eng.begin_frame();
     let r = &mut eng.renderer;
-    r.begin_mode_3d(3.0, 2.5, 5.0, 0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 45.0, 0.0);
+    r.begin_mode_3d(x, 2.5, 5.0, 0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 45.0, 0.0);
     r.set_ambient_light(180.0, 210.0, 255.0, 0.4);
     r.set_directional_light(0.6, 1.0, 0.25, 255.0, 230.0, 190.0, 1.5);
     r.draw_cube(0.0, -0.1, 0.0, 20.0, 0.2, 20.0, 150.0, 140.0, 120.0, 255.0);
@@ -440,5 +447,82 @@ fn whole_frames_keep_their_picture() {
         // lights. So the pass may not be left out where the composite reads its source's alpha.
         let (most, _) = apart(&old, &run(Some(Source)).unwrap());
         assert!(most > 4, "{name}: only {most} steps without the weight");
+    }
+}
+
+/// The platform upscaler left in the middle of a run (platform_upscale_fallback.rs), the camera
+/// moving: from the frame of the sign on, each picture is bit for bit that of a run on TAA whose
+/// history starts at that frame. So none is black, and none shows what was there before.
+#[test]
+fn a_sign_of_trouble_hands_the_run_to_taa() {
+    use crate::app_services::memory_warning::MemoryPressure;
+    const BEFORE: u32 = 5;
+    const AFTER: u32 = 4;
+    let eye = |frame: u32| 3.0 - frame as f32 * 0.15;
+    let signs: [(&str, fn(&mut Renderer)); 2] = [
+        ("GPU timeout", |r| r.probe_platform_upscaler_timeout()),
+        ("critical memory", |r| {
+            r.platform_upscale.probe.pressure = MemoryPressure::Critical;
+            // The next look is up to a second away.
+            r.platform_upscale.fallback = Fallback::watch(gpu::commands_timed_out());
+        }),
+    ];
+    for (name, sign) in signs {
+        let (Some(mut left), Some(mut taa)) = (engine(192, 108, 0.67), engine(192, 108, 0.67))
+        else {
+            return;
+        };
+        taa.renderer.platform_upscale.probe.stand_in = None;
+        assert!(!taa.renderer.platform_upscaler_active());
+        // The switch as a game that turned it on has it.
+        left.renderer.platform_upscale.requested = true;
+        // A warning alone is no sign.
+        left.renderer.platform_upscale.probe.pressure = MemoryPressure::Warning;
+        for frame in 0..BEFORE {
+            let upscaled = frame_from(&mut left, eye(frame));
+            let own = frame_from(&mut taa, eye(frame));
+            assert!(left.renderer.platform_upscaler_active(), "{name}: {frame}");
+            assert_ne!(upscaled, own, "{name}: the stand-in did not draw");
+        }
+        let scale = left.renderer.render_scale();
+        sign(&mut left.renderer);
+        let r = &mut taa.renderer;
+        (r.taa_current_idx, r.taa_frame_index) = (0, 0);
+        (r.taa_history_valid, r.taa_history_written) = (false, false);
+        let mut last = Vec::new();
+        for frame in BEFORE..BEFORE + AFTER {
+            let after = frame_from(&mut left, eye(frame));
+            let own = frame_from(&mut taa, eye(frame));
+            assert!(!left.renderer.platform_upscaler_active(), "{name}: {frame}");
+            let lit = own.chunks_exact(4).filter(|p| p[0] > 16).count();
+            assert!(
+                lit > own.len() / 16,
+                "{name}: the picture to compare with is black"
+            );
+            let apart = after.iter().zip(&own).filter(|(a, b)| a != b).count();
+            assert_eq!(apart, 0, "{name}: frame {frame} is not TAA's");
+            assert_ne!(after, last, "{name}: frame {frame} is the one before");
+            last = after;
+        }
+        let r = &mut left.renderer;
+        assert_eq!(r.render_scale(), scale, "{name}");
+        // Asked for again without having been off: still left. A resize does not bring it back.
+        r.platform_upscale.probe.pressure = MemoryPressure::Normal;
+        assert!(!r.set_platform_upscaler(true), "{name}");
+        r.set_render_scale(0.75);
+        frame(&mut left);
+        assert!(!left.renderer.platform_upscaler_active(), "{name}");
+        // Off and on: a new try.
+        left.renderer.set_platform_upscaler(false);
+        assert!(left.renderer.set_platform_upscaler(true), "{name}");
+        frame(&mut left);
+        assert!(left.renderer.platform_upscaler_active(), "{name}");
+        // Past the test harness's capture: a CI log says that it ran, and did not return for want of a device.
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "platform upscaler hand-over, stand-in: {name}: left for TAA after {BEFORE} frames, bit for bit \
+             from there on"
+        );
     }
 }
