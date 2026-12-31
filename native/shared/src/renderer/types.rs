@@ -1428,6 +1428,9 @@ pub(super) struct TaaParams {
     /// told apart (`sky_air::taa_far_key`); z = the farthest one stored; w = the soft read's radius
     /// in input texels (`set_taa_soft_current`), 0 = off.
     pub(super) options: [f32; 4],
+    /// x = up to this view distance a surface may travel with the camera (`set_taa_near_match`),
+    /// 0 = off; yzw padding.
+    pub(super) travel: [f32; 4],
 }
 
 #[repr(C)]

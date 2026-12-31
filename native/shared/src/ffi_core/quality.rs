@@ -29,6 +29,14 @@ macro_rules! __bloom_ffi_quality {
             })
         }
 
+        // bloom_set_taa_near_match  [source: shared]
+        #[no_mangle]
+        pub extern "C" fn bloom_set_taa_near_match(distance: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_taa_near_match", move || {
+                engine().renderer.set_taa_near_match(distance);
+            })
+        }
+
         // bloom_set_taa_soft_current  [source: shared]
         #[no_mangle]
         pub extern "C" fn bloom_set_taa_soft_current(radius: f64) -> f64 {

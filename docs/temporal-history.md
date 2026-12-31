@@ -182,6 +182,41 @@ and 9 to 11 % less sharpness. Close ground that rushes past gets softer as well.
   or with no velocity of its own (the sky, a still surface). In slow motion it keeps the sharp filter.
 - Below 0.65, from 0.95 on, and with the mobile temporal upscale or a platform upscaler it does nothing.
 
+### A surface that travels with the camera
+
+The depth test expects a surface that stands still in the world: it compares the history's depth with
+the depth this point had in the previous camera. A vehicle or a figure seen from behind keeps its
+distance to a moving camera instead. It fails the test on every frame, loses its history, and its edges
+are never smoothed. `setTaaNearMatch(distance)` (0 = off, the default) changes this for surfaces up to
+`distance` from the camera, along the view and in world units, while the camera moves:
+
+- History at the present distance passes the depth test as well.
+- Where a pixel's nearest surface moves differently from the one beside it, TAA prefers the newest frame.
+  On a near surface that hardly moves on the screen this is weakened, or the background rushing past would
+  still keep the outline from being smoothed.
+- The detail lock keeps history without the limits on its colour. It fades out where the history has left
+  the depth of a standing surface; otherwise old light stays in patches when the light on the surface turns.
+
+| Path | What it has |
+|---|---|
+| full TAA, 0.5 to 1.0, and its variant for reactive surfaces | all three (there is no detail lock from 0.95 on) |
+| mobile temporal upscale | the depth test; it has neither of the other two |
+| mobile TAA at native scale | nothing to change: it has no depth test |
+| platform upscaler (`setPlatformUpscaler`) | not affected |
+| orthographic cameras, the sky | not affected |
+
+The soft read (`setTaaSoftCurrent`) follows by itself: it acts where the newest frame has a high share,
+and on such a surface that share is now lower.
+
+Limits:
+
+- The distance has to stay nearly the same from one frame to the next: the test allows 0.02 units plus
+  0.5 % of the distance before it starts to drop history, and twice that before all of it is gone.
+- A surface that is uncovered right behind another one at the same distance can take that one's history,
+  since the depth can't tell them apart. What is left to protect it are the limits on the history's colour,
+  and in fast motion the higher share of the newest frame.
+- Standing things within the distance get the weaker second rule too.
+
 ### A horizon beyond 10 km
 
 The depth key TAA stores is the distance along the view, and the sky's is 10,000 (metres, at one

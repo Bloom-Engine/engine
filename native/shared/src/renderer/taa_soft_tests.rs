@@ -89,7 +89,7 @@ const WITHOUT: Edits = &[
 ];
 
 /// Pixels that differ, the largest difference, and the mean one.
-fn difference(a: &[Vec<f32>], b: &[Vec<f32>]) -> (usize, f32, f64) {
+pub(super) fn difference(a: &[Vec<f32>], b: &[Vec<f32>]) -> (usize, f32, f64) {
     assert_eq!(a.len(), b.len());
     let (mut count, mut largest, mut sum, mut all) = (0, 0.0f32, 0.0, 0u32);
     for (a, b) in a.iter().flatten().zip(b.iter().flatten()) {

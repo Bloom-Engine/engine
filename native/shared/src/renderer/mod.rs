@@ -180,6 +180,7 @@ mod strand_steps;
 mod strand_turn;
 mod sun_rebake;
 mod surface_profile;
+mod taa_near;
 mod taa_soft;
 // Post-effect targets made only while their effect is on.
 mod target_demand;
@@ -1071,6 +1072,8 @@ pub struct Renderer {
     taa_far_match: bool,
     /// `set_taa_soft_current`: a radius in input texels, 0 = off.
     taa_soft_current: f32,
+    /// `set_taa_near_match`: a view distance, 0 = off.
+    taa_near_match: f32,
     /// Sun shaft tint (rgb 0..1).
     pub sun_shaft_color: [f32; 3],
     /// EN-005 Phase 3 — `true` once the user has called
@@ -8218,6 +8221,7 @@ impl Renderer {
             taa_outline_history: false,
             taa_far_match: false,
             taa_soft_current: 0.0,
+            taa_near_match: 0.0,
             sun_shaft_color: [1.0, 0.92, 0.78],
             ssr_rt_texture,
             ssr_rt_view,
