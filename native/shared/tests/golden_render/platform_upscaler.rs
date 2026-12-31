@@ -445,6 +445,12 @@ fn platform_upscaler_hands_over_to_taa() {
         8,
         "KIT PROVED NOTHING: the frames did not go through the upscaler"
     );
+    // The screenshot waited for the GPU: these two do not, and may still be on it at the hand-over.
+    for _ in 0..2 {
+        eng.begin_frame();
+        draw_scene(&mut eng, 0, false);
+        eng.end_frame();
+    }
     eng.renderer.probe_platform_upscaler_timeout();
     let (_, _, first) = render(&mut eng, 1, |eng| draw_scene(eng, 0, false));
     assert!(!eng.renderer.platform_upscaler_active());
@@ -452,7 +458,7 @@ fn platform_upscaler_hands_over_to_taa() {
     let (_, _, settled) = render(&mut eng, STILL_FRAMES - 1, |eng| draw_scene(eng, 0, false));
     assert_eq!(
         eng.renderer.platform_upscaled_frames(),
-        8,
+        10,
         "a frame after the sign went through the upscaler"
     );
     let taa = run(Setup {
@@ -469,5 +475,5 @@ fn platform_upscaler_hands_over_to_taa() {
     eng.renderer.set_platform_upscaler(false);
     assert!(eng.renderer.set_platform_upscaler(true), "a new try");
     render(&mut eng, 2, |eng| draw_scene(eng, 0, false));
-    assert_eq!(eng.renderer.platform_upscaled_frames(), 10);
+    assert_eq!(eng.renderer.platform_upscaled_frames(), 12);
 }
