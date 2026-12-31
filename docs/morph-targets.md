@@ -125,6 +125,27 @@ or `Renderer::set_morph_cpu_fallback(true)` forces it; the golden test compares 
 **Without the CPU copies** (`setModelSkinnedCpuGeometry(false)`) the deltas and bind-pose vertices are on
 the GPU alone. A device that morphs on the CPU keeps both, and says so in the log.
 
+## Ray proxies
+
+A model's ray proxy (a skinned mesh whose material is named `_ray_proxy`) stands in for the figure in
+the ray scene, in the local lights' shadow cubes and, for other figures, in the character shadow
+tiles. It follows the figure's morphs there only through **targets of its own**:
+
+- Give the proxy each target that changes the figure's outline (a skirt, a coat, a belly), made for
+  its own vertices. A proxy without them keeps the rest shape, and its shadow then lies on the
+  morphed figure as hard dark patches.
+- Targets are joined by **name**, not by position: use the names the body's targets have
+  (`mesh.extras.targetNames`), in any order, and leave out what does not matter for a shadow. A body
+  with 50 face shapes and then `skirt` needs a proxy with `skirt` alone.
+- Without a flag, any non-zero weight of the instance morphs every mesh that has targets, so a
+  blinking face also rewrites the proxy. `"bloomSkipInactiveMorphs": true` in the proxy **mesh**'s
+  `extras` morphs it only while a weight of one of its own targets is not zero (or was not, the
+  frame before).
+
+A morphed proxy costs one job over its vertices per figure and frame, and an instance buffer of 96 B
+a vertex. With every weight at zero there is no job. A figure whose weights change while its joints
+stand still is drawn into the cubes and tiles anew: skinned casters are never cached there.
+
 ## Cost
 
 Measured with `bench_morph_pass_eight_faces` (`cargo test --release --test golden_render

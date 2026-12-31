@@ -709,6 +709,117 @@ fn cor_widened_levels_keep_centers_but_ray_proxies_are_linear() {
     }
 }
 
+/// A figure's ray proxy is morphed by its own targets where it stands in for the figure (the
+/// lamps' cubes, the character shadow tiles, the ray scene), whatever level is drawn, and nowhere
+/// else. The proxy has one of the figure's targets, as an exporter leaves it.
+#[test]
+fn a_ray_proxy_takes_its_own_morphed_vertices() {
+    use crate::models::{ModelData, SkinLod, SkinLodPlacement::Only};
+    let Some(mut r) = renderer(false) else { return };
+    let names = Arc::new(["jaw", "blink", "skirt"].map(String::from).to_vec());
+    let morphed = |mut mesh: MeshData, slots: &[u32], skip_inactive: bool| {
+        let count = mesh.vertices.len();
+        let mut builder = crate::morph_targets::MorphTargetsBuilder::new(count);
+        for &slot in slots {
+            let delta = [0.125 * (slot + 1) as f32, 0., 0.];
+            builder.add_target(slot, Some(&vec![delta; count]), None, None, |_, d| d);
+        }
+        let mut targets = builder.build(names.clone()).unwrap();
+        if skip_inactive {
+            targets.skip_inactive_slots();
+        }
+        mesh.morph = Some(Arc::new(targets));
+        mesh.vertices.cor = None;
+        Arc::new(mesh)
+    };
+    // The frame's job count and vertices, and whether the proxy casts from vertices of its own.
+    let submit = |r: &mut Renderer, key: u64, weights: [f32; 3], lamps: bool, tiles: u32| {
+        r.begin_frame();
+        r.set_immediate_local_cast(lamps);
+        r.character_shadows.active = tiles;
+        r.set_joint_matrices_scaled(key, &[IDENTITY_MAT4; 2], 1., [0.; 3], 0., 1.);
+        r.stage_morph_weights(key, &weights);
+        r.draw_model_cached_skinned(handle(false), [0.; 3], 1., [1.; 4]);
+        flush_capture(r);
+        assert_eq!(r.model_draw_commands[0].mesh_idx, 1);
+        let mesh = &r.model_gpu_cache[&handle(false)].as_ref().unwrap()[2];
+        let shared = r.gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
+        let casters =
+            Renderer::proxy_casters(&r.morph, &r.proxy_draws, &r.model_gpu_cache, &r.gpu_driven);
+        let own = r.morph.vertex_buffer(handle(false), 0., 2);
+        assert_eq!(casters.vbs.len(), usize::from(lamps || tiles > 0));
+        for vertex in &casters.vbs {
+            assert!(std::ptr::eq(*vertex, own.unwrap_or(shared.vertex)));
+        }
+        let stats = r.morph_frame_stats();
+        (stats.jobs, stats.vertices, own.is_some())
+    };
+    const SKIRT: [f32; 3] = [0., 0., 0.5];
+    const JAW: [f32; 3] = [0.5, 0., 0.];
+    let (fine, coarse, small) = (cylinder(48, 33), cylinder(32, 17), cylinder(16, 9));
+    let (body, proxy) = (32 * 17, 16 * 9);
+    r.set_skin_lod_force(1);
+    for skip_inactive in [false, true] {
+        let mut small = small.clone();
+        small.material_name = Some(RAY_PROXY_MATERIAL.into());
+        let model = ModelData {
+            meshes: vec![
+                morphed(fine.clone(), &[0, 1, 2], false),
+                morphed(coarse.clone(), &[0, 1, 2], false),
+                morphed(small.clone(), &[2], skip_inactive),
+            ],
+            mesh_transforms: vec![],
+            mesh_sources: vec![],
+            mesh_joints: vec![],
+            mesh_cast_shadows: vec![],
+            source_geometry_sha256: None,
+            bbox_min: [-1.; 3],
+            bbox_max: [1.; 3],
+            skin_lod: SkinLod {
+                thresholds: vec![10.],
+                placements: vec![Only(0), Only(1), Only(0)],
+            },
+        };
+        assert!(r.cache_model_data(handle(false), &model));
+        let key = 40 + 10 * u64::from(skip_inactive);
+        r.set_local_light_shadows(0, 0);
+        assert_eq!(submit(&mut r, key, SKIRT, true, 0), (1, body, false));
+        r.set_local_light_shadows(1, 128);
+        assert!(r.shadow_map.local_lights.active());
+        assert_eq!(submit(&mut r, key, SKIRT, true, 0), (2, body + proxy, true));
+        assert_eq!(submit(&mut r, key, SKIRT, false, 0), (1, body, false));
+        assert_eq!(
+            submit(&mut r, key, SKIRT, false, 1),
+            (2, body + proxy, true)
+        );
+        // Weights at zero: no job at all. A shape the proxy lacks: its author can spare it.
+        assert_eq!(submit(&mut r, key + 1, [0.; 3], true, 0), (0, 0, false));
+        let jobs = if skip_inactive {
+            (1, body, false)
+        } else {
+            (2, body + proxy, true)
+        };
+        assert_eq!(submit(&mut r, key + 2, JAW, true, 0), jobs);
+        // The ray scene alone.
+        r.hw_rt_enabled = true;
+        r.ray_scene_allowed = true;
+        r.ssgi_enabled = true;
+        assert!(submit(&mut r, key, SKIRT, false, 0).2);
+        assert_eq!(r.pt_dynamic_draws.len(), 1);
+        assert_eq!(r.pt_dynamic_draws[0].mesh_idx, 2);
+        assert!(r.pt_dynamic_draws[0].morphed);
+        let expected: Vec<Point> = small
+            .vertices
+            .positions()
+            .iter()
+            .map(|p| [p[0] + 0.1875, p[1], p[2]])
+            .collect();
+        compare(&ray_points(&r, false, expected.len() as u32), &expected);
+        r.hw_rt_enabled = false;
+        r.evict_model_cache(handle(false));
+    }
+}
+
 #[test]
 fn cor_seam_reference_and_ray_fallback_tangents() {
     let Some(mut r) = renderer(false) else { return };
