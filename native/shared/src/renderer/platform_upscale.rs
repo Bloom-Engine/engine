@@ -7,6 +7,8 @@
 //! - **When:** decided at setup and at a resize, never per frame. The upscaler is made when the
 //!   switch is on, the device has one, and the render scale is inside its range. A frame then uses
 //!   it while TAA is on (TAA off, or a split frame, takes the plain upscale as before).
+//! - **Until:** a sign that the GPU or the system is in trouble; from the next frame on TAA takes over,
+//!   until the switch is turned off and on again (platform_upscale_fallback.rs).
 //! - **What it costs where off or missing:** a backend without one declares an uninhabited
 //!   `gpu::PlatformUpscaler`, so `active` is always `None` there and every branch on it folds away.
 //! - **Inputs:** `composed_rt` (jittered linear HDR), `depth_texture` (not reversed),
@@ -32,6 +34,10 @@
 
 use super::*;
 use crate::gpu;
+
+#[path = "platform_upscale_fallback.rs"]
+mod fallback;
+use fallback::Fallback;
 
 /// The jitter offset MetalFX is given, as a multiple of Bloom's projection jitter in input pixels
 /// (`current_jitter_ndc * size / 2`, y up): x negated, y kept. Set by the still-camera measurement
@@ -88,6 +94,8 @@ pub(crate) struct PlatformUpscale {
     requested: bool,
     /// What the device offers; `None` where there is none, or `BLOOM_PLATFORM_UPSCALER=off`.
     limits: Option<gpu::PlatformUpscalerLimits>,
+    /// Whether it was left for TAA, and what for.
+    fallback: Fallback,
     /// The upscaler in use, made at setup or at a resize.
     active: Option<gpu::PlatformUpscaler>,
     /// The output size and the largest input size it was made for.
@@ -127,6 +135,7 @@ impl PlatformUpscale {
         Self {
             requested,
             limits: device.platform_upscaler_limits(),
+            fallback: Fallback::watch(gpu::commands_timed_out()),
             active: None,
             made_for: [0; 4],
             made: 0,
@@ -147,7 +156,7 @@ impl PlatformUpscale {
     pub(super) fn is_active(&self) -> bool {
         #[cfg(test)]
         if self.probe.stand_in.is_some() {
-            return true;
+            return self.fallback.left().is_none();
         }
         self.active.is_some()
     }
@@ -161,10 +170,12 @@ impl Renderer {
     /// Turn the platform upscaler on or off (module docs). Takes effect at once, through a resize:
     /// the targets are remade and the temporal history starts again. Returns whether the request
     /// holds: false when it is turned on where there is none, or the render scale is outside its
-    /// range (it is then used once a later resize brings the scale inside).
+    /// range (it is then used once a later resize brings the scale inside), or it was left for TAA
+    /// on a sign of trouble (platform_upscale_fallback.rs): off and on again is a new try.
     pub fn set_platform_upscaler(&mut self, on: bool) -> bool {
         if on != self.platform_upscale.requested {
             self.platform_upscale.requested = on;
+            self.platform_upscale.fallback = Fallback::watch(gpu::commands_timed_out());
             let (w, h) = if self.native_width > 0 && self.native_height > 0 {
                 (self.native_width, self.native_height)
             } else {
@@ -253,7 +264,10 @@ impl Renderer {
         let state = &mut self.platform_upscale;
         let kept = state.active.take();
         state.reactive_none = None;
-        let Some(limits) = state.limits.filter(|_| state.requested) else {
+        let Some(limits) = state
+            .limits
+            .filter(|_| state.requested && state.fallback.left().is_none())
+        else {
             return;
         };
         let scale_x = rw as f32 / width.max(1) as f32;

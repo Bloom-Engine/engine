@@ -12264,6 +12264,7 @@ impl Renderer {
     }
 
     pub(crate) fn begin_frame_at(&mut self, time: f64) {
+        self.watch_platform_upscaler(time);
         self.begin_skin_lod_frame(time);
         self.draw_frame = self.draw_frame.wrapping_add(1);
         if let Some(s) = self.imposters.as_mut() {
