@@ -195,7 +195,7 @@ are never smoothed. `setTaaNearMatch(distance)` (0 = off, the default) changes t
   On a near surface that hardly moves on the screen this is weakened, or the background rushing past would
   still keep the outline from being smoothed.
 - The detail lock keeps history without the limits on its colour. It fades out where the history has left
-  the depth of a standing surface; otherwise old light stays in patches when the light on the surface turns.
+  the depth of a standing surface; otherwise more of the old light stays when the light on the surface turns.
 
 | Path | What it has |
 |---|---|
@@ -205,6 +205,19 @@ are never smoothed. `setTaaNearMatch(distance)` (0 = off, the default) changes t
 | platform upscaler (`setPlatformUpscaler`) | not affected |
 | orthographic cameras, the sky | not affected |
 
+Measured in this repository's test scenes (`taa_near_tests.rs`, macOS, 320 x 180, full TAA): a small
+vehicle with thin parts, six metres before a camera that drives 0.4 metres a frame. The error is the mean
+distance, of 255, from the settled picture of the same view at native scale; the flicker is the mean change
+of a pixel of the vehicle from one frame to the next:
+
+| Render scale | Error off, on | Flicker off, on |
+|---|---|---|
+| 1.0 | 8.13, 2.81 | 11.79, 2.12 |
+| 0.67 | 13.62, 11.16 | 19.75, 5.38 |
+| 0.5 | 16.57, 16.56 | 21.83, 7.07 |
+
+At half scale it flickers less but comes no nearer to the picture at native scale.
+
 The soft read (`setTaaSoftCurrent`) follows by itself: it acts where the newest frame has a high share,
 and on such a surface that share is now lower.
 
@@ -212,10 +225,15 @@ Limits:
 
 - The distance has to stay nearly the same from one frame to the next: the test allows 0.02 units plus
   0.5 % of the distance before it starts to drop history, and twice that before all of it is gone.
+- A surface with a history lags behind a light that turns, which one without a history does not. A panel
+  whose light turned by two degrees a frame was too bright by 3.8 of 255 at native scale and 4.5 at 0.67
+  (6.7 there without the change to the detail lock; 0.3 with the setting off).
 - A surface that is uncovered right behind another one at the same distance can take that one's history,
-  since the depth can't tell them apart. What is left to protect it are the limits on the history's colour,
-  and in fast motion the higher share of the newest frame.
-- Standing things within the distance get the weaker second rule too.
+  since the depth can't tell them apart. The limits on the history's colour protect it, and in the full TAA
+  a higher share of the newest frame in fast motion (the mobile upscale narrows its colour limits instead).
+  In the test the newly uncovered strip was too bright by up to 3.8 of 255 at 0.67, 0.3 with the setting off.
+- Standing things within the distance get the weaker second rule too. In three test scenes their error
+  changed by less than 1.5 %.
 
 ### A horizon beyond 10 km
 
