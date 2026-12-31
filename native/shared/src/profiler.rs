@@ -254,6 +254,13 @@ fn pass_ms(report: &gpu::FrameReport, label: &str) -> Option<f64> {
     (report.dropped == 0).then_some(us / 1000.0)
 }
 
+/// The number of the report that has frame `frame`'s times: it is among `reports` or still to come.
+/// `None` if it never will, as it is not there although it was `waited` for: the frame then counts
+/// at once, before its round of materials is over.
+fn report_to_come(frame: Option<u64>, reports: &[gpu::FrameReport], waited: bool) -> Option<u64> {
+    frame.filter(|frame| !waited || reports.iter().any(|report| report.frame == *frame))
+}
+
 /// `BLOOM_PROFILE_GPU=serial`: the frame's graph submits and waits for the GPU before each node
 /// ([`serial_split`]), so no two passes overlap and each row is that pass's own time, the rows
 /// adding up to the frame's busy time, measured the same way on every backend (issue 375). It
@@ -735,7 +742,8 @@ impl Profiler {
         let Some(label) = self.watch else {
             return;
         };
-        crate::renderer::perf_ab::frame_ended(frame);
+        let waited = cfg!(not(target_arch = "wasm32"));
+        crate::renderer::perf_ab::frame_ended(report_to_come(frame, reports, waited));
         for report in reports {
             crate::renderer::perf_ab::pass_time_came(report.frame, pass_ms(report, label));
         }
@@ -1315,6 +1323,15 @@ mod tests {
         assert_eq!(pass_ms(&report, "absent"), Some(0.0));
         report.dropped = 1;
         assert_eq!(pass_ms(&report, "main"), None);
+    }
+
+    #[test]
+    fn a_report_waited_for_in_vain_is_not_expected_later() {
+        let reports = [report_of(4, &[("main", 1)])];
+        assert_eq!(report_to_come(Some(4), &reports, true), Some(4));
+        assert_eq!(report_to_come(Some(5), &reports, true), None);
+        assert_eq!(report_to_come(Some(5), &reports, false), Some(5));
+        assert_eq!(report_to_come(None, &reports, false), None);
     }
 
     #[test]

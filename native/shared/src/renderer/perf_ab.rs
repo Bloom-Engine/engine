@@ -530,13 +530,15 @@ pub(crate) fn time_pass(can_time: bool) -> Option<&'static str> {
         return None;
     }
     let pass = config().pass.as_deref()?;
+    // Another engine of this process may have come before: its reports had numbers of their own.
+    CREDITS.lock().unwrap().waiting.clear();
+    PASS_TIMED.store(can_time, Ordering::Relaxed);
     if !can_time {
         say_once(&format!(
             "bloom perf-ab: no time of the pass {pass}, this device or backend cannot time passes"
         ));
         return None;
     }
-    PASS_TIMED.store(true, Ordering::Relaxed);
     Some(pass)
 }
 
