@@ -661,7 +661,13 @@ fn the_contact_line_is_as_dark_as_traced() {
                 } else {
                     0.12
                 };
-                let lighter = if view == 0 { 0.12 } else { 0.20 };
+                // At 5 m the line is few pixels wide, and under two at half size on the
+                // coarse grid: the model itself is up to 0.14, 0.18 and 0.27 lighter there.
+                let lighter = match (view, half) {
+                    (0, _) => 0.12,
+                    (2, true) => 0.30,
+                    _ => 0.20,
+                };
                 if (drawn - model).abs() > of_model
                     || drawn < traced - darker
                     || drawn > traced + lighter
