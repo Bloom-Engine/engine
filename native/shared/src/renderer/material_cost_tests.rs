@@ -305,6 +305,27 @@ fn a_name_that_means_no_material_is_found() {
 }
 
 #[test]
+fn an_unmatched_material_is_listed_with_the_near_name() {
+    let mut grass = Source::new("// Wind");
+    grass.file = Some("grass.v2.wgsl".to_string());
+    for name in ["grass", "grass.v2", "grass.v2.wgsl"] {
+        assert!(is_named(name, 3, Some(&grass)), "{name}");
+    }
+    assert!(!is_named("v2", 3, Some(&grass)));
+    let sources = HashMap::from([(3, grass)]);
+    let drew = HashSet::from([3]);
+    let names = ["grass", "gras", "Grass", "gr", "water"].map(String::from);
+    let line = unmatched_line(unmatched_materials(&names, &drew, &sources)).expect("a line");
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("cost names: {line}\n"));
+    assert_eq!(
+        line,
+        "bloom material-cost: NOT MEASURED, no such name has drawn: \
+         material:gras (did you mean material:grass?), \
+         material:Grass (did you mean material:grass?), material:gr, material:water"
+    );
+}
+
+#[test]
 fn the_table_gives_the_pass_beside_the_frame() {
     let mut sweep = Sweep::new();
     let mut finished = None;

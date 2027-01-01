@@ -105,7 +105,7 @@ BLOOM_SKIP=material:3,material:#1f3a9c02 ./game                # left out for th
 ```
 
 **Names.** After `material:` comes the material's handle, the name of the file it was compiled from
-(`compile_material_from_file`; `.wgsl` may be left off), or `#` and the hash of its source. With
+(`compile_material_from_file`; its extensions may be left off), or `#` and the hash of its source. With
 any of these switches on, a line on stderr names each material the first time it draws: handle,
 bucket, file, hash and the first line of comment in its source. Handles follow the order of
 compilation; the hash stays the same until the source changes. Materials compiled from the same
@@ -126,6 +126,19 @@ two materials take 960 frames. The names are those above, with or without `mater
 stands for several materials gives each of them a line. `1` means all materials; the material with
 the handle 1 alone is `material:1`. A name that no material has which drew something in the warm-up
 gets a line in the log; if one draws later, it joins the next round.
+
+**A name that matches nothing** is repeated after every table and every result line of
+`BLOOM_PERF_AB`, on one line of its own, custom materials and models alike. Search the log for
+`NOT MEASURED`:
+
+```
+bloom material-cost: NOT MEASURED, no such name has drawn: model:sheepe (did you mean model:sheep?), material:water
+```
+
+A name is suggested only where one of the two holds the other and they are nearly as long. Once
+something of that name has drawn, it is no longer listed. Where no table and no result line will
+come (`BLOOM_SKIP` on its own, or no `BLOOM_GPU_TIME=1`), the line is repeated every 320 frames
+after the warm-up.
 
 | Column | Meaning |
 | --- | --- |
@@ -212,7 +225,8 @@ BLOOM_SKIP=model:figure,model_material:crate/wood ./game                     # l
 | `model_material:<name>` | the glTF material of this name, in every model that has it |
 | `model_material:<file>/<name>` | the same in one model |
 
-`<file>` is the file's name without its folders; the extension may be left off. `*` stands for every
+`<file>` is the file's name without its folders; any number of extensions may be left off its end:
+`sheep`, `sheep.astc` and `sheep.astc.glb` all mean `sheep.astc.glb`, and none means `sheep_b.astc.glb`. `*` stands for every
 file or every name: put the tag in quotes then, so that the shell leaves it alone. With any of these
 tags set, a line on stderr names each material of each model the first time it draws:
 
@@ -223,7 +237,8 @@ bloom model_material #5be0c1d2: figure.glb/cloth, opaque, skinned, of model #91a
 `#` and the number work as a name too, `model:#91a04c37` or `model_material:#5be0c1d2`. Use them for a
 name with a comma in it, and for a model without a file or a material without a name. Two files of
 the same name in different folders count as one model, and so do all copies of a model. A tag that
-means nothing that has drawn by the end of the warm-up gets one line in the log.
+means nothing that has drawn by the end of the warm-up gets a line in the log, and is
+[repeated beside the results](#what-a-custom-material-costs).
 
 **Example: which material of this figure costs what.** Stand still with the figure near the camera,
 after loading has ended, and run

@@ -44,6 +44,7 @@ fn a_tag_means_a_file_a_material_or_both() {
     for tag in [
         "model:figure.v2.glb",
         "model:figure.v2",
+        "model:figure",
         "model:*",
         "model_material:cloth",
         "model_material:*",
@@ -54,7 +55,8 @@ fn a_tag_means_a_file_a_material_or_both() {
         assert!(means(tag, figure), "{tag}");
     }
     for tag in [
-        "model:figure",
+        "model:figur",
+        "model:figure.glb",
         "model:cloth",
         "model:#0",
         "model_material:clot",
@@ -91,6 +93,58 @@ fn a_tag_that_means_nothing_is_found() {
         cost.unknown(),
         ["model:figur", "model_material:crate/cloth"]
     );
+}
+
+/// Into the log of a passing run too.
+fn names_say(line: &str) {
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("cost names: {line}\n"));
+}
+
+#[test]
+fn a_file_is_named_with_any_number_of_extensions_dropped() {
+    let means = |tag: &str, file| tags(tag)[0].means(Some(file), Some("wool"));
+    for name in ["sheep", "sheep.astc", "sheep.astc.glb"] {
+        assert!(means(&format!("model:{name}"), "sheep.astc.glb"), "{name}");
+        let part = format!("model_material:{name}/wool");
+        assert!(means(&part, "sheep.astc.glb"), "{name}");
+        assert!(
+            !means(&format!("model:{name}"), "sheep_b.astc.glb"),
+            "{name}"
+        );
+        names_say(&format!(
+            "model:{name} is sheep.astc.glb, not sheep_b.astc.glb"
+        ));
+    }
+    assert!(!means("model:astc", "sheep.astc.glb"));
+    assert!(!means("model:glb", "sheep.astc.glb"));
+}
+
+#[test]
+fn an_unmatched_name_is_listed_until_it_draws() {
+    let list = "model:sheepe,model:sheepe,model:barn,model_material:woo,\
+                model_material:sheep/wol,model:crate,model:#0";
+    let mut cost = ModelCost::new(skipping(list));
+    let mut draw = |id, file: &str, material: &str| {
+        let (file, material) = (Arc::from(file), Arc::from(material));
+        let part = Part::new(&cost.tags, Some(&file), Some(&material), "opaque");
+        cost.parts.insert(id, part);
+        material_cost::unmatched_line(cost.unmatched()).expect("a line")
+    };
+    let line = draw(1, "sheep.astc.glb", "wool");
+    names_say(&line);
+    assert_eq!(
+        line,
+        "bloom material-cost: NOT MEASURED, no such name has drawn: \
+         model:sheepe (did you mean model:sheep?), model:barn, \
+         model_material:woo (did you mean model_material:wool?), \
+         model_material:sheep/wol (did you mean model_material:sheep/wool?), model:crate, \
+         model:#0"
+    );
+    let line = draw(2, "crate.glb", "wood");
+    names_say(&line);
+    assert!(!line.contains("model:crate"), "{line}");
+    assert!(line.contains("model:barn"), "{line}");
+    assert_eq!(material_cost::unmatched_line(Vec::new()), None);
 }
 
 const WIDTH: u32 = 224;

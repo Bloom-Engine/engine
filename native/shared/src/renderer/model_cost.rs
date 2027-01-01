@@ -6,7 +6,7 @@
 //! - `model_material:<name>`: a glTF material, in every model that has it;
 //!   `model_material:<file>/<name>`: in this model alone.
 //!
-//! `<file>` is the name of the file the model was loaded from (with or without its extension).
+//! `<file>` is the name of the file the model was loaded from (with or without its extensions).
 //! `*` stands for every file or name, and `#` and eight digits for one line of the legend, which
 //! names each model and material the first time it draws.
 //!
@@ -20,7 +20,7 @@
 //! loop over the cached draws asks once for the list of what is left out, and there is none.
 
 use super::gpu_driven::GpuDrivenRenderer;
-use super::material_cost::{self, Frame, Target};
+use super::material_cost::{self, file_forms, Frame, Target};
 use super::types::{fnv1a_bytes, FNV_OFFSET};
 use super::{perf_ab, CachedModelDraw, GpuMesh, MaterialAlphaMode, Renderer};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -70,13 +70,9 @@ impl ModelTag {
     }
 }
 
-/// Whether `name` is the file's, with or without its extension.
+/// Whether `name` is the file's, with or without its extensions.
 fn is_file(name: &str, file: Option<&str>) -> bool {
-    name == ANY
-        || file.is_some_and(|file| {
-            let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-            name == file || name == stem
-        })
+    name == ANY || file.is_some_and(|file| file_forms(file).any(|form| form == name))
 }
 
 /// The tags of cached models among `tags`, each of which begins with `before`.
@@ -253,8 +249,40 @@ impl ModelCost {
         self.files.remove(&handle);
     }
 
+    /// How many materials of models have drawn.
+    pub(super) fn drawn(&self) -> usize {
+        self.parts.len()
+    }
+
     /// The tags that mean nothing that has drawn so far.
     fn unknown(&self) -> Vec<String> {
+        self.missing().map(ModelTag::text).collect()
+    }
+
+    /// The same, each with the name it was meant to be where that is clear.
+    pub(super) fn unmatched(&self) -> impl Iterator<Item = String> + '_ {
+        self.missing().map(move |tag| {
+            let prefix = if tag.whole { MODEL } else { MODEL_MATERIAL };
+            let slash = tag.name.contains('/');
+            let mut known = Vec::new();
+            for part in self.parts.values() {
+                let files = part.file.as_deref().into_iter().flat_map(file_forms);
+                let material = part.material.as_deref();
+                if tag.whole {
+                    known.extend(files.map(str::to_string));
+                } else if let Some(material) = material {
+                    if slash {
+                        known.extend(files.map(|file| format!("{file}/{material}")));
+                    } else {
+                        known.push(material.to_string());
+                    }
+                }
+            }
+            material_cost::unmatched(prefix, &tag.name, known.iter().map(String::as_str))
+        })
+    }
+
+    fn missing(&self) -> impl Iterator<Item = &ModelTag> {
         let lists = [&self.tags.skip, &self.tags.alternate, &self.tags.round];
         let means_one = |tag: &ModelTag| {
             let mut parts = self.parts.values();
@@ -263,9 +291,7 @@ impl ModelCost {
         lists
             .into_iter()
             .flatten()
-            .filter(|tag| !means_one(tag))
-            .map(ModelTag::text)
-            .collect()
+            .filter(move |tag| !means_one(tag))
     }
 
     /// First column, bucket and source of an entry of the round's table.

@@ -179,6 +179,8 @@ fn show(text: &str) {
     let _ = writeln!(std::io::stderr(), "{text}");
 }
 
+const UNMATCHED: &str = "bloom material-cost: NOT MEASURED, no such name has drawn: ";
+
 /// How many lines hold `part`.
 fn count(lines: &[String], part: &str) -> usize {
     lines.iter().filter(|line| line.contains(part)).count()
@@ -207,6 +209,18 @@ fn the_names_survive_loading_and_an_unknown_one_is_said_once() {
     assert_eq!(count(&lines, "bloom model-cost:"), 1, "{lines:#?}");
 }
 
+/// No round and no `BLOOM_PERF_AB`, so no result will ever carry the names.
+#[test]
+fn a_skipped_name_that_means_nothing_is_repeated() {
+    let skip = ("BLOOM_SKIP", "model:figur,material:grass");
+    let Some(lines) = printed(FROM + BLOCK + 2, &[skip]) else {
+        return;
+    };
+    let line = format!("{UNMATCHED}material:grass, model:figur (did you mean model:figure?)");
+    assert_eq!(count(&lines, &line), 1, "{lines:#?}");
+    show(&format!("cost names: {line}"));
+}
+
 #[test]
 fn without_the_tags_nothing_is_said_of_models() {
     let skip = ("BLOOM_SKIP", "material:figure");
@@ -219,7 +233,8 @@ fn without_the_tags_nothing_is_said_of_models() {
 #[test]
 fn the_ab_line_is_of_a_model_material() {
     let tag = "skip:model_material:cloth";
-    let Some(lines) = printed(FROM + BLOCK + 2, &[("BLOOM_PERF_AB", tag)]) else {
+    let variables = [("BLOOM_PERF_AB", tag), ("BLOOM_SKIP", "model:barn")];
+    let Some(lines) = printed(FROM + BLOCK + 2, &variables) else {
         return;
     };
     let line = lines
@@ -227,13 +242,21 @@ fn the_ab_line_is_of_a_model_material() {
         .find(|line| line.starts_with(&format!("bloom perf-ab {tag}: on ")));
     show(line.unwrap_or_else(|| panic!("no line: {lines:#?}")));
     assert_eq!(count(&lines, "(left out in the off windows)"), 1);
-    assert_eq!(count(&lines, "bloom model-cost:"), 0, "{lines:#?}");
+    // once at the end of the warm-up, and once after the result
+    assert_eq!(count(&lines, "bloom model-cost:"), 1, "{lines:#?}");
+    let missing = format!("{UNMATCHED}model:barn");
+    assert_eq!(count(&lines, &missing), 1, "{lines:#?}");
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("bloom perf-ab "));
+    assert_eq!(lines[at.unwrap() + 1], missing, "{lines:#?}");
+    show(&format!("cost names: {missing}"));
 }
 
 #[test]
 fn the_round_is_over_models_and_their_materials() {
     // the control, a whole model, and the two materials of the other
-    let named = "model:crate,model_material:figure/*,model:barn";
+    let named = "model:crate,model_material:figure/*,model:barn,grass";
     let Some(lines) = printed(FROM + 4 * BLOCK + 2, &[("BLOOM_MATERIAL_COST", named)]) else {
         return;
     };
@@ -258,4 +281,9 @@ fn the_round_is_over_models_and_their_materials() {
     }
     assert!(table[6].starts_with("Lower bounds"), "{table:#?}");
     assert!(table[7].starts_with("A model left out"), "{table:#?}");
+    let missing = format!("{UNMATCHED}material:grass, model:barn");
+    let after = lines.get(first.unwrap() + 8);
+    assert_eq!(after, Some(&missing), "{lines:#?}");
+    assert_eq!(count(&lines, UNMATCHED), 1, "{lines:#?}");
+    show(&format!("cost names: {missing}"));
 }
