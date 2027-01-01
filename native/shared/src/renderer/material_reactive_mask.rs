@@ -99,7 +99,7 @@ impl Renderer {
     /// A cached draw's mesh when it goes into the mask: a marked opaque or
     /// alpha-cut mesh, drawn in the main pass with depth.
     fn reactive_mask_mesh(&self, cmd: &CachedModelDraw) -> Option<&GpuMesh> {
-        if cmd.fading {
+        if cmd.fading || (self.model_cost.left_out()).is_some_and(|models| models.has(cmd)) {
             return None;
         }
         let mesh = self

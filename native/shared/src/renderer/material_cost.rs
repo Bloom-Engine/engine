@@ -11,6 +11,9 @@
 //! its extension), or `#` and the hash of its source. A legend line names each material the
 //! first time it draws.
 //!
+//! The same three variables take cached models and their glTF materials, as `model:<file>` and
+//! `model_material:<name>` (model_cost.rs).
+//!
 //! Left out are the draws in the colour passes: the main view, the translucent pass, the planar
 //! reflections and the upscaler's reactive mask. The shadow maps still hold them. The depth
 //! prepass and the ray scene never do, left out or not.
@@ -20,6 +23,7 @@
 
 use super::material_pipeline::MaterialPipeline;
 use super::material_system::MaterialHandle;
+use super::model_cost::{self, ModelTags};
 use super::perf_ab::{self, Block, Place};
 use super::types::{fnv1a_bytes, FNV_OFFSET};
 use super::Renderer;
@@ -39,31 +43,51 @@ struct Config {
     alternate: Vec<String>,
     /// `BLOOM_MATERIAL_COST` asks for a round, and nothing speaks against it.
     sweep: bool,
-    /// The materials of the round; empty: all.
+    /// Every custom material is in the round.
+    all: bool,
+    /// The custom materials of the round, if not all.
     only: Vec<String>,
+    /// The cached models and their materials, in all three.
+    models: ModelTags,
 }
 
-/// The materials `BLOOM_MATERIAL_COST` asks for, none for all of them (`1`). `None`: no round.
-fn round_of(value: &str) -> Option<Vec<String>> {
-    match value.trim() {
-        "" | "0" => None,
-        "1" => Some(Vec::new()),
-        list => {
-            let names: Vec<String> = list
+/// What `BLOOM_MATERIAL_COST` asks for.
+#[derive(Debug, Default, PartialEq)]
+struct Asked {
+    /// `1`: every custom material.
+    all: bool,
+    materials: Vec<String>,
+    models: Vec<model_cost::ModelTag>,
+}
+
+/// `None`: no round.
+fn round_of(value: &str) -> Option<Asked> {
+    let asked = match value.trim() {
+        "" | "0" => return None,
+        "1" => Asked {
+            all: true,
+            ..Default::default()
+        },
+        list => Asked {
+            all: false,
+            materials: list
                 .split(',')
-                .map(|name| name.trim().trim_start_matches(TAG).trim().to_string())
+                .map(str::trim)
+                .filter(|name| !model_cost::is_model_tag(name))
+                .map(|name| name.trim_start_matches(TAG).trim().to_string())
                 .filter(|name| !name.is_empty())
-                .collect();
-            (!names.is_empty()).then_some(names)
-        }
-    }
+                .collect(),
+            models: model_cost::model_tags(list.split(','), ""),
+        },
+    };
+    (asked.all || !asked.materials.is_empty() || !asked.models.is_empty()).then_some(asked)
 }
 
 fn config() -> &'static Config {
     static CONFIG: OnceLock<Config> = OnceLock::new();
     CONFIG.get_or_init(|| {
-        let only = round_of(&std::env::var("BLOOM_MATERIAL_COST").unwrap_or_default());
-        let mut sweep = only.is_some();
+        let asked = round_of(&std::env::var("BLOOM_MATERIAL_COST").unwrap_or_default());
+        let mut sweep = asked.is_some();
         if sweep && !perf_ab::gpu_time_enabled() {
             eprintln!("bloom material-cost: off, it needs BLOOM_GPU_TIME=1");
             sweep = false;
@@ -72,15 +96,20 @@ fn config() -> &'static Config {
             eprintln!("bloom material-cost: off, BLOOM_PERF_AB uses the same windows");
             sweep = false;
         }
+        let asked = asked.filter(|_| sweep).unwrap_or_default();
         let skip = std::env::var("BLOOM_SKIP").unwrap_or_default();
+        let alternating = || perf_ab::alternating().iter().map(String::as_str);
         Config {
             skip: names(skip.split(','), TAG),
-            alternate: names(
-                perf_ab::alternating().iter().map(String::as_str),
-                &format!("skip:{TAG}"),
-            ),
+            alternate: names(alternating(), &format!("skip:{TAG}")),
             sweep,
-            only: only.unwrap_or_default(),
+            all: asked.all,
+            only: asked.materials,
+            models: ModelTags {
+                skip: model_cost::model_tags(skip.split(','), ""),
+                alternate: model_cost::model_tags(alternating(), "skip:"),
+                round: asked.models,
+            },
         }
     })
 }
@@ -93,13 +122,19 @@ fn names<'a>(tags: impl Iterator<Item = &'a str>, prefix: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether any of the variables names a material or asks for the round of all.
+/// Whether any of the variables names a custom material or asks for the round of all.
 fn wanted() -> bool {
     let config = config();
-    config.sweep || !config.skip.is_empty() || !config.alternate.is_empty()
+    let round = config.all || !config.only.is_empty();
+    round || !config.skip.is_empty() || !config.alternate.is_empty()
 }
 
-/// Whether `perf_ab`'s windows belong to the round of all materials.
+/// The tags of cached models in the variables.
+pub(super) fn model_tags_wanted() -> &'static ModelTags {
+    &config().models
+}
+
+/// Whether `perf_ab`'s windows belong to a round.
 pub(super) fn sweeping() -> bool {
     config().sweep
 }
@@ -248,15 +283,33 @@ impl MaterialCost {
     }
 }
 
+/// What an entry of a round leaves out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Target {
+    /// A custom material.
+    Material(MaterialHandle),
+    /// A cached model, all its materials (model_cost.rs).
+    Model(u32),
+    /// A glTF material of a cached model.
+    ModelMaterial(u32),
+}
+
 /// What a material was asked to draw in a frame, before any culling.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Drawn {
+pub(super) struct Drawn {
     draws: u64,
     instances: u64,
     triangles: u64,
 }
 
 impl Drawn {
+    /// One more draw, of `instances` times `triangles`.
+    pub(super) fn add(&mut self, instances: u64, triangles: u64) {
+        self.draws += 1;
+        self.instances += instances;
+        self.triangles += triangles * instances;
+    }
+
     fn most(self, other: Self) -> Self {
         Self {
             draws: self.draws.max(other.draws),
@@ -266,12 +319,12 @@ impl Drawn {
     }
 }
 
-type Frame = BTreeMap<MaterialHandle, Drawn>;
+pub(super) type Frame = BTreeMap<Target, Drawn>;
 
 /// One line of the table.
 struct Entry {
     /// `None`: the control, which leaves nothing out.
-    material: Option<MaterialHandle>,
+    target: Option<Target>,
     /// The most in one frame of its block.
     drawn: Drawn,
     /// Its block of windows, once a frame of it counted.
@@ -291,14 +344,14 @@ struct Sweep {
     /// The block of the round's first entry.
     first_block: u32,
     entries: Vec<Entry>,
-    /// Drew something since the round began: the next round's materials.
-    seen: BTreeSet<MaterialHandle>,
+    /// Drew something since the round began: the next round's entries.
+    seen: BTreeSet<Target>,
 }
 
 /// What [`Sweep::frame`] decides.
 #[derive(Default)]
 struct Step {
-    left_out: Option<MaterialHandle>,
+    left_out: Option<Target>,
     finished: Option<Round>,
 }
 
@@ -313,11 +366,11 @@ impl Sweep {
     }
 
     fn start(&mut self, block: u32) {
-        let materials = std::mem::take(&mut self.seen);
+        let targets = std::mem::take(&mut self.seen);
         self.entries = std::iter::once(None)
-            .chain(materials.into_iter().map(Some))
-            .map(|material| Entry {
-                material,
+            .chain(targets.into_iter().map(Some))
+            .map(|target| Entry {
+                target,
                 drawn: Drawn::default(),
                 block: None,
             })
@@ -344,11 +397,11 @@ impl Sweep {
             self.start(place.block);
         }
         let entry = &mut self.entries[(place.block - self.first_block) as usize];
-        if let Some(now) = entry.material.and_then(|material| drawn.get(&material)) {
+        if let Some(now) = entry.target.and_then(|target| drawn.get(&target)) {
             entry.drawn = entry.drawn.most(*now);
         }
         Step {
-            left_out: entry.material.filter(|_| perf_ab::is_off(place.window)),
+            left_out: entry.target.filter(|_| perf_ab::is_off(place.window)),
             finished,
         }
     }
@@ -372,10 +425,11 @@ impl Round {
     }
 
     /// The printed table, the dearest material first, by the frame. An entry without a time comes
-    /// last. With a time of `pass`, three more columns give the same in that pass.
+    /// last. With a time of `pass`, three more columns give the same in that pass. `describe` gives
+    /// an entry's first column, its bucket and its source.
     fn table(
         &self,
-        describe: impl Fn(MaterialHandle) -> (String, String),
+        describe: impl Fn(Target) -> (String, String, String),
         pass: Option<&str>,
     ) -> String {
         let pass = pass.filter(|_| self.has_pass_time());
@@ -388,9 +442,12 @@ impl Round {
             let mean = |cost: &Option<perf_ab::Cost>| cost.map_or(f64::NEG_INFINITY, |c| c.mean);
             mean(b).total_cmp(&mean(a))
         });
-        let materials = self.entries.len() - 1;
+        let targets = self.entries.len() - 1;
+        let is_model = |entry: &Entry| !matches!(entry.target, None | Some(Target::Material(_)));
+        let models = self.entries.iter().any(is_model);
+        let what = if models { "entries" } else { "materials" };
         let mut table = format!(
-            "bloom material-cost round {}: {materials} materials, GPU ms saved by leaving each out",
+            "bloom material-cost round {}: {targets} {what}, GPU ms saved by leaving each out",
             self.number
         );
         let blocks = self.entries.iter().filter_map(|entry| entry.block.as_ref());
@@ -411,8 +468,8 @@ impl Round {
         table.push_str("  source");
         for (entry, cost) in rows {
             table.push('\n');
-            let source = if let Some(material) = entry.material {
-                let (bucket, source) = describe(material);
+            let source = if let Some(target) = entry.target {
+                let (name, bucket, source) = describe(target);
                 let Drawn {
                     draws,
                     instances,
@@ -420,7 +477,7 @@ impl Round {
                 } = entry.drawn;
                 let _ = write!(
                     table,
-                    "{material:>8} {bucket:<11} {draws:>6} {instances:>10} {triangles:>11}"
+                    "{name:>8} {bucket:<11} {draws:>6} {instances:>10} {triangles:>11}"
                 );
                 source
             } else {
@@ -452,6 +509,12 @@ impl Round {
              up, and the CPU waits for the GPU in every frame. Least and greatest: of the pairs of \
              neighbouring windows.",
         );
+        if models {
+            table.push_str(
+                "\nA model left out keeps its depth where the depth prepass draws it: there nothing \
+                 behind it is shaded.",
+            );
+        }
         table
     }
 }
@@ -468,12 +531,28 @@ impl Renderer {
     /// Once per frame, after its draws were submitted and before anything is recorded.
     pub(super) fn begin_diagnostic_frame(&mut self) {
         perf_ab::begin_frame();
-        if wanted() {
-            self.leave_materials_out();
+        let (materials, models) = (wanted(), self.model_cost.wanted());
+        if !materials && !models {
+            return;
+        }
+        let mut round = if materials {
+            self.leave_materials_out()
+        } else {
+            Frame::new()
+        };
+        let looked = models.then(|| self.look_at_models(&mut round));
+        let turn = config().sweep.then(|| self.step_round(&round)).flatten();
+        if let Some(Target::Material(material)) = turn {
+            self.material_system.cost.left_out.push(material);
+        }
+        if let Some(looked) = looked {
+            self.leave_models_out(&looked, turn);
         }
     }
 
-    fn leave_materials_out(&mut self) {
+    /// Settles which custom materials the frame leaves out for a tag, and returns those of the
+    /// round.
+    fn leave_materials_out(&mut self) -> Frame {
         let config = config();
         let drawn = self.drawn_materials();
         let system = &mut self.material_system;
@@ -483,11 +562,15 @@ impl Renderer {
             names.iter().any(|name| is_named(name, material, source))
         };
         let mut left_out = Vec::new();
-        for &material in drawn.keys() {
+        let mut round = Frame::new();
+        for (&material, &drawn) in &drawn {
             let skipped = is_out(material, &system.cost, &config.skip);
             let alternates = is_out(material, &system.cost, &config.alternate);
             if skipped || alternates && off {
                 left_out.push(material);
+            }
+            if config.all || is_out(material, &system.cost, &config.only) {
+                round.insert(Target::Material(material), drawn);
             }
             if system.cost.listed.insert(material) {
                 let (bucket, source) = system.cost.describe(&system.pipelines, material);
@@ -499,39 +582,47 @@ impl Renderer {
                 eprintln!("bloom material {material}: {bucket}, {source}{state}");
             }
         }
-        if config.sweep {
-            let place = perf_ab::place_now();
-            if place.is_some() && !std::mem::replace(&mut system.cost.names_checked, true) {
-                let unknown = unknown(&config.only, &system.cost.listed, &system.cost.sources);
-                if !unknown.is_empty() {
-                    eprintln!(
-                        "bloom material-cost: no material that has drawn so far is named {}; a name is a handle, a file or a #hash of the \"bloom material\" lines above",
-                        unknown.join(", ")
-                    );
-                }
-            }
-            let mut drawn = drawn;
-            if !config.only.is_empty() {
-                drawn.retain(|material, _| is_out(*material, &system.cost, &config.only));
-            }
-            let step = SWEEP.lock().unwrap().frame(place, &drawn);
-            left_out.extend(step.left_out);
-            if let Some(round) = step.finished {
-                let describe = |material| system.cost.describe(&system.pipelines, material);
-                let pass = perf_ab::timed_pass();
-                eprintln!("{}", round.table(describe, pass));
-                if let Some(pass) = pass.filter(|_| !round.has_pass_time()) {
-                    perf_ab::say_pass_missing(pass);
-                }
+        if !config.only.is_empty()
+            && perf_ab::place_now().is_some()
+            && !std::mem::replace(&mut system.cost.names_checked, true)
+        {
+            let unknown = unknown(&config.only, &system.cost.listed, &system.cost.sources);
+            if !unknown.is_empty() {
+                eprintln!(
+                    "bloom material-cost: no material that has drawn so far is named {}; a name is a handle, a file or a #hash of the \"bloom material\" lines above",
+                    unknown.join(", ")
+                );
             }
         }
         system.cost.left_out = left_out;
+        round
+    }
+
+    /// The round's next frame, with what it draws of the round's entries: the one to leave out.
+    fn step_round(&self, drawn: &Frame) -> Option<Target> {
+        let step = SWEEP.lock().unwrap().frame(perf_ab::place_now(), drawn);
+        if let Some(round) = step.finished {
+            let system = &self.material_system;
+            let describe = |target| match target {
+                Target::Material(material) => {
+                    let (bucket, source) = system.cost.describe(&system.pipelines, material);
+                    (material.to_string(), bucket, source)
+                }
+                model => self.model_cost.describe(model),
+            };
+            let pass = perf_ab::timed_pass();
+            eprintln!("{}", round.table(describe, pass));
+            if let Some(pass) = pass.filter(|_| !round.has_pass_time()) {
+                perf_ab::say_pass_missing(pass);
+            }
+        }
+        step.left_out
     }
 
     /// What each custom material was asked to draw this frame.
-    fn drawn_materials(&self) -> Frame {
+    fn drawn_materials(&self) -> BTreeMap<MaterialHandle, Drawn> {
         let system = &self.material_system;
-        let mut drawn = Frame::new();
+        let mut drawn = BTreeMap::<MaterialHandle, Drawn>::new();
         for command in system.commands.iter().chain(&system.translucent_commands) {
             let triangles = self
                 .model_gpu_cache
@@ -541,9 +632,7 @@ impl Renderer {
                 .map_or(0, |mesh| u64::from(mesh.index_count / 3));
             let instances = command.instance.map_or(1, |info| u64::from(info.count));
             let sum = drawn.entry(command.material).or_default();
-            sum.draws += 1;
-            sum.instances += instances;
-            sum.triangles += triangles * instances;
+            sum.add(instances, triangles);
         }
         drawn
     }

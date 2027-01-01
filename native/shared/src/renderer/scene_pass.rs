@@ -711,7 +711,9 @@ impl Renderer {
                     };
                     let mut joint_page = 0;
                     // Fading cloth writes depth here. Hide the skin behind it before storing skin light.
-                    let commands = self.model_draw_commands.iter().take(cached_take);
+                    let left_out = self.model_cost.left_out();
+                    let commands = (self.model_draw_commands.iter().take(cached_take))
+                        .filter(|cmd| !left_out.is_some_and(|models| models.has(cmd)));
                     let occluder = |cmd: &CachedModelDraw| {
                         skin_scattering
                             && cmd.fading
@@ -1030,7 +1032,11 @@ impl Renderer {
         );
         let camera_planes = crate::scene::extract_frustum_planes(&camera_vp);
         let mut draws: Vec<ImportedRefractiveDrawRef<'_>> = Vec::new();
+        let left_out = self.model_cost.left_out();
         for (stable_id, command) in self.model_draw_commands.iter().enumerate() {
+            if left_out.is_some_and(|models| models.has(command)) {
+                continue;
+            }
             let Some(Some(meshes)) = self.model_gpu_cache.get(&command.cache_handle) else {
                 continue;
             };
@@ -1209,6 +1215,8 @@ impl Renderer {
             return;
         }
         let mut compatibility = 0u32;
+        let left_out = self.model_cost.left_out();
+        let mut held = 0;
         for cmd in &self.model_draw_commands {
             let Some(Some(meshes)) = self.model_gpu_cache.get(&cmd.cache_handle) else {
                 compatibility += 1;
@@ -1224,6 +1232,12 @@ impl Renderer {
                 compatibility += 1;
                 continue;
             };
+            if left_out.is_some_and(|models| models.has(cmd)) {
+                // (the per-mesh prepass draws it: `gpu_driven_draws`)
+                compatibility += 1;
+                held += 1;
+                continue;
+            }
             let uniform_offset = cmd.uniform_slot * MODEL_UNIFORM_STRIDE;
             let uniform_end = uniform_offset + std::mem::size_of::<Uniforms3D>();
             // (every recorded draw staged its uniforms: none is lost here)
@@ -1259,14 +1273,13 @@ impl Renderer {
         let [scene_compatibility, frustum_visible, frustum_culled] =
             scene.append_gpu_driven_draws(&mut self.gpu_driven.draw_scratch);
         compatibility += scene_compatibility;
-        let (frustum_visible, frustum_culled) =
-            if self.gpu_driven.draw_scratch.len() < gpu_driven::GPU_DRIVEN_MIN_DRAWS {
-                compatibility += self.gpu_driven.draw_scratch.len() as u32;
-                self.gpu_driven.draw_scratch.clear();
-                (0, 0)
-            } else {
-                (frustum_visible, frustum_culled)
-            };
+        let (frustum_visible, frustum_culled) = if self.gpu_driven.too_few(held) {
+            compatibility += self.gpu_driven.draw_scratch.len() as u32;
+            self.gpu_driven.draw_scratch.clear();
+            (0, 0)
+        } else {
+            (frustum_visible, frustum_culled)
+        };
         let camera_vp = mat4_multiply(
             self.current_proj_matrix_unjittered,
             self.current_view_matrix,

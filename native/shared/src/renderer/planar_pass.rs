@@ -667,12 +667,13 @@ impl Renderer {
             if let Some(model_buf) = &self.reflect_model_buf {
                 let stride = REFLECT_STRIDE as usize;
                 let mut staged: Vec<u8> = Vec::with_capacity(stride * 128);
+                let left_out = self.model_cost.left_out();
                 for cmd in self.model_draw_commands.iter() {
                     // REFLECT_SCENE_WGSL can't skin — a skinned draw would
                     // mirror its bind pose at the origin. Skinned models
                     // (enemies) were never reflected on the old immediate
                     // path either, so skipping preserves that.
-                    if cmd.skinned {
+                    if cmd.skinned || left_out.is_some_and(|models| models.has(cmd)) {
                         continue;
                     }
                     let slot = reflect_draws.len();

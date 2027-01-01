@@ -19,7 +19,7 @@ fn drawing(materials: &[MaterialHandle]) -> Frame {
                 instances: 10 * u64::from(material),
                 triangles: 1000,
             };
-            (material, drawn)
+            (Target::Material(material), drawn)
         })
         .collect()
 }
@@ -37,22 +37,35 @@ fn run(
         let place = place(frame, FROM);
         let step = sweep.frame(place, &drawing(&drawn(frame)));
         rounds.extend(step.finished);
-        left_out.push(step.left_out);
+        let material = step.left_out.map(handle);
+        left_out.push(material);
         if let Some(place) = place {
-            let saved = step.left_out.map_or(0.0, |material| cost(frame, material));
+            let saved = material.map_or(0.0, |material| cost(frame, material));
             sweep.record(place, 10.0 - saved, 1.0, None);
         }
     }
     (rounds, left_out)
 }
 
+fn handle(target: Target) -> MaterialHandle {
+    match target {
+        Target::Material(material) => material,
+        model => panic!("{model:?} is no custom material"),
+    }
+}
+
 fn materials(round: &Round) -> Vec<Option<MaterialHandle>> {
-    round.entries.iter().map(|entry| entry.material).collect()
+    let targets = round.entries.iter().map(|entry| entry.target);
+    targets.map(|target| target.map(handle)).collect()
 }
 
 fn plain(round: &Round) -> String {
     round.table(
-        |material| ("opaque".to_string(), format!("source {material}")),
+        |target| {
+            let material = handle(target).to_string();
+            let source = format!("source {material}");
+            (material, "opaque".to_string(), source)
+        },
         Some("main_hdr_pass"),
     )
 }
@@ -233,8 +246,13 @@ fn the_round_is_of_all_materials_or_of_those_named() {
     for off in ["", " ", "0", ",", "material:"] {
         assert_eq!(round_of(off), None, "{off:?}");
     }
-    assert_eq!(round_of("1"), Some(vec![]));
-    let names = |value| round_of(value).unwrap();
+    let all = round_of("1").unwrap();
+    assert!(all.all && all.materials.is_empty() && all.models.is_empty());
+    let names = |value| {
+        let asked = round_of(value).unwrap();
+        assert!(!asked.all && asked.models.is_empty());
+        asked.materials
+    };
     assert_eq!(names("grass"), ["grass"]);
     assert_eq!(
         names(" 3, grass.wgsl ,,#1f3a9c02,material:1"),
@@ -242,6 +260,37 @@ fn the_round_is_of_all_materials_or_of_those_named() {
     );
     // the material with handle 1 alone
     assert_eq!(names("material:1"), ["1"]);
+}
+
+#[test]
+fn a_round_takes_cached_models_beside_custom_materials() {
+    let asked = round_of("grass, model:crate ,model_material:cloth,model:").unwrap();
+    assert!(!asked.all);
+    assert_eq!(asked.materials, ["grass"]);
+    assert_eq!(asked.models.len(), 2);
+    let models = round_of("model:crate").unwrap();
+    assert!(!models.all && models.materials.is_empty());
+
+    let targets = [
+        Target::Material(3),
+        Target::Model(7),
+        Target::ModelMaterial(7),
+    ];
+    let drawn: Frame = targets.map(|target| (target, Drawn::default())).into();
+    let mut sweep = Sweep::new();
+    let mut turns = Vec::new();
+    for frame in 0..FROM + 4 * BLOCK {
+        let turn = sweep.frame(place(frame, FROM), &drawn).left_out;
+        if turn.is_some() && turns.last() != Some(&turn) {
+            turns.push(turn);
+        }
+    }
+    assert_eq!(turns, targets.map(Some));
+    let finished = sweep.frame(place(FROM + 4 * BLOCK, FROM), &drawn).finished;
+    let describe = |target| (format!("{target:?}"), String::new(), String::new());
+    let table = finished.expect("a round").table(describe, None);
+    assert!(table.contains("round 1: 3 entries, "), "{table}");
+    assert!(table.contains("keeps its depth"), "{table}");
 }
 
 #[test]

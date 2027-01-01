@@ -111,6 +111,7 @@ pub mod material_indirection;
 pub(crate) mod material_instancing;
 mod mobile_shading;
 mod model_cache;
+pub mod model_cost;
 mod model_draw;
 mod model_material;
 mod model_rigid;
@@ -1678,6 +1679,7 @@ pub struct Renderer {
     /// transmission primitive.
     model_refractive: std::collections::HashSet<u64>,
     model_draw_commands: Vec<CachedModelDraw>,
+    model_cost: model_cost::ModelCost,
     cached_model_motion: model_draw::CachedModelMotionHistory,
     /// Per-frame O(1) translucent-pass gate for cached-model draws.
     has_blend_model_draws: bool,
@@ -8525,6 +8527,7 @@ impl Renderer {
             model_layered_blended: std::collections::HashSet::new(),
             model_refractive: std::collections::HashSet::new(),
             model_draw_commands: Vec::with_capacity(64),
+            model_cost: Default::default(),
             cached_model_motion: Default::default(),
             has_blend_model_draws: false,
             strand_light: strand_light::StrandLight::new(),

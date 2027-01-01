@@ -176,6 +176,7 @@ fn source(building: bool) -> StagedModel {
             source_geometry_sha256: None,
         },
         textures,
+        file: None,
     }
 }
 fn tree_mesh(src: &StagedModel) -> MeshData {
