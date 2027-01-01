@@ -84,6 +84,8 @@ enum Shape {
     Box(V3, V3),
     /// An open tube: axis x and z, radius below and above, from and to.
     Tube([f32; 2], f32, f32, f32, f32),
+    /// Upright cloth folds round z = 0, 5 cm from crest to crest and 3 cm deep (drawn only).
+    Folds,
 }
 
 /// A foot 0.4 cm above the floor or sunk 0.7 cm into it, and its leg, moved by `dx`.
@@ -157,6 +159,13 @@ const SPOTS: [Spot; 6] = [
     ),
 ];
 
+const FOLD: f32 = 0.05;
+
+/// 1 on a fold's crest, -1 at its bottom.
+fn crest(x: f32) -> f32 {
+    (x * std::f32::consts::TAU / FOLD).cos()
+}
+
 impl Shape {
     /// The nearest hit on the ray between 0 and `far`.
     fn hit(&self, o: V3, d: V3, far: f32) -> Option<f32> {
@@ -167,6 +176,7 @@ impl Shape {
             }
         };
         match *self {
+            Shape::Folds => {}
             Shape::Box(low, high) => {
                 let (mut near, mut out) = (f32::MIN, f32::MAX);
                 for k in 0..3 {
@@ -197,6 +207,15 @@ impl Shape {
     fn triangles(&self, out: &mut Vec<[V3; 3]>) {
         let mut quad = |p: [V3; 4]| out.extend([[p[0], p[1], p[2]], [p[0], p[2], p[3]]]);
         match *self {
+            Shape::Folds => {
+                let at = |i: i32, y: f32| {
+                    let x = i as f32 * FOLD / 24.0;
+                    [x, y, 0.015 * crest(x)]
+                };
+                for i in -400..400 {
+                    quad([at(i, 0.), at(i + 1, 0.), at(i + 1, 1.2), at(i, 1.2)]);
+                }
+            }
             Shape::Box(l, h) => {
                 for axis in 0..3 {
                     let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -327,6 +346,7 @@ const FLOOR: u64 = 1;
 const STANDING: u64 = 2;
 const LEG: u64 = 3;
 const WALL: u64 = 4;
+const FOLDS: u64 = 5;
 
 fn material(body: &str) -> String {
     format!(
@@ -382,6 +402,7 @@ impl Stage {
             (STANDING, standing()),
             (LEG, second_leg().to_vec()),
             (WALL, vec![wall]),
+            (FOLDS, vec![Shape::Folds]),
         ] {
             let mut triangles = Vec::new();
             shapes.iter().for_each(|s| s.triangles(&mut triangles));
@@ -828,6 +849,80 @@ fn the_line_keeps_its_width_at_every_render_scale() {
     }
 }
 
+/// Folds 3 cm deep are dark from the wide occlusion already: the near term may not make them black.
+#[test]
+fn folds_do_not_turn_black() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    let camera = Camera::new(2., COARSE);
+    let what = [(FLOOR, 0.), (FOLDS, 0.)];
+    // What the output makes of a known light: a ramp across the picture, to read the wide term
+    // back, which is applied on the way to it.
+    let ramp = stage
+        .renderer()
+        .compile_material(&material(
+            "out.hdr = vec4<f32>(vec3<f32>(in.clip.x / 832.0 * 0.5), 1.0); \
+             out.albedo = vec4<f32>(0.5, 0.5, 0.5, 1.0);",
+        ))
+        .unwrap();
+    let down = Camera {
+        eye: [0., 2., 0.1],
+        at: [0., 0., 0.],
+        focal: COARSE,
+    };
+    let curve = stage.frame(down, ramp, &[(FLOOR, 0.)]);
+    let curve = &curve[(H / 2 * W) as usize..][..W as usize];
+    let light = |byte: u8| curve.partition_point(|v| *v < byte) as f32 / W as f32;
+    let mut places = Vec::new();
+    for y in 0..H {
+        for x in 0..W {
+            let d = camera.ray(x, y);
+            let p = along(camera.eye, d, -camera.eye[2] / d[2]);
+            if p[1] > 0.2 && p[1] < 0.6 && (p[0] - 0.19).abs() < 0.5 {
+                places.push(((y * W + x) as usize, crest(p[0])));
+            }
+        }
+    }
+    let shade = stage.shade;
+    let mut pictures = Vec::new();
+    for (wide, strength) in [(true, 0.0), (false, 0.8), (true, 0.8)] {
+        let r = stage.renderer();
+        r.set_taa_enabled(true);
+        r.set_ssao_enabled(wide);
+        r.set_contact_occlusion(strength);
+        r.reset_temporal_history();
+        let mut last = Vec::new();
+        for _ in 0..24 {
+            last = stage.frame(camera, shade, &what);
+        }
+        pictures.push(last.into_iter().map(light).collect::<Vec<f32>>());
+    }
+    let mut bottoms = Vec::new();
+    for (name, picture) in ["wide alone", "near alone", "both"].iter().zip(&pictures) {
+        let part = |low: f32, high: f32| {
+            let inside = places.iter().filter(|(_, c)| *c >= low && *c <= high);
+            let mut values: Vec<f32> = inside.map(|(i, _)| picture[*i]).collect();
+            values.sort_by(f32::total_cmp);
+            (mean(values.iter().copied()).0, values[values.len() / 100])
+        };
+        let (bottom, darkest) = part(-1.0, -0.7);
+        let (top, _) = part(0.7, 1.0);
+        say(format_args!(
+            "folds 3 cm deep, {name}: {bottom:.3} of the light at the bottom (darkest 1 % \
+             {darkest:.3}), {top:.3} on the crest"
+        ));
+        bottoms.push((bottom, darkest));
+    }
+    let [wide, near, both] = bottoms[..] else {
+        unreachable!()
+    };
+    assert!(wide.0 > 0.0 && near.0 < 0.95, "both draw something");
+    // (0.02: the output's 8 bits)
+    assert!(near.1 >= 0.25 - 0.02, "under the limit: {near:?}");
+    assert!(both.1 >= 0.25 * wide.1 - 0.02 && both.0 > 0.05);
+}
+
 /// Off, on at 0.8 with today's wide occlusion, and the near term alone.
 #[test]
 fn a_sheet_to_look_at() {
@@ -843,11 +938,12 @@ fn a_sheet_to_look_at() {
         at: [1., 0., -1.],
         focal: COARSE,
     };
-    let rows: [(Camera, &[(u64, f32)]); 4] = [
+    let rows: [(Camera, &[(u64, f32)]); 5] = [
         (Camera::new(2., COARSE), &SCENE),
         (Camera::new(5., FINE), &SCENE),
         (Camera::new(3., COARSE), &with_wall),
         (slope, &[(FLOOR, 0.)]),
+        (Camera::new(2., COARSE), &[(FLOOR, 0.), (FOLDS, 0.)]),
     ];
     let mut sheet = image::RgbImage::new(3 * W, rows.len() as u32 * H);
     let shaped = stage.shaped;

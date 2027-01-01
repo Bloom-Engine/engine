@@ -28,7 +28,8 @@ without it, byte for byte.
 **How.** Four short rays a pixel, four steps each, through the scene's depth; a 3x3 blur that stops
 at edges; then the scene compose multiplies the surface's light by
 `mix(1, near ^ strength, max(indirect share, in-light share))`, before haze and fog and before TAA.
-Reflections and bloom are not darkened. It has no history of its own, so nothing trails behind a
+`near ^ strength` never goes below 0.25, so that folds and the gaps between fingers, which the wide
+occlusion darkens already, do not turn black. Reflections and bloom are not darkened. It has no history of its own, so nothing trails behind a
 moving foot; TAA or the platform's upscaler takes out the noise. Without TAA the noise stands still
 and can show. Use it with TAA. It fades out between 10 and 14 m.
 

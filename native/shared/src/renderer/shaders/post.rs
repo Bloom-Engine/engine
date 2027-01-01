@@ -588,7 +588,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // (w of an unprojected point is one over its linear depth)
         let near = contact_near(pixel, size, 1.0 / world_h.w);
         let share = max(indirect_weight, u.fog_start.w);
-        let keep = mix(1.0, pow(max(near, 0.001), u.fog_start.z), share);
+        // Never below a quarter: folds and the gaps between fingers are dark from GTAO already,
+        // and both together must not make them black.
+        let kept = max(pow(max(near, 0.001), u.fog_start.z), 0.25);
+        let keep = mix(1.0, kept, share);
         color = (hdr + ssgi * albedo) * keep + ssr + bloom * u.misc.x;
     }
 
