@@ -332,6 +332,7 @@ fn a_disc_moves_with_its_light() {
                     n += 1.;
                 }
             }
+            assert!(energy > 0., "no disc");
             off = off.max((sx / energy - at[0]).hypot(sy / energy - at[1]));
             spread = spread.max((high - low) * n / sum);
             energies.push(energy);

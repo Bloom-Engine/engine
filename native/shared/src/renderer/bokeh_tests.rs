@@ -359,7 +359,10 @@ fn resolve(r: &mut Renderer, bokeh: bool, cap: f32) -> Vec<Pixel> {
     let mut commands = encoder(r);
     r.record_postfx_tail(&mut commands, &mut Profiler::new());
     r.queue.submit([commands.finish()]);
-    read(r, &r.dof_rt_texture)
+    let image = read(r, &r.dof_rt_texture);
+    // Comparisons by min and max pass over a NaN.
+    assert!(image.iter().flatten().all(|v| v.is_finite()));
+    image
 }
 
 #[test]
