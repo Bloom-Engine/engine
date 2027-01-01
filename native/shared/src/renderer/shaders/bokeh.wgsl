@@ -1,9 +1,9 @@
 struct Params {
     circle: vec4f, // focus, scale, cap, grid height
-    band: vec4f, // near, far, minimum z, taps per quadrant
+    band: vec4f, // near, far, minimum z, taps per quadrant, or blocks
     projection: vec4f, // A, B, orthographic, use current TAA key
     jitter: vec4f, // depth UV offset, inverse grid scale, unused
-    kernel: array<vec4f, 56>,
+    kernel: array<vec4f, 60>, // one quadrant of texels, or the blocks of gather_blocks
 }
 @group(0) @binding(0) var<uniform> u: Params;
 @group(0) @binding(1) var src: texture_2d<f32>;
@@ -99,15 +99,20 @@ struct Layers {
 // Rejecting by raw depth instead loses a nearer light against a distant
 // background, even when both radii are capped at exactly the same value.
 fn accumulate(layers: ptr<function, Layers>, s: vec4f, edge: f32, center: f32) {
+    deposit(layers, s, saturate(abs(s.a) + edge), saturate(-center + edge), center);
+}
+
+// `cover` is how much of the sample lies within its own radius, `spread` within the centre's.
+fn deposit(layers: ptr<function, Layers>, s: vec4f, cover: f32, spread: f32, center: f32) {
     let sample = vec4f(s.rgb, 1);
     let area = max(1.0, 3.14159265 * s.a * s.a);
-    let weight = saturate(abs(s.a) + edge) / area;
+    let weight = cover / area;
     // On the far side of focus, larger discs are farther away. Fade them
     // out over one centre radius (at least one cell), preserving equal caps.
     let occlusion = smoothstep(0.0, max(1.0, center), s.a - center);
     let visible = select(1.0, 1.0 - occlusion, center > 0.0);
     // Extend sharp background under near silhouettes.
-    let background = select(0.0, saturate(-center + edge), s.a == 0.0 && center < 0.0);
+    let background = select(0.0, spread, s.a == 0.0 && center < 0.0);
     (*layers).far += sample * select(background, weight * visible, s.a > 0.0);
     (*layers).near += sample * (weight * saturate(-s.a));
 }
@@ -132,13 +137,116 @@ fn fetch(p: vec2i, last: vec2i) -> vec4f {
         accumulate(&layers, fetch(p-a, last), edge, center.a);
         accumulate(&layers, fetch(p-b, last), edge, center.a);
     }
+    return normalised(layers, center.a);
+}
+
+fn normalised(layers: Layers, center: f32) -> Layers {
     let far = layers.far / max(layers.far.a, 0.00001);
     // A fully near disc has no exposed background. Normalise by the actual
     // discrete area here so a small quadrature error cannot reveal a sharp
     // point through what should be opaque foreground.
-    let opaque = layers.far.a == 0.0 && center.a <= -1.0;
+    let opaque = layers.far.a == 0.0 && center <= -1.0;
     let divisor = max(select(1.0, 0.00001, opaque), layers.near.a);
     return Layers(far, layers.near / divisor);
+}
+
+// What stands in a block's alpha beside the sign of its layer: a half float whose bits are
+//   1024 + x + 5 * (y + 5 * (texels - 1 + 4 * radius)).
+// x, y: where the block's light is, in quarters of a texel from its first texel's centre, 0 to 4.
+// texels: how many of the four belong to the layer. radius: in 1/32 of a texel, to 8 texels.
+// The largest is 26723. From 1024 up to 31743 every value is a normal, finite half float, so it
+// survives the target unchanged.
+struct Block {
+    color: vec3f,
+    radius: f32,
+    texels: f32,
+    offset: vec2f, // of the light, from the block's centre
+}
+
+// One 2x2 block for the gather's outer part. `reduce` chooses its layer and colour. Counting the
+// texels that carry the layer keeps the coverage of an outline that crosses the block. Without the
+// place of the light in it, a small disc would stand still and then jump as its light moves.
+@fragment fn reduce_block(v: Vertex) -> @location(0) vec4f {
+    let p = vec2i(v.pos.xy) * 2;
+    let q = min(p + 1, vec2i(textureDimensions(src)) - 1);
+    let a = textureLoad(src, p, 0);
+    let b = textureLoad(src, vec2i(q.x,p.y), 0);
+    let c = textureLoad(src, vec2i(p.x,q.y), 0);
+    let d = textureLoad(src, q, 0);
+    let block = reduce(a, b, c, d);
+    // A block in focus has no radius. It only fills in behind near outlines.
+    let w = select(saturate(vec4f(a.a,b.a,c.a,d.a) * sign(block.a)), vec4f(1), block.a == 0.0);
+    // The small constant puts a black block's light at its centre.
+    let sums = vec4f(dot(a.rgb,vec3f(1)), dot(b.rgb,vec3f(1)), dot(c.rgb,vec3f(1)), dot(d.rgb,vec3f(1)));
+    let light = w * (max(sums, vec4f(0)) + 0.0001);
+    let place = vec2f(light.y + light.w, light.z + light.w) / max(dot(light, vec4f(1)), 0.000001);
+    let at = vec2u(clamp(round(place * 4.0), vec2f(0), vec2f(4)));
+    let texels = u32(clamp(round(dot(w, vec4f(1))), 1.0, 4.0));
+    let size = min(u32(round(abs(block.a) * 32.0)), 256u);
+    let radius = select(max(size, 1u), 0u, block.a == 0.0);
+    let bits = 1024u + at.x + 5u * (at.y + 5u * (texels - 1u + 4u * radius));
+    let packed = unpack2x16float(bits).x;
+    return vec4f(block.rgb, select(packed, -packed, block.a < 0.0));
+}
+
+fn unpack_block(s: vec4f) -> Block {
+    var bits = (pack2x16float(vec2f(abs(s.a), 0)) & 0xffffu) - 1024u;
+    let x = bits % 5u;
+    bits /= 5u;
+    let y = bits % 5u;
+    bits /= 5u;
+    let radius = f32(bits >> 2u) / 32.0;
+    return Block(s.rgb, select(radius, -radius, s.a < 0.0), f32((bits & 3u) + 1u),
+                 vec2f(vec2u(x, y)) * 0.25 - 0.5);
+}
+
+fn fetch_block(p: vec2i, last: vec2i) -> vec4f {
+    return textureLoad(aux, clamp(p, vec2i(0), last), 0);
+}
+
+// `delta` is the way from the gathering cell to the block's centre.
+fn accumulate_block(layers: ptr<function, Layers>, s: vec4f, delta: vec2f, center: f32) {
+    let block = unpack_block(s);
+    // A block is wider than a texel, so the rim of its disc is a little softer.
+    let edge = 0.5 - 0.8 * length(delta + block.offset);
+    deposit(layers, vec4f(block.color, block.radius),
+            block.texels * saturate(0.8 * abs(block.radius) + edge),
+            block.texels * saturate(-0.8 * center + edge), center);
+}
+
+// The gather with fewer reads for large radii on the half grid: single texels in the 3x3 blocks
+// round the cell, whole blocks outside them. Every texel under the aperture still counts, so a
+// small light still gives an even disc, which a sparse or a turned pattern breaks into dots.
+// Nothing filters the picture after this pass.
+@fragment fn gather_blocks(v: Vertex) -> Layers {
+    let p = vec2i(v.pos.xy);
+    let last = vec2i(textureDimensions(src)) - 1;
+    let last_block = vec2i(textureDimensions(aux)) - 1;
+    let center = textureLoad(src, p, 0).a;
+    let home = p >> vec2u(1);
+    var layers: Layers;
+    for (var i = 0; i < 9; i++) {
+        let q = (home + vec2i(i % 3, i / 3) - 1) * 2;
+        let x = vec2f(q - p);
+        accumulate(&layers, fetch(q, last), 0.5 - length(x), center);
+        accumulate(&layers, fetch(q + vec2i(1,0), last), 0.5 - length(x + vec2f(1,0)), center);
+        accumulate(&layers, fetch(q + vec2i(0,1), last), 0.5 - length(x + vec2f(0,1)), center);
+        accumulate(&layers, fetch(q + vec2i(1,1), last), 0.5 - length(x + vec2f(1,1)), center);
+    }
+    // The kernel is made for a cell that is its block's first texel. Mirror it for the others.
+    let side = 1 - 2 * (p & vec2i(1));
+    let middle = vec2f(home * 2 - p) + 0.5;
+    for (var i = 0; i < i32(u.band.w); i += 4) {
+        let a = vec2i(u.kernel[i].xy) * side;
+        let b = vec2i(u.kernel[i + 1].xy) * side;
+        let c = vec2i(u.kernel[i + 2].xy) * side;
+        let d = vec2i(u.kernel[i + 3].xy) * side;
+        accumulate_block(&layers, fetch_block(home + a, last_block), middle + vec2f(a * 2), center);
+        accumulate_block(&layers, fetch_block(home + b, last_block), middle + vec2f(b * 2), center);
+        accumulate_block(&layers, fetch_block(home + c, last_block), middle + vec2f(c * 2), center);
+        accumulate_block(&layers, fetch_block(home + d, last_block), middle + vec2f(d * 2), center);
+    }
+    return normalised(layers, center);
 }
 
 @fragment fn composite(v: Vertex) -> @location(0) vec4f {

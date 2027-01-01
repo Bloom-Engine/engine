@@ -4,6 +4,9 @@ use crate::engine::EngineState;
 use crate::renderer::{create_hdr_rt, DEPTH_FORMAT};
 use half::f16;
 
+#[path = "bokeh_tap_tests.rs"]
+mod taps;
+
 #[test]
 fn webgpu_and_aperture_grid() {
     let shader = naga::front::wgsl::parse_str(SHADER).unwrap();
@@ -693,21 +696,24 @@ fn timing() {
             return;
         };
         eng.renderer.set_taa_enabled(true);
-        eng.renderer.set_dof_range(0.1, 0.1, 0.02);
-        for (class, typical) in [
-            (DeviceClass::Desktop, false),
-            (DeviceClass::Desktop, true),
-            (DeviceClass::MobileMid, false),
+        // The last is the largest radius on the half grid, where the limit on the reads counts most.
+        for (class, typical, cap) in [
+            (DeviceClass::Desktop, false, 0.02),
+            (DeviceClass::Desktop, true, 0.02),
+            (DeviceClass::MobileMid, false, 0.02),
+            (DeviceClass::Desktop, false, 15.9 / h as f32),
         ] {
             if typical && h != 1080 {
                 continue;
             }
+            eng.renderer.set_dof_range(0.1, 0.1, cap);
             eng.renderer.bokeh.class = class;
-            let mut samples: [[Vec<f64>; 7]; 3] = Default::default();
+            let mut samples: [[Vec<f64>; 7]; 4] = Default::default();
             for i in 0..68 {
                 for (mode, times) in samples.iter_mut().enumerate() {
                     eng.renderer.set_dof_enabled(mode != 2);
-                    eng.renderer.set_dof_bokeh(mode == 1);
+                    eng.renderer.set_dof_bokeh(mode == 1 || mode == 3);
+                    eng.renderer.bokeh.every_texel = mode == 3;
                     // Reset rolling averages so a snapshot is exactly one frame.
                     eng.profiler.set_enabled(false);
                     eng.profiler.set_enabled(true);
@@ -737,8 +743,12 @@ fn timing() {
                     }
                 }
             }
-            eprintln!("{class:?} {w}x{h} typical={typical} ms: {PASSES:?}, DoF, frame");
-            for (times, mode) in samples.into_iter().zip(["old", "bokeh", "off"]) {
+            eprintln!("{class:?} {w}x{h} typical={typical} cap={cap} ms: {PASSES:?}, DoF, frame");
+            for (times, mode) in
+                samples
+                    .into_iter()
+                    .zip(["old", "bokeh", "off", "bokeh, every texel"])
+            {
                 eprintln!("{mode} {}", times.map(stats).join(" | "));
             }
         }

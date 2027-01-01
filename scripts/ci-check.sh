@@ -487,7 +487,8 @@ run_component() {
       hr "the library's GPU tests on Bloom's Vulkan on lavapipe, a device required"
       (
         cd native/shared
-        BGPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan cargo test --release \
+        BLOOM_KEEP_BOKEH="$ROOT/vulkan-results/bokeh" \
+          BGPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan cargo test --release \
           --features vulkan-backend --lib -- --skip gpu::vulkan:: \
           > ../../vulkan-results/library-gpu.log 2>&1 \
           || { grep -E "FAILED|panicked|BGPU_TESTS_REQUIRED" ../../vulkan-results/library-gpu.log | head -40; exit 1; }
