@@ -122,7 +122,7 @@ fn a_file_is_named_with_any_number_of_extensions_dropped() {
 #[test]
 fn an_unmatched_name_is_listed_until_it_draws() {
     let list = "model:sheepe,model:sheepe,model:barn,model_material:woo,\
-                model_material:sheep/wol,model:crate,model:#0";
+                model_material:sheep/woo,model:crate,model:#0";
     let mut cost = ModelCost::new(skipping(list));
     let mut draw = |id, file: &str, material: &str| {
         let (file, material) = (Arc::from(file), Arc::from(material));
@@ -137,7 +137,7 @@ fn an_unmatched_name_is_listed_until_it_draws() {
         "bloom material-cost: NOT MEASURED, no such name has drawn: \
          model:sheepe (did you mean model:sheep?), model:barn, \
          model_material:woo (did you mean model_material:wool?), \
-         model_material:sheep/wol (did you mean model_material:sheep/wool?), model:crate, \
+         model_material:sheep/woo (did you mean model_material:sheep/wool?), model:crate, \
          model:#0"
     );
     let line = draw(2, "crate.glb", "wood");
