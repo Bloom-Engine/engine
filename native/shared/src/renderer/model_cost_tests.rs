@@ -244,6 +244,14 @@ fn draw_models(r: &mut Renderer) {
     }
 }
 
+/// Into the log of a passing run too, where the test harness keeps `eprintln!` back.
+fn say(line: &str) {
+    let _ = std::io::Write::write_fmt(
+        &mut std::io::stderr(),
+        format_args!("model_cost_tests.rs: {line}\n"),
+    );
+}
+
 /// How many pixels of a column differ, and by how much at most.
 fn difference(a: &[u8], b: &[u8], column: usize) -> (usize, u8) {
     let (mut pixels, mut most) = (0, 0);
@@ -339,7 +347,7 @@ fn a_model_in_the_batches_is_left_out_too() {
     let Some(mut eng) = engine() else { return };
     let r = &mut eng.renderer;
     if !r.gpu_driven.enabled() {
-        eprintln!("skip: no GPU-driven batches on this device");
+        say("skip: no GPU-driven batches on this device");
         return;
     }
     let all: Vec<MeshData> = (0..7)
@@ -367,6 +375,7 @@ fn a_model_in_the_batches_is_left_out_too() {
     }
     let nothing = picture(&mut eng, "model:*", draw);
     assert!(nothing == empty);
+    say("a model in the GPU-driven batches was left out of them");
     assert!(picture(&mut eng, "", draw) == whole, "off again");
 }
 
