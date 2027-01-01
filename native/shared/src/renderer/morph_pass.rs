@@ -600,6 +600,9 @@ impl Renderer {
         let Some(staged) = self.morph.current.take() else {
             return Vec::new();
         };
+        // The figure's ray proxy is drawn by no raster level: the ray scene, the lamps' cubes and
+        // the character shadow tiles take it.
+        let proxy_used = selection.rays || self.proxy_casts(true);
         let MorphPass {
             meshes,
             weights,
@@ -622,16 +625,15 @@ impl Renderer {
                 continue;
             };
             if !selection.needed(i)
-                && !self
-                    .model_gpu_cache
-                    .get(&handle)
-                    .and_then(Option::as_ref)
-                    .and_then(|meshes| meshes.get(i))
-                    .is_some_and(|mesh| {
-                        mesh.cor.is_some()
-                            && mesh.profile_name.as_deref() == Some(super::RAY_PROXY_MATERIAL)
-                            && (self.immediate_local_cast || selection.rays)
-                    })
+                && !(proxy_used
+                    && self
+                        .model_gpu_cache
+                        .get(&handle)
+                        .and_then(Option::as_ref)
+                        .and_then(|meshes| meshes.get(i))
+                        .is_some_and(|mesh| {
+                            mesh.profile_name.as_deref() == Some(super::RAY_PROXY_MATERIAL)
+                        }))
             {
                 continue;
             }
