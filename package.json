@@ -4197,7 +4197,7 @@
           "returns": "f64"
         },
         {
-          "name": "bloom_set_contact_occlusion_in_light",
+          "name": "bloom_set_ambient_occlusion_in_light",
           "params": [
             "f64"
           ],

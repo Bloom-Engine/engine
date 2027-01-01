@@ -37,13 +37,13 @@ macro_rules! __bloom_ffi_contact_occlusion {
             })
         }
 
-        // bloom_set_contact_occlusion_in_light
+        // bloom_set_ambient_occlusion_in_light
         #[no_mangle]
-        pub extern "C" fn bloom_set_contact_occlusion_in_light(share: f64) -> f64 {
-            $crate::ffi::guard_applied("bloom_set_contact_occlusion_in_light", move || {
+        pub extern "C" fn bloom_set_ambient_occlusion_in_light(share: f64) -> f64 {
+            $crate::ffi::guard_applied("bloom_set_ambient_occlusion_in_light", move || {
                 engine()
                     .renderer
-                    .set_contact_occlusion_in_light(share as f32);
+                    .set_ambient_occlusion_in_light(share as f32);
             })
         }
     };

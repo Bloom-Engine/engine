@@ -4,7 +4,7 @@
 declare function bloom_set_contact_occlusion(strength: number): number;
 declare function bloom_set_contact_occlusion_radius(metres: number): number;
 declare function bloom_set_contact_occlusion_downscale(divisor: number): number;
-declare function bloom_set_contact_occlusion_in_light(share: number): number;
+declare function bloom_set_ambient_occlusion_in_light(share: number): number;
 
 /**
  * Short-range contact occlusion: the dark line where something touches or
@@ -31,10 +31,12 @@ export function setContactOcclusionDownscale(divisor: number): boolean {
 }
 
 /**
- * How much of the contact occlusion also applies where the sun's shadow map
+ * How much of the ambient occlusion also applies where the sun's shadow map
  * says lit, 0 to 1. 0 (the default) in sunshine; towards 1 when it is
- * overcast, at dusk and at night, when nearly all light is ambient.
+ * overcast, at dusk and at night, when nearly all light is ambient. Today it
+ * reaches the contact occlusion only: the wide occlusion (`setSsaoEnabled`)
+ * keeps its own weight, and with `setContactOcclusion(0)` this does nothing.
  */
-export function setContactOcclusionInLight(share: number): boolean {
-  return bloom_set_contact_occlusion_in_light(share) !== 0;
+export function setAmbientOcclusionInLight(share: number): boolean {
+  return bloom_set_ambient_occlusion_in_light(share) !== 0;
 }

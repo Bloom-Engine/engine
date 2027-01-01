@@ -30,7 +30,7 @@ macro_rules! contact_near_wgsl {
             "
 fn contact_near(pixel: vec2<i32>, size: vec2<i32>, z0: f32) -> f32 {
     let dims = vec2<i32>(textureDimensions(contact_tex));
-    if (dims.x >= size.x) { return textureLoad(contact_tex, pixel, 0).r; }
+    if (all(dims >= size)) { return textureLoad(contact_tex, pixel, 0).r; }
     let base = pixel / 2;
     let t = vec2<f32>(pixel - base * 2) * 0.5;
     var sum = 0.0;

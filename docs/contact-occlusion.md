@@ -8,19 +8,22 @@ decimetres, whose steps and blur are wider than a contact.
 ```ts
 import {
   setContactOcclusion, setContactOcclusionRadius,
-  setContactOcclusionDownscale, setContactOcclusionInLight,
+  setContactOcclusionDownscale, setAmbientOcclusionInLight,
 } from '@bloomengine/engine/core';
 
 setContactOcclusion(0.8);          // on; 0, the default, is off
-setContactOcclusionInLight(0.0);   // sunshine; 0.7 when overcast, at dusk and at night
+setAmbientOcclusionInLight(0.0);   // sunshine; 0.7 when overcast, at dusk and at night
 ```
 
 | Call | Default | Meaning |
 | --- | --- | --- |
-| `setContactOcclusion(strength)` | 0, off | Exponent on the near visibility, 0 to 1. Start with 0.8; 0.5 to 0.6 in rooms lit by lamps, whose light counts as ambient in the sun's shade |
+| `setContactOcclusion(strength)` | 0, off | Exponent on the near visibility, 0 to 1. Start with 0.8 beside the screen-space ambient occlusion as it is today; 0.5 to 0.6 in rooms lit by lamps, whose light counts as ambient in the sun's shade |
 | `setContactOcclusionRadius(metres)` | 0.15 | Reach, 0.03 to 0.5. At most 64 render pixels |
 | `setContactOcclusionDownscale(divisor)` | 0 | 1: render size, 2: half. 0: render size up to 1.5 million render pixels, half above |
-| `setContactOcclusionInLight(share)` | 0 | How much also applies where the sun's shadow map says lit. The engine does not know that the sun is gone: drive this from the weather and the hour |
+| `setAmbientOcclusionInLight(share)` | 0 | How much of the ambient occlusion also applies where the sun's shadow map says lit. Today it reaches the contact term only; the wide occlusion keeps its own weight. The engine does not know that the sun is gone: drive this from the weather and the hour |
+
+Each call returns whether the platform applies it. On watchOS, which has no such pass, all four
+return `false` and nothing changes.
 
 No quality preset switches it on. Off, no pass runs, its targets are 1x1, and the picture is the one
 without it, byte for byte.
@@ -29,9 +32,10 @@ without it, byte for byte.
 at edges; then the scene compose multiplies the surface's light by
 `mix(1, near ^ strength, max(indirect share, in-light share))`, before haze and fog and before TAA.
 `near ^ strength` never goes below 0.25, so that folds and the gaps between fingers, which the wide
-occlusion darkens already, do not turn black. Reflections and bloom are not darkened. It has no history of its own, so nothing trails behind a
-moving foot; TAA or the platform's upscaler takes out the noise. Without TAA the noise stands still
-and can show. Use it with TAA. It fades out between 10 and 14 m.
+occlusion darkens already, do not turn black. Reflections and bloom are not darkened. It has no history of its own. TAA or the
+platform's upscaler takes out the noise, which repeats every eight frames; without either it stands
+still and can show, so use it with one of them. TAA can hold on to a thin dark line for some frames
+after a foot has moved on, as it does with a line of the same width drawn by a material. It fades out between 10 and 14 m.
 
 **What it cannot do.** It knows only what the picture shows.
 

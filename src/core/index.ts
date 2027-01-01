@@ -29,8 +29,7 @@ export {
   isGamepadButtonReleasedAt, gamepadRumbleAt, GamepadButton, GamepadAxis, getGamepadButtonLabel,
   setGamepadDeadzone, isGamepadJustConnected, isGamepadJustDisconnected, GamepadFeature, GamepadTrigger, GamepadTriggerEffect, GamepadMotionAxis, GamepadTilt, GamepadTouchPart, getGamepadFeatures, setGamepadLight, setGamepadPlayerLights, setGamepadTriggerEffect, setGamepadMotionEnabled, getGamepadTilt, getGamepadGyro, getGamepadAccel, getGamepadTouchCount, getGamepadTouch, injectGamepadMotion, injectGamepadTouch,
 } from './pads';
-export { setRaySkinCut, setRaySkinTurns } from './ray_skin';
-export { setContactOcclusion, setContactOcclusionRadius, setContactOcclusionDownscale, setContactOcclusionInLight } from './contact_occlusion';
+export { setRaySkinCut, setRaySkinTurns } from './ray_skin'; export { setContactOcclusion, setContactOcclusionRadius, setContactOcclusionDownscale, setAmbientOcclusionInLight } from './contact_occlusion';
 export { setSkinCorMinPixelsPerMetre, setSkinLodBias, setSkinLodForce, setSkinLodFirst } from './skin_lod';
 export { registerFabric, registerCookedFabric, setFabricMaterialShift, setFabricDetail, fabricsReady, setFabricFacetShading, setSkinMaterialProfile, setFiberMaterialProfile, setLeafTransmission, setModelLeafTransmission, setStrandLight, setStrandLightSteps, strandLightReady, setEyeMaterialProfile, setCharacterShadowCapacity, setCharacterShadows, setPortraitShadowRange, setSkinScatteringCapacity, setSkinScattering } from './people';
 // Whether the ray scene is kept, and how fast new meshes join it (also from the package root).

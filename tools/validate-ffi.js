@@ -154,7 +154,7 @@ const RENDERER_STATUS_FUNCTIONS = new Set([
   'bloom_set_contact_occlusion',
   'bloom_set_contact_occlusion_radius',
   'bloom_set_contact_occlusion_downscale',
-  'bloom_set_contact_occlusion_in_light',
+  'bloom_set_ambient_occlusion_in_light',
   'bloom_set_impulse_field',
   'bloom_set_impulse_decay_seconds',
   'bloom_set_impulse_spring',

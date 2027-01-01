@@ -1137,10 +1137,10 @@ pub fn bloom_set_contact_occlusion_downscale(divisor: f64) -> f64 {
 }
 
 #[wasm_bindgen]
-pub fn bloom_set_contact_occlusion_in_light(share: f64) -> f64 {
+pub fn bloom_set_ambient_occlusion_in_light(share: f64) -> f64 {
     engine()
         .renderer
-        .set_contact_occlusion_in_light(share as f32);
+        .set_ambient_occlusion_in_light(share as f32);
     1.0
 }
 

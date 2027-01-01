@@ -66,7 +66,8 @@ mod cor_tests;
 mod cull_frame_stats;
 mod debug_view;
 pub use debug_view::{
-    DebugViewMode, DEBUG_VIEW_LOCAL_SHADOWS, DEBUG_VIEW_LOCAL_SHADOW_FACES, DEBUG_VIEW_OFF,
+    DebugViewMode, DEBUG_VIEW_CONTACT_OCCLUSION, DEBUG_VIEW_LOCAL_SHADOWS,
+    DEBUG_VIEW_LOCAL_SHADOW_FACES, DEBUG_VIEW_OFF,
 };
 mod accel_skip;
 mod device_class_apply;

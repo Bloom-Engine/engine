@@ -21,6 +21,9 @@ const FORMAT: gpu::TextureFormat = gpu::TextureFormat::Rgba8Unorm;
 const DEFAULT_RADIUS: f32 = 0.15;
 /// Up to this many render pixels the pass runs at render size, above at half (setting 0).
 const FULL_SIZE_PIXELS: u64 = 1_500_000;
+/// The noise's turns before it starts again. An endless series drifts: TAA clips the history to the
+/// newest frame's range and follows the drift, which flickers almost twice as much.
+const TURNS: u32 = 8;
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
@@ -275,9 +278,10 @@ impl Renderer {
         self.contact_occlusion.downscale = divisor.min(2);
     }
 
-    /// How much of it also applies where the sun's shadow map says lit, 0 to 1 (default 0). For
-    /// weather and hours without a sun, when nearly all light is ambient.
-    pub fn set_contact_occlusion_in_light(&mut self, share: f32) {
+    /// How much of the ambient occlusion also applies where the sun's shadow map says lit, 0 to 1
+    /// (default 0). For weather and hours without a sun, when nearly all light is ambient. Today
+    /// this reaches the contact term only, not the wide term (`set_ssao_enabled`).
+    pub fn set_ambient_occlusion_in_light(&mut self, share: f32) {
         self.contact_occlusion.in_light = sane(share, 0.0, 1.0, 0.0);
     }
 
@@ -296,10 +300,11 @@ impl Renderer {
         if !self.contact_occlusion.ran {
             return;
         }
-        let (rw, _) = self.render_extent();
-        // Without TAA nothing averages the frames: the noise stands still.
+        let (rw, rh) = self.render_extent();
+        // Without TAA nothing averages the frames: the noise stands still. With it, the noise
+        // goes round in a circle, so that the average stands still.
         let turn = if self.taa_enabled {
-            let frame = (self.taa_frame_index % 1024) as f32;
+            let frame = (self.taa_frame_index % TURNS) as f32;
             [(frame * 0.618_034).fract(), (frame * 0.754_878).fract()]
         } else {
             [0.0; 2]
@@ -312,7 +317,7 @@ impl Renderer {
         pipelines.params.write(
             &self.queue,
             &Params {
-                size: [width, height, if width < rw { 2 } else { 1 }, 0],
+                size: [width, height, divisor(state.downscale, rw, rh), 0],
                 proj_row01: [p[0][0], p[1][1], p[2][0], p[2][1]],
                 proj_z: [p[2][2], p[3][2], turn[0], turn[1]],
                 reach: [state.radius, 0.0, 0.0, 0.0],

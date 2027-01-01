@@ -118,44 +118,45 @@ fn second_leg() -> [Shape; 2] {
 }
 
 /// Name, the floor's span in x, and what the numpy model of this pass leaves open on the contact
-/// line at 2 m coarse, 5 m fine and 5 m coarse, at render size and at half size.
+/// line at 2 m coarse, 5 m fine and 5 m coarse, at render size and at half size (through the full
+/// depth, as the pass does it).
 type Spot = (&'static str, [f32; 2], [f32; 3], [f32; 3]);
 const SPOTS: [Spot; 6] = [
     (
         "stone",
         [-1.2, -0.6],
         [0.73, 0.75, 0.75],
-        [0.77, 0.76, 0.79],
+        [0.74, 0.75, 0.76],
     ),
     (
         "foot 0.4 cm up",
         [-0.6, -0.34],
         [0.71, 0.71, 0.73],
-        [0.74, 0.78, 0.82],
+        [0.72, 0.71, 0.73],
     ),
     (
         "foot 0.7 cm sunk",
         [-0.34, -0.08],
         [0.75, 0.80, 0.82],
-        [0.76, 0.81, 0.85],
+        [0.76, 0.79, 0.82],
     ),
     (
         "hem 0.4 cm up",
         [-0.06, 0.46],
         [0.74, 0.63, 0.71],
-        [0.78, 0.77, 0.81],
+        [0.74, 0.68, 0.74],
     ),
     (
         "hem 1.5 cm up",
         [0.46, 0.95],
         [0.37, 0.31, 0.37],
-        [0.52, 0.43, 0.69],
+        [0.46, 0.39, 0.52],
     ),
     (
         "hem 7 cm up",
         [0.95, 1.5],
         [0.70, 0.75, 0.76],
-        [0.70, 0.76, 0.76],
+        [0.70, 0.75, 0.77],
     ),
 ];
 
@@ -340,6 +341,10 @@ struct Stage {
     shade: MaterialHandle,
     sun: MaterialHandle,
     shaped: MaterialHandle,
+    /// The shade with a soft dark line 4 cm wide round the second foot, drawn without the pass.
+    painted: MaterialHandle,
+    /// The floor's material, where it is not that of the rest.
+    floor: Option<MaterialHandle>,
 }
 
 const FLOOR: u64 = 1;
@@ -352,9 +357,15 @@ fn material(body: &str) -> String {
     format!(
         r#"
 #include "material_abi.wgsl"
-struct V {{ @builtin(position) clip: vec4<f32>, @location(0) normal: vec3<f32> }}
+struct V {{
+    @builtin(position) clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) place: vec3<f32>,
+    /// How far the second leg has still to go in x.
+    @location(2) leg: f32,
+}}
 @vertex fn vs_main(v: VertexInput) -> V {{
-    return V(draw.mvp * vec4<f32>(v.position, 1.0), v.normal);
+    return V(draw.mvp * vec4<f32>(v.position, 1.0), v.normal, v.position, draw.model_tint.x);
 }}
 @fragment fn fs_main(in: V) -> OpaqueOut {{
     var out: OpaqueOut;
@@ -438,11 +449,19 @@ impl Stage {
     out.hdr = vec4<f32>(light * vec3<f32>(1.0, 0.92, 0.8), 1.0);
     out.albedo = vec4<f32>(0.5, 0.5, 0.5, 1.0);",
         );
+        let painted = compile(
+            "let q = abs(in.place.xz - vec2<f32>(in.leg - 0.225, 0.03)) - vec2<f32>(0.045, 0.13);
+    let line = saturate(1.0 - length(max(q, vec2<f32>(0.0))) / 0.04);
+    out.hdr = vec4<f32>(0.5 - 0.2 * line);
+    out.albedo = vec4<f32>(0.5, 0.5, 0.5, 1.0);",
+        );
         Some(Self {
             eng,
             shade,
             sun,
             shaped,
+            painted,
+            floor: None,
         })
     }
 
@@ -463,10 +482,13 @@ impl Stage {
         what: &[(u64, f32)],
     ) -> Vec<u8> {
         self.eng.begin_frame();
+        let floor = self.floor.unwrap_or(material);
+        let leg = what.iter().find(|(h, _)| *h == LEG).map_or(0., |(_, x)| *x);
         let r = &mut self.eng.renderer;
         camera.begin(r);
         for &(handle, x) in what {
-            r.submit_material_draw(material, handle, 0, [x, 0., 0.], 1., [1.; 4]);
+            let material = if handle == FLOOR { floor } else { material };
+            r.submit_material_draw(material, handle, 0, [x, 0., 0.], 1., [leg, 1., 1., 1.]);
         }
         r.screenshot_requested = true;
         self.eng.end_frame();
@@ -584,7 +606,11 @@ fn off_is_the_picture_it_was() {
     let plan = r.last_frame_plan.as_ref().unwrap();
     assert!(plan.pass("contact_occlusion").is_some());
     assert_eq!(r.contact_occlusion.targets.size(), (W, H));
-    let darker = never.iter().zip(&on).filter(|(a, b)| **b + 8 < **a).count();
+    let darker = never
+        .iter()
+        .zip(&on)
+        .filter(|(a, b)| a.saturating_sub(**b) > 8)
+        .count();
     assert!(darker > 1000, "on, it draws something: {darker}");
     assert!(never.iter().zip(&on).all(|(a, b)| b <= a), "only darker");
 
@@ -652,23 +678,15 @@ fn the_contact_line_is_as_dark_as_traced() {
                     1 + u32::from(half)
                 ));
                 assert!(pixels > 30, "{name}: the line is not in the picture");
-                // The model averages jittered depth of its own; half size takes its rays through
-                // the nearest of four depths there, through the full depth here.
-                let of_model = if half { 0.12 } else { 0.06 };
                 // The light under a hem 1.5 cm up is hidden from the picture: darker than traced.
                 let darker = if name.starts_with("hem 1.5") {
                     0.35
                 } else {
                     0.12
                 };
-                // At 5 m the line is few pixels wide, and under two at half size on the
-                // coarse grid: the model itself is up to 0.14, 0.18 and 0.27 lighter there.
-                let lighter = match (view, half) {
-                    (0, _) => 0.12,
-                    (2, true) => 0.30,
-                    _ => 0.20,
-                };
-                if (drawn - model).abs() > of_model
+                // At 5 m the line is few pixels wide: the model itself is up to 0.17 lighter.
+                let lighter = if view == 0 { 0.12 } else { 0.20 };
+                if (drawn - model).abs() > 0.06
                     || drawn < traced - darker
                     || drawn > traced + lighter
                 {
@@ -773,12 +791,57 @@ fn the_sun_s_share_is_left_alone() {
     assert!(plain == lit, "share 0 in the sun changes nothing");
     let shaded = stage.picture(camera, shade, &SCENE);
     assert!(shaded != lit);
-    stage.renderer().set_contact_occlusion_in_light(1.0);
+    stage.renderer().set_ambient_occlusion_in_light(1.0);
     let all = stage.picture(camera, sun, &SCENE);
     let apart = all.iter().zip(&shaded).map(|(a, b)| a.abs_diff(*b)).max();
     assert!(apart <= Some(1), "share 1 is the shade's: {apart:?}");
 }
 
+/// A leg at 1.5 m/s, 60 frames a second, that arrives with frame 23, and stands from then on.
+fn step(frame: u32) -> [(u64, f32); 3] {
+    let x = 1.5 * (frame.min(23) as f32 - 23.) / 60.;
+    [(FLOOR, 0.), (STANDING, 0.), (LEG, x)]
+}
+
+/// The pass alone, before TAA: what it draws the moment the leg arrives is, byte for byte, what it
+/// draws of a leg that always stood there. And how far one frame is from the mean of eight.
+#[test]
+fn the_pass_keeps_nothing_of_the_frame_before() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    let camera = Camera::new(3., FINE * 0.75);
+    let floor = ground(camera, &all_shapes());
+    let shade = stage.shade;
+    let r = stage.renderer();
+    r.set_contact_occlusion(1.0);
+    r.set_taa_enabled(true);
+    assert!(r.set_debug_view(DEBUG_VIEW_CONTACT_OCCLUSION, 0));
+    let mut run = |from: u32| {
+        stage.renderer().reset_temporal_history();
+        let frames = (0..24).map(|frame| stage.frame(camera, shade, &step(from + frame)));
+        frames.collect::<Vec<_>>()
+    };
+    let (moving, still) = (run(0), run(23));
+    assert!(moving[22] != still[22], "the leg moves");
+    assert!(moving[23] == still[23], "the frame before shows");
+    let mut off = 0;
+    for g in &floor {
+        let (average, _) = mean(still[16..].iter().map(|f| f[g.index] as f32));
+        off += usize::from((still[23][g.index] as f32 - average).abs() > 25.5);
+    }
+    let off = off as f32 / floor.len() as f32;
+    say(format_args!(
+        "a leg at 1.5 m/s: the pass draws the same bytes as of one that stands; one frame against \
+         the mean of 8: {:.2} % of {} pixels off by over 0.1",
+        off * 100.,
+        floor.len()
+    ));
+    assert!(off < 0.01);
+}
+
+/// After TAA. It holds a thin dark line on the floor for some frames after the leg has moved on,
+/// whoever drew the line, so the pass is measured beside a line a material paints there.
 #[test]
 fn it_stands_still_and_follows_a_step() {
     let Some(mut stage) = Stage::new() else {
@@ -788,30 +851,45 @@ fn it_stands_still_and_follows_a_step() {
     let floor = ground(camera, &all_shapes());
     let shade = stage.shade;
     stage.readable_taa(camera);
-    // A leg at 1.5 m/s, 60 frames a second, that arrives with the last frame.
-    for frame in 0..24 {
-        let x = 1.5 * (frame as f32 - 23.) / 60.;
-        stage.frame(camera, shade, &[(FLOOR, 0.), (STANDING, 0.), (LEG, x)]);
+    let mut found = Vec::new();
+    for (name, strength, painted) in [
+        ("without the pass", 0.0, None),
+        ("a painted line, without the pass", 0.0, Some(stage.painted)),
+        ("the pass", 1.0, None),
+    ] {
+        stage.renderer().set_contact_occlusion(strength);
+        stage.floor = painted;
+        stage.renderer().reset_temporal_history();
+        let mut pictures = Vec::new();
+        for frame in 0..40 {
+            stage.frame(camera, shade, &step(frame));
+            if frame == 23 || frame == 39 {
+                pictures.push(stage.resolved());
+            }
+        }
+        stage.renderer().reset_temporal_history();
+        for _ in 0..24 {
+            stage.frame(camera, shade, &SCENE);
+        }
+        let still = stage.resolved();
+        for (picture, when) in pictures.iter().zip(["on arrival", "16 frames later"]) {
+            let (picture, still) = (&picture[..], &still[..]);
+            let path = || {
+                let path = floor.iter().filter(|g| g.x > -0.40 && g.x < -0.06);
+                path.map(move |g| picture[g.index] - still[g.index])
+            };
+            let (average, pixels) = mean(path());
+            let off = path().filter(|d| d.abs() > 0.1).count() as f32 / pixels as f32;
+            say(format_args!(
+                "a leg at 1.5 m/s after TAA, {name}, {when}: moving minus still {average:.4}, \
+                 {:.2} % of {pixels} pixels off by over 0.1",
+                off * 100.
+            ));
+            assert!(pixels > 5000);
+            found.push((average, off));
+        }
     }
-    let moving = stage.resolved();
-    stage.renderer().reset_temporal_history();
-    for _ in 0..24 {
-        stage.frame(camera, shade, &SCENE);
-    }
-    let still = stage.resolved();
-    let path: Vec<_> = floor
-        .iter()
-        .filter(|g| g.x > -0.40 && g.x < -0.06)
-        .map(|g| moving[g.index] - still[g.index])
-        .collect();
-    let off = path.iter().filter(|d| d.abs() > 0.1).count() as f32 / path.len() as f32;
-    say(format_args!(
-        "a leg at 1.5 m/s, moving minus still: mean {:.4}, {:.2} % of {} pixels off by over 0.1",
-        mean(path.iter().copied()).0,
-        off * 100.,
-        path.len()
-    ));
-    assert!(path.len() > 5000);
+    // (the pass is on, and the picture has settled)
     let mut frames = Vec::new();
     for _ in 0..32 {
         stage.frame(camera, shade, &SCENE);
@@ -824,7 +902,20 @@ fn it_stands_still_and_follows_a_step() {
     say(format_args!(
         "32 still frames with TAA: standard deviation {deviation:.4}"
     ));
-    assert!(off < 0.01);
+    let [nothing, nothing_later, painted, _, pass, pass_later] = found[..] else {
+        unreachable!()
+    };
+    assert!(
+        nothing.1 == 0.0 && nothing_later.1 == 0.0,
+        "the floor is one grey"
+    );
+    // The pass's line is wider and darker than the painted one; the trail is of the same kind.
+    assert!(pass.1 < 2.0 * painted.1, "more than TAA's trail: {found:?}");
+    assert!(
+        pass.0.abs() < 0.005 && pass_later.0.abs() < 0.005,
+        "{found:?}"
+    );
+    assert!(pass_later.1 < 0.01, "it does not fade: {found:?}");
     assert!(deviation <= 0.006);
 }
 
