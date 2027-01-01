@@ -8,8 +8,9 @@
 //!   `BLOOM_MATERIAL_COST=<name>,<name>`: only these.
 //!
 //! `<name>` is the material's handle, the name of the file it was compiled from (with or without
-//! its extension), or `#` and the hash of its source. A legend line names each material the
-//! first time it draws.
+//! its extensions), or `#` and the hash of its source. A legend line names each material the
+//! first time it draws. A name that means nothing that has drawn is said again with every table
+//! and every line of `BLOOM_PERF_AB`.
 //!
 //! The same three variables take cached models and their glTF materials, as `model:<file>` and
 //! `model_material:<name>` (model_cost.rs).
@@ -162,10 +163,8 @@ impl Source {
         if let Some(hash) = name.strip_prefix('#') {
             return u32::from_str_radix(hash, 16) == Ok(self.hash);
         }
-        self.file.as_deref().is_some_and(|file| {
-            let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-            name == file || name == stem
-        })
+        let file = self.file.as_deref();
+        file.is_some_and(|file| file_forms(file).any(|form| form == name))
     }
 
     fn text(&self) -> String {
@@ -179,6 +178,14 @@ impl Source {
         }
         text
     }
+}
+
+/// A file's name, and the same with one extension after another dropped: `a.b.c`, `a.b`, `a`.
+pub(super) fn file_forms(file: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(file), |form| {
+        let shorter = form.rsplit_once('.').map(|(shorter, _)| shorter);
+        shorter.filter(|shorter| !shorter.is_empty())
+    })
 }
 
 /// The first line of comment that says something to a reader.
@@ -215,6 +222,82 @@ fn unknown<'a>(
         .collect()
 }
 
+/// The one of the `known` names that `name` was clearly meant to be: one of the two holds the
+/// other, and the shorter is at least two thirds of the longer.
+fn nearest<'a>(name: &str, known: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let name = name.to_lowercase();
+    let close = |known: &&str| {
+        let known = known.to_lowercase();
+        let (short, long) = if known.len() < name.len() {
+            (&known, &name)
+        } else {
+            (&name, &known)
+        };
+        short.len() >= 3 && 3 * short.len() >= 2 * long.len() && long.contains(short.as_str())
+    };
+    known
+        .filter(close)
+        .min_by_key(|known| (known.len().abs_diff(name.len()), *known))
+}
+
+/// A tag that means nothing, as the line of [`unmatched_line`] gives it.
+pub(super) fn unmatched<'a>(
+    prefix: &str,
+    name: &str,
+    known: impl Iterator<Item = &'a str>,
+) -> String {
+    match nearest(name, known) {
+        Some(meant) => format!("{prefix}{name} (did you mean {prefix}{meant}?)"),
+        None => format!("{prefix}{name}"),
+    }
+}
+
+/// The line that lists the `missing` tags, each once; `None` without one.
+pub(super) fn unmatched_line(missing: impl IntoIterator<Item = String>) -> Option<String> {
+    let mut once = Vec::<String>::new();
+    for tag in missing {
+        if !once.contains(&tag) {
+            once.push(tag);
+        }
+    }
+    (!once.is_empty()).then(|| {
+        format!(
+            "bloom material-cost: NOT MEASURED, no such name has drawn: {}",
+            once.join(", ")
+        )
+    })
+}
+
+/// [`unmatched`] for each of the custom materials' `names` that means none that `drew`.
+fn unmatched_materials<'a>(
+    names: &'a [String],
+    drew: &'a HashSet<MaterialHandle>,
+    sources: &'a HashMap<MaterialHandle, Source>,
+) -> impl Iterator<Item = String> + 'a {
+    unknown(names, drew, sources).into_iter().map(move |name| {
+        let files = drew
+            .iter()
+            .filter_map(|of| sources.get(of)?.file.as_deref());
+        // (a number means a handle, so it is no file's name to suggest)
+        let forms = files.flat_map(file_forms);
+        unmatched(
+            TAG,
+            name,
+            forms.filter(|form| form.parse::<MaterialHandle>().is_err()),
+        )
+    })
+}
+
+/// [`unmatched_line`] as of the last material or model that drew for the first time.
+static UNMATCHED: Mutex<Option<String>> = Mutex::new(None);
+
+/// Repeats the names that mean nothing, beside the results they are missing from.
+pub(super) fn say_unmatched() {
+    if let Some(line) = UNMATCHED.lock().unwrap().as_deref() {
+        eprintln!("{line}");
+    }
+}
+
 /// A material system's part of the diagnostic.
 #[derive(Default)]
 pub struct MaterialCost {
@@ -226,6 +309,10 @@ pub struct MaterialCost {
     listed: HashSet<MaterialHandle>,
     /// The names of `BLOOM_MATERIAL_COST` were held against the materials that drew.
     names_checked: bool,
+    /// How many materials and model materials had drawn when [`UNMATCHED`] was last made.
+    held_against: Option<usize>,
+    /// Frames of the diagnostic.
+    frames: u32,
 }
 
 impl MaterialCost {
@@ -261,6 +348,8 @@ impl MaterialCost {
             source.file = self.sources.remove(&material).and_then(|old| old.file);
             self.sources.insert(material, source);
             self.listed.remove(&material);
+            // (the new source may answer to a name that matched nothing)
+            self.held_against = None;
         }
     }
 
@@ -541,12 +630,38 @@ impl Renderer {
             Frame::new()
         };
         let looked = models.then(|| self.look_at_models(&mut round));
+        self.hold_names_against_drawn();
         let turn = config().sweep.then(|| self.step_round(&round)).flatten();
         if let Some(Target::Material(material)) = turn {
             self.material_system.cost.left_out.push(material);
         }
         if let Some(looked) = looked {
             self.leave_models_out(&looked, turn);
+        }
+    }
+
+    /// Keeps the line of the names that mean nothing up to date. Where no table and no line of
+    /// `BLOOM_PERF_AB` will carry it, it is said here, once a block's length of frames.
+    fn hold_names_against_drawn(&mut self) {
+        let drawn = self.material_system.cost.listed.len() + self.model_cost.drawn();
+        if self.material_system.cost.held_against != Some(drawn) {
+            let config = config();
+            let cost = &self.material_system.cost;
+            let names = [&config.skip, &config.alternate, &config.only];
+            let materials = names
+                .into_iter()
+                .flat_map(|names| unmatched_materials(names, &cost.listed, &cost.sources));
+            let line = unmatched_line(materials.chain(self.model_cost.unmatched()));
+            *UNMATCHED.lock().unwrap() = line;
+            self.material_system.cost.held_against = Some(drawn);
+        }
+        let cost = &mut self.material_system.cost;
+        cost.frames += 1;
+        let carried =
+            sweeping() || !perf_ab::alternating().is_empty() && perf_ab::gpu_time_enabled();
+        let since = cost.frames.saturating_sub(perf_ab::first_frame());
+        if !carried && since > 0 && since % perf_ab::BLOCK_FRAMES == 0 {
+            say_unmatched();
         }
     }
 
@@ -612,6 +727,7 @@ impl Renderer {
             };
             let pass = perf_ab::timed_pass();
             eprintln!("{}", round.table(describe, pass));
+            say_unmatched();
             if let Some(pass) = pass.filter(|_| !round.has_pass_time()) {
                 perf_ab::say_pass_missing(pass);
             }

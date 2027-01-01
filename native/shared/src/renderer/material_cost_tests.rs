@@ -215,12 +215,14 @@ fn a_reloaded_material_has_its_new_source_and_its_old_file() {
     cost.sources.insert(3, Source::new("// Wind"));
     cost.compiled_from(3, std::path::Path::new("shaders/grass.wgsl"));
     cost.listed.extend([3, 4]);
+    cost.held_against = Some(2);
     let old = cost.sources[&3].text();
 
     // Nothing was compiled under the temporary handle: all stays as it was.
     cost.reloaded(3, 9);
     assert_eq!(cost.sources[&3].text(), old);
     assert!(cost.listed.contains(&3));
+    assert_eq!(cost.held_against, Some(2));
 
     let edited = Source::new("// Storm");
     let hash = format!("#{:08x}", edited.hash);
@@ -231,6 +233,7 @@ fn a_reloaded_material_has_its_new_source_and_its_old_file() {
     assert!(is_named(&hash, 3, Some(source)) && is_named("grass", 3, Some(source)));
     assert!(!cost.sources.contains_key(&9));
     assert!(!cost.listed.contains(&3) && cost.listed.contains(&4));
+    assert_eq!(cost.held_against, None);
 }
 
 #[test]
@@ -302,6 +305,34 @@ fn a_name_that_means_no_material_is_found() {
     let names = ["grass", "3", "4", "gras"].map(String::from);
     assert_eq!(unknown(&names, &drew, &sources), ["4", "gras"]);
     assert!(unknown(&[], &drew, &sources).is_empty());
+}
+
+#[test]
+fn an_unmatched_material_is_listed_with_the_near_name() {
+    let mut grass = Source::new("// Wind");
+    grass.file = Some("grass.v2.wgsl".to_string());
+    for name in ["grass", "grass.v2", "grass.v2.wgsl"] {
+        assert!(is_named(name, 3, Some(&grass)), "{name}");
+    }
+    assert!(!is_named("v2", 3, Some(&grass)));
+    let sources = HashMap::from([(3, grass)]);
+    let drew = HashSet::from([3]);
+    let names = ["grass", "gras", "Grass", "gr", "water"].map(String::from);
+    let line = unmatched_line(unmatched_materials(&names, &drew, &sources)).expect("a line");
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("cost names: {line}\n"));
+    assert_eq!(
+        line,
+        "bloom material-cost: NOT MEASURED, no such name has drawn: \
+         material:gras (did you mean material:grass?), \
+         material:Grass (did you mean material:grass?), material:gr, material:water"
+    );
+
+    let mut numbered = Source::new("// Numbered");
+    numbered.file = Some("123.wgsl".to_string());
+    let sources = HashMap::from([(3, numbered)]);
+    let names = ["123x".to_string()];
+    let line = unmatched_line(unmatched_materials(&names, &drew, &sources)).expect("a line");
+    assert!(!line.ends_with("material:123?)"), "{line}");
 }
 
 #[test]

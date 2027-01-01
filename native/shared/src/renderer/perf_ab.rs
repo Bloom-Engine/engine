@@ -57,6 +57,8 @@ const WINDOW_FRAMES: u32 = 40;
 const SETTLE_FRAMES: u32 = 8;
 /// Whole rounds of on, off, off, on.
 const REPORT_WINDOWS: u32 = 8;
+/// The frames of one block.
+pub(super) const BLOCK_FRAMES: u32 = WINDOW_FRAMES * REPORT_WINDOWS;
 const WARM_UP_FRAMES: u32 = 240;
 const DEFAULT_PASS: &str = "main_hdr_pass";
 /// Frames that wait for their pass time at most. The oldest one past that
@@ -619,6 +621,7 @@ fn count(place: Place, gpu_ms: f64, cpu_ms: f64, pass_ms: Option<f64>) {
     let pass = timed_pass();
     if let Some(line) = block.line(&config.alternate.join(","), config.from, pass) {
         eprintln!("{line}");
+        super::material_cost::say_unmatched();
         if let Some(pass) = pass.filter(|_| !block.has_pass_time()) {
             say_pass_missing(pass);
         }
