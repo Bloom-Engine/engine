@@ -270,6 +270,7 @@ mod tests {
             coords: vertices.iter().map(|v| [0.0, -v.position[1]]).collect(),
             tangents: Vec::new(),
             turns: Vec::new(),
+            steps: Vec::new(),
             lengths: vec![0.24],
             longest: 0.24,
         };

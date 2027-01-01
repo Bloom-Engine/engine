@@ -194,6 +194,7 @@ fn turned(y: f32, z: f32) -> [[f32; 4]; 4] {
 
 fn draw(r: &mut Renderer, case: &Case, frame: u32) {
     let ([x, y, z], [ex, ey, ez]) = (case.at, case.eye);
+    let behind = [-ex, -ez].map(f64::from);
     r.set_clear_color(0.0, 0.0, 0.0, 255.0);
     r.begin_mode_3d(
         x + ex,
@@ -209,7 +210,7 @@ fn draw(r: &mut Renderer, case: &Case, frame: u32) {
         0.0,
     );
     // The sun and one lamp from behind the head, one lamp from the camera's side.
-    r.set_directional_light(-ex, 0.3, -ez, 255.0, 240.0, 220.0, 2.0);
+    r.set_directional_light(behind[0], 0.3, behind[1], 255.0, 240.0, 220.0, 2.0);
     r.set_ambient_light(255.0, 255.0, 255.0, 0.2);
     r.add_point_light(x - ex * 0.5, y + 0.1, z - ez * 0.5, 2.0, 1.0, 0.6, 0.3, 2.0);
     r.add_point_light(x + ex * 0.5, y + 0.2, z + ez * 0.4, 2.0, 0.3, 0.5, 1.0, 1.0);
