@@ -388,7 +388,6 @@ impl Renderer {
         placed: &HashMap<usize, Placed>,
     ) {
         let mut faces = std::mem::take(&mut self.strand_light.faces);
-        faces.listed.clear();
         if !faces.off
             && !self.strand_light.both_faces
             && supported(&self.device)

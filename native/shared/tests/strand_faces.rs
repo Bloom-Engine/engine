@@ -75,6 +75,8 @@ struct Case {
     /// Pixels between samples, and the fewest rows of the map.
     spacing: f32,
     rows: f32,
+    /// The largest share of the triangles that may be left.
+    most: f32,
 }
 
 const PLAIN: Case = Case {
@@ -87,6 +89,7 @@ const PLAIN: Case = Case {
     shape: 0.0,
     spacing: 2.0,
     rows: 24.0,
+    most: 0.7,
 };
 
 /// A head of ribbons that fall from a ball of 10 cm. Every third is wound the other way round,
@@ -227,6 +230,8 @@ struct Shown {
     picture: Vec<f32>,
     /// Triangles of the light pass with every ribbon drawn for both faces, and those drawn.
     triangles: Option<(u32, u32)>,
+    /// The device has what lists need.
+    can_list: bool,
     lit: usize,
 }
 
@@ -325,6 +330,8 @@ fn show(case: &Case, lists: bool) -> Option<Shown> {
     Some(Shown {
         picture,
         triangles,
+        can_list: (r.device.features()).contains(gpu::Features::INDIRECT_FIRST_INSTANCE)
+            && r.device.limits().max_storage_buffers_per_shader_stage >= 7,
         lit,
     })
 }
@@ -374,6 +381,7 @@ fn same_picture(case: &Case) -> Option<Shown> {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0, f32::max);
     let Some((before, after)) = some.triangles else {
+        assert!(!some.can_list, "{}: no lists", case.name);
         say(format_args!("{}: this device has no lists", case.name));
         assert_eq!(differ, 0, "{}: off by {largest}", case.name);
         return None;
@@ -390,10 +398,14 @@ fn same_picture(case: &Case) -> Option<Shown> {
     assert!(hair > 300, "{}: no hair in the picture", case.name);
     assert_eq!(differ, 0, "{}: off by {largest}", case.name);
     assert!(after * 3 > before, "{}: too few triangles", case.name);
-    assert!(after * 10 < before * 7, "{}: too many triangles", case.name);
+    let left = [
+        after as f32 / before as f32,
+        some.lit as f32 / all.lit as f32,
+    ];
+    assert!(left[0] < case.most, "{}: {left:?} are left", case.name);
     assert!(
-        some.lit * 10 < all.lit * 8,
-        "{}: too many samples",
+        left[1] < case.most + 0.1,
+        "{}: {left:?} are left",
         case.name
     );
     Some(some)
@@ -448,6 +460,8 @@ fn the_picture_is_the_same_from_the_triangles_a_pixel_reads() {
         Case {
             name: "far from the origin",
             at: [43.0, 2.0, -61.0],
+            // World positions are rounded more there, so more triangles count for both faces.
+            most: 0.75,
             ..moving
         },
         Case {
@@ -455,6 +469,8 @@ fn the_picture_is_the_same_from_the_triangles_a_pixel_reads() {
             eye: [0.3, 0.1, 1.6],
             spacing: 8.0,
             rows: 3.0,
+            // A row is a third of a ribbon, and the twist at its end is within one of most of it.
+            most: 0.9,
             ..moving
         },
     ];

@@ -735,6 +735,7 @@ impl Renderer {
         profiler: &mut crate::profiler::Profiler,
     ) {
         self.strand_light.placed.clear();
+        self.strand_light.faces.listed.clear();
         if !self.strand_light_on()
             || !self.has_blend_model_draws
             || self.weighted_transparency_active
