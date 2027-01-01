@@ -165,7 +165,7 @@ fn limited_reads_keep_the_picture() {
     // Four steps within a soft outline are not seen. A disc's own colour must be exact: only its
     // rim, far less than a hundredth of the picture, may differ. Where many discs of unequal size
     // overlap, two lights can share a block, which has one radius: a rim moves by up to a pixel.
-    let scenes: [(&str, Draw, f32, f32); 11] = [
+    let scenes: [(&str, Draw, f32, f32); 13] = [
         (
             "smooth background",
             |x, y| {
@@ -241,6 +241,15 @@ fn limited_reads_keep_the_picture() {
             |x, y| figure(x, y, 10., 40.),
             0.05,
             0.5,
+        ),
+        (
+            "stripe along the picture's edge",
+            |x, y| {
+                let white = (2..4).contains(&x) || (H - 4..H - 2).contains(&y);
+                [if white { 1. } else { 0.02 }, 0.1, 0.1, 25.]
+            },
+            0.1,
+            1.,
         ),
         ("forty lights", lights, 1., 16.),
     ];

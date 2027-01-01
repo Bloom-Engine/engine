@@ -294,7 +294,7 @@ struct Target {
 struct Targets {
     scale: u32,
     levels: Vec<Target>,
-    /// The 2x2 blocks of the limited gather, if the radius needs it.
+    /// The 2x2 blocks of the limited gather and a border of one, if the radius needs them.
     blocks: Option<Target>,
     far: Target,
     near: Target,
@@ -335,7 +335,12 @@ impl Targets {
         Self {
             scale,
             levels,
-            blocks: blocks.then(|| make("bokeh blocks", (grid.0.div_ceil(2), grid.1.div_ceil(2)))),
+            blocks: blocks.then(|| {
+                make(
+                    "bokeh blocks",
+                    (grid.0.div_ceil(2) + 2, grid.1.div_ceil(2) + 2),
+                )
+            }),
             far: make("far gather", grid),
             near: make("near gather", grid),
         }

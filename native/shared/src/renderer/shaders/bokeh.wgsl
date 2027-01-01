@@ -169,12 +169,13 @@ fn area_of(radius: vec4f) -> vec4f {
 // loses its coverage, and the background shines through what should be opaque. Without the place of
 // a small light, its disc would stand still and then jump as the light moves.
 @fragment fn reduce_block(v: Vertex) -> @location(0) vec4f {
-    let p = vec2i(v.pos.xy) * 2;
-    let q = min(p + 1, vec2i(textureDimensions(src)) - 1);
-    let a = textureLoad(src, p, 0);
-    let b = textureLoad(src, vec2i(q.x,p.y), 0);
-    let c = textureLoad(src, vec2i(p.x,q.y), 0);
-    let d = textureLoad(src, q, 0);
+    // One more block all round the picture repeats its outermost texels, as `fetch` does.
+    let p = (vec2i(v.pos.xy) - 1) * 2;
+    let last = vec2i(textureDimensions(src)) - 1;
+    let a = fetch(p, last);
+    let b = fetch(p + vec2i(1,0), last);
+    let c = fetch(p + vec2i(0,1), last);
+    let d = fetch(p + vec2i(1,1), last);
     let radii = vec4f(a.a, b.a, c.a, d.a);
     let far = max(max(a.a,b.a), max(c.a,d.a));
     let near = min(min(a.a,b.a), min(c.a,d.a));
@@ -194,8 +195,8 @@ fn area_of(radius: vec4f) -> vec4f {
     let at = vec2f(light.y + light.w, light.z + light.w) / max(dot(light, vec4f(1)), 0.0000001);
     var texels = vec4u(w >= vec4f(0.5));
     if all(texels == vec4u(0)) { texels = vec4u(1); }
-    let middle = vec2f(vec2u(texels.y + texels.w, texels.z + texels.w))
-        / f32(texels.x + texels.y + texels.z + texels.w);
+    // Where the light would be if all texels were as bright.
+    let middle = vec2f(w.y + w.w, w.z + w.w) / total;
     var place = dot(texels, vec4u(1,2,4,8)) - 1u;
     if distance(at, middle) > 0.1 {
         let quarters = vec2u(clamp(round(at * 4.0), vec2f(0), vec2f(4)));
@@ -208,7 +209,7 @@ fn area_of(radius: vec4f) -> vec4f {
 }
 
 fn fetch_block(p: vec2i, last: vec2i) -> vec4f {
-    return textureLoad(aux, clamp(p, vec2i(0), last), 0);
+    return textureLoad(aux, clamp(p + 1, vec2i(0), last), 0);
 }
 
 // `accumulate` for the four texels of a block. `delta` is the way from the gathering cell to the
