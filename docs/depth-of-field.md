@@ -66,13 +66,40 @@ starts at half resolution and halves the grid again until the maximum
 radius fits the aperture kernel. At 1080p with a 2% cap, desktop gathers
 on a 480×270 grid. Each tap reads both colour and radius.
 
-| Device class | Maximum radius on the grid | Maximum samples per grid cell |
-| --- | --- | --- |
-| Desktop and MobileHigh | 8 cells | 225 |
-| MobileMid | 5 cells | 97 |
-| MobileLow | Original gather, logs once per renderer | 16 at full resolution |
+| Device class | Maximum radius on the grid | Maximum reads per cell, half grid | Coarser grids |
+| --- | --- | --- | --- |
+| Desktop and MobileHigh | 8 cells | 96 | 225 |
+| MobileMid | 5 cells | 69 | 97 |
+| MobileLow | Original gather, logs once per renderer | 16 at full resolution | |
 
-The gather visits each cell in the disc once, including the centre.
+Every cell in the disc counts once, including the centre. Up to a radius of
+4 cells (8 pixels), and on the coarser grids, the gather reads them one by one.
+That would be 225 reads for each cell of the half grid at its largest radius.
+Past 4 cells it reads only the 6×6 cells in the middle one by one, and 2×2
+blocks outside them. A small pass makes the blocks first. A block keeps the
+colour and radius of one layer, and which of its four cells belong to that
+layer or where in it a small light is. So outlines keep their coverage, and a
+small disc goes along with its light to a quarter of a pixel.
+
+| Radius on the half grid, in cells | 4 | 5 | 6.5 | 7.95 |
+| --- | --- | --- | --- | --- |
+| Cells in the disc | 69 | 97 | 145 | 221 |
+| Reads | 69 | 60 | 76 | 92 |
+
+Fewer reads spread over the disc, in a fixed pattern or one turned for each
+pixel, are no substitute: nothing filters the picture after this pass, and
+a small light's disc falls apart into dots.
+
+`BLOOM_PERF_OFF=bokeh_taps` reads every cell at any radius. To measure the
+difference in a game, let the two alternate (see [debug-views.md](debug-views.md)):
+
+```sh
+BLOOM_GPU_TIME=1 BLOOM_PERF_AB=bokeh_taps BLOOM_PERF_AB_PASS=dof_gather ./game
+```
+
+The `dof_gather` row includes the pass that makes the blocks. It changes only
+where the cap is over 8 and at most 16 pixels of the output height.
+
 Each source contributes evenly across its own circle, with partial weight
 at the rim. One pass accumulates far colour and premultiplied foreground
 coverage. The full-resolution composite interpolates both layers and uses
