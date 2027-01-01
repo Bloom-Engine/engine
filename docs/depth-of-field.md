@@ -77,9 +77,9 @@ Every cell in the disc counts once, including the centre. Up to a radius of
 That would be 225 reads for each cell of the half grid at its largest radius.
 Past 4 cells it reads only the 6×6 cells in the middle one by one, and 2×2
 blocks outside them. A small pass makes the blocks first. A block keeps the
-colour and radius of one layer, how many of its four cells belong to that
-layer, and where in it the light is, so outlines keep their coverage and a
-small disc moves evenly with its light.
+colour and radius of one layer, and which of its four cells belong to that
+layer or where in it a small light is. So outlines keep their coverage, and a
+small disc goes along with its light to a quarter of a pixel.
 
 | Radius on the half grid, in cells | 4 | 5 | 6.5 | 7.95 |
 | --- | --- | --- | --- | --- |

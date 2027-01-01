@@ -42,7 +42,8 @@
 //! Tags: `overlay` (the 2D overlay drawn in the pass that writes the output),
 //! `shadow_restore` (a cascade's static depth restored by a draw in its
 //! dynamic pass), `bokeh_taps` (the half grid's bokeh gather reads blocks of
-//! texels far from the cell; it is the one that is not output-identical). The variables are read once; with none set every
+//! texels far from the cell, the one tag whose pictures differ by a little).
+//! The variables are read once; with none set every
 //! optimisation is on and this module costs one atomic load per query.
 
 use std::collections::VecDeque;

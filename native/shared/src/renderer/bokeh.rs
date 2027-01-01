@@ -16,8 +16,8 @@ const QUADRANT: usize = 56;
 const EVERY_TEXEL_RADIUS: f32 = 4.;
 /// The most blocks for a radius of `MAX_RADIUS`, and so the length of the shader's table.
 const BLOCKS: usize = 60;
-/// How far outside the radius the centre of a block may lie: its light can be half a diagonal
-/// nearer, and a texel reaches another half.
+/// How far outside the radius the centre of a block may lie: its nearest texel is half a diagonal
+/// nearer, and reaches another half.
 const BLOCK_REACH: f32 = 1.21;
 
 fn limits_taps(scale: u32, radius: f32) -> bool {
