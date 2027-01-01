@@ -278,7 +278,13 @@ fn unmatched_materials<'a>(
         let files = drew
             .iter()
             .filter_map(|of| sources.get(of)?.file.as_deref());
-        unmatched(TAG, name, files.flat_map(file_forms))
+        // (a number means a handle, so it is no file's name to suggest)
+        let forms = files.flat_map(file_forms);
+        unmatched(
+            TAG,
+            name,
+            forms.filter(|form| form.parse::<MaterialHandle>().is_err()),
+        )
     })
 }
 
@@ -342,6 +348,8 @@ impl MaterialCost {
             source.file = self.sources.remove(&material).and_then(|old| old.file);
             self.sources.insert(material, source);
             self.listed.remove(&material);
+            // (the new source may answer to a name that matched nothing)
+            self.held_against = None;
         }
     }
 

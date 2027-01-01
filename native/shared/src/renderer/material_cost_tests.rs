@@ -215,12 +215,14 @@ fn a_reloaded_material_has_its_new_source_and_its_old_file() {
     cost.sources.insert(3, Source::new("// Wind"));
     cost.compiled_from(3, std::path::Path::new("shaders/grass.wgsl"));
     cost.listed.extend([3, 4]);
+    cost.held_against = Some(2);
     let old = cost.sources[&3].text();
 
     // Nothing was compiled under the temporary handle: all stays as it was.
     cost.reloaded(3, 9);
     assert_eq!(cost.sources[&3].text(), old);
     assert!(cost.listed.contains(&3));
+    assert_eq!(cost.held_against, Some(2));
 
     let edited = Source::new("// Storm");
     let hash = format!("#{:08x}", edited.hash);
@@ -231,6 +233,7 @@ fn a_reloaded_material_has_its_new_source_and_its_old_file() {
     assert!(is_named(&hash, 3, Some(source)) && is_named("grass", 3, Some(source)));
     assert!(!cost.sources.contains_key(&9));
     assert!(!cost.listed.contains(&3) && cost.listed.contains(&4));
+    assert_eq!(cost.held_against, None);
 }
 
 #[test]
@@ -323,6 +326,13 @@ fn an_unmatched_material_is_listed_with_the_near_name() {
          material:gras (did you mean material:grass?), \
          material:Grass (did you mean material:grass?), material:gr, material:water"
     );
+
+    let mut numbered = Source::new("// Numbered");
+    numbered.file = Some("123.wgsl".to_string());
+    let sources = HashMap::from([(3, numbered)]);
+    let names = ["123x".to_string()];
+    let line = unmatched_line(unmatched_materials(&names, &drew, &sources)).expect("a line");
+    assert!(!line.ends_with("material:123?)"), "{line}");
 }
 
 #[test]
