@@ -244,6 +244,11 @@ impl ModelCost {
         self.left_out.as_ref()
     }
 
+    /// The model's file, which is kept only where cached models are measured.
+    pub(super) fn file(&self, handle: u64) -> Option<&str> {
+        self.files.get(&handle).map(|file| &**file)
+    }
+
     pub(super) fn forget(&mut self, handle: u64) {
         self.files.remove(&handle);
     }

@@ -356,6 +356,8 @@ struct GpuMesh {
     skin_mask: Option<gpu::Buffer>,
     /// A hair mesh made of ribbons (`strand_light.rs`).
     strands: Option<strand_light::StrandMesh>,
+    /// Why a mesh that was looked at for ribbons has none.
+    strands_refused: Option<strand_rows::Refusal>,
     fabric: Option<fabric_layer::MeshFabric>,
     geometry: gpu_driven::MeshGeometry,
     index_count: u32,
@@ -13887,11 +13889,16 @@ impl Renderer {
                     .gpu_only()
                     .and_then(|geometry| geometry.figure.as_ref())
                     .filter(|_| is_skinned);
-                let strand_rows = match figure {
+                let found = match figure {
                     Some(figure) => figure.strands.clone(),
                     None => is_skinned
                         .then(|| strand_rows::of_mesh(mesh, &whole))
                         .flatten(),
+                };
+                let (strand_rows, strands_refused) = match found {
+                    Some(Ok(rows)) => (Some(rows), None),
+                    Some(Err(why)) => (None, Some(why)),
+                    None => (None, None),
                 };
                 if let Some(rows) = strand_rows.as_ref().filter(|_| figure.is_none()) {
                     rows.fill_tangents(&mut whole);
@@ -14206,6 +14213,7 @@ impl Renderer {
                     profile_name,
                     material_name: mesh.material_name.clone(),
                     strands,
+                    strands_refused,
                     skin_candidate,
                     skin_mask,
                     fabric: self.mesh_fabric(
