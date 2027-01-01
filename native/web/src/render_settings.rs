@@ -1115,6 +1115,36 @@ pub fn bloom_set_ssao_radius(world_radius: f64) -> f64 {
 }
 
 #[wasm_bindgen]
+pub fn bloom_set_contact_occlusion(strength: f64) -> f64 {
+    engine().renderer.set_contact_occlusion(strength as f32);
+    1.0
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_contact_occlusion_radius(metres: f64) -> f64 {
+    engine()
+        .renderer
+        .set_contact_occlusion_radius(metres as f32);
+    1.0
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_contact_occlusion_downscale(divisor: f64) -> f64 {
+    engine()
+        .renderer
+        .set_contact_occlusion_downscale(divisor as u32);
+    1.0
+}
+
+#[wasm_bindgen]
+pub fn bloom_set_contact_occlusion_in_light(share: f64) -> f64 {
+    engine()
+        .renderer
+        .set_contact_occlusion_in_light(share as f32);
+    1.0
+}
+
+#[wasm_bindgen]
 pub fn bloom_set_wind(dir_x: f64, dir_z: f64, amplitude: f64, frequency: f64) -> f64 {
     engine().renderer.set_wind(
         dir_x as f32,

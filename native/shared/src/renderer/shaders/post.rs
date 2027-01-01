@@ -374,7 +374,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 /// This keeps fog / shafts consistent across both TAA states and
 /// removes the need for TAA / composite to re-compose the same
 /// ingredients separately.
-pub(in crate::renderer) const SCENE_COMPOSE_SHADER_WGSL: &str = "
+pub(in crate::renderer) const SCENE_COMPOSE_SHADER_WGSL: &str = concat!(
+    "
 override BLOOM_DETAILED_SURFACE: bool = true;
 // Sky is the cleared depth, exactly 1.0 with one ulp of slack (as in SSS_SHADER_WGSL).
 const SKY_DEPTH: f32 = 0.99999994;
@@ -507,7 +508,11 @@ fn fog_start_depth(dist: f32, d0: f32, ramp: f32, h0: f32, dy: f32, f: f32) -> f
 @group(0) @binding(12) var depth_samp: sampler;
 @group(0) @binding(13) var aerial_tex: texture_3d<f32>;
 @group(0) @binding(14) var aerial_samp: sampler;
-
+// The near visibility (contact_occlusion_pass.rs), 1x1 while the effect is off.
+@group(0) @binding(15) var contact_tex: texture_2d<f32>;
+",
+    crate::renderer::shaders::contact_occlusion::contact_near_wgsl!(),
+    "
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -573,6 +578,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ndc = vec4<f32>(in.uv.x * 2.0 - 1.0, (1.0 - in.uv.y) * 2.0 - 1.0, depth, 1.0);
     let world_h = u.inv_vp * ndc;
     let world = world_h.xyz / world_h.w;
+
+    // The short-range contact occlusion (contact_occlusion_pass.rs): on the surface's light where
+    // that is indirect, before the haze and the fog, which lie in front of it. The reflections and
+    // the glare are not darkened. Strength 0: the sum above, untouched.
+    if (u.fog_start.z > 0.0 && depth < SKY_DEPTH) {
+        let size = vec2<i32>(textureDimensions(depth_tex));
+        let pixel = clamp(vec2<i32>(in.uv * vec2<f32>(size)), vec2<i32>(0), size - 1);
+        // (w of an unprojected point is one over its linear depth)
+        let near = contact_near(pixel, size, 1.0 / world_h.w);
+        let share = max(indirect_weight, u.fog_start.w);
+        let keep = mix(1.0, pow(max(near, 0.001), u.fog_start.z), share);
+        color = (hdr + ssgi * albedo) * keep + ssr + bloom * u.misc.x;
+    }
 
     // EN-005 V2 — when procedural sky is on (misc.y > 0), sample the
     // pre-baked aerial-perspective 3D LUT instead of running the
@@ -711,7 +729,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let color_scale = select(1.0, compose_cap / color_luma, color_luma > compose_cap);
     return vec4<f32>(color_clean * color_scale, indirect_weight);
 }
-";
+"
+);
 
 /// Auto-exposure update shader. Runs at 1×1 viewport → single
 /// fragment. Samples hdr_rt at a 4×4 grid (16 taps), averages

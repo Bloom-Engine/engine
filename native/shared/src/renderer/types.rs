@@ -1411,7 +1411,8 @@ pub(super) struct SceneComposeParams {
     pub(super) fog_params: [f32; 4],
     pub(super) sun_shaft_uv_strength: [f32; 4],
     pub(super) sun_shaft_color: [f32; 4],
-    /// x = fog start distance, y = its ramp (renderer/fog_start.rs), zw padding.
+    /// x = fog start distance, y = its ramp (renderer/fog_start.rs); z = the contact occlusion's
+    /// strength, w = its share in the sun (renderer/contact_occlusion_pass.rs).
     pub(super) fog_start: [f32; 4],
 }
 

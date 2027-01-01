@@ -628,7 +628,12 @@ impl Renderer {
                 self.sun_shaft_color[2],
                 self.sun_shaft_reach,
             ],
-            fog_start: [self.fog_start, self.fog_start_ramp, 0.0, 0.0],
+            fog_start: [
+                self.fog_start,
+                self.fog_start_ramp,
+                self.contact_occlusion.applied_strength(),
+                self.contact_occlusion.in_light,
+            ],
         };
         self.scene_compose_uniform_buffer.write(&self.queue, &cp);
         {
@@ -706,6 +711,12 @@ impl Renderer {
                             binding: 14,
                             resource: gpu::BindingResource::Sampler(
                                 &self.aerial_perspective_sampler,
+                            ),
+                        },
+                        gpu::BindGroupEntry {
+                            binding: 15,
+                            resource: gpu::BindingResource::TextureView(
+                                self.contact_occlusion.result(),
                             ),
                         },
                     ],

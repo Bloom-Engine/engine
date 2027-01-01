@@ -42,6 +42,9 @@ setQualityPreset(QualityPreset.High);
 setRenderScale(0.90);
 ```
 
+The short-range contact occlusion is in no preset: switch it on with `setContactOcclusion()`
+([contact-occlusion.md](contact-occlusion.md)).
+
 ## First-run default
 
 A renderer that has not received a preset starts at render scale `0.75`, TAA

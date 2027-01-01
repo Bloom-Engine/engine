@@ -194,7 +194,7 @@ fn tell(mode: DebugViewMode, selection: &Selection) {
         }
         DebugViewMode::LocalShadows { index: Some(i) } => format!("local_shadows lamp {i}"),
         DebugViewMode::LocalShadowFaces { index } => format!("local_shadow_faces lamp {index}"),
-        DebugViewMode::Off => return,
+        DebugViewMode::Off | DebugViewMode::ContactOcclusion => return,
     };
     let lamp = match (mode, selection.lamp) {
         (DebugViewMode::LocalShadows { index: None }, _) => String::new(),
@@ -222,7 +222,7 @@ impl Renderer {
         mode: DebugViewMode,
     ) {
         let index = match mode {
-            DebugViewMode::Off => return,
+            DebugViewMode::Off | DebugViewMode::ContactOcclusion => return,
             DebugViewMode::LocalShadows { index } => index,
             DebugViewMode::LocalShadowFaces { index } => Some(index),
         };

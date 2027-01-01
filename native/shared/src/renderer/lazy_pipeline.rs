@@ -856,6 +856,7 @@ impl super::Renderer {
             self.pt_kernel_wanted(),
             // the first bend: the scene pipelines become their bent twins
             bend_in_use(),
+            self.contact_occlusion.wanted(),
         ];
         let signature = flags
             .iter()
@@ -917,6 +918,7 @@ impl super::Renderer {
                     self.occlusion.warm_handle(),
                 ]);
             }
+            wanted.extend(self.contact_occlusion.warm_handles(&self.device));
             if self.bloom_enabled {
                 wanted.extend([
                     self.bloom_pipeline_threshold_downsample.warm_handle(),

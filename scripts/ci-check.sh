@@ -488,6 +488,7 @@ run_component() {
       (
         cd native/shared
         BLOOM_KEEP_BOKEH="$ROOT/vulkan-results/bokeh" \
+          BLOOM_KEEP_CONTACT="$ROOT/vulkan-results/contact-occlusion" \
           BGPU_TESTS_REQUIRED=1 BLOOM_GOLDEN_CPU=1 BGPU_BACKEND=vulkan cargo test --release \
           --features vulkan-backend --lib -- --skip gpu::vulkan:: \
           > ../../vulkan-results/library-gpu.log 2>&1 \

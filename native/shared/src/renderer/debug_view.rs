@@ -8,6 +8,7 @@
 //! | 1    | `local_shadows`              | the lamps' shadow terms multiplied, grey (1 lit)  |
 //! | 1    | `local_shadows:<index>`      | one lamp's shadow term, grey                      |
 //! | 2    | `local_shadow_faces[:index]` | the cube face of one lamp (0 if not given)        |
+//! | 3    | `contact_occlusion`          | the contact occlusion's near visibility, grey     |
 //!
 //! A lamp's index counts the lights a frame asks a shadow for
 //! (`add_point_light_with_shadow`, the game's `addPointLightWithShadow`), from
@@ -21,6 +22,7 @@ use super::Renderer;
 pub const DEBUG_VIEW_OFF: u32 = 0;
 pub const DEBUG_VIEW_LOCAL_SHADOWS: u32 = 1;
 pub const DEBUG_VIEW_LOCAL_SHADOW_FACES: u32 = 2;
+pub const DEBUG_VIEW_CONTACT_OCCLUSION: u32 = 3;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum DebugViewMode {
@@ -30,6 +32,8 @@ pub enum DebugViewMode {
     LocalShadows { index: Option<u32> },
     /// Which face of one lamp's cube each pixel falls in.
     LocalShadowFaces { index: u32 },
+    /// The short-range contact occlusion before its strength; white while it is off.
+    ContactOcclusion,
 }
 
 impl DebugViewMode {
@@ -43,6 +47,7 @@ impl DebugViewMode {
             DEBUG_VIEW_LOCAL_SHADOW_FACES => Some(Self::LocalShadowFaces {
                 index: index.unwrap_or(0),
             }),
+            DEBUG_VIEW_CONTACT_OCCLUSION => Some(Self::ContactOcclusion),
             _ => None,
         }
     }
@@ -57,6 +62,7 @@ impl DebugViewMode {
         match name {
             "" | "off" | "0" => index.is_none().then_some(Self::Off),
             "local_shadows" => Some(Self::LocalShadows { index }),
+            "contact_occlusion" => index.is_none().then_some(Self::ContactOcclusion),
             "local_shadow_faces" => Some(Self::LocalShadowFaces {
                 index: index.unwrap_or(0),
             }),
@@ -72,8 +78,8 @@ impl DebugViewMode {
         };
         Self::parse(&value).unwrap_or_else(|| {
             eprintln!(
-                "bloom: BLOOM_DEBUG_VIEW={value:?} ignored, expected \"local_shadows[:index]\" \
-                 or \"local_shadow_faces[:index]\""
+                "bloom: BLOOM_DEBUG_VIEW={value:?} ignored, expected \"local_shadows[:index]\", \
+                 \"local_shadow_faces[:index]\" or \"contact_occlusion\""
             );
             Self::Off
         })
@@ -85,6 +91,8 @@ pub(super) struct DebugView {
     pub(super) mode: DebugViewMode,
     /// Built the first time the local-light views are drawn.
     pub(super) local_shadows: Option<super::local_light_shadows::debug_view::Pass>,
+    /// Built the first time the contact occlusion's view is drawn.
+    pub(super) contact: Option<super::contact_occlusion_pass::DebugPass>,
 }
 
 impl DebugView {
@@ -92,6 +100,7 @@ impl DebugView {
         Self {
             mode: DebugViewMode::from_env(),
             local_shadows: None,
+            contact: None,
         }
     }
 
@@ -111,7 +120,8 @@ impl Renderer {
         let Some(mode) = DebugViewMode::from_mode(mode, index) else {
             return false;
         };
-        if mode != DebugViewMode::Off && !super::local_light_shadows::supported() {
+        let lamps = !matches!(mode, DebugViewMode::Off | DebugViewMode::ContactOcclusion);
+        if lamps && !super::local_light_shadows::supported() {
             return false;
         }
         self.debug_view.mode = mode;
@@ -129,9 +139,12 @@ impl Renderer {
         encoder: &mut crate::gpu::CommandEncoder,
         output_view: &crate::gpu::TextureView,
     ) {
-        let mode = self.debug_view.mode;
-        if mode != DebugViewMode::Off {
-            self.record_local_shadow_debug_view(encoder, output_view, mode);
+        match self.debug_view.mode {
+            DebugViewMode::Off => {}
+            DebugViewMode::ContactOcclusion => {
+                self.record_contact_occlusion_debug_view(encoder, output_view)
+            }
+            mode => self.record_local_shadow_debug_view(encoder, output_view, mode),
         }
     }
 }
@@ -159,6 +172,11 @@ mod tests {
             DebugViewMode::parse("local_shadow_faces:3"),
             Some(LocalShadowFaces { index: 3 })
         );
+        assert_eq!(
+            DebugViewMode::parse("contact_occlusion"),
+            Some(ContactOcclusion)
+        );
+        assert_eq!(DebugViewMode::parse("contact_occlusion:1"), None);
         assert_eq!(DebugViewMode::parse("off"), Some(Off));
         assert_eq!(DebugViewMode::parse(""), Some(Off));
         assert_eq!(DebugViewMode::parse("local_shadows:-1"), None);
@@ -183,6 +201,7 @@ mod tests {
             DebugViewMode::from_mode(2, -1),
             Some(LocalShadowFaces { index: 0 })
         );
-        assert_eq!(DebugViewMode::from_mode(3, 0), None);
+        assert_eq!(DebugViewMode::from_mode(3, 0), Some(ContactOcclusion));
+        assert_eq!(DebugViewMode::from_mode(4, 0), None);
     }
 }

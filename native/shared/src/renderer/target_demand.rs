@@ -104,6 +104,9 @@ impl Renderer {
     pub(super) fn ensure_screen_targets(&mut self) {
         let (rw, rh) = self.render_extent();
         let full = |t: &gpu::Texture| t.width() > 1 || t.height() > 1;
+        if self.contact_occlusion.ensure_targets(&self.device, rw, rh) {
+            self.scene_compose_bind_group_cache = std::array::from_fn(|_| None);
+        }
         let mut remade = false;
         if full(&self.ssao_blur_rt_texture) != self.ssao_enabled {
             self.make_ssao_targets(demand_size(self.ssao_enabled, rw, rh));

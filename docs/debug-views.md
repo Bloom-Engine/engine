@@ -5,6 +5,7 @@ Where to look when a picture is wrong and the lit result does not say why.
 | View | Switch | What it shows |
 | --- | --- | --- |
 | Local-light shadows | `setDebugView` / `BLOOM_DEBUG_VIEW` (below) | the lamps' shadow terms alone, or the cube face of one lamp |
+| Contact occlusion | `setDebugView(DEBUG_VIEW_CONTACT_OCCLUSION)` / `BLOOM_DEBUG_VIEW=contact_occlusion` | the near visibility in grey, white while it is off: [contact-occlusion.md](contact-occlusion.md) |
 | Virtual shadow pages | `BLOOM_QUALITY_INTERMEDIATES` with `BLOOM_VSM=1` | page maps, physical pool, legend and cost report: [evidence/issue-132-debug-views-v1.md](evidence/issue-132-debug-views-v1.md), checked by `tools/quality/vsm_debug_views.py` |
 | Path tracer | `BLOOM_PT_DEBUG=<n>` (`Renderer::set_path_tracing_debug_view`) | the path tracer's own channels: [pt/PT-1-progressive-megakernel.md](pt/PT-1-progressive-megakernel.md) |
 | Cost of a custom material | `BLOOM_MATERIAL_COST=1` with `BLOOM_GPU_TIME=1` ([below](#what-a-custom-material-costs)) | a table on stderr: GPU time saved by leaving out each custom material |
