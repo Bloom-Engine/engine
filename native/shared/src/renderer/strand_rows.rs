@@ -126,7 +126,9 @@ pub(super) struct StrandRows {
 impl StrandRows {
     /// Give a ribbon mesh without tangents these, so its highlights follow the hair evenly.
     pub(super) fn fill_tangents(&self, vertices: &mut [Vertex3D]) {
-        if vertices.iter().all(|v| v.tangent == [0.0; 4]) {
+        // Only the ribbons' own vertices are asked: one no triangle uses has no tangent here.
+        let mut of_ribbons = vertices.iter().zip(&self.tangents);
+        if of_ribbons.all(|(v, tangent)| tangent[3] == 0.0 || v.tangent == [0.0; 4]) {
             for (vertex, tangent) in vertices.iter_mut().zip(&self.tangents) {
                 vertex.tangent = *tangent;
             }
@@ -537,6 +539,14 @@ mod tests {
                     assert!(rows.turns[i].iter().all(|x| x.is_finite()));
                 }
             }
+        }
+        // A tangent on an unused vertex does not keep the ribbons from getting theirs.
+        let mut filled = loose.clone();
+        filled[0].tangent = [1.0, 0.0, 0.0, 1.0];
+        rows.fill_tangents(&mut filled);
+        for &to in &at {
+            assert_eq!(filled[to].tangent, rows.tangents[to]);
+            assert_ne!(filled[to].tangent, [0.0; 4]);
         }
         // The same steps, with the corners' new numbers.
         assert!(!clean.steps.is_empty());
