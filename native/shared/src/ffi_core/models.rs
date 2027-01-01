@@ -1328,7 +1328,11 @@ macro_rules! __bloom_ffi_models {
                     Err(_) => return 0.0,
                 };
                 match $crate::models::load_gltf_staged(&data) {
-                    Some(staged) => $crate::staging::stage_model(staged),
+                    Some(mut staged) => {
+                        let path = std::path::Path::new(path);
+                        staged.file = $crate::renderer::model_cost::model_file_to_keep(path);
+                        $crate::staging::stage_model(staged)
+                    }
                     None => 0.0,
                 }
         })
@@ -1359,7 +1363,7 @@ macro_rules! __bloom_ffi_models {
                     $crate::upload_gate::relieve(&eng.renderer.device, &eng.renderer.queue);
                 }
                 eng.renderer.note_model_textures(&tex_map);
-                let mut model = staged.model;
+                let (mut model, file) = (staged.model, staged.file);
                 // Remap EVERY texture slot, not just the base colour — this
                 // used to drop normal/MR/emissive/occlusion references on the
                 // floor (the round-5 "stale aux-texture remap" bug), which
@@ -1380,7 +1384,9 @@ macro_rules! __bloom_ffi_models {
                 // (a primitive placed many times stays one shared mesh)
                 model.map_texture_indices(remap);
                 model.release_cpu_geometry(&eng.renderer);
-                eng.models.models.alloc(model)
+                let handle = eng.models.models.alloc(model);
+                eng.renderer.note_model_file_name(handle, file);
+                handle
         })
         }
         #[cfg(not(feature = "models3d"))]

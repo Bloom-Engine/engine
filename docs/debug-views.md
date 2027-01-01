@@ -8,6 +8,7 @@ Where to look when a picture is wrong and the lit result does not say why.
 | Virtual shadow pages | `BLOOM_QUALITY_INTERMEDIATES` with `BLOOM_VSM=1` | page maps, physical pool, legend and cost report: [evidence/issue-132-debug-views-v1.md](evidence/issue-132-debug-views-v1.md), checked by `tools/quality/vsm_debug_views.py` |
 | Path tracer | `BLOOM_PT_DEBUG=<n>` (`Renderer::set_path_tracing_debug_view`) | the path tracer's own channels: [pt/PT-1-progressive-megakernel.md](pt/PT-1-progressive-megakernel.md) |
 | Cost of a custom material | `BLOOM_MATERIAL_COST=1` with `BLOOM_GPU_TIME=1` ([below](#what-a-custom-material-costs)) | a table on stderr: GPU time saved by leaving out each custom material |
+| Cost of a cached model or a glTF material | `BLOOM_MATERIAL_COST=<tags>` with `BLOOM_GPU_TIME=1` ([below](#what-a-cached-model-costs)) | the same table for the models drawn with `drawModel`, skinned ones too |
 | Cost of a pass or an optimisation | `BLOOM_PERF_AB=<tags>` with `BLOOM_GPU_TIME=1` ([below](#the-time-of-one-pass)) | a line on stderr for every 320 frames: GPU time of the frame and of one pass, on and off in turn |
 | Content hashes of textures | `BLOOM_CHECK_TEXTURE_HASHES=1` ([below](#a-texture-that-stays-the-old-one)) | a line in the log: an image that changed while its `bloomContentHash` did not |
 | Intermediates | `captureDebugIntermediates(dir)` | HDR, depth, shadow and TAA buffers of one frame as files |
@@ -192,6 +193,80 @@ effects that read depth afterwards see the hole.
 **Cost.** With none of the variables set: one cached check a frame, and one test of an empty list
 for each dispatch. No pass is timed. Code: `native/shared/src/renderer/material_cost.rs`, over the
 windows of `perf_ab.rs`; the pass times come from `native/shared/src/profiler.rs`.
+
+## What a cached model costs
+
+The same three variables can leave out cached models: those drawn with `drawModel` and its relatives,
+skinned or not. They are named by the file they were loaded from, or by a glTF material.
+
+```sh
+BLOOM_GPU_TIME=1 BLOOM_MATERIAL_COST='model:*' ./game                        # each model in its turn
+BLOOM_GPU_TIME=1 BLOOM_MATERIAL_COST='model_material:figure/*' ./game        # each material of one model
+BLOOM_GPU_TIME=1 BLOOM_PERF_AB=skip:model_material:cloth ./game              # one material, on and off in turn
+BLOOM_SKIP=model:figure,model_material:crate/wood ./game                     # left out for the whole run
+```
+
+| Tag | What it leaves out |
+| --- | --- |
+| `model:<file>` | the model loaded from this file, with all its materials |
+| `model_material:<name>` | the glTF material of this name, in every model that has it |
+| `model_material:<file>/<name>` | the same in one model |
+
+`<file>` is the file's name without its folders; the extension may be left off. `*` stands for every
+file or every name: put the tag in quotes then, so that the shell leaves it alone. With any of these
+tags set, a line on stderr names each material of each model the first time it draws:
+
+```
+bloom model_material #5be0c1d2: figure.glb/cloth, opaque, skinned, of model #91a04c37
+```
+
+`#` and the number work as a name too, `model:#91a04c37` or `model_material:#5be0c1d2`. Use them for a
+name with a comma in it, and for a model without a file or a material without a name. Two files of
+the same name in different folders count as one model, and so do all copies of a model. A tag that
+means nothing that has drawn by the end of the warm-up gets one line in the log.
+
+**Example: which material of this figure costs what.** Stand still with the figure near the camera,
+after loading has ended, and run
+
+```sh
+BLOOM_GPU_TIME=1 BLOOM_PERF_AB_FROM=2000 BLOOM_MATERIAL_COST='model:figure,model_material:figure/*' ./game
+```
+
+The round has the control, the whole figure, and each of its materials: a table after 320 frames for each
+of them. Read the column `pass`, the time in the main colour pass. The materials do not add up to
+the figure. Blended hair is drawn in another pass: for it, run again with
+`BLOOM_PERF_AB_PASS=translucent_pass`.
+
+`BLOOM_MATERIAL_COST` takes both kinds of names in one list, `grass,model:figure`. `1` still means all
+custom materials, and no model. For everything in one round, name the custom ones beside `model:*`.
+
+**What is left out.** The draws in the colour passes:
+
+- the main pass: plain, skinned, layered, skin and fabric materials, cut-outs, and the GPU-driven batches;
+- the translucent pass: blended materials (sorted or weighted) and refractive ones;
+- the planar reflections, the platform upscaler's reactive mask, and the metadata that reflections read
+  for iridescence.
+
+Still there are the depth prepass, all shadow maps, the light map of hair strands, the ray scene, and
+the work on the pose: skinning data, morph targets, detail levels.
+
+**The difference from a custom material.** Custom materials are never in the depth prepass, so behind
+one left out the background is shaded. A cached model's depth stays: where the prepass drew it there is
+a hole, and nothing behind it is shaded. So its number is nearer to its own cost. This does not hold
+for blended and refractive materials, for cloth in the middle of a dissolve, and on Android and the web,
+which have no depth prepass: there the background is shaded, as with a custom material.
+
+**What else changes.** In the off windows a model of the GPU-driven batches is taken out of them, and
+its depth is drawn by a draw of its own. With the visibility buffer on, it is not in that either. If a
+figure's skin is left out, the pass that spreads the skin's light has less to do or does not run; that shows in the frame's
+time, not in the main pass.
+
+**What the tags do not reach.** Scene nodes (`attachModelToNode`), models drawn as virtual geometry,
+imposters, and a model drawn with a custom material: that is the custom material's cost.
+
+**Cost.** With none of these tags set no file name is kept and nothing is looked up: a frame pays one check,
+and a loop over the cached models one test of an empty option for each draw. Code:
+`native/shared/src/renderer/model_cost.rs`; the round is that of `material_cost.rs`.
 
 ## A texture that stays the old one
 

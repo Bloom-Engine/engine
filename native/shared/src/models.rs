@@ -917,7 +917,9 @@ impl ModelManager {
         renderer: &mut crate::renderer::Renderer,
     ) -> f64 {
         if let Some(shared) = self.source_cache.share(source_path, file_data) {
-            return self.models.alloc(shared);
+            let handle = self.models.alloc(shared);
+            renderer.note_model_file(handle, source_path);
+            return handle;
         }
         let base_dir = source_path
             .parent()
@@ -933,7 +935,9 @@ impl ModelManager {
         match loaded {
             Some(model) => {
                 self.source_cache.remember(source_path, file_data, &model);
-                self.models.alloc(model)
+                let handle = self.models.alloc(model);
+                renderer.note_model_file(handle, source_path);
+                handle
             }
             None => 0.0,
         }

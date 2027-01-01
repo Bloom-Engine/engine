@@ -118,6 +118,7 @@ impl Renderer {
             && mesh
                 .gpu_driven_slice(command.skinned, self.imported_refraction_enabled)
                 .is_some()
+            && !(self.model_cost.left_out()).is_some_and(|models| models.has(command))
     }
 }
 

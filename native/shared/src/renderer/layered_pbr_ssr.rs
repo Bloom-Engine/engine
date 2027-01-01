@@ -384,7 +384,11 @@ impl Renderer {
         if self.dbg_skip("cached_models") {
             return false;
         }
+        let left_out = self.model_cost.left_out();
         self.model_draw_commands.iter().any(|command| {
+            if left_out.is_some_and(|models| models.has(command)) {
+                return false;
+            }
             let Some(Some(meshes)) = self.model_gpu_cache.get(&command.cache_handle) else {
                 return false;
             };
@@ -415,7 +419,11 @@ impl Renderer {
         if self.dbg_skip("cached_models") {
             return;
         }
+        let left_out = self.model_cost.left_out();
         for command in &self.model_draw_commands {
+            if left_out.is_some_and(|models| models.has(command)) {
+                continue;
+            }
             let Some(Some(meshes)) = self.model_gpu_cache.get(&command.cache_handle) else {
                 continue;
             };
