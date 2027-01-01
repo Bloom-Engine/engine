@@ -61,6 +61,7 @@
 mod app_services;
 mod assets;
 mod audio_ffi;
+mod contact_occlusion;
 mod debug_view;
 mod draw;
 mod fabric;
@@ -100,6 +101,7 @@ macro_rules! define_core_ffi {
         $crate::__bloom_ffi_quality!();
         $crate::__bloom_ffi_sky!();
         $crate::__bloom_ffi_strand!();
+        $crate::__bloom_ffi_contact_occlusion!();
         $crate::__bloom_ffi_debug_view!();
         $crate::__bloom_ffi_fabric!();
         $crate::__bloom_ffi_irradiance!();

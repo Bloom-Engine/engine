@@ -91,6 +91,7 @@ impl Renderer {
             self.scene_compose_bind_group_cache = std::array::from_fn(|_| None);
             self.volumetric_fog.drop_target_bindings();
             self.skin_scattering.drop_target_bindings();
+            self.contact_occlusion.drop_target_bindings();
             self.ssr_temporal_bind_group_cache = [None, None];
             self.taa_bind_group_cache = [None, None];
             self.taa_reactive_bind_group_cache = [None, None];

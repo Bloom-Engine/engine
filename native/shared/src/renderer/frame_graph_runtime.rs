@@ -39,6 +39,10 @@ impl Renderer {
             (self.auto_exposure, FEATURE_AUTO_EXPOSURE),
             (virtual_hiz, graph::FRAME_FEATURE_VIRTUAL_HIZ),
             (
+                self.contact_occlusion.wanted(),
+                graph::FRAME_FEATURE_CONTACT_OCCLUSION,
+            ),
+            (
                 self.material_system
                     .translucent_commands
                     .iter()

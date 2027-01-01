@@ -458,6 +458,7 @@ mod ray_query_variant_tests {
         );
     }
 }
+pub(in crate::renderer) mod contact_occlusion;
 mod dof;
 pub(super) use dof::DOF_SHADER_WGSL;
 mod post;

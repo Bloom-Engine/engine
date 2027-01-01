@@ -134,6 +134,10 @@ pub(super) fn declare(graph: &mut GraphBuilder, key: FramePlanKey) {
         for read in [hdr, ssr, ssgi, bloom[0], albedo, depth, aerial] {
             graph.step_reads(step, read, SAMPLED, Stages::FRAGMENT);
         }
+        if graph.pass_id("contact_occlusion").is_some() {
+            let contact = resource(graph, "contact-visibility");
+            graph.step_reads(step, contact, SAMPLED, Stages::FRAGMENT);
+        }
         graph.step_writes(step, composed, COLOR, Stages::NONE);
 
         // The lit fog (volumetric_fog.rs), recorded by the same node when it is switched on:

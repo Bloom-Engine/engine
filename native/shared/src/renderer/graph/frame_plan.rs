@@ -550,6 +550,28 @@ pub fn build_renderer_frame_plan(
     }
 
     let mut previous = translucent;
+    let mut contact_visibility = None;
+    if key.feature_mask & super::FRAME_FEATURE_CONTACT_OCCLUSION != 0 {
+        // (render size, or half: the plan allocates nothing for an import)
+        let target = graph.import_texture(
+            "contact-visibility",
+            texture_desc(
+                gpu::TextureFormat::Rgba8Unorm,
+                render_full,
+                TextureUsage::SAMPLED
+                    .union(TextureUsage::STORAGE_WRITE)
+                    .union(TextureUsage::COPY_SRC),
+                AliasClass::Never,
+            ),
+            persistent_texture(TextureUsage::SAMPLED, TextureUsage::SAMPLED),
+        );
+        let contact = graph.add_pass("contact_occlusion");
+        graph.after(contact, previous);
+        graph.read_texture(contact, depth, TextureUsage::SAMPLED);
+        contact_visibility =
+            Some(graph.write_texture(contact, target, TextureUsage::STORAGE_WRITE));
+        previous = contact;
+    }
     // SSGI probe placement and resolve sample mip zero of the same Hi-Z
     // pyramid as GTAO. Build it whenever either consumer is enabled; tying
     // the producer to SSAO left SSGI reading stale depth when applications
@@ -632,6 +654,9 @@ pub fn build_renderer_frame_plan(
     graph.after(compose, previous);
     for input in [hdr, ssao_blur, ssr, ssgi, bloom] {
         graph.read_texture(compose, input, TextureUsage::SAMPLED);
+    }
+    if let Some(contact) = contact_visibility {
+        graph.read_texture(compose, contact, TextureUsage::SAMPLED);
     }
     composed = graph.write_texture(compose, composed, TextureUsage::COLOR_ATTACHMENT);
 
@@ -809,6 +834,7 @@ mod tests {
             "ssr_temporal",
             "ssgi",
             "bloom",
+            "contact_occlusion",
         ] {
             assert!(
                 plan.pass(absent).is_none(),
@@ -821,6 +847,23 @@ mod tests {
         );
         assert!(plan.pass("compose").is_some());
         assert!(plan.pass("capture_readback").is_none());
+    }
+
+    #[test]
+    fn contact_occlusion_has_a_node_of_its_own_that_compose_reads() {
+        let build = |mask| {
+            build_renderer_frame_plan(key(mask), gpu::TextureFormat::Bgra8UnormSrgb)
+                .compile(CompileOptions::CONSERVATIVE_ALIASING)
+                .unwrap()
+        };
+        let plan = build(super::super::FRAME_FEATURE_CONTACT_OCCLUSION);
+        let target = plan.resource("contact-visibility").unwrap().id;
+        for name in ["contact_occlusion", "compose"] {
+            let pass = plan.pass(name).unwrap();
+            assert!(pass.accesses.iter().any(|a| a.resource == target), "{name}");
+        }
+        assert!(plan.pass("hiz_build").is_none(), "it reads the scene depth");
+        assert!(build(0).resource("contact-visibility").is_none());
     }
 
     #[test]

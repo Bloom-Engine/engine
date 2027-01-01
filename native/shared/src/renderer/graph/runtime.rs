@@ -50,6 +50,9 @@ pub const FRAME_FEATURE_CAPTURE_MRT: u64 = 1 << 23;
 /// An explicitly enabled virtual-geometry submission needs a current max-depth
 /// pyramid to conservatively cull its next frame. Ordinary plans omit it.
 pub const FRAME_FEATURE_VIRTUAL_HIZ: u64 = 1 << 24;
+/// The short-range contact occlusion is on: its node and its target are in the plan. Ordinary
+/// plans have neither.
+pub const FRAME_FEATURE_CONTACT_OCCLUSION: u64 = 1 << 25;
 
 /// Coarse output class used in topology keys. Exact dimensions belong to the
 /// allocation/resize generation; topology does not rebuild for every resize.

@@ -4176,6 +4176,34 @@
           "returns": "f64"
         },
         {
+          "name": "bloom_set_contact_occlusion",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_contact_occlusion_radius",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_contact_occlusion_downscale",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
+          "name": "bloom_set_ambient_occlusion_in_light",
+          "params": [
+            "f64"
+          ],
+          "returns": "f64"
+        },
+        {
           "name": "bloom_set_wind",
           "params": [
             "f64",

@@ -66,7 +66,8 @@ mod cor_tests;
 mod cull_frame_stats;
 mod debug_view;
 pub use debug_view::{
-    DebugViewMode, DEBUG_VIEW_LOCAL_SHADOWS, DEBUG_VIEW_LOCAL_SHADOW_FACES, DEBUG_VIEW_OFF,
+    DebugViewMode, DEBUG_VIEW_CONTACT_OCCLUSION, DEBUG_VIEW_LOCAL_SHADOWS,
+    DEBUG_VIEW_LOCAL_SHADOW_FACES, DEBUG_VIEW_OFF,
 };
 mod accel_skip;
 mod device_class_apply;
@@ -131,6 +132,7 @@ pub use pt_dyn_still::{take_skins_cut, take_skins_kept, RAY_PROXY_MATERIAL};
 mod ray_scene_budget;
 mod ray_scene_switch;
 pub use ray_scene_budget::blas_pending;
+mod contact_occlusion_pass;
 pub mod fabric_layer;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod hiz_rows_tests;
@@ -1963,6 +1965,7 @@ pub struct Renderer {
     skin_profiles: skin_profile::SkinProfiles,
     fabric_layer: fabric_layer::FabricLayer,
     skin_scattering: skin_scattering::SkinScattering,
+    contact_occlusion: contact_occlusion_pass::ContactOcclusion,
     /// The cached-model pipelines (plain, prepassed) for skinned draws while
     /// character shadow tiles are in use: the scene shader with the tile
     /// lookup, which only characters pay for (`crate::character_shadows`).
@@ -2805,6 +2808,7 @@ impl Renderer {
             create_depth_texture(&device, surface_config.width, surface_config.height);
         let (hdr_rt_texture, hdr_rt_view) =
             create_hdr_rt(&device, surface_config.width, surface_config.height);
+        let contact_occlusion = contact_occlusion_pass::ContactOcclusion::new(&device);
         let mut skin_scattering = skin_scattering::SkinScattering::default();
         skin_scattering.resize(&device, surface_config.width, surface_config.height);
         let (material_rt_texture, material_rt_view) =
@@ -7442,6 +7446,17 @@ impl Renderer {
                         ty: gpu::BindingType::Sampler(gpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    // The near visibility (contact_occlusion_pass.rs), read while it is on.
+                    gpu::BindGroupLayoutEntry {
+                        binding: 15,
+                        visibility: gpu::ShaderStages::FRAGMENT,
+                        ty: gpu::BindingType::Texture {
+                            sample_type: gpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: gpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
                 ],
             });
         let scene_compose_pl_layout =
@@ -8697,6 +8712,7 @@ impl Renderer {
             skin_profiles: Default::default(),
             fabric_layer: Default::default(),
             skin_scattering,
+            contact_occlusion,
             character_tile_pipelines: None,
             character_shadows: Default::default(),
             scene_pipeline_prepassed,
@@ -13007,6 +13023,9 @@ impl Renderer {
                     return;
                 }
                 c.r.record_translucent_pass(c.encoder, c.profiler, c.scene);
+            });
+            bind_optional_pass!("contact_occlusion", |c: &mut FrameCtx2| {
+                c.r.record_contact_occlusion(c.encoder, c.profiler);
             });
             bind_optional_pass!("hiz_build", |c: &mut FrameCtx2| {
                 let (hw, hh) = ((c.surf.0 / 2).max(1), (c.surf.1 / 2).max(1));
