@@ -175,6 +175,7 @@ mod ssgi_temporal_diagnostics;
 mod ssr_pass;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-goldens"))]
 mod ssr_temporal_diagnostics;
+mod strand_faces;
 mod strand_light;
 mod strand_rows;
 mod strand_steps;

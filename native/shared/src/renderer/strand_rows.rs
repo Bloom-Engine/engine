@@ -24,6 +24,8 @@ pub(super) struct StrandRows {
     pub tangents: Vec<[f32; 4]>,
     /// Per vertex: how the ribbon turns around it (`strand_turn.rs`).
     pub turns: Vec<[f32; 3]>,
+    /// The triangles by ribbon and step (`strand_faces.rs`); empty where they have no such order.
+    pub steps: Vec<super::strand_faces::Step>,
     /// Per ribbon: its length in metres.
     pub lengths: Vec<f32>,
     /// The longest ribbon, in metres.
@@ -163,6 +165,7 @@ pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRo
         coords: vec![[0.0; 2]; vertices.len()],
         tangents: vec![[0.0; 4]; vertices.len()],
         turns: Vec::new(),
+        steps: Vec::new(),
         lengths: Vec::new(),
         longest: 0.0,
     };
@@ -241,6 +244,9 @@ pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRo
     });
     joined.then(|| {
         out.turns = super::strand_turn::turns(vertices, indices, &out);
+        let high_side = |i| uv(i)[0] > 0.5;
+        out.steps =
+            super::strand_faces::steps(indices, &step_of, high_side, &out.coords, out.longest);
         out
     })
 }
