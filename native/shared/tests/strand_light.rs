@@ -227,6 +227,59 @@ fn hair_lit_along_its_strands_looks_as_hair_lit_per_pixel() {
     looks_as_lit_per_pixel(0);
 }
 
+/// Vertices no triangle uses, as hairs taken out of a groom leave them: before, between and
+/// after the ribbons', an odd number of them.
+fn with_loose_vertices(mut mesh: MeshData) -> MeshData {
+    let vertices = mesh.vertices.to_vertices();
+    // Inside the hair, so the model's bounds stay, with a uv no ribbon's step has.
+    let mut stray = vertices[vertices.len() / 2];
+    stray.uv = [0.5, 0.123];
+    let mut loose = Vec::with_capacity(vertices.len() + 7);
+    let mut moved = Vec::with_capacity(vertices.len());
+    for (i, vertex) in vertices.iter().enumerate() {
+        if i == 0 || i == vertices.len() / 2 {
+            loose.extend([stray; 3]);
+        }
+        moved.push(loose.len() as u32);
+        loose.push(*vertex);
+    }
+    loose.push(stray);
+    mesh.indices = mesh.indices.iter().map(|&i| moved[i as usize]).collect();
+    mesh.vertices = loose.into();
+    mesh
+}
+
+#[test]
+fn hair_with_loose_vertices_is_lit_along_its_strands() {
+    let (Some(mut clean), Some(mut loose)) = (strand_engine(), strand_engine()) else {
+        return;
+    };
+    cache_hair(&mut clean, 0);
+    let mesh = with_loose_vertices(hair_mesh(0, |_| 1.0));
+    assert!(loose.renderer.cache_model_if_static(HAIR, &[mesh]));
+    let mut pictures = Vec::new();
+    for eng in [&mut clean, &mut loose] {
+        assert!(eng.renderer.set_fiber_material_profile("groom_fringe", 2.0));
+        eng.renderer.set_strand_light(2.0);
+        let (picture, draws) = render(eng, false);
+        assert_eq!(draws, 1, "the hair did not take the strand path");
+        pictures.push((picture, eng.renderer.strand_light_steps(), map_alpha(eng)));
+    }
+    let (with, without) = (pictures.pop().unwrap(), pictures.pop().unwrap());
+    assert_eq!(with.1, without.1, "rows of the map");
+    assert!(with.2 == without.2, "the samples lit");
+    let differ = (with.0.iter().zip(&without.0))
+        .filter(|(a, b)| a.to_bits() != b.to_bits())
+        .count();
+    assert_eq!((with.0.len(), differ), (without.0.len(), 0));
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr(),
+        "strand loose: 7 vertices in no triangle: lit along the strands, 0 of {} values differ",
+        with.0.len()
+    );
+}
+
 /// The map holds 2048 ribbons side by side: these are on its second line.
 #[test]
 fn hair_of_more_ribbons_than_the_map_is_wide_looks_the_same() {

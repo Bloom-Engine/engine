@@ -3,15 +3,106 @@
 //! A groom made of ribbons (`set_fiber_material_profile(suffix, 2.0)`) is lit once per strand
 //! and step along it instead of once per pixel and layer: the light goes into a map with a row
 //! per ribbon. Nothing in the file says which triangles are one ribbon, so it is found here
-//! from the mesh, and a mesh that is not built this way gives `None` and is lit as before.
+//! from the mesh, and a mesh that is not built this way gives a `Refusal` and is lit as before.
 //!
 //! A ribbon is a connected piece of the mesh, two vertices wide: at each step one on either
 //! side (texture u), with v running along it. Its triangles join neighbouring steps only.
+//! A vertex no triangle uses (left over where strands were removed from a groom) is not looked
+//! at: it keeps its place in everything kept per vertex, with values nothing reads.
 
 use super::Vertex3D;
 
 /// Two vertices with v closer than this are the two sides of one step.
 const SAME_STEP: f32 = 1e-4;
+
+/// Why a mesh is not made of such ribbons: the first cause found. Ribbons are counted from 0 in
+/// the order of their first vertex, as the rows of the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refusal {
+    /// No vertices or no triangles.
+    Empty,
+    /// The indices are no whole triangles.
+    NotTriangles { indices: usize },
+    /// An index is past the last vertex.
+    IndexPastEnd { index: u32 },
+    /// A position or uv is no finite number.
+    NotFinite { vertex: u32 },
+    /// A connected piece has an odd number of vertices, or fewer than two steps' worth.
+    RibbonSize {
+        ribbon: u32,
+        vertex: u32,
+        vertices: usize,
+    },
+    /// A step without one vertex on either side: two v differ, or both u are on one side.
+    OneSide { ribbon: u32, vertex: u32 },
+    /// More than two vertices at one v: a tube, a card or two ribbons joined.
+    SameV { ribbon: u32, vertex: u32 },
+    /// A ribbon whose steps are all in one place.
+    NoLength { ribbon: u32 },
+    /// A triangle that does not join two neighbouring steps.
+    AcrossSteps { triangle: usize },
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Empty => write!(f, "it has no vertices or no triangles"),
+            Self::NotTriangles { indices } => {
+                write!(f, "its {indices} indices are no whole triangles")
+            }
+            Self::IndexPastEnd { index } => write!(f, "index {index} is past the last vertex"),
+            Self::NotFinite { vertex } => {
+                write!(
+                    f,
+                    "vertex {vertex} has a position or uv that is no finite number"
+                )
+            }
+            Self::RibbonSize {
+                ribbon,
+                vertex,
+                vertices,
+            } => write!(
+                f,
+                "ribbon {ribbon} (at vertex {vertex}) has {vertices} vertices, not two at each \
+                 of two or more steps"
+            ),
+            Self::OneSide { ribbon, vertex } => write!(
+                f,
+                "ribbon {ribbon} has a step without two sides at vertex {vertex} (two vertices \
+                 at one v, u on either side of 0.5)"
+            ),
+            Self::SameV { ribbon, vertex } => write!(
+                f,
+                "ribbon {ribbon} has more than two vertices at one v at vertex {vertex} (a tube, \
+                 a card or ribbons joined)"
+            ),
+            Self::NoLength { ribbon } => write!(f, "ribbon {ribbon} has no length"),
+            Self::AcrossSteps { triangle } => write!(
+                f,
+                "triangle {triangle} does not join two neighbouring steps"
+            ),
+        }
+    }
+}
+
+/// The log line for hair that is lit per pixel because of its mesh. `file` is the model's where it
+/// is known; `handle` is the model's, as the game has it.
+pub(super) fn unlit_line(
+    material: &str,
+    file: Option<&str>,
+    handle: u64,
+    mesh: usize,
+    why: Refusal,
+) -> String {
+    let model = match file {
+        Some(file) => format!("`{file}` (handle {}, mesh {mesh})", f64::from_bits(handle)),
+        None => format!("handle {} (mesh {mesh})", f64::from_bits(handle)),
+    };
+    format!(
+        "bloom: hair `{material}` of model {model} is not made of ribbons two vertices wide: it \
+         is lit per pixel, because {why} (strand_rows.rs)"
+    )
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct StrandRows {
@@ -35,7 +126,9 @@ pub(super) struct StrandRows {
 impl StrandRows {
     /// Give a ribbon mesh without tangents these, so its highlights follow the hair evenly.
     pub(super) fn fill_tangents(&self, vertices: &mut [Vertex3D]) {
-        if vertices.iter().all(|v| v.tangent == [0.0; 4]) {
+        // Only the ribbons' own vertices are asked: one no triangle uses has no tangent here.
+        let mut of_ribbons = vertices.iter().zip(&self.tangents);
+        if of_ribbons.all(|(v, tangent)| tangent[3] == 0.0 || v.tangent == [0.0; 4]) {
             for (vertex, tangent) in vertices.iter_mut().zip(&self.tangents) {
                 vertex.tangent = *tangent;
             }
@@ -83,11 +176,14 @@ fn unit(a: [f32; 3]) -> [f32; 3] {
 
 /// The ribbons of a mesh of a skinned model: only a blended one with a named material is looked at.
 #[cfg(feature = "models3d")]
-pub(super) fn of_mesh(mesh: &crate::models::MeshData, vertices: &[Vertex3D]) -> Option<StrandRows> {
+pub(super) fn of_mesh(
+    mesh: &crate::models::MeshData,
+    vertices: &[Vertex3D],
+) -> Option<Result<StrandRows, Refusal>> {
     if mesh.alpha_mode != super::MaterialAlphaMode::Blend || mesh.material_name.is_none() {
         return None;
     }
-    analyze(vertices, &mesh.indices)
+    Some(analyze(vertices, &mesh.indices))
 }
 
 /// Whether `of_mesh` can find ribbons in a loaded mesh, without the time it takes: false only where
@@ -96,7 +192,7 @@ pub(super) fn of_mesh(mesh: &crate::models::MeshData, vertices: &[Vertex3D]) -> 
 pub(super) fn may_have(mesh: &crate::models::MeshData) -> bool {
     if let Some(geometry) = mesh.gpu_only() {
         let figure = geometry.figure.as_ref();
-        return figure.is_some_and(|figure| figure.strands.is_some());
+        return figure.is_some_and(|figure| matches!(figure.strands, Some(Ok(_))));
     }
     starts_with_ribbons(mesh.vertices.len(), |i| mesh.vertices.uv(i), &mesh.indices)
 }
@@ -105,7 +201,8 @@ pub(super) fn may_have(mesh: &crate::models::MeshData) -> bool {
 #[cfg(any(feature = "models3d", test))]
 fn starts_with_ribbons(vertices: usize, uv: impl Fn(usize) -> [f32; 2], indices: &[u32]) -> bool {
     const LOOKED_AT: usize = 64;
-    if vertices < 4 || vertices % 2 != 0 || indices.is_empty() || indices.len() % 3 != 0 {
+    // (an odd number of vertices says nothing: some may be in no triangle)
+    if vertices < 4 || indices.is_empty() || indices.len() % 3 != 0 {
         return false;
     }
     let one_step = |a: u32, b: u32| {
@@ -120,15 +217,25 @@ fn starts_with_ribbons(vertices: usize, uv: impl Fn(usize) -> [f32; 2], indices:
     })
 }
 
-/// `None` where any part of the mesh is not such a ribbon.
-pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRows> {
-    if vertices.is_empty() || indices.is_empty() || indices.len() % 3 != 0 {
-        return None;
+/// A `Refusal` where any part of the mesh is not such a ribbon. Vertices no triangle uses are no
+/// part of it.
+pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Result<StrandRows, Refusal> {
+    if vertices.is_empty() || indices.is_empty() {
+        return Err(Refusal::Empty);
+    }
+    if indices.len() % 3 != 0 {
+        return Err(Refusal::NotTriangles {
+            indices: indices.len(),
+        });
     }
     let mut parent: Vec<u32> = (0..vertices.len() as u32).collect();
+    let mut used = vec![false; vertices.len()];
     for triangle in indices.chunks_exact(3) {
-        if triangle.iter().any(|&i| i as usize >= vertices.len()) {
-            return None;
+        if let Some(&index) = triangle.iter().find(|&&i| i as usize >= vertices.len()) {
+            return Err(Refusal::IndexPastEnd { index });
+        }
+        for &corner in triangle {
+            used[corner as usize] = true;
         }
         let root = find(&mut parent, triangle[0]);
         for &corner in &triangle[1..] {
@@ -146,13 +253,15 @@ pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRo
             first[root]
         })
         .collect();
-    let mut order: Vec<u32> = (0..vertices.len() as u32).collect();
+    let mut order: Vec<u32> = (0..vertices.len() as u32)
+        .filter(|&i| used[i as usize])
+        .collect();
     let uv = |i: u32| vertices[i as usize].uv;
-    if vertices
-        .iter()
-        .any(|v| !v.uv.iter().chain(&v.position).all(|x| x.is_finite()))
-    {
-        return None;
+    if let Some(&vertex) = order.iter().find(|&&i| {
+        let v = &vertices[i as usize];
+        !v.uv.iter().chain(&v.position).all(|x| x.is_finite())
+    }) {
+        return Err(Refusal::NotFinite { vertex });
     }
     order.sort_by(|&a, &b| {
         ribbon[a as usize]
@@ -173,16 +282,27 @@ pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRo
     let mut middles: Vec<[f32; 3]> = Vec::new();
     for members in order.chunk_by(|&a, &b| ribbon[a as usize] == ribbon[b as usize]) {
         if members.len() < 4 || members.len() % 2 != 0 {
-            return None;
+            return Err(Refusal::RibbonSize {
+                ribbon: out.rows,
+                vertex: members[0],
+                vertices: members.len(),
+            });
         }
         middles.clear();
         for (step, pair) in members.chunks_exact(2).enumerate() {
             let (a, b) = (uv(pair[0]), uv(pair[1]));
-            if (a[1] - b[1]).abs() > SAME_STEP || (a[0] > 0.5) == (b[0] > 0.5) {
-                return None;
-            }
+            // (first: where three are at one v, the next pair is also one-sided)
             if step > 0 && a[1] - uv(members[2 * step - 1])[1] <= SAME_STEP {
-                return None;
+                return Err(Refusal::SameV {
+                    ribbon: out.rows,
+                    vertex: pair[0],
+                });
+            }
+            if (a[1] - b[1]).abs() > SAME_STEP || (a[0] > 0.5) == (b[0] > 0.5) {
+                return Err(Refusal::OneSide {
+                    ribbon: out.rows,
+                    vertex: pair[0],
+                });
             }
             let (p, q) = (
                 vertices[pair[0] as usize].position,
@@ -232,23 +352,23 @@ pub(super) fn analyze(vertices: &[Vertex3D], indices: &[u32]) -> Option<StrandRo
             }
         }
         if at <= 1e-6 {
-            return None;
+            return Err(Refusal::NoLength { ribbon: out.rows });
         }
         out.lengths.push(at);
         out.longest = out.longest.max(at);
         out.rows += 1;
     }
-    let joined = indices.chunks_exact(3).all(|t| {
+    let across = indices.chunks_exact(3).position(|t| {
         let steps = [t[0], t[1], t[2]].map(|i| step_of[i as usize]);
-        steps.iter().max().unwrap() - steps.iter().min().unwrap() == 1
+        steps.iter().max().unwrap() - steps.iter().min().unwrap() != 1
     });
-    joined.then(|| {
-        out.turns = super::strand_turn::turns(vertices, indices, &out);
-        let high_side = |i| uv(i)[0] > 0.5;
-        out.steps =
-            super::strand_faces::steps(indices, &step_of, high_side, &out.coords, out.longest);
-        out
-    })
+    if let Some(triangle) = across {
+        return Err(Refusal::AcrossSteps { triangle });
+    }
+    out.turns = super::strand_turn::turns(vertices, indices, &out);
+    let high_side = |i| uv(i)[0] > 0.5;
+    out.steps = super::strand_faces::steps(indices, &step_of, high_side, &out.coords, out.longest);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -367,28 +487,165 @@ mod tests {
         assert_eq!(analyze(&vertices, &turned), analyze(&vertices, &indices));
     }
 
-    #[test]
-    fn a_mesh_that_is_not_made_of_ribbons_has_no_rows() {
+    /// To stderr past the test harness, so CI logs show it.
+    fn say(line: &str) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "strand loose: {line}");
+    }
+
+    /// `two_ribbons` with vertices no triangle uses before, between and after the ribbons' own:
+    /// an odd number of them, with values that would each be refused or count as a longer strand.
+    fn loose_ribbons() -> (Vec<Vertex3D>, Vec<u32>, Vec<usize>) {
         let (vertices, indices) = two_ribbons();
-        // A triangle across two steps.
-        let mut skips = indices.clone();
-        skips.extend([0, 1, 4]);
-        assert_eq!(analyze(&vertices, &skips), None);
+        let mut stray = vertices[0];
+        stray.position = [9.0, 9.0, 9.0];
+        let mut no_number = stray;
+        no_number.position[0] = f32::NAN;
+        no_number.uv = [f32::NAN; 2];
+        let mut loose = vec![stray, no_number];
+        loose.extend(&vertices[..10]);
+        loose.extend([stray, vertices[0], no_number]);
+        loose.extend(&vertices[10..]);
+        loose.extend([stray, stray]);
+        // where the clean mesh's vertices went
+        let at: Vec<usize> = (2..12).chain(15..21).collect();
+        let indices = indices.iter().map(|&i| at[i as usize] as u32).collect();
+        (loose, indices, at)
+    }
+
+    #[test]
+    fn vertices_no_triangle_uses_change_nothing() {
+        let (vertices, indices) = two_ribbons();
+        let clean = analyze(&vertices, &indices).expect("two ribbons");
+        let (loose, loose_indices, at) = loose_ribbons();
+        assert_eq!(loose.len(), vertices.len() + 7);
+        let rows = analyze(&loose, &loose_indices).expect("two ribbons and loose vertices");
+        assert_eq!(rows.rows, clean.rows);
+        assert_eq!(rows.longest, clean.longest);
+        assert_eq!(rows.lengths, clean.lengths);
+        assert_eq!(rows.coords.len(), loose.len());
+        assert_eq!(rows.tangents.len(), loose.len());
+        assert_eq!(rows.turns.len(), loose.len());
+        for i in 0..loose.len() {
+            match at.iter().position(|&to| to == i) {
+                Some(from) => {
+                    assert_eq!(rows.coords[i], clean.coords[from]);
+                    assert_eq!(rows.tangents[i], clean.tangents[from]);
+                    assert_eq!(rows.turns[i], clean.turns[from]);
+                }
+                None => {
+                    assert_eq!(rows.coords[i], [0.0; 2]);
+                    assert_eq!(rows.tangents[i], [0.0; 4]);
+                    assert!(rows.turns[i].iter().all(|x| x.is_finite()));
+                }
+            }
+        }
+        // A tangent on an unused vertex does not keep the ribbons from getting theirs.
+        let mut filled = loose.clone();
+        filled[0].tangent = [1.0, 0.0, 0.0, 1.0];
+        rows.fill_tangents(&mut filled);
+        for &to in &at {
+            assert_eq!(filled[to].tangent, rows.tangents[to]);
+            assert_ne!(filled[to].tangent, [0.0; 4]);
+        }
+        // The same steps, with the corners' new numbers.
+        assert!(!clean.steps.is_empty());
+        let moved: Vec<_> = (clean.steps.iter())
+            .map(|&step| {
+                // (its six corners come first)
+                let mut words: [u32; 9] = bytemuck::cast(step);
+                for corner in &mut words[..6] {
+                    *corner = at[*corner as usize] as u32;
+                }
+                bytemuck::cast::<_, super::super::strand_faces::Step>(words)
+            })
+            .collect();
+        assert_eq!(rows.steps, moved);
+        assert!(starts_with_ribbons(
+            loose.len(),
+            |i| loose[i].uv,
+            &loose_indices
+        ));
+        say(&format!(
+            "{} vertices, 7 of them in no triangle: {} rows and {} steps as without them",
+            loose.len(),
+            rows.rows,
+            rows.steps.len()
+        ));
+    }
+
+    #[test]
+    fn each_cause_is_told() {
+        let (vertices, indices) = two_ribbons();
+        let told = |vertices: &[Vertex3D], indices: &[u32], why: Refusal| {
+            assert_eq!(analyze(vertices, indices), Err(why));
+            say(&format!("{why:?}: {why}"));
+        };
+        told(&[], &[], Refusal::Empty);
+        told(&vertices, &[], Refusal::Empty);
+        told(&vertices, &[0, 1], Refusal::NotTriangles { indices: 2 });
+        told(&vertices, &[0, 1, 99], Refusal::IndexPastEnd { index: 99 });
+        let mut no_number = vertices.clone();
+        no_number[3].position[1] = f32::INFINITY;
+        told(&no_number, &indices, Refusal::NotFinite { vertex: 3 });
+        // A third vertex on the second ribbon's last step.
+        let mut odd = vertices.clone();
+        odd.push(vertices[15]);
+        let mut with_odd = indices.clone();
+        with_odd.extend([14, 15, 16]);
+        let size = Refusal::RibbonSize {
+            ribbon: 1,
+            vertex: 10,
+            vertices: 7,
+        };
+        told(&odd, &with_odd, size);
         // Both sides of a step with the same u: a tube or a card, not a ribbon.
         let mut narrow = vertices.clone();
         narrow[1].uv[0] = 0.0;
-        assert_eq!(analyze(&narrow, &indices), None);
-        // A vertex in no triangle is a piece of its own.
-        let mut loose = vertices.clone();
-        loose.push(vertices[0]);
-        assert_eq!(analyze(&loose, &indices), None);
+        let one_side = Refusal::OneSide {
+            ribbon: 0,
+            vertex: 0,
+        };
+        told(&narrow, &indices, one_side);
         // Two ribbons joined into one piece.
         let mut joined = indices.clone();
         joined.extend([0, 1, 10]);
-        assert_eq!(analyze(&vertices, &joined), None);
-        // An index past the end, and nothing at all.
-        assert_eq!(analyze(&vertices, &[0, 1, 99]), None);
-        assert_eq!(analyze(&[], &[]), None);
+        let same_v = Refusal::SameV {
+            ribbon: 0,
+            vertex: 10,
+        };
+        told(&vertices, &joined, same_v);
+        let mut dot = vertices.clone();
+        for vertex in &mut dot[10..] {
+            vertex.position = [1.0, 0.0, 0.0];
+        }
+        told(&dot, &indices, Refusal::NoLength { ribbon: 1 });
+        // A triangle across two steps.
+        let mut skips = indices.clone();
+        skips.extend([0, 1, 4]);
+        let triangle = indices.len() / 3;
+        told(&vertices, &skips, Refusal::AcrossSteps { triangle });
+    }
+
+    #[test]
+    fn the_line_names_the_model_and_the_cause() {
+        let why = Refusal::NoLength { ribbon: 3 };
+        let handle = 7.0f64.to_bits();
+        let named = unlit_line("hair_fringe", Some("groom.glb"), handle, 2, why);
+        assert_eq!(
+            named,
+            "bloom: hair `hair_fringe` of model `groom.glb` (handle 7, mesh 2) is not made of \
+             ribbons two vertices wide: it is lit per pixel, because ribbon 3 has no length \
+             (strand_rows.rs)"
+        );
+        let unnamed = unlit_line("hair_fringe", None, handle, 2, why);
+        assert_eq!(
+            unnamed,
+            "bloom: hair `hair_fringe` of model handle 7 (mesh 2) is not made of ribbons two \
+             vertices wide: it is lit per pixel, because ribbon 3 has no length (strand_rows.rs)"
+        );
+        say(&named);
+        say(&unnamed);
     }
 
     #[test]
@@ -400,7 +657,7 @@ mod tests {
         assert!(look(&vertices, &indices));
         // A triangle without an area, which `analyze` takes.
         indices.splice(0..0, [0, 0, 2]);
-        assert!(analyze(&vertices, &indices).is_some());
+        assert!(analyze(&vertices, &indices).is_ok());
         assert!(look(&vertices, &indices));
         // A card three vertices wide.
         let mut card = vertices.clone();

@@ -23,7 +23,7 @@
 use super::lazy_pipeline::WarmHandle;
 use super::pipelines_ahead::Made;
 use super::strand_faces::{Faces, Listed};
-use super::strand_rows::StrandRows;
+use super::strand_rows::{self, StrandRows};
 use super::strand_steps::{sane_floor, Figure, Levels};
 use super::*;
 use crate::gpu;
@@ -205,8 +205,8 @@ pub(super) struct StrandLight {
     map: Option<Map>,
     /// This frame's draws, by their place in `model_draw_commands`.
     placed: HashMap<usize, Placed>,
-    /// Hair whose mesh is not made of ribbons, said once each.
-    said: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Hair whose mesh is not made of ribbons, said once for each model and material.
+    said: std::sync::Mutex<std::collections::HashSet<(u64, String)>>,
 }
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -654,11 +654,14 @@ impl Renderer {
             }
             let Some(strands) = mesh.strands.as_ref() else {
                 let name = mesh.profile_name.as_deref().unwrap_or_default();
-                if lock(&self.strand_light.said).insert(name.to_owned()) {
-                    eprintln!(
-                        "bloom: hair `{name}` is not made of ribbons two vertices wide: it is lit \
-                         per pixel (strand_rows.rs)"
-                    );
+                let model = command.cache_handle;
+                if let Some(why) = mesh.strands_refused {
+                    if lock(&self.strand_light.said).insert((model, name.to_owned())) {
+                        let file = self.model_cost.file(model);
+                        let line =
+                            strand_rows::unlit_line(name, file, model, command.mesh_idx, why);
+                        eprintln!("{line}");
+                    }
                 }
                 continue;
             };

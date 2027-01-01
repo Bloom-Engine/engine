@@ -23,7 +23,7 @@ pub(crate) struct FigureGeometry {
     /// `model_cache::rest_bounds` of it as part of a skinned model.
     pub(super) rest: RestBounds,
     /// Its ribbons, where it is hair made of them; without the tangents, which are in the vertices.
-    pub(super) strands: Option<strand_rows::StrandRows>,
+    pub(super) strands: Option<Result<strand_rows::StrandRows, strand_rows::Refusal>>,
     /// The skin profile's second vertex stream, where a profile matched when the mesh was loaded.
     pub(super) skin_mask: Option<gpu::Buffer>,
     /// The morph pass's blocks and entries.
@@ -35,7 +35,8 @@ pub(crate) struct FigureGeometry {
 impl FigureGeometry {
     /// Bytes it holds on the CPU (for reports).
     pub(crate) fn cpu_bytes(&self) -> usize {
-        let strands = self.strands.as_ref().map_or(0, |rows| {
+        let rows = self.strands.as_ref().and_then(|rows| rows.as_ref().ok());
+        let strands = rows.map_or(0, |rows| {
             std::mem::size_of_val(rows.coords.as_slice())
                 + std::mem::size_of_val(rows.lengths.as_slice())
                 + std::mem::size_of_val(rows.turns.as_slice())
@@ -52,7 +53,7 @@ impl FigureGeometry {
 pub(crate) struct PreparedFigure {
     any_skin: bool,
     rest: RestBounds,
-    strands: Option<strand_rows::StrandRows>,
+    strands: Option<Result<strand_rows::StrandRows, strand_rows::Refusal>>,
     morph: Option<(Vec<[u32; 2]>, Vec<crate::morph_targets::MorphEntry>)>,
 }
 
@@ -62,7 +63,7 @@ impl PreparedFigure {
     /// after this: ribbons without tangents are given theirs, as `upload_placements` does.
     pub(crate) fn new(mesh: &crate::models::MeshData, whole: &mut [Vertex3D]) -> Self {
         let mut strands = strand_rows::of_mesh(mesh, whole);
-        if let Some(rows) = strands.as_mut() {
+        if let Some(Ok(rows)) = strands.as_mut() {
             rows.fill_tangents(whole);
             rows.tangents = Vec::new();
         }
