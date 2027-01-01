@@ -1015,10 +1015,7 @@ impl Renderer {
             }
             // (and the lamps' cubes, which then take it in its figure's stead, as the shadow tiles
             // of other figures do)
-            // (not once the game has dissolved the figure away)
-            let casts = self.immediate_local_cast
-                || self.immediate_cast_shadows && self.character_shadows.active > 0;
-            if is_proxy && casts && self.immediate_dissolve.abs() < 1.0 {
+            if is_proxy && self.proxy_casts(false) {
                 let (wmin, wmax) = bounds_override.unwrap_or(([0.0; 3], [-1.0; 3]));
                 self.proxy_draws
                     .push(super::local_light_shadows::ProxyDraw {

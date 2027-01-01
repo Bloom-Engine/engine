@@ -19,7 +19,7 @@ use std::f32::consts::PI;
 /// Rows of the map between a sample and the farthest pixel that reads it: one, or 1.01 at a
 /// ribbon's end (`last` in `strand_color`), and a little for rounding. The rows are the longest
 /// there are while a face is left out, `MIN_STEPS` of them.
-const REACH_ROWS: f32 = 1.02;
+pub(super) const REACH_ROWS: f32 = 1.02;
 
 /// Triangles looked at per triangle of the mesh, on average. A row of the longest ribbon holds a
 /// few; a mesh with far more (very finely cut ribbons, triangles many times over) would take time
@@ -270,6 +270,7 @@ mod tests {
             coords: vertices.iter().map(|v| [0.0, -v.position[1]]).collect(),
             tangents: Vec::new(),
             turns: Vec::new(),
+            steps: Vec::new(),
             lengths: vec![0.24],
             longest: 0.24,
         };

@@ -93,7 +93,9 @@ fn convert_scene(
     animation: Option<runtime::ModelAnimation>,
     logical_id: &str,
 ) -> Result<PreparedScene, String> {
-    let StagedModel { model, textures } = staged;
+    let StagedModel {
+        model, textures, ..
+    } = staged;
     // A cooked scene has no place for morph targets or weight tracks;
     // dropping them would silently freeze every face. Characters with
     // morphs load from their .glb.

@@ -889,7 +889,9 @@ impl AsyncModels {
         let source = SourceId::of_file(&meta);
         let verify = if let Some(shared) = models.source_candidate(path, source) {
             let Some(inputs) = dependencies(&shared) else {
-                return models.models.alloc(shared);
+                let handle = models.models.alloc(shared);
+                renderer.note_model_file(handle, path);
+                return handle;
             };
             Some(inputs)
         } else {
@@ -913,6 +915,7 @@ impl AsyncModels {
             return models.load_model_with_textures_from_source_path(&data, path, renderer);
         }
         let handle = models.models.reserve();
+        renderer.note_model_file(handle, path);
         let bits = handle.to_bits();
         let leader = self
             .pending

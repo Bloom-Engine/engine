@@ -9,8 +9,10 @@
 //! translucent pass then draws the hair with the light read from the map, and only works out its
 //! coverage per pixel.
 //!
-//! A pixel reads one face only, so a face that no pixel can see stays unlit (`strand_turn.rs`,
-//! `strand_margin`); BLOOM_STRAND_LIGHT_BOTH_FACES=1 lights it all, for comparison.
+//! A pixel reads one face only, so the triangles of a face that no pixel can see are not drawn
+//! (`strand_faces.rs`). Where a device cannot list them, that face still goes through the vertex
+//! stage and stays unlit where that is easy to tell (`strand_turn.rs`, `strand_margin`).
+//! BLOOM_STRAND_LIGHT_BOTH_FACES=1 lights it all, for comparison.
 //!
 //! Its shaders compile on the prewarm threads as soon as the switch is on and such a mesh is
 //! loaded (`strands_to_warm`), not when a head first comes into the picture.
@@ -20,6 +22,7 @@
 
 use super::lazy_pipeline::WarmHandle;
 use super::pipelines_ahead::Made;
+use super::strand_faces::{Faces, Listed};
 use super::strand_rows::StrandRows;
 use super::strand_steps::{sane_floor, Figure, Levels};
 use super::*;
@@ -50,9 +53,15 @@ pub(super) struct StrandMesh {
     stream: gpu::Buffer,
     rows: u32,
     longest: f32,
+    /// The triangles step by step, and how many steps (`strand_faces.rs`).
+    steps: Option<(gpu::Buffer, u32)>,
 }
 
 impl StrandMesh {
+    pub(super) fn steps(&self) -> Option<(&gpu::Buffer, u32)> {
+        self.steps.as_ref().map(|(buffer, count)| (buffer, *count))
+    }
+
     pub(super) fn new(device: &gpu::Device, rows: StrandRows) -> Self {
         let StrandRows {
             rows,
@@ -60,6 +69,7 @@ impl StrandMesh {
             turns,
             lengths,
             longest,
+            steps,
             tangents: _,
         } = rows;
         let stream: Vec<[f32; 7]> = coords
@@ -78,6 +88,14 @@ impl StrandMesh {
             }),
             rows,
             longest,
+            steps: (!steps.is_empty()).then(|| {
+                let buffer = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+                    label: Some("strand_steps"),
+                    contents: bytemuck::cast_slice(&steps),
+                    usage: gpu::BufferUsages::STORAGE,
+                });
+                (buffer, steps.len() as u32)
+            }),
         }
     }
 }
@@ -102,7 +120,8 @@ fn stream_desc() -> gpu::VertexBufferLayout<'static> {
     }
 }
 
-/// A draw's `Placed` once more, for the light pass's vertices: the same for both faces.
+/// A draw's `Placed` once more, for the light pass's vertices: once for each face, with the number
+/// of steps below zero for the backs.
 fn place_desc() -> gpu::VertexBufferLayout<'static> {
     const ATTRIBUTES: [gpu::VertexAttribute; 1] = [gpu::VertexAttribute {
         offset: 0,
@@ -129,6 +148,13 @@ pub(super) struct Placed {
     /// out; 0 where both are lit.
     facing: f32,
     slot: u32,
+}
+
+impl Placed {
+    /// Rows of the map the longest strand takes.
+    pub(super) fn steps(&self) -> u32 {
+        self.steps
+    }
 }
 
 struct Pipelines {
@@ -170,7 +196,9 @@ pub(super) struct StrandLight {
     /// How many samples the longest strand takes.
     pub(super) levels: Levels,
     /// Light the faces no pixel reads as well.
-    both_faces: bool,
+    pub(super) both_faces: bool,
+    /// Which triangles are drawn for each face.
+    pub(super) faces: Faces,
     pipelines: Option<Pipelines>,
     /// What was last given to the prewarm threads.
     warmed: Option<Forms>,
@@ -190,6 +218,7 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl StrandLight {
     pub(super) fn reset_pipelines(&mut self) {
         self.pipelines = None;
+        self.faces.reset();
         self.warmed = None;
         self.map = None;
     }
@@ -270,16 +299,10 @@ pub(super) fn light_shader(scene: &str) -> String {
         "    let nm_dx = dpdx(geometric_n) / strand_pixels.x;\n    \
              let nm_dy = dpdy(geometric_n) / strand_pixels.y;",
     );
-    // Drawn twice: the fronts, then the backs.
-    let source = replace_once(
-        source,
-        "fn vs_main_scene(in: VertexInputScene",
-        "fn vs_main_scene(@builtin(instance_index) face: u32, in: VertexInputScene",
-    );
     let source = replace_once(
         source,
         "        o.clip_position = c;",
-        "        o.clip_position = strand_texel(in, face);",
+        "        o.clip_position = strand_texel(in);",
     );
     // `fs_strand_light` returns early, but only where all four pixels of a quad do.
     format!("diagnostic(off, derivative_uniformity);\n{source}")
@@ -288,13 +311,15 @@ pub(super) fn light_shader(scene: &str) -> String {
 var<private> strand_pixels: vec2<f32>;
 
 // Where in its part of the map a vertex goes: the ribbons side by side, PER_LINE to a line.
-fn strand_texel(in: VertexInputScene, face: u32) -> vec4<f32> {
+// Drawn twice, the fronts and the backs: those have a negative number of steps.
+fn strand_texel(in: VertexInputScene) -> vec4<f32> {
     let ribbon = u32(in.strand.x + 0.5);
     let ribbons = u32(in.strand.w + 0.5);
-    let across = f32(ribbon % PER_LINE) + 0.5 * (f32(face) + select(0.0, 1.0, in.uv.x > 0.5));
+    let across = f32(ribbon % PER_LINE) + 0.5 * (
+        select(0.0, 1.0, in.place.y < 0.0) + select(0.0, 1.0, in.uv.x > 0.5));
     // A ribbon that ends before the middle of its first row would leave that row, which
     // `strand_color` reads for it, unlit: it is drawn over the whole row.
-    let rows = in.strand.z * in.place.y;
+    let rows = in.strand.z * abs(in.place.y);
     let along = select(in.strand.y, in.strand.y / max(rows, 1e-6), rows < 0.51);
     let down = f32(ribbon / PER_LINE) + along;
     return vec4<f32>(
@@ -506,7 +531,13 @@ impl Renderer {
         }
         self.ensure_strand_pipelines();
         self.strand_light.warmed = Some(forms);
-        self.strands_drawn_with()
+        let mut handles = self.strands_drawn_with();
+        // Not waited for (`strand_light_ready`): without them hair looks the same.
+        handles.extend(self.strand_faces_to_warm(false));
+        if centred {
+            handles.extend(self.strand_faces_to_warm(true));
+        }
+        handles
     }
 
     /// What a frame draws hair with, as last given to the prewarm threads.
@@ -704,6 +735,7 @@ impl Renderer {
         profiler: &mut crate::profiler::Profiler,
     ) {
         self.strand_light.placed.clear();
+        self.strand_light.faces.listed.clear();
         if !self.strand_light_on()
             || !self.has_blend_model_draws
             || self.weighted_transparency_active
@@ -722,14 +754,21 @@ impl Renderer {
         self.lighting_uniforms.room_count[1] = width as f32;
         self.lighting_uniforms.room_count[2] = height as f32;
         self.flush_lighting_uniforms();
+        self.record_strand_faces(encoder, profiler, &placed);
         let state = &self.strand_light;
         let pipelines = state.pipelines.as_ref().expect("made above");
         let map = state.map.as_ref().expect("made above");
         let light = &pipelines.shaded.get()[LIGHT];
-        for place in placed.values() {
+        for (id, place) in &placed {
             let [column, steps, top] = [place.column, place.steps, place.top].map(|v| v as f32);
             // One for each face the light pass draws; the hair on screen reads the first.
-            let words = [[column, steps, top, place.facing]; 2];
+            let facing = if state.faces.listed.contains_key(id) {
+                // (the list has left out what `strand_margin` would)
+                0.0
+            } else {
+                place.facing
+            };
+            let words = [[column, steps, top, facing], [column, -steps, top, facing]];
             self.queue.write_buffer(
                 &pipelines.places,
                 u64::from(place.slot) * PLACE_STRIDE,
@@ -773,8 +812,15 @@ impl Renderer {
                     &mut joint_page,
                 );
                 let at = u64::from(place.slot) * PLACE_STRIDE;
-                pass.set_vertex_buffer(2, pipelines.places.slice(at..at + 32));
-                self.draw_strand_mesh(&mut pass, id, 2);
+                match state.faces.listed.get(&id) {
+                    Some(list) => {
+                        self.draw_strand_lists(&mut pass, id, list, &pipelines.places, at)
+                    }
+                    None => {
+                        pass.set_vertex_buffer(2, pipelines.places.slice(at..at + 32));
+                        self.draw_strand_mesh(&mut pass, id, 2);
+                    }
+                }
             }
         }
         profiler.end("strand_light");
@@ -784,6 +830,41 @@ impl Renderer {
     /// The mesh, its material and its strand stream; the pipeline, the light and the joints are
     /// the caller's.
     fn draw_strand_mesh<'a>(&'a self, pass: &mut gpu::RenderPass<'a>, id: usize, faces: u32) {
+        let draw = self.bind_strand_mesh(pass, id);
+        pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..faces);
+    }
+
+    /// Only the triangles a pixel reads, each face from its own list, with its `Placed` from
+    /// `at` in `places`.
+    fn draw_strand_lists<'a>(
+        &'a self,
+        pass: &mut gpu::RenderPass<'a>,
+        id: usize,
+        list: &Listed,
+        places: &'a gpu::Buffer,
+        at: u64,
+    ) {
+        self.bind_strand_mesh(pass, id);
+        let faces = &self.strand_light.faces;
+        let (Some(indices), Some(arguments)) = (&faces.indices, &faces.arguments) else {
+            return;
+        };
+        for face in 0..2 {
+            let place = at + 16 * face as u64;
+            pass.set_vertex_buffer(2, places.slice(place..place + 16));
+            pass.set_index_buffer(
+                indices.slice(list.indices[face]..),
+                gpu::IndexFormat::Uint32,
+            );
+            pass.multi_draw_indexed_indirect(arguments, list.arguments[face], 1);
+        }
+    }
+
+    fn bind_strand_mesh<'a>(
+        &'a self,
+        pass: &mut gpu::RenderPass<'a>,
+        id: usize,
+    ) -> MeshDrawRef<'a> {
         let command = &self.model_draw_commands[id];
         let mesh = &self.model_gpu_cache[&command.cache_handle]
             .as_ref()
@@ -810,7 +891,7 @@ impl Renderer {
         pass.set_vertex_buffer(0, vertex.slice(vertex_offset..));
         pass.set_vertex_buffer(1, strands.stream.slice(..));
         pass.set_index_buffer(draw.index.slice(index_offset..), draw.index.format());
-        pass.draw_indexed(draw.index_range(), draw.base_vertex, 0..faces);
+        draw
     }
 
     /// Draw one imported blended draw with its light from the map. False, and nothing drawn, if

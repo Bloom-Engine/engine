@@ -1361,6 +1361,7 @@ fn load_gltf_staged_impl(
             bbox_max,
         },
         textures: staged_textures,
+        file: None,
     })
 }
 

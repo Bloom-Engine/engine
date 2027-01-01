@@ -216,7 +216,11 @@ impl Renderer {
         );
         let camera_planes = crate::scene::extract_frustum_planes(&camera_vp);
         let mut draws = Vec::new();
+        let left_out = self.model_cost.left_out();
         for (stable_id, command) in self.model_draw_commands.iter().enumerate() {
+            if left_out.is_some_and(|models| models.has(command)) {
+                continue;
+            }
             let Some(Some(meshes)) = self.model_gpu_cache.get(&command.cache_handle) else {
                 continue;
             };

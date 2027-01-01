@@ -78,6 +78,8 @@ impl StagedTexture {
 pub struct StagedModel {
     pub model: ModelData,
     pub textures: Vec<StagedTexture>,
+    /// The file's name, kept only for the diagnostics (renderer/model_cost.rs).
+    pub file: Option<std::sync::Arc<str>>,
 }
 
 // Thread-safe staging stores using Mutex<Vec<Option<T>>>.

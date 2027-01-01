@@ -1724,6 +1724,15 @@ impl LocalLightShadows {
 }
 
 impl Renderer {
+    /// Whether a figure drawn now casts by its ray proxy: into the lamps' cubes or the character
+    /// shadow tiles, and not once the game has dissolved it away. `lit`: only while a lamp may
+    /// have a cube.
+    pub(super) fn proxy_casts(&self, lit: bool) -> bool {
+        let lamps = self.immediate_local_cast && (!lit || self.shadow_map.local_lights.active());
+        let tiles = self.immediate_cast_shadows && self.character_shadows.active > 0;
+        (lamps || tiles) && self.immediate_dissolve.abs() < 1.0
+    }
+
     /// Turn shadows from local lights on (`max_lights` 1 to 8) or off (0), with
     /// `resolution` texels per cube face (0 = 512; 128 to 1024). False when
     /// this build or device does not carry the feature: nothing changes then.
@@ -1747,13 +1756,12 @@ impl Renderer {
             };
             let geometry = gpu_driven.mesh_draw(&mesh.geometry, mesh.index_count);
             let vb_idx = proxies.vbs.len();
-            proxies.vbs.push(if mesh.cor.is_some() {
+            // (its own morphed vertices, if its figure's weights moved them this frame)
+            proxies.vbs.push(
                 morph
                     .vertex_buffer(draw.cache_handle, draw.joint_offset, draw.mesh_idx)
-                    .unwrap_or(geometry.vertex)
-            } else {
-                geometry.vertex
-            });
+                    .unwrap_or(geometry.vertex),
+            );
             proxies.ibs.push(geometry.index);
             proxies.nodes.push(ShadowDrawEntry {
                 cut: 0,

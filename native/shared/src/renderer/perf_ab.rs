@@ -18,7 +18,9 @@
 //!   A tag of the form `skip:<BLOOM_SKIP tag>` leaves that pass out of the
 //!   off windows instead, which measures what the pass costs: the line's saving is
 //!   off minus on, so a pass that costs something shows a negative one.
-//!   `skip:material:<name>` leaves out one custom material (material_cost.rs).
+//!   `skip:material:<name>` leaves out one custom material (material_cost.rs),
+//!   `skip:model:<file>` and `skip:model_material:<name>` a cached model or a
+//!   glTF material (model_cost.rs).
 //! - `BLOOM_PERF_AB_FROM=<frame>`: the frame the first window begins at
 //!   (default [`WARM_UP_FRAMES`]). Before it everything is on and nothing is
 //!   counted. Set it past the end of loading: the engine does not wait for that
@@ -41,9 +43,10 @@
 //!
 //! Tags: `overlay` (the 2D overlay drawn in the pass that writes the output),
 //! `shadow_restore` (a cascade's static depth restored by a draw in its
-//! dynamic pass), `bokeh_taps` (the half grid's bokeh gather reads blocks of
-//! texels far from the cell, the one tag whose pictures differ by a little).
-//! The variables are read once; with none set every
+//! dynamic pass), `strand_faces` (the strand light pass draws only the triangles a pixel
+//! reads; its own row is `strand_light`), `bokeh_taps` (the half grid's bokeh gather reads
+//! blocks of texels far from the cell, the one tag whose pictures differ by a little; its own
+//! row is `dof_gather`). The variables are read once; with none set every
 //! optimisation is on and this module costs one atomic load per query.
 
 use std::collections::VecDeque;
@@ -141,6 +144,11 @@ fn off_window(frame: u32, from: u32) -> bool {
 /// The entries of `BLOOM_PERF_AB`.
 pub(super) fn alternating() -> &'static [String] {
     &config().alternate
+}
+
+/// The frame the first window begins at.
+pub(super) fn first_frame() -> u32 {
+    config().from
 }
 
 /// Where the frame being recorded lies; `None` during the warm-up.
