@@ -785,21 +785,25 @@ fn a_ray_proxy_takes_its_own_morphed_vertices() {
         r.set_local_light_shadows(0, 0);
         assert_eq!(submit(&mut r, key, SKIRT, true, 0), (1, body, false));
         r.set_local_light_shadows(1, 128);
-        assert!(r.shadow_map.local_lights.active());
-        assert_eq!(submit(&mut r, key, SKIRT, true, 0), (2, body + proxy, true));
+        // (the process's first device decides whether any gets cubes: tests/ray_proxy_morph.rs has
+        // a process of its own)
+        let cubes = r.shadow_map.local_lights.active();
+        if cubes {
+            assert_eq!(submit(&mut r, key, SKIRT, true, 0), (2, body + proxy, true));
+        }
         assert_eq!(submit(&mut r, key, SKIRT, false, 0), (1, body, false));
         assert_eq!(
             submit(&mut r, key, SKIRT, false, 1),
             (2, body + proxy, true)
         );
         // Weights at zero: no job at all. A shape the proxy lacks: its author can spare it.
-        assert_eq!(submit(&mut r, key + 1, [0.; 3], true, 0), (0, 0, false));
+        assert_eq!(submit(&mut r, key + 1, [0.; 3], false, 1), (0, 0, false));
         let jobs = if skip_inactive {
             (1, body, false)
         } else {
             (2, body + proxy, true)
         };
-        assert_eq!(submit(&mut r, key + 2, JAW, true, 0), jobs);
+        assert_eq!(submit(&mut r, key + 2, JAW, false, 1), jobs);
         // The ray scene alone.
         r.hw_rt_enabled = true;
         r.ray_scene_allowed = true;

@@ -42,6 +42,8 @@ fn engine() -> Option<EngineState> {
             .ok()?;
     let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
         required_limits: adapter.limits(),
+        // (lamps have cubes on the highest renderer tier alone, which needs binding arrays)
+        required_features: adapter.features(),
         ..Default::default()
     }))
     .ok()?;
